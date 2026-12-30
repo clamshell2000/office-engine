@@ -588,7 +588,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   private results = new WeakMap<DocxOp, unknown>()
   /** worker calls run one after the other */
   private turn: Promise<unknown> = Promise.resolve()
-  private snap: { a: Place; f: Place; focused: boolean; all: boolean } | null = null
+  private snap: { a: Place; f: Place; focused: boolean; all: boolean; order: number } | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
   private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
@@ -1557,13 +1557,13 @@ export class DocxCollab implements Adapter<DocxOp> {
       const d = pos && this.toD(pos)
       return d ? placeIn(this.locate(d.pid).map((l) => l.p), d.k, d.o) : null
     }
-    if (this.snap) return
+    if (this.snap || this.touchedModel) return
     const focused = this.ed.input.focused && !!this.ed.input.readSel()
     const sel = this.ed.pendingSel ?? (focused ? this.ed.input.sel() : this.ed.input.lastSel)
     const [a, f] = [place(sel?.a), place(sel?.f)]
-    if (!a || !f) return
+    if (!a || !f || !sel) return
     // a select-all held while a host's control has the focus: lastSel is only the pages shown, the selection is everything
-    this.snap = { a, f, focused, all: !focused && this.ed.input.selectingAll }
+    this.snap = { a, f, focused, all: !focused && this.ed.input.selectingAll, order: this.ed.cmp(sel.a.pa, sel.f.pa) || sel.a.o - sel.f.o }
   }
 
   /** the remembered selection goes on with its text: a paragraph joined to another, or split before it, takes it along */
@@ -1574,8 +1574,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     for (const op of made) this.ed.asked.past(op)
     const s = this.snap
     if (!s) return
-    const sel = this.sel()
-    const order = this.ed.cmp(sel.a.pa, sel.f.pa) || sel.a.o - sel.f.o
+    const { order } = s
     for (const op of made) {
       try {
         ;[s.a, s.f] = [caretPast(s.a, op, order < 0), caretPast(s.f, op, order > 0)]
@@ -1643,7 +1642,10 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
     // keep the caret where the user was; never steal focus from other controls
     this.ed.pendingSel = s.focused ? sel : null
-    if (!s.focused) this.ed.input.lastSel = sel
+    if (!s.focused) {
+      this.ed.input.lastSel = sel
+      this.ed.input.unexpect()
+    }
     this.ed.onSelection(sel)
   }
 

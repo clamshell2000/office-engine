@@ -2132,7 +2132,6 @@ export class DocxEditor implements RichHost<Paragraph> {
     const within = (p: Pos): Pos => (back.held.length && this.cmp(p.pa, end) > 0 ? { pa: end, o: plen(back.list[back.list.length - 1].runs as RRun[]) } : p)
     const sel = moveSel(side === 'before' ? e.selBefore : e.selAfter, e.pas[0], pas[0])
     const to = { a: within(sel.a), f: within(sel.f) }
-    this.input.lastSel = to
     this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, to, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && cuts ? (side === 'before' ? undone(cuts) : cuts) : undefined })
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
@@ -2222,7 +2221,6 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** after a batch: the caret or selection at `sel`, the state told */
   private shown(sel: Sel) {
     this.pendingSel = sel
-    this.input.lastSel = sel
     this.emitState(sel)
   }
 
