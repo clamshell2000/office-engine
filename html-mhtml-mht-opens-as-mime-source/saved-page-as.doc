@@ -1,0 +1,23 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://example.com/prices
+Subject: Price list
+Date: Mon, 28 Dec 2026 09:00:00 +0700
+MIME-Version: 1.0
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="----MultipartBoundary--abc123----"
+
+
+------MultipartBoundary--abc123----
+Content-Type: text/html
+Content-ID: <frame-1@mhtml.blink>
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://example.com/prices
+
+<!DOCTYPE html><html><head><meta http-equiv=3D"Content-Type" content=3D"tex=
+t/html; charset=3DUTF-8"><title>Price list</title></head><body><h1>Price li=
+st, January</h1><p>Valid from <b>January 5</b>, prices in =E2=82=AC (caf=C3=
+=A9 included).</p><table border=3D"1" cellpadding=3D"6"><tr><th>Product</th=
+><th>Price</th></tr><tr><td>A4 paper</td><td>6.80</td></tr><tr><td>Ink cart=
+ridge</td><td>24.50</td></tr></table></body></html>
+------MultipartBoundary--abc123------

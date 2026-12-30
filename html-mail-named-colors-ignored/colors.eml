@@ -1,0 +1,29 @@
+Subject: Payment
+From: shop@example.com
+To: office@example.com
+Date: Mon, 02 Mar 2026 08:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============4039522727214263803=="
+
+--===============4039522727214263803==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+text
+
+--===============4039522727214263803==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body style=3D"font-family:Arial">
+<p>Due <span style=3D"color:red">today (red)</span>, <span style=3D"color:#ff=
+0000">today (#ff0000)</span></p>
+<p>Paid <span style=3D"background-color:yellow">by May (yellow)</span>, <span=
+ style=3D"background-color:#ffff00">by May (#ffff00)</span>, <mark>by May (ma=
+rk)</mark></p>
+<p><font color=3D"red">Late (font color)</font></p>
+</body></html>
+
+--===============4039522727214263803==--

@@ -1,0 +1,29 @@
+Subject: Invoice
+From: shop@example.com
+To: office@example.com
+Date: Mon, 02 Mar 2026 08:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="===============2797393810245950960=="
+
+--===============2797393810245950960==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+text
+
+--===============2797393810245950960==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body style=3D"font-family:Arial">
+<p style=3D"text-align:center">INVOICE (text-align: center)</p>
+<p align=3D"right">March 2026 (align=3Dright)</p>
+<center>Thank you (center)</center>
+<table style=3D"width:400px"><tr><td>Chair</td><td style=3D"text-align:right"=
+>120.00</td></tr><tr><td>Table</td><td align=3D"right">1,250.00</td></tr></ta=
+ble>
+</body></html>
+
+--===============2797393810245950960==--
