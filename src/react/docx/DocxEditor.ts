@@ -26,7 +26,7 @@ import type { DocumentClient } from '../../core/worker/client'
 import { changedCols, decidedText, like, live, markedAll, markedIn, resolveRows, rowChanges, withNested, type Marked } from './rows'
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
-import { holdsParas, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, linkFrom, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
 import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
@@ -45,7 +45,7 @@ import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
 import { Repeat, repeats } from '../edit/repeat'
-import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkOver, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -937,7 +937,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * goes. The section breaks stay, each after a paragraph, as in the file, where a paragraph holds one: the joined one
    * has the first, the others keep the paragraph they had, without its text.
    */
-  deleteAcross(s: Pos, e: Pos): Pos | null {
+  deleteAcross(s: Pos, e: Pos, bare = false): Pos | null {
     const whole = this.wholeRange(s, e)
     if (whole) return this.deleteWhole(...whole)
     const a = path(s.pa)
@@ -966,7 +966,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     const all = [first, ...between, last].flatMap((p) => p.runs as RRun[])
     const stays = staying(all, s.o, plen(all) - plen(last.runs as RRun[]) + e.o)
     const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...stays, ...splitRuns(last.runs as RRun[], e.o)[1]])
-    const joined = this.join(first, last, runs)
+    // (with a section break between them the paragraph is the one that ends the section)
+    const alone = bare && !s.o && !e.o && !stays.length && !this.st.blocks.slice(a[0], b[0]).some((x) => x.t === 'sect')
+    const joined = (alone ? this.without(first, last, s.pa) : undefined) ?? this.join(first, last, runs)
     if (head.length || tail.length) {
       const whole: Paragraph[] = [
         // (what a paragraph is made of is said by its first part)
@@ -983,7 +985,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       })
       return s
     }
-    this.movesText([first, ...between, last], [[first.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
+    this.movesText([first, ...between, last], [[joined.pid!, linesOf([first]).slice(0, s.o) + linesOf([last]).slice(e.o)]], s.o)
     const next: Block[] = [joined]
     for (let i = a[0] + 1; i <= b[0] + 1; i++) {
       const x = this.st.blocks[i]
@@ -1085,6 +1087,18 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (an Enter at the start taken back: the mark is again the one of the text, which the half without any had its own for)
     const back = !a.runs.length && b.runs.length && a.pd?.mark && a.sid === b.sid && (a.from ?? a.pid) === (b.from ?? b.pid)
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
+  }
+
+  /**
+   * `b` is as it was: a heading, an item, plain text (Word, Docs; accepting the deletion of a line does the same, see
+   * `resolveMarks`). A part of a paragraph beside a page break is not a line of its own, and in one that is hidden what is typed
+   * would be too. It keeps the id of the first, as `join` does: an Undo puts the line back before what stands there, and
+   * in a room the line above may be gone by then. Two made of one by Enter are that one again: a page break of either stays.
+   */
+  without(a: Paragraph, b: Paragraph, pa: string): Paragraph | undefined {
+    if (a.pid === b.pid || b.br || !seen(b) || this.afterBreak(pa)) return undefined
+    const p: Paragraph = { ...this.withRuns(b, b.runs as RRun[]), pid: a.pid, from: b.from ?? b.pid, orig: [...new Set([...this.origOf(a), ...this.origOf(b)])], ...(a.holds ? { holds: true } : {}) }
+    return (a.from ?? a.pid) !== (b.from ?? b.pid) ? p : { ...p, from: a.from, pb: b.pb || a.pb, pd: { ...p.pd, pageBreak: b.pd?.pageBreak || a.pd?.pageBreak } }
   }
 
   // ---------------------------------------------------------------- mutation core
@@ -2496,7 +2510,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         const at = { pa: pas[0], o: 0 }
         const left = k < 0 ? unhidden(this.cellPara(cell)) : { ...this.withRuns(paras[k], []), orig: paras.flatMap((p) => this.origOf(p)), end: last.end }
         this.replace(pas, [left], { a: at, f: at }, { want: true })
-      } else if (paras.length > 1 || !blankPara(last)) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen(last.runs as RRun[]) } })
+      } else if (paras.length > 1 || !blankPara(last)) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen(last.runs as RRun[]) } }, undefined, true)
     }
     if (!tables.size) return
     const t = this.tableAt(bi)!
@@ -4393,7 +4407,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const over = typedOver(this, sel)
       if (!this.removable(over.sel)) return
       following = over.next
-      opDelete(this, over.sel)
+      opDelete(this, over.sel, undefined, true)
       const at = this.pendingSel!.f
       sel = { a: at, f: at }
     }
@@ -4707,7 +4721,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       // suggesting the paragraphs stay anyway: their ends are marked as deleted too)
       const apart = over.next !== undefined && !(ends && this.tracking)
       if (apart && ends) tail = this.para(over.next!)?.pid
-      opDelete(this, apart ? { a: s, f: over.sel.f } : sel)
+      opDelete(this, apart ? { a: s, f: over.sel.f } : sel, undefined, true)
       sel = { a: s, f: s }
     }
     let at = sel
@@ -6436,7 +6450,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** deletes the selection (or the selected object) */
   deleteSelection() {
     const sel = this.input.sel()
-    if (sel && !collapsed(sel)) this.deleting(() => opInsert(this, sel, ''))
+    if (sel && !collapsed(sel)) this.deleting(() => opDelete(this, sel))
   }
 
   /** `fn` deletes what is selected: done again, it deletes what is selected then */
@@ -6495,11 +6509,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.input.lastSel = sel
     const runs = p.runs as RRun[]
     const gone = sliceRuns(runs, a, b).filter((r) => (r as Inline).tc?.k === 'del')
+    const link = linkFrom(this, sel)
     // (suggesting: nothing of it goes, and the new text is put beside it)
-    if (!gone.length || this.tracking) return opInsert(this, sel, text, { apart: true })
+    if (!gone.length || this.tracking) return opInsert(this, sel, text, { apart: true, link })
     const rest = normalize([...splitRuns(runs, a)[0], ...staying(runs, a, b, (r) => (r as Inline).tc?.k === 'del'), ...splitRuns(runs, b)[1]])
     const at = { pa, o: a + text.length }
-    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), linkOver(runs, a, b), lookOver(this, sel), standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', apart: true, keep: [a, plen(runs) - b], want: true })
+    this.replace([pa], [this.withRuns(p, insertText(rest, a, text, undefined, this.defaultRun(p), link, lookOver(this, sel, link), standsAt(splitRuns(runs, a)[1][0])))], { a: at, f: at }, { label: 'type', apart: true, keep: [a, plen(runs) - b], want: true })
   }
 
   // ---------------------------------------------------------------- paint format

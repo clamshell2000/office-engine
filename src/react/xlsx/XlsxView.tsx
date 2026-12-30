@@ -4041,10 +4041,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return () => win.removeEventListener('mouseup', up, true)
   }, [edit?.sync, inCell, edit !== null]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // (told during the key that set another caret, F2 after the keyboard came from elsewhere: that one is not in the field
+  // yet, and what is read there is the caret of before)
   const readCaret = (el: HTMLTextAreaElement) => {
     const a = el.selectionStart ?? el.value.length
     const b = el.selectionEnd ?? a
-    setEdit((p) => (p && (p.caret !== a || p.caretEnd !== b) ? { ...p, caret: a, caretEnd: b } : p))
+    setEdit((p) => (p && p.sync === edit?.sync && (p.caret !== a || p.caretEnd !== b) ? { ...p, caret: a, caretEnd: b } : p))
   }
 
   const onInput = (el: HTMLTextAreaElement) => {

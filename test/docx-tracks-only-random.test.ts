@@ -48,7 +48,7 @@ type NoCommand =
   | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'finishAllSent' | 'flushHeld' | 'forgetCommand' | 'goTo' | 'heightAt' | 'heldParas' | 'hfed' | 'hold' | 'holdLink' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast'
   | 'moved' | 'moveOf' | 'movesRead' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pasOf' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace' | 'replaying'
   | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'settleAllSent' | 'settleSent' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textOf' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
-  | 'tracks' | 'unnumbered' | 'widthAt' | 'withRuns' | 'within'
+  | 'tracks' | 'unnumbered' | 'widthAt' | 'without' | 'withRuns' | 'within'
 const PIC = () => new File([PNG], 'p.png', { type: 'image/png' })
 const HTML = [
   '<h1>Head</h1><ul><li>one<ul><li>two</li></ul></li></ul><p align="right">tail</p>',

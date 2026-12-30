@@ -26,6 +26,8 @@ export interface ReplaceOpts {
   want?: boolean
   /** a step of its own for Undo, not one with typing before or after it (Replace) */
   apart?: boolean
+  /** the link the new text is in, also when nothing of that is left beside it (see `linkFrom`); typed over, a link is gone with the last of its text */
+  link?: string
 }
 
 /**
@@ -55,6 +57,11 @@ export interface RichHost<P extends RichPara = RichPara> {
   linkPast?(pa: string, dir: 1 | -1): string | undefined
   split(p: P, left: RRun[], right: RRun[], atEnd: boolean): [P, P]
   join(a: P, b: P, runs: RRun[]): P
+  /**
+   * The paragraph `b` when the line before it, `a` at `pa`, goes: all of it is deleted and nothing of `b`, or it has
+   * nothing in it. Undefined: they are joined like any two (none given: always)
+   */
+  without?(a: P, b: P, pa: string): P | undefined
   /** a paragraph that takes no place (hidden text): Backspace and Delete go past it, and it stays */
   unseen?(pa: string): boolean
   /** Delete at the end of a paragraph with no paragraph next to it (an empty one before a table); true when handled */
@@ -135,8 +142,8 @@ export interface RichHost<P extends RichPara = RichPara> {
   goTo?(sel: Sel): void
   /** all of the text is selected (see `RichInput.selectingAll`) */
   allSelected?(): boolean
-  /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported */
-  deleteAcross?(s: Pos, e: Pos): Pos | null
+  /** deletes a range that spans other blocks (tables): applies the change and returns the caret, or null when unsupported. `bare`: nothing is put in its place */
+  deleteAcross?(s: Pos, e: Pos, bare?: boolean): Pos | null
   /**
    * Text was typed (not pasted) at `at`; `entered`: Enter was pressed there. What typing it finished (an address, a
    * quoted word) may be changed now, as a step of its own.
@@ -297,6 +304,8 @@ interface Plan<P extends RichPara> {
   applied?: boolean
   /** see `ReplaceOpts.keep` */
   keep?: [head: number, tail: number]
+  /** the paragraph is the one after what was deleted, as it was (see `RichHost.without`) */
+  whole?: boolean
 }
 
 /** a place between a note's reference and its mark is the one before both: what is put in there would be read as the mark */
@@ -320,8 +329,8 @@ export function markWhole<P extends RichPara>(host: RichHost<P>, p: P, from: num
   return [a, b]
 }
 
-/** Removes the selected content (in memory); null when the selection spans containers. */
-function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | null {
+/** Removes the selected content (in memory); null when the selection spans containers. `bare`: nothing is put in its place */
+function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel, bare = false): Plan<P> | null {
   const [s, e] = ordered(host, sel)
   if (s.pa === e.pa) {
     const p = host.para(s.pa)
@@ -331,7 +340,7 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   }
   const list = host.span(s.pa, e.pa)
   if (!list) {
-    const at = host.deleteAcross?.(s, e)
+    const at = host.deleteAcross?.(s, e, bare)
     const p = at && host.para(at.pa)
     return at && p ? { pas: [at.pa], paras: [p], at, applied: true } : null
   }
@@ -341,18 +350,24 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
   const [, end] = markWhole(host, last, 0, e.o)
   // (what the range takes is looked at as one: a field may begin in one of the paragraphs and end in another)
   const all = list.flatMap((pa) => host.para(pa)?.runs ?? [])
-  const runs = normalize([...splitRuns(first.runs, o)[0], ...staying(all, o, plen(all) - plen(last.runs) + end), ...splitRuns(last.runs, end)[1]])
-  return { pas: list, paras: [host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end] }
+  const stays = staying(all, o, plen(all) - plen(last.runs) + end)
+  const runs = normalize([...splitRuns(first.runs, o)[0], ...stays, ...splitRuns(last.runs, end)[1]])
+  const next = bare && !o && !end && !stays.length ? host.without?.(first, last, s.pa) : undefined
+  return { pas: list, paras: [next ?? host.join(first, last, runs)], at: { pa: s.pa, o }, keep: [o, plen(last.runs) - end], whole: !!next }
 }
 
-export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
+/** `over`: something is put in its place, as typing over it does */
+export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts, over = false) {
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
   const gone = goneFrom(host, sel)
-  const plan = planDelete(host, sel)
+  const plan = planDelete(host, sel, !over)
   if (!plan || plan.applied) return
   const now = host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
-  mend(host, now ? now.f : plan.at, within, held ?? null, gone)
+  const at = now ? now.f : plan.at
+  // (the caret is in the paragraph after what was deleted, of which nothing was: what is typed is like the text there)
+  if (plan.whole) mend(host, at, undefined)
+  else mend(host, at, within, held ?? null, gone)
 }
 
 /**
@@ -429,9 +444,9 @@ function goneFrom(host: RichHost, sel: Sel): RRun | undefined {
  * it replaces, as in Word. Not looked at: what is no text (a picture, a field, a note's reference, a symbol), a note's
  * own mark, text marked as deleted and a content control's prompt. Of a link that goes on beside what is replaced the
  * new text is a part; of one replaced whole it has the look without the link's. Undefined: a caret, or nothing replaced
- * says a look (it is then that at the caret)
+ * says a look (it is then that at the caret). `within`: the link the new text is in
  */
-export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
+export function lookOver(host: RichHost, sel: Sel, within = linkIn(host, sel)): RRun | undefined {
   if (collapsed(sel)) return undefined
   const [s, e] = ordered(host, sel)
   const p = host.para(s.pa)
@@ -451,7 +466,7 @@ export function lookOver(host: RichHost, sel: Sel): RRun | undefined {
   const before = splitRuns(runs, s.o)[0].at(-1)
   const result = fld && before?.fld === fld && before.fn === fn ? { fld, fn } : {}
   const link = linkOf(first)
-  const own = link === undefined || link === linkIn(host, sel) ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
+  const own = link === undefined || link === within ? look : outOfLink<RRun>(look, runs.find((x) => x.t === 'text' && linkOf(x) === undefined))
   return { ...own, ...result }
 }
 
@@ -485,6 +500,13 @@ function linkIn(host: RichHost, sel: Sel, text = ''): string | undefined {
   const [l, r] = splitRuns(runs, s.o)
   const past = !r.length ? host.linkPast?.(s.pa, 1) : !l.length ? host.linkPast?.(s.pa, -1) : undefined
   return past !== undefined && linkOf(l[l.length - 1] ?? r[0]) === past ? past : undefined
+}
+
+/** the link the selection begins in: what puts its text right (Replace, a spelling chosen) only changes the text, also all of it */
+export function linkFrom(host: RichHost, sel: Sel): string | undefined {
+  if (collapsed(sel)) return undefined
+  const [s] = ordered(host, sel)
+  return linkOf(splitRuns(host.para(s.pa)?.runs ?? [], s.o)[1][0])
 }
 
 /** the run whose look text typed with the caret at `at` takes: what the toolbar shows there */
@@ -571,9 +593,9 @@ export function opInsertRuns(
   const next = lines.length > 1 && !plen(lines[lines.length - 1]) && !props?.[lines.length - 1] ? over.next : undefined
   const after = next === undefined ? undefined : host.para(next)
   if (after) lines = lines.slice(0, -1)
-  const within = linkIn(host, sel)
+  const within = opts.link ?? linkIn(host, sel)
   const held = heldIn(host, sel)
-  const kept = lookKept(host, sel) ?? lookOver(host, sel)
+  const kept = lookKept(host, sel) ?? lookOver(host, sel, within)
   const plan = planAt(host, sel, lines.length > 1 || !!after)
   if (!plan) return
   const p = plan.paras[0]
@@ -669,10 +691,10 @@ function newIn(host: RichHost, sel: Sel, text: string): { sel: Sel; text: string
 export function opInsert(host: RichHost, sel: Sel, text: string, opts?: ReplaceOpts, again?: Rewritten) {
   const chosen = sel
   if (text) sel = typedOver(host, sel).sel
-  const within = again ? again.within : linkIn(host, sel, text)
+  const within = again ? again.within : opts?.link ?? linkIn(host, sel, text)
   const held = again ? again.held : heldIn(host, sel)
   // (of letters an input method wrote again, the look is theirs: see `newIn`)
-  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel))
+  const kept = lookKept(host, sel) ?? (again || !text ? undefined : lookOver(host, sel, within))
   const gone = text ? undefined : (lookKept(host, sel) ?? goneFrom(host, sel))
   const plan = planAt(host, sel, false, !!again)
   if (!plan) return
@@ -773,7 +795,7 @@ export function opBackspace(host: RichHost, sel: Sel, word = false) {
   for (; prev && host.unseen?.(prev); prev = host.prev(prev)) between.unshift(prev)
   const pp = prev ? host.para(prev) : undefined
   if (!prev || !pp) return
-  const merged = host.join(pp, p, normalize([...pp.runs, ...p.runs]))
+  const merged = (pp.runs.length ? undefined : host.without?.(pp, p, prev)) ?? host.join(pp, p, normalize([...pp.runs, ...p.runs]))
   // (what is hidden between them stays, after the two)
   const kept = between.map((x) => host.para(x)!)
   host.replace([prev, ...between, pa], [merged, ...kept], caret({ pa: prev, o: plen(pp.runs) }), { label: 'merge', ...(kept.length ? {} : { keep: [plen(pp.runs), plen(p.runs)] }) })
@@ -808,7 +830,7 @@ export function opDeleteForward(host: RichHost, sel: Sel, word = false) {
   for (; next && host.unseen?.(next); next = host.next(next)) between.push(next)
   const np = next ? host.para(next) : undefined
   if (!next || !np) return void host.deleteAtEnd?.(pa, p)
-  const merged = host.join(p, np, normalize([...p.runs, ...np.runs]))
+  const merged = (len ? undefined : host.without?.(p, np, pa)) ?? host.join(p, np, normalize([...p.runs, ...np.runs]))
   const kept = between.map((x) => host.para(x)!)
   host.replace([pa, ...between, next], [merged, ...kept], caret({ pa, o }), { label: 'merge', ...(kept.length ? {} : { keep: [len, plen(np.runs)] }) })
 }
@@ -1967,7 +1989,7 @@ export class RichInput {
       case 'insertReplacementText': {
         const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? ''
         if (t === 'insertText') this.type(sel, text)
-        else opInsert(h, target ?? sel, text)
+        else opInsert(h, target ?? sel, text, { link: linkFrom(h, target ?? sel) })
         break
       }
       case 'insertParagraph':
