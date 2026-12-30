@@ -5,7 +5,7 @@
  */
 import { headingRun } from './convert'
 import { latinLook } from './docx/scripts'
-import type { Block, Inline, Paragraph, Table } from './docx/types'
+import type { Block, Inline, Paragraph, RunStyle, Table } from './docx/types'
 import { firstWords, mergeSource, type SavedHtml } from './plainmerge'
 import { matchItems } from './textfile'
 
@@ -24,8 +24,14 @@ function plain(o: object, skip: (k: string, v: unknown) => boolean): string {
   return out.sort().join(';')
 }
 
+/** a run's look as a web page has it: one font and size, and one background (highlighting covers shading) */
+function shownLook(s: RunStyle): RunStyle {
+  const { hl, shd, ...look } = latinLook(s)
+  return { ...look, hl: hl ?? shd }
+}
+
 /** what a paragraph says, and its spacing where that is its own: of an item of a list (or one that was), it is the list's */
-function paragraph(p: Paragraph): { said: string; spacing?: string; head?: number } {
+function paragraph(p: Paragraph): Omit<Said, 'p'> {
   const h = p.ps.outline !== undefined && p.ps.outline < 6 ? p.ps.outline + 1 : 0
   const base: Record<string, unknown> = { sz: 11, font: 'calibri', ...(h ? headingRun(h) : {}) }
   const usual = (k: string, v: unknown) => k in base && value(k, base[k]) === value(k, v)
@@ -39,7 +45,7 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
     if (r.t === 'text' || r.t === 'ref') {
       if (r.tc?.k === 'del' || r.s.vanish) continue
       // (a web page has one font and one size for all scripts, and what is set here is set for all of them)
-      const look = plain(latinLook(r.s), usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
+      const look = plain(shownLook(r.s), usual) + (r.t === 'text' && r.href ? `>${r.href}` : '')
       // (a link's blue and line are the link's, however they are given)
       const said = r.t === 'text' && r.href ? look.replace(/(?:color=[^;>]*|u=[^;>]*);?/g, '') : look
       for (const c of r.t === 'ref' && r.math ? [`$${r.math.tex}$`] : r.text) {
@@ -50,7 +56,7 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
         if (space && !p.code && (!chars.length || atSpace())) continue
         if (c === '\n' && !p.code && atSpace() && chars[chars.length - 1][0] === ' ') chars.pop()
         // (and of a space's look only what is drawn without a letter)
-        chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl|shd)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
+        chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
       }
     } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}${r.href ? `>${r.href}` : ''}]`)
     else chars.push(`[${r.t}]`)
@@ -67,11 +73,13 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
   const rest = plain(p, (k) => PARA.has(k) || k === 'ps') + (p.ilvl ? `;level=${p.ilvl}` : '')
   // (spaces a browser would not show)
   const said = `${rest}|${ps}|${chars.join('')}`
-  return { said, head: said.length - chars.join('').length, ...(listed || thin ? {} : { spacing: plain(p.ps, (k) => !SPACING.has(k)) }) }
+  return { said, head: said.length - chars.join('').length, ...(p.lst === 'number' && p.marker?.num ? { num: `${p.marker.num.n} ${p.marker.num.fmt}` } : {}), ...(listed || thin ? {} : { spacing: plain(p.ps, (k) => !SPACING.has(k)) }) }
 }
 
 interface Said {
   said: string
+  /** the number a numbered item has, and its kind */
+  num?: string
   spacing?: string
   /** where in `said` the characters begin */
   head?: number
@@ -140,7 +148,8 @@ export function unsaved(edited: Block[], reopened: Block[]): Paragraph[] {
     want.map((x) => x.said),
   )
   const spaced = (a: Said, b: Said) => a.spacing === undefined || b.spacing === undefined || a.spacing === b.spacing
-  return want.filter((x, k) => m[k] < 0 || !spaced(x, have[m[k]])).map((x) => x.p)
+  const numbered = (a: Said, b: Said) => a.num === undefined || b.num === undefined || a.num === b.num
+  return want.filter((x, k) => m[k] < 0 || !spaced(x, have[m[k]]) || !numbered(x, have[m[k]])).map((x) => x.p)
 }
 /**
  * Where the empty lines of a document are, among the paragraphs and tables of the page: `unsaved` compares what is said,

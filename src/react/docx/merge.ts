@@ -8,7 +8,8 @@
  * is there (with its id, its style) as long as its start is, and holds the text from there to the next start.
  */
 import { markedAs } from '../../core/docx/spec'
-import type { Inline, ParaDirty, Paragraph } from '../../core/docx/types'
+import { carriedApart, carriedParts } from '../../core/docx/carried'
+import type { Carried, Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { bothParas, bothRuns, givenPara, givenRuns, isGiven } from './given'
 import { endAlike, normalize, plen, runsText, sliceRuns, textDiff, type RRun } from '../edit/rich'
 
@@ -398,9 +399,9 @@ interface Row {
  * `a` moved past `b`: the change that makes of the paragraphs as `b` left them those with both changes in them (the same
  * as `b` moved past `a` makes). Of a look both gave the same text, that of `a` stays, or that of `b` with `earlier`.
  * Null: nothing of `a` is left to do; undefined: they are not of the same paragraphs, or what each is of the others is
- * not known.
+ * not known. `once`: `a` brings back what was deleted, and what `b` brought back in the same place is not put in again.
  */
-export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit | null | undefined {
+export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false, once = false): ParaEdit | null | undefined {
   // the paragraphs of both in a row
   const inB = b.before.indexOf(a.before[0])
   const inA = inB < 0 ? a.before.indexOf(b.before[0]) : 0
@@ -521,7 +522,7 @@ export function mergeParas(a: ParaEdit, b: ParaEdit, earlier = false): ParaEdit 
       const pa = putIn(A, ax!, x[2])
       const pb = putIn(B, by!, y[2])
       // the same paragraphs brought back by both (each undid the same join): once
-      if (pa.pids.length && pa.text === pb.text && pa.pids.every((p, k) => p === pb.pids[k])) theirs()
+      if ((pa.pids.length && pa.text === pb.text && pa.pids.every((p, k) => p === pb.pids[k])) || (once && x[1] === y[1] && pa.text === pb.text)) theirs()
       else if (isFirst(A, pa, x[1], B, pb, y[1])) mine(), theirs()
       else theirs(), mine()
     } else mine(), theirs()
@@ -569,17 +570,27 @@ function finish(rows: Row[], ids: number[], into: number[], A: Side, B: Side): P
   const carried = (p: Paragraph) => p.orig ?? (p.pid === (p.from ?? p.pid) ? [p.pid!] : [])
   const home = new Map<number, number>()
   ids.forEach((pid, i) => !isPart(ids, i) && home.set(pid, into[i]))
-  const has = rows.map((): number[] => [])
+  let has = rows.map((): Carried[] => [])
   const at = new Map(rows.map((r, k) => [r.p, k]))
-  const placed = new Set<number>()
+  const placed = new Set<Carried>()
+  const said: [number, Carried][] = []
   // (one that came back has its own again)
   for (const p of [...rows.filter((r) => r.made), ...rows].map((r) => r.p).concat(A.text ? [] : A.next, B.text ? [] : B.next))
-    for (const id of carried(p)) {
-      const k = home.get(id) ?? at.get(p) ?? home.get(p.pid!)
-      if (k === undefined || placed.has(id)) continue
+    for (const id of carriedParts(carried(p))) {
+      let k = home.get(id as number) ?? at.get(p) ?? home.get(p.pid!)
+      if (k === undefined) continue
+      // (a part after a page break is of the paragraph before it)
+      while (k && rows[k].part) k--
+      said.push([k, id])
+      if (placed.has(id)) continue
       placed.add(id)
       has[k].push(id)
     }
+  has = carriedApart(has, said, (k) => {
+    const runs = [...rows[k].runs]
+    while (rows[++k]?.part) runs.push(...rows[k].runs)
+    return runs
+  })
   // one that is as in the file is written as the file has it, all the parts a page break cuts it in: not when they are others
   const parts = new Map<Paragraph, number>()
   for (const s of [A, B]) for (let j = s.next.length - 1, n = 0; j >= 0; j--) isPart(s.pids, j) ? n++ : (parts.set(s.next[j], n), (n = 0))
@@ -595,7 +606,7 @@ function finish(rows: Row[], ids: number[], into: number[], A: Side, B: Side): P
     if (r.part) {
       // a part after a page break goes with the paragraph before it
       const head = out[k - 1]
-      out.push(same && head.pid === p.pid ? p : { ...p, ...(head.pid === p.pid ? {} : { pid: head.pid, from: head.from ?? head.pid }), runs, edited: true })
+      out.push(same && head.pid === p.pid && !p.orig && !head.orig ? p : { ...p, ...(head.pid === p.pid ? {} : { pid: head.pid, from: head.from ?? head.pid }), orig: head.orig, runs, edited: true })
       continue
     }
     if (seen.has(p.pid!)) return undefined

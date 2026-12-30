@@ -4,6 +4,9 @@
  * a command that moves cells, and the writer's reading back of paragraphs all go by the functions here, so that the
  * page shows what the saved file shows when it is opened again. ECMA-376 17.7.6.
  */
+import { hexToRgb } from '../color'
+import { lineCount, parseLine, styleRank } from './border-lines'
+import { headerRows } from './structure'
 import type { CellBorders, CellOwn, Table, TableCell, TableLook, TableRegion, TableRow, TableSide } from './types'
 
 /** the columns at most a table is worked out for: Word has 63, a crafted span more than this counts as this */
@@ -38,36 +41,39 @@ type Part = [type: string, r0: number, r1: number, g0: number, g1: number]
 /**
  * The parts of the table the cell at (ri, g) is in, each over those before it: bands, first and last column, first and
  * last row, corners. Bands count from the first row and column after the first one, where that is set apart.
+ * `heads`: the header rows at the top (`headerRows`). Word gives all of them the look of the first row, and begins the
+ * bands below them (#1335; LibreOffice, DomainMapperTableHandler: "table header implies first row style must be applied").
  */
-export function partsAt(look: TableLook, ri: number, g: number, span: number, rows: number, cols: number): Part[] {
+export function partsAt(look: TableLook, ri: number, g: number, span: number, rows: number, cols: number, heads: number): Part[] {
   const { on } = look
   const out: Part[] = []
-  const band = (i: number, first: boolean, size: number, names: [string, string], put: (name: string, from: number, to: number) => Part) => {
-    const k = i - (first ? 1 : 0)
+  const band = (i: number, first: number, size: number, names: [string, string], put: (name: string, from: number, to: number) => Part) => {
+    const k = i - first
     if (k < 0) return
     const n = Math.floor(k / size)
-    const from = n * size + (first ? 1 : 0)
+    const from = n * size + first
     out.push(put(names[n % 2], from, from + size - 1))
   }
+  const top = on.firstRow ? Math.max(1, heads) : 0
   const right = cols - 1
   const bottom = rows - 1
-  if (on.vBand) band(g, on.firstCol, look.band[1], ['band1Vert', 'band2Vert'], (name, a, b) => [name, 0, bottom, a, Math.min(b, right)])
-  if (on.hBand) band(ri, on.firstRow, look.band[0], ['band1Horz', 'band2Horz'], (name, a, b) => [name, a, Math.min(b, bottom), 0, right])
+  if (on.vBand) band(g, on.firstCol ? 1 : 0, look.band[1], ['band1Vert', 'band2Vert'], (name, a, b) => [name, 0, bottom, a, Math.min(b, right)])
+  if (on.hBand) band(ri, top, look.band[0], ['band1Horz', 'band2Horz'], (name, a, b) => [name, a, Math.min(b, bottom), 0, right])
   const firstCol = on.firstCol && g === 0
   const lastCol = on.lastCol && cols > 0 && g + span >= cols
-  const firstRow = on.firstRow && ri === 0
+  const firstRow = ri < top
   const lastRow = on.lastRow && ri === bottom
   if (firstCol) out.push(['firstCol', 0, bottom, 0, 0])
   if (lastCol) out.push(['lastCol', 0, bottom, right, right])
-  if (firstRow) out.push(['firstRow', 0, 0, 0, right])
+  if (firstRow) out.push(['firstRow', 0, top - 1, 0, right])
   if (lastRow) out.push(['lastRow', bottom, bottom, 0, right])
-  const corner = (name: string, row: boolean, col: boolean) => {
-    if (row && col) out.push([name, ri, ri, g, g + span - 1])
+  const corner = (name: string, row: boolean, col: boolean, r0: number, r1: number) => {
+    if (row && col) out.push([name, r0, r1, g, g + span - 1])
   }
-  corner('nwCell', firstRow, firstCol)
-  corner('neCell', firstRow, lastCol)
-  corner('swCell', lastRow, firstCol)
-  corner('seCell', lastRow, lastCol)
+  corner('nwCell', firstRow, firstCol, 0, top - 1)
+  corner('neCell', firstRow, lastCol, 0, top - 1)
+  corner('swCell', lastRow, firstCol, ri, ri)
+  corner('seCell', lastRow, lastCol, ri, ri)
   return out
 }
 
@@ -137,6 +143,7 @@ export function dressTable(t: Table): Table {
   if (!look) return t
   const rows = t.rows.length
   const cols = columnsOf(t.cols.length, t.rows)
+  const heads = headerRows(t.rows)
   const all: Worked[] = []
   /** whether any part of the style draws lines: only then can two cells say different things of the line between them */
   let lined = false
@@ -150,7 +157,7 @@ export function dressTable(t: Table): Table {
     let shd: string | null | undefined
     let vAlign: CellOwn['vAlign']
     let pad: TableRegion['mar'] = { top: 0, right: 5.4, bottom: 0, left: 5.4 }
-    const parts: Part[] = [['wholeTable', 0, rows - 1, 0, cols - 1], ...partsAt(look, ri, g, span, rows, cols)]
+    const parts: Part[] = [['wholeTable', 0, rows - 1, 0, cols - 1], ...partsAt(look, ri, g, span, rows, cols, heads)]
     parts.forEach(([type, r0, r1, g0, g1], rank) => {
       const region = look.style[type]
       if (!region) return
@@ -237,10 +244,77 @@ function shareLines(all: Worked[], cols: number) {
  * mirrored: the left of a cell is on its right. Screen and PDF both take them from here.
  */
 export function shownCell(t: Table, c: TableCell): Pick<TableCell, 'borders' | 'pad'> {
-  if (!t.bidi) return c
+  const borders = settledLines(t)?.get(c) ?? c.borders
+  if (!t.bidi) return borders === c.borders ? c : { borders, pad: c.pad }
   const [top, right, bottom, left] = c.pad
-  return { borders: { t: c.borders.t, r: c.borders.l, b: c.borders.b, l: c.borders.r }, pad: [top, left, bottom, right] }
+  return { borders: { t: borders.t, r: borders.l, b: borders.b, l: borders.r }, pad: [top, left, bottom, right] }
+}
+
+/** a line of a cell as it is weighed: the whole thickness, the number of lines, the order of the kinds, how dark it is */
+function weight(css: string | undefined): number[] | undefined {
+  const line = parseLine(css)
+  if (!line) return undefined
+  const [r, g, b] = hexToRgb(line.color)
+  return [line.w, lineCount(line.style), styleRank(line.style), -(r + b + 2 * g)]
+}
+const heavier = (a: number[], b: number[]) => {
+  const i = a.findIndex((v, k) => v !== b[k])
+  return i >= 0 && a[i] > b[i]
+}
+
+/** (lines that CSS and a PDF draw over each other as they should) */
+const PLAIN = /^(?:none$|[\d.]+pt (?:solid|dashed|dotted) )/
+const settled = new WeakMap<Table, Map<TableCell, TableCell['borders']> | null>()
+
+/**
+ * Two cells that have a line between them show the heavier one (ECMA-376 17.4.66). With single lines that can be left to
+ * CSS and to the order of drawing; of several lines, or waves, the lighter one would show in the gaps, so both cells are
+ * given the same. A side longer than the one it meets keeps its own. Undefined: nothing to settle.
+ */
+function settledLines(t: Table): Map<TableCell, TableCell['borders']> | undefined {
+  let have = settled.get(t)
+  if (have !== undefined) return have ?? undefined
+  have = null
+  const many = (c: TableCell) => SIDES.some(([s]) => c.borders[s] !== undefined && !PLAIN.test(c.borders[s]!))
+  if (!t.look?.gap && t.rows.some((r) => r.cells.some(many))) {
+    const out = new Map<TableCell, TableCell['borders']>()
+    const of = (c: TableCell) => out.get(c) ?? c.borders
+    type Placed = { cell: TableCell; ri: number; g: number; rows: number; span: number }
+    /** `a`'s side `sa` meets the opposite one of `b` */
+    const meet = (a: Placed, sa: 'r' | 'b', b: Placed) => {
+      const sb = OPPOSITE[sa]
+      const [wa, wb] = [weight(of(a.cell)[sa]), weight(of(b.cell)[sb])]
+      /** whether the side of `x` that meets `y` is all within that of `y` */
+      const within = (x: Placed, y: Placed) => (sa === 'r' ? x.ri >= y.ri && x.ri + x.rows <= y.ri + y.rows : x.g >= y.g && x.g + x.span <= y.g + y.span)
+      const give = (to: Placed, side: TableSide, from: Placed, its: TableSide) => out.set(to.cell, { ...of(to.cell), [side]: of(from.cell)[its] })
+      if (wa && (!wb || heavier(wa, wb))) within(b, a) && give(b, sb, a, sa)
+      else if (wb && (!wa || heavier(wb, wa))) within(a, b) && give(a, sa, b, sb)
+    }
+    const at: (Placed | undefined)[] = []
+    placeCells(t.rows, (cell, ri, _ci, g) => {
+      const w: Placed = { cell, ri, g, rows: Math.max(1, Math.min(cell.rowSpan, t.rows.length - ri)), span: Math.max(1, Math.min(cell.colSpan, MOST)) }
+      const left = g > 0 ? at[g - 1] : undefined
+      if (left && left.g + left.span === g && left.ri + left.rows > ri) meet(left, 'r', w)
+      let last: Placed | undefined
+      for (let k = g; k < g + w.span; k++) {
+        const up = at[k]
+        if (up && up !== last && up.ri + up.rows === ri) meet(up, 'b', w)
+        last = up
+        at[k] = w
+      }
+    })
+    if (out.size) have = out
+  }
+  settled.set(t, have)
+  return have ?? undefined
 }
 
 /** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
 export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')
+
+/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px) */
+export function tableLeft(t: Table, total: number, width: number): number {
+  const side = tableSide(t)
+  const indent = t.align ? 0 : (t.indL ?? 0) * (4 / 3)
+  return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
+}

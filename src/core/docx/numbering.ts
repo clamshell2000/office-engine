@@ -214,6 +214,7 @@ export function formatNumber(n: number, fmt: string): string {
     case 'decimalEnclosedParen': return n >= 1 && n <= 20 ? ENCLOSED_PAREN[n - 1] : String(n)
     case 'decimalEnclosedFullstop': return n >= 1 && n <= 20 ? ENCLOSED_STOP[n - 1] : String(n)
     case 'hebrew1': return hebrew(n)
+    case 'chicago': return n > 0 && n <= 100 ? '*†‡§'[(n - 1) % 4].repeat(Math.ceil(n / 4)) : String(n)
     case 'hex': return n >= 0 ? n.toString(16).toUpperCase() : String(n)
     case 'numberInDash': return `-${n}-`
     case 'vietnameseCounting': return vietnamese(n)

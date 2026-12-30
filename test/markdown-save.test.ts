@@ -1323,11 +1323,12 @@ describe('text typed stays text', () => {
     expect(out.lost).toContain('html')
   })
 
-  test('outside HTML a paragraph written anew is one line, and nothing in it starts a block or stops being text', async () => {
+  // (one line before #1408, which asks for the lines of the source wherever the words stay)
+  test('outside HTML a paragraph written anew keeps its lines, and nothing in it starts a block or stops being text', async () => {
     const md = 'alpha one\n2. two\n#tag\n-x\n=y\n| z\nomega\n'
     const out = await formatted(md, 'omega', { i: true })
     expect(out.lost).toEqual([])
-    expect(out.text.trimEnd().split('\n')).toHaveLength(1)
+    expect(out.text).toBe(md.replace('omega', '*omega*'))
     expect(shown(out.text)).toHaveLength(1)
   })
 
@@ -1556,5 +1557,202 @@ describe('the blocks of a document', () => {
       }
       d.client.destroy()
     }
+  })
+})
+
+// ---------------------------------------------------------------- what Save writes is what the page shows
+
+/** the file saved after `change`: its bytes and what is named */
+async function after(md: string, change: (d: Doc) => unknown) {
+  const d = await open(md)
+  await change(d)
+  await d.settled()
+  const out = await save(md, d)
+  d.client.destroy()
+  return out
+}
+/** the paragraph that is `word` selected whole, for the operations that take the selection from the view */
+const whole = (d: Doc, word: string) => {
+  const [pa, p] = find(d, word)
+  const sel = { a: { pa, o: 0 }, f: { pa, o: textOf(p).length } }
+  d.ed.input.sel = () => sel
+  d.ed.input.lastSel = sel
+  return sel
+}
+/** `part` of the paragraph that holds `word` selected */
+const part = (d: Doc, word: string, from: string, to = from) => {
+  const [pa, p] = find(d, word)
+  const sel = { a: { pa, o: textOf(p).indexOf(from) }, f: { pa, o: textOf(p).indexOf(to) + to.length } }
+  d.ed.input.sel = () => sel
+  d.ed.input.lastSel = sel
+  return sel
+}
+
+describe('a rule is never the first line of a file that had no front matter (#1273)', () => {
+  const MD = '# Draft\n\n---\n\nFirst.\n\n---\n\nThank you.\n'
+  test('the title above it deleted: the rule is written *** and all is read back', async () => {
+    const out = await after(MD, (d) => opDelete(d.ed, whole(d, 'Draft')))
+    expect(out).toEqual({ text: '***\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+    expect(shown(out.text)).toEqual(['rule', 'p First.', 'rule', 'p Thank you.'])
+  })
+  test('a file with front matter keeps it, and its rule', async () => {
+    const out = await after(`---\nt: 1\n---\n\n${MD}`, (d) => opDelete(d.ed, whole(d, 'Draft')))
+    expect(out).toEqual({ text: '---\nt: 1\n---\n\n---\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+  })
+})
+
+describe('marks whose signs run together (#1368)', () => {
+  const rows: [string, string, string, string][] = [
+    ['bold that ends inside italic', 'Please see *the report* today.\n', 'see', 'Please <strong>see *the rep*</strong>*ort* today.\n'],
+    ['the same in a table', '| a |\n|---|\n| Please see *the report* today. |\n', 'see', '| a |\n|---|\n| Please <strong>see *the rep*</strong>*ort* today. |\n'],
+  ]
+  for (const [name, md, word, want] of rows)
+    test(name, async () => {
+      expect(await after(md, (d) => (part(d, word, 'see', 'rep'), d.ed.toggle('b')))).toEqual({ text: want, lost: [] })
+    })
+})
+
+describe('a table put into a list item belongs to it (#1357)', () => {
+  const MD = '- Venue\n  - Rooms\n    - Book the *main* hall\n  - Catering\n'
+  const TABLE = (indent: string) => ['| | |', '| --- | --- |', '| | |'].map((l) => indent + l).join('\n')
+  for (const [word, want] of [
+    ['Rooms', `- Venue\n  - Rooms\n\n${TABLE('    ')}\n\n    - Book the *main* hall\n  - Catering\n`],
+    ['Venue', `- Venue\n\n${TABLE('  ')}\n\n  - Rooms\n    - Book the *main* hall\n  - Catering\n`],
+  ])
+    test(`after ${word}: the items below stay the list they were`, async () => {
+      const out = await after(MD, (d) => (part(d, word, word), d.ed.insertTable(2, 2)))
+      expect(out).toEqual({ text: want, lost: [] })
+      expect(shown(out.text).filter((x) => x.startsWith('code'))).toEqual([])
+    })
+})
+
+describe('the lines of a paragraph stay as they were (#1408)', () => {
+  const MD = 'Chairs are delivered in two days\nin the city and in three days\nin other towns.\n'
+  test('a mark added', async () => {
+    expect(await after(MD, (d) => (part(d, 'Chairs', 'two days'), d.ed.toggle('b')))).toEqual({ text: MD.replace('two days', '**two days**'), lost: [] })
+  })
+  test('a mark over a line’s end, in a quote and in an item', async () => {
+    for (const lead of [['> ', '> '], ['- ', '  ']]) {
+      const md = `${lead[0]}one two\n${lead[1]}three four\n`
+      expect(await after(md, (d) => (part(d, 'one', 'two', 'three'), d.ed.toggle('b')))).toEqual({ text: `${lead[0]}one **two\n${lead[1]}three** four\n`, lost: [] })
+    }
+  })
+})
+
+describe('a formula on lines of its own keeps them (#1409)', () => {
+  const MD = '$$\nE = mc^2\n$$\n\nAfter the formula.\n'
+  test('the text after it joined to it', async () => {
+    const out = await after(MD, (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
+    expect(out).toEqual({ text: '$$\nE = mc^2\n$$\nAfter the formula.\n', lost: [] })
+  })
+  test('HTML joined to it stays behind it: on a line of its own it would be a block', async () => {
+    for (const html of ['<div align="center">', '<p>word</p>', '<!-- c --> text']) {
+      const md = `$$\nE\n$$\n\n${html}\n\nlast\n`
+      expect(await after(md, (d) => opBackspace(d.ed, at(find(d, html)[0], 0)))).toEqual({ text: `$$\nE\n$$${html}\n\nlast\n`, lost: [] })
+    }
+  })
+  test('with a CRLF file', async () => {
+    const out = await after(MD.replace(/\n/g, '\r\n'), (d) => opBackspace(d.ed, at(find(d, 'After')[0], 0)))
+    expect(out.text).toBe('$$\r\nE = mc^2\r\n$$\r\nAfter the formula.\r\n')
+  })
+  test('lines of the formula that look like a list are left alone', async () => {
+    const md = 'a $$\n- x\n+ y\n$$ b\n'
+    expect(await after(md, (d) => (part(d, 'a', 'a'), d.ed.toggle('b')))).toEqual({ text: md.replace('a', '**a**'), lost: [] })
+  })
+  test('in a heading or a cell, where there is one line, it is written on one', async () => {
+    const out = await after('## Head\n\n$$\nE\n$$\n', (d) => {
+      const [pa] = find(d, 'Head')
+      opBackspace(d.ed, at(String(Number(pa) + 1), 0))
+    })
+    expect(out).toEqual({ text: '## Head$$E$$\n', lost: [] })
+  })
+})
+
+describe('what a file cannot say is named, what it can is written (#1366)', () => {
+  const MD = '```\nrun --force now\n```\n\n| Book | n |\n|---|---|\n| a | b |\n\n---\n\ntail\n'
+  const cases: [string, (d: Doc) => unknown][] = [
+    ['bold in a code block', (d) => (part(d, 'run', '--force'), d.ed.toggle('b'))],
+    ['color in a code block', (d) => (part(d, 'run', '--force'), d.ed.setColor('#ff0000'))],
+    ['a link in a code block', async (d) => d.ed.setLink('https://a.example', part(d, 'run', '--force'))],
+    ['a cell color', (d) => (whole(d, 'a'), d.ed.setCellShade('#ff0000'))],
+    ['cell borders', (d) => (whole(d, 'a'), d.ed.setCellBorders('none'))],
+    ['the vertical alignment of a cell', (d) => (whole(d, 'a'), d.ed.setCellVAlign('middle'))],
+    ['column widths', (d) => d.ed.setColumnWidths(d.st.blocks.findIndex((b) => b.t === 'tbl'), [300, 168])],
+    ['bold taken off a header cell', (d) => (whole(d, 'Book'), d.ed.toggle('b'))],
+  ]
+  for (const [name, change] of cases)
+    test(`named: ${name}`, async () => {
+      expect(await after(MD, change)).toEqual({ text: MD, lost: ['format'] })
+    })
+  test('a table that looks as one just put in: nothing is said of its lines, set again or not', async () => {
+    const out = await after(
+      'one\n',
+      async (d) => {
+        whole(d, 'one')
+        d.ed.insertTable(2, 2)
+        await d.settled()
+        const cells = { a: { pa: '1.0.0.0', o: 0 }, f: { pa: '1.1.1.0', o: 0 } }
+        d.ed.input.sel = () => cells
+        d.ed.input.lastSel = cells
+        await d.ed.setCellBorders('all')
+      },
+    )
+    expect(out.lost).toEqual([])
+  })
+  // (Markdown aligns whole columns: the column is centered, which is said)
+  test('named: one cell centered', async () => {
+    expect(await after(MD, (d) => (whole(d, 'a'), d.ed.setPara({ align: 'center' }, { align: 'center' })))).toEqual({ text: MD.replace('|---|---|', '| :---: | --- |'), lost: ['format'] })
+  })
+  test('text typed on a rule: the text, and the rule under it', async () => {
+    const out = await after(MD, (d) => opInsert(d.ed, at(paragraphs(d).find(([, p]) => p.ps.bBottom)![0], 0), 'Break'))
+    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'Break\n\n---\n\ntail'), lost: [] })
+  })
+  test('Backspace after a rule takes it away, as any empty line: on the page, and in the file', async () => {
+    const out = await after(MD, (d) => {
+      opBackspace(d.ed, at(find(d, 'tail')[0], 0))
+      expect(paragraphs(d).filter(([, p]) => p.ps.bBottom)).toEqual([])
+    })
+    expect(out).toEqual({ text: MD.replace('---\n\ntail', 'tail'), lost: [] })
+  })
+})
+
+describe('HTML edited that reads as the page shows it is no loss (#1411)', () => {
+  for (const [md, word, from, to] of [
+    ['See <a href="https://example.com/v1">the page</a> for files.\n', 'See', 'v1', 'v2'],
+    ['<div>\n<img src="a.png" alt="old">\n</div>\n', 'old', 'old', 'new'],
+  ])
+    test(from, async () => {
+      const out = await after(md, (d) => {
+        const sel = part(d, word, from)
+        opInsert(d.ed, sel, to)
+      })
+      expect(out).toEqual({ text: md.replace(from, to), lost: [] })
+    })
+  // (a comment or a `<pre>` without its end takes in all that is below it)
+  for (const [md, word, from, to] of [
+    ['<!-- todo -->\n\nSecond paragraph.\n\nThird paragraph.\n', '<!-- todo', '-->', '->'],
+    ['<pre>\na\n</pre>\n\nSecond paragraph.\n', '<pre>', '</pre>', '</prxe>'],
+  ])
+    test(`named: ${from} made ${to}, which ends nothing`, async () => {
+      const out = await after(md, (d) => opInsert(d.ed, part(d, word, from), to))
+      expect(out).toEqual({ text: md.replace(from, to), lost: ['html'] })
+    })
+})
+
+describe('beside what was changed', () => {
+  test('a nested empty item right under an item does not make a heading of it', async () => {
+    const out = await after('- one\n  - two\n', async (d) => {
+      const [pa] = find(d, 'two')
+      opDelete(d.ed, { a: { pa, o: 0 }, f: { pa, o: 3 } })
+    })
+    expect(out).toEqual({ text: '- one\n\n  - \n', lost: [] })
+  })
+  test('under an item that is empty too it stays in it: a blank line would end that one', async () => {
+    const empty = (d: Doc, word: string) => {
+      const [pa] = find(d, word)
+      opDelete(d.ed, { a: { pa, o: 0 }, f: { pa, o: word.length } })
+    }
+    expect(await after('- xx\n  - yy\n- zz\n', (d) => (empty(d, 'xx'), empty(d, 'yy')))).toEqual({ text: '- \n  - \n- zz\n', lost: [] })
+    expect(await after('1. xx\n\n   2. bb\n   3. cc\n', (d) => empty(d, 'xx'))).toEqual({ text: '1.\n   2. bb\n   3. cc\n', lost: [] })
   })
 })

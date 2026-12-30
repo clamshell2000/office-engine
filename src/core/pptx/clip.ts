@@ -62,6 +62,8 @@ const KINDS: Record<string, Kind> = {
   diagramQuickStyle: xmlKind('ppt/diagrams', OFFICE + 'drawingml.diagramStyle+xml'),
   diagramColors: xmlKind('ppt/diagrams', OFFICE + 'drawingml.diagramColors+xml'),
   diagramDrawing: xmlKind('ppt/diagrams', MS + 'drawingml.diagramDrawing+xml'),
+  // the model of a 3D model
+  model3d: { dir: 'ppt/media', types: { 'model/gltf.binary': 'glb', 'model/gltf-binary': 'glb' } },
   // ink, and the notes programs keep on a shape
   customXml: xmlKind('ppt/ink', 'application/inkml+xml'),
   tags: xmlKind('ppt/tags', OFFICE + 'presentationml.tags+xml'),
@@ -89,7 +91,7 @@ async function slideMark(pres: PptxPresentation, path: string): Promise<string> 
 /** a link, or a sound or film named for playing: nothing without what it names */
 const LINK = /^(hlink(Click|Hover|MouseOver)|videoFile|audioFile|quickTimeFile|wavAudioFile|audioCd|snd)$/
 /** what a frame, a picture or ink is made of: without it there is none */
-const ESSENTIAL = /^(chart|relIds|oleObj|contentPart)$/
+const ESSENTIAL = /^(chart|relIds|oleObj|contentPart|model3d)$/
 /** what may not stand empty once what it held is gone */
 const HOLDER = /^(ext|extLst|custDataLst|imgProps|Choice|Fallback)$/
 
@@ -122,6 +124,7 @@ export async function relink(root: RNode, prefixes: Set<string>, to: (rid: strin
         if (m[2] !== 'link') blind.add(n)
       } else return ESSENTIAL.test(name) && name !== 'contentPart' ? 'broken' : 'gone'
     }
+    const model = name === 'AlternateContent' && !!kidOf(n, 'Choice') && serialize([kidOf(n, 'Choice')!]).includes(':model3d')
     const kept: RChild[] = []
     let lost = false
     let broken = false
@@ -135,13 +138,21 @@ export async function relink(root: RNode, prefixes: Set<string>, to: (rid: strin
     if (name === 'pic' && blind.has(kidOf(kidOf(n, 'blipFill'), 'blip')!)) return 'gone'
     if (broken) return name === 'graphicFrame' || name === 'pic' ? 'gone' : 'broken'
     if (lost && HOLDER.test(name) && !kept.some(isNode)) return 'gone'
-    // (a branch that is gone leaves a choice that says nothing)
-    if (lost && name === 'AlternateContent') return 'gone'
+    // (a branch that is gone leaves a choice that says nothing; of a 3D model the other one is its picture, which
+    // stays in its place)
+    if (lost && name === 'AlternateContent') {
+      const [only, more] = elementsOf(kidOf(n, 'Fallback'))
+      if (!model || kidOf(n, 'Choice') || !only || more) return 'gone'
+      for (const m of n.a.matchAll(/\s(xmlns:[\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (getAttr(only, m[1]) === undefined) setAttr(only, m[1], m[2] ?? m[3])
+      Object.assign(n, only)
+    }
     return 'kept'
   }
   const what = await walk(root)
   return { keep: what === 'kept', whole }
 }
+
+const elementsOf = (n: RNode | undefined): RNode[] => (n ? n.c.filter(isNode) : [])
 
 // ---------------------------------------------------------------- XML of a stranger
 
@@ -246,7 +257,11 @@ export function readableClip(x: unknown): x is ShapeClip {
   if (!obj(x) || x.v !== 1 || !Array.isArray(x.shapes) || !Array.isArray(x.parts) || !obj(x.rels) || !obj(x.ns)) return false
   const { shapes, parts, rels, ns } = x as unknown as ShapeClip
   if (shapes.length > MAX_CLIP_SHAPES || parts.length > MAX_PARTS || !Array.from(shapes).every((s) => typeof s === 'string')) return false
-  let bytes = shapes.reduce((n, s) => n + s.length, 0)
+  const { timing, effectsLeft, said, triggers = {}, styles = [], shows = {} } = x as unknown as ShapeClip
+  if (!Array.isArray(styles) || styles.length > MAX_PARTS || !Array.from(styles).every((s) => typeof s === 'string') || !obj(shows) || !Object.values(shows).every((s) => typeof s === 'string')) return false
+  if ((timing !== undefined && typeof timing !== 'string') || (said !== undefined && typeof said !== 'string') || (effectsLeft !== undefined && typeof effectsLeft !== 'number')) return false
+  if (!triggers || typeof triggers !== 'object' || Object.values(triggers).some((v) => typeof v !== 'string')) return false
+  let bytes = [...shapes, ...styles].reduce((n, s) => n + s.length, timing?.length ?? 0)
   for (const p of Array.from(parts)) {
     if (!obj(p) || typeof p.type !== 'string' || typeof p.name !== 'string' || !(p.data instanceof Uint8Array) || !Array.isArray(p.rels)) return false
     bytes += p.data.length

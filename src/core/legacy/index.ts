@@ -10,7 +10,8 @@ import type { ZipArchive } from '../zip'
 import { Cfb, isCfb } from './cfb'
 import { docToDocx } from './doc'
 import { decryptDoc } from './doc/decrypt'
-import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit } from './odf'
+import { odfToOoxml, odfFormatOf, type OdfFormat, odtToEdit, odfEncryptedWhole } from './odf'
+import { ODF_PASSWORD_MESSAGE } from './odf/common'
 import { pptToPptx } from './ppt'
 import { type DocProps, oleProps } from './props'
 import { decryptPpt } from './ppt/decrypt'
@@ -88,6 +89,8 @@ export interface Converted {
   native?: boolean
   /** why it is not although that was asked for */
   notNative?: string
+  /** said when the file is saved as the converted one: what of the original is not in it */
+  lost?: string
   /** the file was encrypted and opened with the password given: the converted file has none */
   encrypted?: true
 }
@@ -137,6 +140,7 @@ export async function convertRtf(bytes: Uint8Array): Promise<Converted> {
 
 /** Converts an OpenDocument package, or null when the ZIP is not one. `native`: it is to be saved in its own format (text documents). */
 export async function convertOdfZip(zip: ZipArchive, native = NATIVE_ODF): Promise<Converted | null> {
+  if (await odfEncryptedWhole(zip)) throw new Error(ODF_PASSWORD_MESSAGE)
   const format = await odfFormatOf(zip)
   if (!format) {
     // OpenOffice.org 1.x (.sxw, .sxc, .sxi): the format OpenDocument came from
@@ -147,10 +151,10 @@ export async function convertOdfZip(zip: ZipArchive, native = NATIVE_ODF): Promi
   }
   if (native && format === 'odt') {
     const own = await odtToEdit(zip)
-    if (own && 'file' in own) return { file: own.file, format, native: true }
-    if (own) return { file: await odfToOoxml(zip, format), format, notNative: own.odd }
+    if (own && 'file' in own) return { ...own, format, native: true }
+    if (own) return { ...(await odfToOoxml(zip, format)), format, notNative: own.odd }
   }
-  return { file: await odfToOoxml(zip, format), format }
+  return { ...(await odfToOoxml(zip, format)), format }
 }
 
 /** Converts a flat OpenDocument file (.fodt, .fods, .fodp). */
@@ -158,5 +162,5 @@ export async function convertFlatOdf(bytes: Uint8Array): Promise<Converted> {
   const xml = decodeWhole(new TextDecoder(), bytes, 'The file', 'of text')
   const format = await odfFormatOf(xml)
   if (!format) throw new Error('Not an OpenDocument text, spreadsheet or presentation')
-  return { file: await odfToOoxml(xml, format), format }
+  return { ...(await odfToOoxml(xml, format)), format }
 }

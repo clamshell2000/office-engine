@@ -597,7 +597,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     if (period <= full) return one
     if (period === full + 1) return cost - salv - one * full - first
     return 0
-  }),
+  }, [1, 2]),
   AMORDEGRC: S(6, 7, (a) => {
     const { cost, salv, period, rate, yf: y0 } = amorArgs(a)
     const life = 1 / rate
@@ -616,15 +616,15 @@ export const FINANCIAL: Record<string, FnDef> = {
       c -= dep
     }
     return dep
-  }),
+  }, [1, 2]),
 
   // ---- coupons
-  COUPDAYBS: S(3, 4, (a) => coupArgs(a).A),
-  COUPDAYS: S(3, 4, (a) => coupArgs(a).E),
-  COUPDAYSNC: S(3, 4, (a) => coupArgs(a).DSC),
-  COUPNCD: S(3, 4, (a) => coupArgs(a).ncd),
-  COUPPCD: S(3, 4, (a) => coupArgs(a).pcd),
-  COUPNUM: S(3, 4, (a) => coupArgs(a).n),
+  COUPDAYBS: S(3, 4, (a) => coupArgs(a).A, [0, 1]),
+  COUPDAYS: S(3, 4, (a) => coupArgs(a).E, [0, 1]),
+  COUPDAYSNC: S(3, 4, (a) => coupArgs(a).DSC, [0, 1]),
+  COUPNCD: S(3, 4, (a) => coupArgs(a).ncd, [0, 1]),
+  COUPPCD: S(3, 4, (a) => coupArgs(a).pcd, [0, 1]),
+  COUPNUM: S(3, 4, (a) => coupArgs(a).n, [0, 1]),
 
   // ---- securities with periodic interest
   PRICE: S(6, 7, (a) => {
@@ -633,7 +633,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     const b = basisOf(a, 6)
     need(yld >= 0 && rate >= 0 && red > 0 && s < m)
     return fin(priceOf(coup(s, m, f, b), rate, yld, red, f))
-  }),
+  }, [0, 1]),
   YIELD: S(6, 7, (a) => {
     const [s, m, rate, pr, red] = [date(a[0]), date(a[1]), num(a[2]), num(a[3]), num(a[4])]
     const f = freqOf(a[5])
@@ -645,34 +645,34 @@ export const FINANCIAL: Record<string, FnDef> = {
       return fin((((red / 100 + rate / f - acc) / acc) * f * c.E) / c.DSC)
     }
     return fin(solve((y) => priceOf(c, rate, y, red, f) - pr, rate > 0 ? rate : 0.05, -f))
-  }),
+  }, [0, 1]),
   DURATION: S(5, 6, (a) => {
     const [s, m, cp, yld] = [date(a[0]), date(a[1]), num(a[2]), num(a[3])]
     const f = freqOf(a[4])
     const b = basisOf(a, 5)
     need(cp >= 0 && yld >= 0 && s < m)
     return fin(durationOf(coup(s, m, f, b), cp, yld, f))
-  }),
+  }, [0, 1]),
   MDURATION: S(5, 6, (a) => {
     const [s, m, cp, yld] = [date(a[0]), date(a[1]), num(a[2]), num(a[3])]
     const f = freqOf(a[4])
     const b = basisOf(a, 5)
     need(cp >= 0 && yld >= 0 && s < m)
     return fin(durationOf(coup(s, m, f, b), cp, yld, f) / (1 + yld / f))
-  }),
+  }, [0, 1]),
 
   // ---- odd first / last period
   ODDFPRICE: S(8, 9, (a) => {
     const { o, y } = oddfArgs(a)
     need(y >= 0)
     return fin(oddfPrice(o)(y))
-  }),
+  }, [0, 1, 2, 3]),
   ODDFYIELD: S(8, 9, (a) => {
     const { o, y: pr } = oddfArgs(a)
     need(pr > 0)
     const price = oddfPrice(o)
     return fin(solve((y) => price(y) - pr, o.rate > 0 ? o.rate : 0.05, -o.f))
-  }),
+  }, [0, 1, 2, 3]),
   ODDLPRICE: S(7, 8, (a) => {
     const [s, m, li, rate, yld, red] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4]), num(a[5])]
     const f = freqOf(a[6])
@@ -681,7 +681,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     const c = (100 * rate) / f
     const q = oddlParts(s, m, li, f, b)
     return fin((red + c * q.full) / (1 + (q.rest * yld) / f) - c * q.toSettle)
-  }),
+  }, [0, 1, 2]),
   ODDLYIELD: S(7, 8, (a) => {
     const [s, m, li, rate, pr, red] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4]), num(a[5])]
     const f = freqOf(a[6])
@@ -691,7 +691,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     const q = oddlParts(s, m, li, f, b)
     const dirty = pr + c * q.toSettle
     return fin((((red + c * q.full - dirty) / dirty) * f) / q.rest)
-  }),
+  }, [0, 1, 2]),
 
   // ---- securities at maturity / discount
   ACCRINT: S(6, 8, (a) => {
@@ -704,47 +704,47 @@ export const FINANCIAL: Record<string, FnDef> = {
     // FALSE counts from the first interest date, once settlement is past it
     const from = !calc && s > first ? first : iss
     return fin(((par * rate) / f) * quasi(from, s, first, f, b))
-  }),
+  }, [0, 1, 2]),
   ACCRINTM: S(4, 5, (a) => {
     const [iss, s, rate] = [date(a[0]), date(a[1]), num(a[2])]
     const par = a[3] === null ? 1000 : num(a[3])
     const b = basisOf(a, 4)
     need(rate > 0 && par > 0 && iss < s)
     return fin(par * rate * yearfrac(iss, s, b))
-  }),
+  }, [0, 1]),
   DISC: S(4, 5, (a) => {
     const { x, y, f } = discArgs(a)
     return fin((y - x) / y / f)
-  }),
+  }, [0, 1]),
   PRICEDISC: S(4, 5, (a) => {
     const { x, y, f } = discArgs(a)
     return fin(y - x * y * f)
-  }),
+  }, [0, 1]),
   YIELDDISC: S(4, 5, (a) => {
     const { x, y, f } = discArgs(a)
     return fin((y - x) / x / f)
-  }),
+  }, [0, 1]),
   INTRATE: S(4, 5, (a) => {
     const { x, y, f } = discArgs(a)
     return fin((y - x) / x / f)
-  }),
+  }, [0, 1]),
   RECEIVED: S(4, 5, (a) => {
     const { x, y, f } = discArgs(a)
     return fin(x / (1 - y * f))
-  }),
+  }, [0, 1]),
   PRICEMAT: S(5, 6, (a) => {
     const [s, m, iss, rate, yld] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4])]
     const b = basisOf(a, 5)
     need(rate >= 0 && yld >= 0 && s < m)
     return fin((100 + yf(iss, m, b) * rate * 100) / (1 + yearfrac(s, m, b) * yld) - yf(iss, s, b) * rate * 100)
-  }),
+  }, [0, 1, 2]),
   YIELDMAT: S(5, 6, (a) => {
     const [s, m, iss, rate, pr] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4])]
     const b = basisOf(a, 5)
     need(rate >= 0 && pr > 0 && s < m)
     const dirty = pr / 100 + yf(iss, s, b) * rate
     return fin((1 + yf(iss, m, b) * rate - dirty) / dirty / yearfrac(s, m, b))
-  }),
+  }, [0, 1, 2]),
   TBILLPRICE: S(3, 3, (a) => {
     const d = num(a[2])
     const days = tbill(a)
@@ -752,13 +752,13 @@ export const FINANCIAL: Record<string, FnDef> = {
     const p = 100 * (1 - (d * days) / 360)
     need(p > 0)
     return p
-  }),
+  }, [0, 1]),
   TBILLYIELD: S(3, 3, (a) => {
     const pr = num(a[2])
     const days = tbill(a)
     need(pr > 0)
     return fin((((100 - pr) / pr) * 360) / days)
-  }),
+  }, [0, 1]),
   TBILLEQ: S(3, 3, (a) => {
     const d = num(a[2])
     const days = tbill(a)
@@ -772,7 +772,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     need(p > 0)
     const t = days / 365
     return fin((-t + Math.sqrt(t * t - (2 * t - 1) * (1 - 100 / p))) / (t - 0.5))
-  }),
+  }, [0, 1]),
   EUROCONVERT: S(3, 5, (a) => {
     const n = num(a[0])
     const from = EURO[str(a[1]).toUpperCase()]

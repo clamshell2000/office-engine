@@ -303,3 +303,23 @@ export function relIdAttrs(root: RNode, local = 'id', value: string): Record<str
   if (m) return { [`${m[1]}:${local}`]: value }
   return { 'xmlns:r': REL_NS, [`r:${local}`]: value }
 }
+
+/**
+ * The start tag `tag` of a part's root with the namespace `ns` declared as `prefix` and named ignorable (Markup
+ * Compatibility), as Word wants one it may not know. What the tag says stays as it is written: it may quote with `'`,
+ * and may have another prefix than `mc` for Markup Compatibility, or `mc` for something else.
+ */
+export function declareIgnorable(tag: string, prefix: string, ns: string): string {
+  const mcNs = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+  const add = (attr: string) => (tag = tag.replace(/\s*\/?>$/, (end) => ` ${attr}${end}`))
+  if (!new RegExp(`\\sxmlns:${prefix}\\s*=`).test(tag)) add(`xmlns:${prefix}="${ns}"`)
+  let mc = new RegExp(`\\sxmlns:([\\w.-]+)\\s*=\\s*["']${mcNs.replace(/[.]/g, '\\.')}["']`).exec(tag)?.[1]
+  if (!mc) {
+    mc = /\sxmlns:mc\s*=/.test(tag) ? 'mce' : 'mc'
+    add(`xmlns:${mc}="${mcNs}"`)
+  }
+  const ign = new RegExp(`\\s${mc}:Ignorable\\s*=\\s*["']([^"']*)["']`).exec(tag)
+  if (!ign) add(`${mc}:Ignorable="${prefix}"`)
+  else if (!ign[1].split(/\s+/).includes(prefix)) tag = tag.replace(ign[0], ` ${mc}:Ignorable="${`${ign[1]} ${prefix}`.trim()}"`)
+  return tag
+}

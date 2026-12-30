@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { colIndex, evaluateFormula, FormulaError, type CellProvider, type Value } from '../src/core/xlsx/formula'
+import { colIndex, evaluateDynamic, evaluateFormula, FormulaError, parseFormula, type CellProvider, type Value } from '../src/core/xlsx/formula'
 
 // ---------------------------------------------------------------- in-memory provider
 
@@ -420,6 +420,14 @@ describe('accrued interest', () => {
     expect(err('ACCRINT(A4,A3,A2,A5,A6,A7,A8)', c)).toBe('#NUM!')
     expect(err('ACCRINT("x",A3,A4,A5,A6,A7,A8)', c)).toBe('#VALUE!')
   })
+
+  test('ACCRINT still defaults an omitted par to 1000', () => {
+    const issue = D(2023, 7, 1)
+    const first = D(2024, 1, 1)
+    const settlement = D(2024, 6, 1)
+    expect(val(`ACCRINT(${issue},${first},${settlement},0.05,,2)`))
+      .toBe(val(`ACCRINT(${issue},${first},${settlement},0.05,1000,2)`))
+  })
   test('ACCRINTM', () => {
     close('ACCRINTM(39539,39614,0.1,1000,3)', 20.54794521, 8)
     close('ACCRINTM(39539,39614,0.1,,3)', 20.54794521, 8)
@@ -495,5 +503,65 @@ describe('plumbing', () => {
   })
   test('too few arguments', () => {
     expect(err('FV(0.1,1)')).toBe('#VALUE!')
+  })
+})
+
+describe('required financial dates', () => {
+  const issue = D(2023, 7, 1)
+  const settlement = D(2024, 2, 1)
+  const first = D(2024, 7, 1)
+  const maturity = D(2024, 9, 1)
+  const cases: [string, string[], number[]][] = [
+    ...['COUPDAYBS', 'COUPDAYS', 'COUPDAYSNC', 'COUPNCD', 'COUPPCD', 'COUPNUM'].map(
+      (name): [string, string[], number[]] => [name, [settlement, maturity, '2'], [0, 1]],
+    ),
+    ['PRICE', [settlement, maturity, '0.05', '0.06', '100', '2'], [0, 1]],
+    ['YIELD', [settlement, maturity, '0.05', '99', '100', '2'], [0, 1]],
+    ['DURATION', [settlement, maturity, '0.05', '0.06', '2'], [0, 1]],
+    ['MDURATION', [settlement, maturity, '0.05', '0.06', '2'], [0, 1]],
+    ['ODDFPRICE', [settlement, maturity, issue, first, '0.05', '0.06', '100', '2'], [0, 1, 2, 3]],
+    ['ODDFYIELD', [settlement, maturity, issue, first, '0.05', '99', '100', '2'], [0, 1, 2, 3]],
+    ['ODDLPRICE', [settlement, maturity, issue, '0.05', '0.06', '100', '2'], [0, 1, 2]],
+    ['ODDLYIELD', [settlement, maturity, issue, '0.05', '99', '100', '2'], [0, 1, 2]],
+    ['ACCRINT', [issue, first, settlement, '0.05', '1000', '2'], [0, 1, 2]],
+    ['ACCRINTM', [issue, settlement, '0.05', '1000'], [0, 1]],
+    ['DISC', [settlement, maturity, '99', '100'], [0, 1]],
+    ['PRICEDISC', [settlement, maturity, '0.05', '100'], [0, 1]],
+    ['YIELDDISC', [settlement, maturity, '99', '100'], [0, 1]],
+    ['INTRATE', [settlement, maturity, '99', '100'], [0, 1]],
+    ['RECEIVED', [settlement, maturity, '99', '0.05'], [0, 1]],
+    ['PRICEMAT', [settlement, maturity, issue, '0.05', '0.06'], [0, 1, 2]],
+    ['YIELDMAT', [settlement, maturity, issue, '0.05', '99'], [0, 1, 2]],
+    ['TBILLPRICE', [settlement, maturity, '0.05'], [0, 1]],
+    ['TBILLYIELD', [settlement, maturity, '99'], [0, 1]],
+    ['TBILLEQ', [settlement, maturity, '0.05'], [0, 1]],
+    ['AMORLINC', ['2400', issue, first, '300', '1', '0.15'], [1, 2]],
+    ['AMORDEGRC', ['2400', issue, first, '300', '1', '0.15'], [1, 2]],
+  ]
+  test.each(cases)('%s returns #N/A for each omitted date', (name, args, dateIndexes) => {
+    for (const index of dateIndexes) {
+      const omitted = args.map((arg, i) => (i === index ? '' : arg))
+      const formula = `${name}(${omitted.join(',')})`
+      expect([formula, err(formula)]).toEqual([formula, '#N/A'])
+    }
+  })
+
+  test('a blank date cell still behaves like an explicit serial zero', () => {
+    const accrued = (start: string) => `ACCRINT(${start},${first},${settlement},0.05,1000,2)`
+    const coupons = (start: string) => `COUPNUM(${start},${maturity},2)`
+    for (const formula of [accrued, coupons]) {
+      expect(val(formula('0'))).toBeGreaterThan(0)
+      expect(val(formula('A1'))).toBe(val(formula('0')))
+    }
+  })
+
+  test('omitted-date errors retain the shape of array arguments', () => {
+    const context = { provider: makeProvider({ Sheet1: {} }), sheet: 'Sheet1', r: 49, c: 5 }
+    const result = evaluateDynamic(parseFormula('COUPNUM(,{46000,46001},2)'), context)
+    expect(result.map((row) => row.map((v) => (v instanceof FormulaError ? v.code : v)))).toEqual([['#N/A', '#N/A']])
+  })
+
+  test('an omitted date is still an error when the function is called by value', () => {
+    expect(err('LET(f,COUPNUM,f(,46000,2))')).toBe('#N/A')
   })
 })

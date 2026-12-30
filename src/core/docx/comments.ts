@@ -11,7 +11,7 @@
 import { asDateTime, CommentStore, hasZone, initialsOf, mentionsIn, momentOf, paraIdFrom, wallTime, type CommentUser, type DocComment } from '../comments'
 import { relOfType, type OpcPackage, type Rels } from '../opc'
 import { vMergeOf } from './changes'
-import { escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
+import { declareIgnorable, escAttr, escText, getAttr, isNode, kidOf, local, parseRaw, prefixOf, serialize, walkOoxml, type RChild, type RNode } from '../raw'
 import { isSymbolFont, symbolChar } from '../symbol'
 import { DOCX_UNDERSTOOD, kid, kids, parseXml, type XEl } from '../xml'
 
@@ -30,6 +30,8 @@ const NS = {
   w16cex: 'http://schemas.microsoft.com/office/word/2018/wordml/cex',
   mc: 'http://schemas.openxmlformats.org/markup-compatibility/2006',
 }
+/** WordprocessingML of a file saved as Strict Open XML */
+const STRICT_W = 'http://purl.oclc.org/ooxml/wordprocessingml/main'
 const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n'
 
 /** what a comment was read from */
@@ -129,7 +131,7 @@ export async function readDocxComments(pkg: OpcPackage, mainPath: string, rels: 
   void mainPath
   if (!paths.comments) return store
   const xml = await pkg.text(paths.comments)
-  store.rootTag = /<(\w+:)?comments\b[^>]*>/.exec(xml)?.[0]
+  store.rootTag = /<(\w+:)?comments\b(?:[^>"']|"[^"]*"|'[^']*')*>/.exec(xml)?.[0]
   const raw = rawComments(xml)
   const root = parseXml(xml)
   // paraId → durable id / date (UTC) / parent paraId / done
@@ -478,16 +480,19 @@ function keepXml(xml: string, n: number, paraId: string, had: boolean): string {
   return out
 }
 
-/** the comments part's start tag: the one read (its namespaces kept) with w14 declared, else a new one */
-function commentsRoot(tag: string | undefined, decl: (k: (keyof typeof NS)[]) => string, ignorable: (k: string[]) => string): string {
-  if (!tag || !/^<w:comments[\s>]/.test(tag) || !tag.includes(`xmlns:w="${NS.w}"`)) return `<w:comments${decl(['w', 'w14', 'mc'])}${ignorable(['w14'])}>`
-  let t = tag.replace(/\/?>$/, '')
-  if (!/\sxmlns:w14="/.test(t)) t += decl(['w14'])
-  if (!/\sxmlns:mc="/.test(t)) t += decl(['mc'])
-  const ig = /\smc:Ignorable="([^"]*)"/.exec(t)
-  if (!ig) t += ignorable(['w14'])
-  else if (!ig[1].split(/\s+/).includes('w14')) t = t.replace(ig[0], ` mc:Ignorable="${(ig[1] + ' w14').trim()}"`)
-  return t + '>'
+/**
+ * The comments part's start tag: with all that the one read declared (the comments kept from the file may use any of
+ * it), in the Strict namespaces where it was; `w` and `w14`, which we write, are declared where it did not.
+ */
+function commentsRoot(tag: string | undefined): string {
+  const attrs = tag?.match(/\s[^\s=/>]+\s*=\s*(?:"[^"]*"|'[^']*')/g) ?? []
+  const uriOf = (name: string) => attrs.map((a) => /^\s([^\s=]+)\s*=\s*["'](.*)["']$/s.exec(a)!).find((m) => m[1] === name)?.[2]
+  const w = uriOf('xmlns:w')
+  // (a `w` that is something else than WordprocessingML: nothing of that root is of use)
+  const kept = w === undefined || w === NS.w || w === STRICT_W ? attrs : []
+  const strict = kept.some((a) => a.includes(STRICT_W))
+  const own = kept.length && w !== undefined ? '' : ` xmlns:w="${strict ? STRICT_W : NS.w}"`
+  return declareIgnorable(`<w:comments${own}${kept.join('')}>`, 'w14', NS.w14)
 }
 
 /** the comments of the thread roots `keep` (and of what the body never had), written into the package */
@@ -526,7 +531,7 @@ export function docxCommentFiles(store: DocxComments, num: (id: string) => numbe
   const decl = (keys: (keyof typeof NS)[]) => keys.map((k) => ` xmlns:${k}="${NS[k]}"`).join('')
   const ignorable = (keys: string[]) => ` mc:Ignorable="${keys.join(' ')}"`
   const files: DocxCommentFile[] = [
-    { key: 'comments', name: 'comments', rel: REL, ct: CT + 'comments+xml', xml: `${XML_HEAD}${commentsRoot(store.rootTag, decl, ignorable)}${comments}</w:comments>` },
+    { key: 'comments', name: 'comments', rel: REL, ct: CT + 'comments+xml', xml: `${XML_HEAD}${commentsRoot(store.rootTag)}${comments}</w:comments>` },
     {
       key: 'ex', name: 'commentsExtended', rel: REL_EX, ct: CT + 'commentsExtended+xml',
       xml: `${XML_HEAD}<w15:commentsEx${decl(['w15', 'mc'])}${ignorable(['w15'])}>${list

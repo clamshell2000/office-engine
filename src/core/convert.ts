@@ -4,6 +4,7 @@
  */
 import type { Fresh } from './blank'
 import { officeHex } from './color'
+import { dateColumns, dateFormat, readDate, type DateColumns, type DateOptions } from './date-columns'
 import { dict } from './dict'
 import { codeStyleName, HIGHLIGHT } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
@@ -56,9 +57,9 @@ interface SampleRow {
 
 /**
  * The first rows of `text` with `sep` between their fields, quotes read as `parseCsv` reads them; empty lines are left
- * out. `cut`: the text goes on, so what it ends in the middle of is no row.
+ * out. `cut`: the text goes on, so what it ends in the middle of is no row. `most`: how many rows at most.
  */
-function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
+function sampleRows(text: string, sep: string, cut: boolean, most = SEPARATOR_ROWS, rest?: (from: number) => void): SampleRow[] {
   const rows: SampleRow[] = []
   let fields: string[] = []
   let field = ''
@@ -74,7 +75,7 @@ function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
     fields = []
     field = ''
   }
-  for (let i = from; i < text.length && rows.length < SEPARATOR_ROWS; i++) {
+  for (let i = from; i < text.length && rows.length < most; i++) {
     const ch = text[i]
     if (quoted) {
       if (ch !== '"') field += ch
@@ -90,8 +91,33 @@ function sampleRows(text: string, sep: string, cut: boolean): SampleRow[] {
       from = i + 1
     } else field += ch
   }
-  if (!cut && rows.length < SEPARATOR_ROWS && from < text.length) end(text.length)
+  if (!cut && rows.length < most && from < text.length) end(text.length)
+  rest?.(from)
   return rows
+}
+
+/** where the last row that `text` has whole ends, read as `sampleRows` reads them; it begins with a row */
+function rowsEnd(text: string, sep: string): number {
+  if (!text.includes('"')) return Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
+  const sign = sep.charCodeAt(0)
+  let from = 0
+  let quoted = false
+  let start = true
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i)
+    if (quoted) {
+      if (ch !== 34) continue
+      if (text.charCodeAt(i + 1) === 34) i++
+      else quoted = false
+    } else if (ch === 34 && start) {
+      quoted = true
+      start = false
+    } else if (ch === 10 || ch === 13) {
+      from = i + 1
+      start = true
+    } else start = ch === sign
+  }
+  return from
 }
 
 /** tab, semicolon or comma, by which the first row has most of. A line break in a quoted field does not end that row. */
@@ -371,16 +397,55 @@ export interface FieldSigns {
   decimalComma: boolean
   /** the file's decimal mark is the comma, and a point between groups of three digits is its thousands separator; else a comma is */
   pointGroups: boolean
+  /** its columns of dates (see `date-columns.ts`), where it has any */
+  dates?: DateColumns
+}
+
+/** the number format `id` (from 1) of the cells of a text file: of `FIELD_FORMATS`, then of its columns of dates */
+export const fieldFormat = (id: number, signs?: Pick<FieldSigns, 'dates'>): string =>
+  id <= FIELD_FORMATS.length ? FIELD_FORMATS[id - 1] : signs!.dates!.formats[id - 1 - FIELD_FORMATS.length]
+
+/** what `fieldSigns` is told beside the text */
+export interface SignOptions extends DateOptions {
+  /** the characters at the start of the sample that are no row: the `sep=` line */
+  skip?: number
 }
 
 /**
- * The signs of a text file, for reading it and for writing it again (`FormReader`). `cut`: `sample` is the start of a
+ * The signs of a text file (and its columns of dates), for reading it and for writing it again (`FormReader`). `cut`: `sample` is the start of a
  * longer text, and may end inside a field.
  */
-export const fieldSigns = (sep: string, sample: string, cut = false): FieldSigns => {
-  // (a `;` file is one of a comma-decimal country, unless most of its numbers say the point is the decimal mark)
+export const fieldSigns = (sep: string, sample: string, cut = false, opts: SignOptions = {}): FieldSigns => {
+  // (a `;` file is one of a comma-decimal country, unless its numbers say the point is the decimal mark)
   const comma = sep === ';'
-  return { decimalComma: comma, pointGroups: comma && !writesPoint(sample, cut) }
+  const pointGroups = comma && !writesPoint(sample, cut)
+  const rows = sampleRows(sample.slice(opts.skip ?? 0, SIGNS_SAMPLE), sep, cut || sample.length > SIGNS_SAMPLE, Infinity).map((r) => r.fields)
+  return { decimalComma: comma, pointGroups, dates: dateColumns(rows, pointGroups, FIELD_FORMATS.length, opts) }
+}
+
+/** a date between slashes, dashes or points with a number above 12 before its year */
+const SAYS_ORDER = /(?<!\d)(?:(?:1[3-9]|[23]\d)([-./])\d\d?\1|\d\d?([-./])(?:1[3-9]|[23]\d)\2)\d\d/
+
+/**
+ * The rows of a text file of which one may say the order of day and month (`orderIn`), a piece of it at a time. `push`
+ * takes the next piece (`end`: the last one) and gives those of the rows it ends, with what each is long in the file;
+ * `left`: how much is held of a row not ended.
+ */
+export function datedRows(sep: string): { push: (text: string, end: boolean) => { fields: string[]; length: number }[]; left: () => number } {
+  let left = ''
+  return {
+    left: () => left.length,
+    push: (piece, end) => {
+      const text = left + piece
+      // (few rows of a file say it: the others are not taken apart)
+      let from = end ? text.length : 0
+      const says = SAYS_ORDER.test(text)
+      if (!says && !end) from = rowsEnd(text, sep)
+      const rows = says ? sampleRows(text, sep, !end, Infinity, (at) => (from = end ? text.length : at)) : []
+      left = text.slice(from)
+      return rows.map((r) => ({ fields: r.fields, length: r.raw.length }))
+    },
+  }
 }
 
 /** how much of a file says which decimal mark it has: the same part for everyone who reads it */
@@ -400,9 +465,14 @@ function writesPoint(sample: string, cut: boolean): boolean {
   // (`25.000` cut after `25.00` would say the opposite)
   if (cut || sample.length > SIGNS_SAMPLE) fields.pop()
   let points = 0
-  // (`0.125` can be nothing grouped: with it, and no decimal comma, the point is the mark, however many `3.140` follow)
+  // One number that only a decimal point can be in (`1.25`) says it for all, however many `3.141` are beside it, where
+  // none has a decimal comma and none is grouped twice (`1.250.000`; what begins `0.` says it beside those too). Not
+  // beside round ones alone (`1.500`, `12.000`): those are thousands, and `2.10` a version, a time or a chapter.
+  let point = false
   let below = false
   let comma = false
+  let twice = false
+  let round = true
   for (const raw of fields) {
     // (by steps: a pattern for spaces at the end is tried from every one of them, over a run of them quadratic)
     let f = raw.trim()
@@ -413,13 +483,17 @@ function writesPoint(sample: string, cut: boolean): boolean {
       comma = true
       points--
     } else if (GROUPED_BY_POINTS.test(f)) {
-      if (!ADDRESS.test(f)) points--
+      if (ADDRESS.test(f)) continue
+      twice ||= f.indexOf('.') !== f.lastIndexOf('.')
+      round &&= f.endsWith('0')
+      points--
     } else if (SAYS_POINT.test(f)) {
+      point = true
       below ||= /^-?0\./.test(f)
       points++
     }
   }
-  return points > 0 || (below && !comma)
+  return points > 0 || (!comma && (below || (point && !twice && !round)))
 }
 
 /** the currency signs a number may begin with, and those it may end with after a space */
@@ -527,9 +601,11 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
 }
 
 /** Value written for a CSV field: numbers (but not codes like "007") and booleans keep their type. */
-function cellXml(ref: string, v: string, decimalComma: boolean, signs?: FieldSigns, styles?: Map<number, number>): string {
+function cellXml(ref: string, v: string, c: number, decimalComma: boolean, signs?: FieldSigns, styles?: Map<number, number>): string {
   if (v === '') return ''
-  const form = signs ? fieldForm(v, signs) : undefined
+  const column = signs?.dates?.cols[c]
+  const date = column ? readDate(v, column) : NaN
+  const form = !Number.isNaN(date) ? { k: date, fmt: dateFormat } : signs ? fieldForm(v, signs) : undefined
   const k = form ? form.k : fieldValue(v, decimalComma)
   let style = 0
   if (form?.fmt) {
@@ -570,7 +646,8 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
   let sheetTags = ''
   // the formats of a text file's fields that cells take, by their place in `FIELD_FORMATS`, in the order they are
   // first taken; all of them where there are no rows: a workbook the rows of the file are then read into
-  const taken = new Map<number, number>(signs && !list.some((s) => s.rows.length) ? FIELD_FORMATS.map((_, i) => [i + 1, i + 1]) : [])
+  const every = FIELD_FORMATS.length + (signs?.dates?.formats.length ?? 0)
+  const taken = new Map<number, number>(signs && !list.some((s) => s.rows.length) ? Array.from({ length: every }, (_, i) => [i + 1, i + 1]) : [])
   list.forEach((sheet, idx) => {
     const n = idx + 1
     const name = uniqueSheetName(sheet.name ?? '', used, `Sheet${n}`)
@@ -581,7 +658,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
     sheet.rows.forEach((row, r) => {
       let cells = ''
       row.forEach((v, c) => {
-        cells += cellXml(colName(c) + (r + 1), v, decimalComma, signs, taken)
+        cells += cellXml(colName(c) + (r + 1), v, c, decimalComma, signs, taken)
         const len = v.split('\n').reduce((n, l) => Math.max(n, l.length), 0)
         if (len > (widths[c] ?? 0)) widths[c] = len
       })
@@ -601,7 +678,7 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
     )
   })
   wb.rel('styles', 'styles.xml')
-  const formats = Array.from(taken.keys(), (f) => FIELD_FORMATS[f - 1])
+  const formats = Array.from(taken.keys(), (f) => fieldFormat(f, signs))
   pack.addMain(wb, `${XML}<workbook ${SML_NS_R}><bookViews><workbookView/></bookViews><sheets>${sheetTags}</sheets></workbook>`)
   pack.add(
     'xl/styles.xml',
@@ -625,11 +702,18 @@ export function sheetsToXlsx(sheets: ImportSheet[], decimalComma = false, props?
 /**
  * Builds a one-sheet workbook from rows of text.
  * `decimalComma`: "12,5" is a number (semicolon-separated files from comma-decimal locales).
+ * `dates`: the order of day and month (`dateOrder`), or, for a workbook without rows that a file is then read into, the
+ * columns of dates found in that file, whose formats it gets too.
  */
-export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false): Promise<Blob> {
+export function rowsToXlsx(rows: string[][], name = 'Sheet1', decimalComma = false, dates?: DateOptions | DateColumns): Promise<Blob> {
+  const sep = decimalComma ? ';' : ','
+  // (the start of the text the rows came from, so far as they tell it: what the file is read by when it streams)
   let sample = ''
-  for (let r = 0; decimalComma && r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].join(';') + '\n'
-  const signs = fieldSigns(decimalComma ? ';' : ',', sample)
+  let r = 0
+  for (; r < rows.length && sample.length < SIGNS_SAMPLE; r++) sample += rows[r].map((v) => (needsQuotes(v, sep) ? inQuotes(v) : v)).join(sep) + '\n'
+  const found = dates && 'formats' in dates ? dates : undefined
+  const signs = fieldSigns(sep, sample, r < rows.length, found ? {} : { ...(dates as DateOptions | undefined), further: rows })
+  if (found) signs.dates = found
   return sheetsToXlsx([{ name, rows }], signs.decimalComma, undefined, signs)
 }
 
@@ -702,6 +786,8 @@ export interface ImportPara {
   start?: number
   /** the list the item is one of, when that is known: its items are numbered together, whatever stands between them */
   listId?: object
+  /** an item of a numbered list: the kind of its number, where it is not the one its level has by itself (a `w:numFmt`) */
+  fmt?: string
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
@@ -728,6 +814,11 @@ export interface DocxOptions {
   fresh?: Fresh
   /** the room its tables and pictures are made for, px (else that of a Letter page): text to stand in another document */
   area?: { w: number; h: number }
+  /**
+   * Made of a web page: its numbered lists count `1.`, `2.` at every level, where nothing says otherwise, as a browser
+   * numbers them. `look`: what the page gives all its text, which what is typed in it has too (the *Normal* style)
+   */
+  page?: { look?: RunSet }
 }
 
 /** One paragraph per line. */
@@ -741,19 +832,21 @@ export function textToParas(text: string): ImportPara[] {
 
 const HL_NAME: Record<string, string> = dict(Object.fromEntries(Object.entries(HIGHLIGHT).map(([k, v]) => [v, k])))
 
-function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away']): string {
+/** `shade`: the background as shading, which a run with a background of its own covers whichever way that one is written */
+function rPrXml(set: RunSet = {}, mk?: string, away?: ImportRun['away'], shade = false): string {
   let x = ''
   if (set.font) x += `<w:rFonts w:ascii="${escAttr(set.font)}" w:hAnsi="${escAttr(set.font)}" w:eastAsia="${escAttr(set.font)}" w:cs="${escAttr(set.font)}"/>`
   // (said to be off too: in a heading, whose style has them, a run of a web page may be neither)
-  if (set.b) x += '<w:b/>'
-  else if (set.b === false) x += '<w:b w:val="0"/>'
-  if (set.i) x += '<w:i/>'
-  else if (set.i === false) x += '<w:i w:val="0"/>'
+  // (bold and italic of complex scripts, Hebrew and Arabic among them, are properties of their own)
+  if (set.b) x += '<w:b/><w:bCs/>'
+  else if (set.b === false) x += '<w:b w:val="0"/><w:bCs w:val="0"/>'
+  if (set.i) x += '<w:i/><w:iCs/>'
+  else if (set.i === false) x += '<w:i w:val="0"/><w:iCs w:val="0"/>'
   if (set.strike) x += '<w:strike/>'
   const color = officeHex(set.color)
   if (color) x += `<w:color w:val="${color}"/>`
   if (set.sz) x += `<w:sz w:val="${Math.round(set.sz * 2)}"/><w:szCs w:val="${Math.round(set.sz * 2)}"/>`
-  const hl = set.hl ? HL_NAME[set.hl.toLowerCase()] : undefined
+  const hl = set.hl && !shade ? HL_NAME[set.hl.toLowerCase()] : undefined
   if (hl) x += `<w:highlight w:val="${hl}"/>`
   if (set.u && set.u !== 'none') x += `<w:u w:val="${set.u}"/>`
   const fill = hl ? undefined : officeHex(set.hl)
@@ -797,7 +890,7 @@ function headingStyles(): string {
     x +=
       `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/>` +
       `<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before="${n <= 2 ? 360 : 240}" w:after="${n <= 2 ? 120 : 80}"/><w:outlineLvl w:val="${k}"/></w:pPr>` +
-      `<w:rPr>${headingLook(n).b ? '<w:b/>' : ''}${headingLook(n).i ? '<w:i/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
+      `<w:rPr>${headingLook(n).b ? '<w:b/><w:bCs/>' : ''}${headingLook(n).i ? '<w:i/><w:iCs/>' : ''}<w:color w:val="${headingRun(n).color}"/><w:sz w:val="${sz * 2}"/><w:szCs w:val="${sz * 2}"/></w:rPr></w:style>`
   })
   return x
 }
@@ -808,17 +901,20 @@ interface ListNum {
   start?: number
   level?: number
   more?: number[]
-  /** it goes on after another list counted there: with a definition of its own, as the lists of one count together */
+  /** the kinds of number it has, by the level, where its items say one */
+  fmts?: string[]
+  /** it goes on after another list counted there, or has kinds of number of its own: with a definition of its own, as the lists of one count together */
   own?: boolean
 }
 
-function numberingXml(nums: ListNum[]): string {
+/** `decimal`: at every level, as a web page numbers its lists; else `1.`, `a.`, `i.` by the level */
+function numberingXml(nums: ListNum[], decimal = false): string {
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const BULLETS = ['•', '◦', '▪']
-  const FORMATS = ['decimal', 'lowerLetter', 'lowerRoman']
-  const lvls = (kind: 'bullet' | 'number') =>
+  const FORMATS = decimal ? ['decimal'] : ['decimal', 'lowerLetter', 'lowerRoman']
+  const lvls = (kind: 'bullet' | 'number', fmts: string[] = []) =>
     Array.from({ length: 9 }, (_, l) => {
-      const fmt = kind === 'bullet' ? 'bullet' : FORMATS[l % 3]
+      const fmt = kind === 'bullet' ? 'bullet' : (fmts[l] ?? FORMATS[l % FORMATS.length])
       const text = kind === 'bullet' ? BULLETS[l % 3] : `%${l + 1}.`
       const font = kind === 'bullet' ? '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr>' : ''
       return `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 * (l + 1)}" w:hanging="360"/></w:pPr>${font}</w:lvl>`
@@ -827,7 +923,7 @@ function numberingXml(nums: ListNum[]): string {
   x += `<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('bullet')}</w:abstractNum>`
   x += `<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
   let own = 1
-  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number')}</w:abstractNum>`
+  for (const n of nums) if (n.own) x += `<w:abstractNum w:abstractNumId="${++own}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls('number', n.fmts)}</w:abstractNum>`
   own = 1
   // one instance per list, numbered lists restart at 1
   nums.forEach(({ kind, start, level = 0, more = [], own: apart }, k) => {
@@ -922,8 +1018,13 @@ class BodyWriter {
   onPara?: (p: ImportPara | null) => void
 
   /** an item of the numbered list `num` at `level` (see `ListNum`) */
-  private counts(num: number, level: number) {
+  private counts(num: number, level: number, fmt?: string) {
     const n = this.nums[num - 1]
+    // (a level has one kind: the one its first item says)
+    if (fmt && !this.turns.has(num) || (fmt && level !== (n.level ?? 0) && !n.more?.includes(level))) {
+      ;(n.fmts ??= [])[level] = fmt!
+      n.own = true
+    }
     const last = this.turns.get(num)
     if (level !== (n.level ?? 0) && !n.more?.includes(level)) (n.more ??= []).push(level)
     if (last !== undefined && this.countedAt.some((x, l) => l <= level && x.num !== num && x.turn > last)) n.own = true
@@ -967,7 +1068,7 @@ class BodyWriter {
           if (own) this.listNums.set(own, num)
         }
         prevNum = num
-        if (list === 'number') this.counts(num, level)
+        if (list === 'number') this.counts(num, level, p.fmt)
         pPr += `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${num}"/></w:numPr>`
       }
       prevList = list
@@ -1145,7 +1246,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   const styles =
     `${XML}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/><w:lang ${fresh?.lang ?? 'w:val="en-US"'}/></w:rPr></w:rPrDefault>` +
     '<w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
-    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+    `<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/>${rPrXml(opts.page?.look, undefined, undefined, true)}</w:style>` +
     headingStyles() +
     '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:spacing w:after="40"/><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>' +
     '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/></w:style>' +
@@ -1173,7 +1274,7 @@ export function parasToDocx(paras: ImportPara[], opts: DocxOptions = {}): Promis
   pack.add('word/document.xml', `${XML}<w:document xmlns:w="${W}" xmlns:r="${REL}"${spaces(body)}><w:body>${body}${sect}</w:body></w:document>`)
   pack.add('word/_rels/document.xml.rels', rels)
   pack.add('word/styles.xml', styles, `${WML_CT}.styles+xml`)
-  pack.add('word/numbering.xml', numberingXml(nums), `${WML_CT}.numbering+xml`)
+  pack.add('word/numbering.xml', numberingXml(nums, !!opts.page), `${WML_CT}.numbering+xml`)
   if (notes) {
     pack.add('word/footnotes.xml', wmlNotesXml('footnote', notes, `xmlns:w="${W}" xmlns:r="${REL}"${spaces(notes)}`), `${WML_CT}.footnotes+xml`)
     pack.add('word/_rels/footnotes.xml.rels', relsXml(notes, ''))

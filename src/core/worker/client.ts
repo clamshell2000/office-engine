@@ -51,6 +51,10 @@ export class DocumentClient {
   name?: string
   size = 0
   info!: OpenResult
+  /** `OpenParams.dateOrder` of the file opened: what an import into it takes too (the viewer's) */
+  dateOrder?: 'dmy' | 'mdy'
+  /** that order is this reader's own (the viewer's locale), not one the host gives everyone */
+  readerDateOrder?: boolean
   private worker?: Worker
   private engine?: Engine
   private seq = 0
@@ -93,6 +97,7 @@ export class DocumentClient {
     if (signal?.aborted) abort()
     else signal?.addEventListener('abort', abort, { once: true })
     try {
+      client.dateOrder = params.dateOrder
       client.info = await client.call('open', payload, params)
       // (given up while an engine on this thread, which cannot be ended, went on reading)
       if (client.destroyed) throw new Error('Document closed')

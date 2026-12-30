@@ -620,7 +620,10 @@ describe('xlsx arrays over several cells', () => {
     await v.waitShown('B2', '10')
     await v.clickCell('B2')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     await v.page.locator('.de-toast').filter({ hasText: 'PivotTable' }).waitFor()
+    // (the cell is open again with the date, to be put right)
+    await v.page.keyboard.press('Escape')
     // (what is typed after it is applied after whatever the stamp sent)
     await v.typeCell('D4', 'after')
     await v.waitShown('D4', 'after')
@@ -1109,6 +1112,7 @@ describe('xlsx input and keys (QA 19/11/2026)', () => {
     // today, as a date
     await v.clickCell('L28')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -1203,6 +1207,7 @@ describe('xlsx paste (QA 19/11/2026, N1-016)', () => {
     await v.page.locator('.de-ebar').waitFor()
     await v.clickCell('B2')
     await v.page.keyboard.press('ControlOrMeta+;')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
@@ -1250,7 +1255,7 @@ describe('xlsx sheets and merging (QA 19/11/2026, N1-018, N1-019)', () => {
     await v.typeCell('L24', 'b')
     await v.selectRange('K24', 'L24')
     await v.pick('Merge cells', 'Merge all')
-    expect(await v.toast()).toMatch(/only the upper-left/i)
+    expect(await v.toast()).toMatch(/only the first value of each merged cell/i)
     await shownIs(v, 'K24', 'a')
     await v.page.keyboard.press('ControlOrMeta+z')
     await v.page.waitForTimeout(400)
@@ -2306,6 +2311,7 @@ describe('xlsx numbers typed in a locale (#17)', () => {
     await v.typeCell('J12', '5%')
     await v.clickCell('J12')
     await v.page.keyboard.press('Control+Semicolon')
+    await v.page.keyboard.press('Enter')
     const today = await v.page.evaluate(() => {
       const d = new Date()
       return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`
@@ -2916,6 +2922,9 @@ describe('xlsx pointer positions', () => {
     // a centred dialog (translate(-50%, -50%)): a menu opened at the pointer stays at the pointer, inside the window
     // (a window tall enough for the menu below a cell: it would open upwards otherwise)
     await v.page.setViewportSize({ width: 1280, height: 1900 })
+    // (the window hears of its new size a frame later, and that closes a menu that is open by then)
+    await v.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    await v.page.waitForFunction(() => innerHeight === 1900)
     await setRoot({ position: 'fixed', left: '50%', top: '50%', width: '900px', height: '600px', transform: 'translate(-50%, -50%)', transformOrigin: '' })
     await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-root')!.getBoundingClientRect().width === 900)
     const box = (await v.page.locator('.de-root').boundingBox())!

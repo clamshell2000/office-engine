@@ -76,7 +76,7 @@ export interface Adapter<Op> {
    * What would take back `ops`, one action just applied, as it would be sent (undefined: that is not asked of these). An
    * action whose undo the hub would not take is not made: it could not be taken back.
    */
-  undoOf?(ops: Op[]): Promise<Op[]> | undefined
+  undoOf?(ops: Op[]): Promise<Op[] | undefined>
   /** exactly undoes a pending local op (given its `undo` token) */
   revert(undo: unknown): Promise<void> | void
   /**
@@ -581,7 +581,7 @@ export class CollabSession<Op = unknown> {
         this.enqueue(async () => this.flush())
         return
       }
-      this.ask([op], ([r]) => resolve(r), reject)
+      this.ask([op], (all) => resolve(all![0]), reject)
     })
   }
 
@@ -590,12 +590,16 @@ export class CollabSession<Op = unknown> {
    * made. What is sent is measured as it is sent: all of them applied, since applying one writes on it what the others
    * need (formats as content, what an undo took back), and before any of them leaves this copy. (One that waits for the
    * hub is alone. With a hub that takes no parts they may go in more than one batch: see `together`.)
+   *
+   * `check` is asked when their turn comes, with nothing applied between its answer and them: false, none is made (null).
    */
-  submitAll(ops: Op[]): Promise<unknown[]> {
-    return new Promise((resolve, reject) => this.ask(ops, resolve, reject))
+  submitAll(ops: Op[]): Promise<unknown[]>
+  submitAll(ops: Op[], check: (() => Promise<boolean>) | undefined): Promise<unknown[] | null>
+  submitAll(ops: Op[], check?: () => Promise<boolean>): Promise<unknown[] | null> {
+    return new Promise((resolve, reject) => this.ask(ops, resolve, reject, check))
   }
 
-  private ask(ops: Op[], resolve: (r: unknown[]) => void, reject: (e: Error) => void) {
+  private ask(ops: Op[], resolve: (r: unknown[] | null) => void, reject: (e: Error) => void, check?: () => Promise<boolean>) {
     // made once: by its own task, or before that by a `prepare` that waits for it (see there)
     const make = async () => {
       if (!this.asked.delete(make)) return
@@ -609,6 +613,13 @@ export class CollabSession<Op = unknown> {
       }
       // (known already of most, and nothing is touched)
       if (!this.fits(ops)) return refuse()
+      if (check) {
+        try {
+          if (!(await check())) return resolve(null)
+        } catch (e) {
+          return reject(e as Error)
+        }
+      }
       if (this.adapter.pessimistic?.(ops[0])) {
         try {
           await this.adapter.vet?.(ops[0])

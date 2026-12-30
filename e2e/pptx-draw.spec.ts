@@ -335,9 +335,9 @@ describe('glow, soft edges and inner shadow (#889)', () => {
     // faded at the edge, whole in the middle
     near(at(281, 95), white, 40)
     near(at(360, 95), blueAt)
-    // shaded from the top left, where the shadow is cast from
-    expect(at(524, 95)[2]).toBeLessThan(110)
-    near(at(674, 95), blueAt, 25)
+    // shaded on the side its direction names, as PowerPoint does (#1345)
+    expect(at(676, 95)[2]).toBeLessThan(110)
+    near(at(526, 95), blueAt, 25)
     near(at(41, 300), white, 40)
     near(at(130, 300), [0, 120, 0])
     expect(d.v.errors).toEqual([])

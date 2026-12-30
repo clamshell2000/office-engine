@@ -12,15 +12,18 @@ import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle }
 import { openHref } from '../url'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
-import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts, subpaths } from './geometry'
-import { compoundLines, isCompound } from './lines'
+import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
+import { compoundLines, isCompound, lineStyle, withEnds } from './lines'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
-import { pictureShadow, png, type PictureShadow } from './shadow'
+import { boundsOf, groupRuns } from './group-fx'
+import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
-import { frameOfText, heightFor, type Margins } from './textframe'
+import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
-import type { Box, Effects, EndSize, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
+import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
+
+export { lineEnd } from './lines'
 
 /** the directions of text that is laid out turned (`a:bodyPr vert`, `a:tcPr vert`) */
 const VERTICAL = new Set(['vert', 'eaVert', 'vert270', 'mongolianVert', 'wordArtVertRtl'])
@@ -60,12 +63,13 @@ const WHITE: Rgba = { r: 255, g: 255, b: 255, a: 1 }
 /** Lays out one slide as a page. */
 export async function slidePage(slide: SlideModel, opts: SlideDrawOptions): Promise<Page> {
   const d = new SlideDrawer(opts)
+  d.under = { w: slide.w, h: slide.h }
   const items: DrawItem[] = []
   const all = rectPath(0, 0, slide.w, slide.h)
   // the page is white under a background that lets it through
   items.push({ t: 'path', d: all, fill: { t: 'color', color: WHITE } })
   if (slide.bg) items.push(...(await d.fill(slide.bg, all, { x: 0, y: 0, w: slide.w, h: slide.h })))
-  for (const el of slide.els) if (!(el.t === 'shape' && el.unseen)) items.push(...(await d.element(el)))
+  for (const item of await d.elements(slide.els)) items.push(item)
   return { w: slide.w, h: slide.h, items: [{ t: 'group', clip: all, items }], ...(slide.title ? { title: slide.title } : {}) }
 }
 
@@ -79,6 +83,8 @@ class SlideDrawer {
     (msg) => this.warn(msg),
   )
   private share: SlideShare
+  /** the slide's size, which a fill of its background spans */
+  under = { w: 0, h: 0 }
   /** tiles of tiled pictures drawn on this slide */
   private tiled = 0
 
@@ -88,6 +94,36 @@ class SlideDrawer {
 
   private warn(text: string) {
     this.opts.onWarning?.(text)
+  }
+
+  /**
+   * Elements one over the other, those of a group with effects drawn as one. `bare` gets them without the groups'
+   * effects, which is what a group around them casts its own of: a shadow of the shadows too would double what is
+   * written at every level.
+   */
+  async elements(els: SlideEl[], depth = 0, bare?: DrawItem[]): Promise<DrawItem[]> {
+    const out: DrawItem[] = []
+    for (const { fx, from, to } of groupRuns(els, depth)) {
+      if (!fx) {
+        const el = els[from]
+        if (!(el.t === 'shape' && el.unseen))
+          for (const item of await this.element(el)) {
+            out.push(item)
+            bare?.push(item)
+          }
+        continue
+      }
+      const members = els.slice(from, to)
+      const held: DrawItem[] = []
+      const items = await this.elements(members, depth + 1, held)
+      const box = boundsOf(members)
+      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items: held }]
+      const under = [fx.shadow ? shadowItem(fx.shadow, own, box) : null, this.effects(fx.effects, own, box)].filter((i) => !!i)
+      if (under.length) out.push({ t: 'group', transform: translate(box.x, box.y), items: under })
+      for (const item of items) out.push(item)
+      for (const item of held) bare?.push(item)
+    }
+    return out
   }
 
   async element(el: SlideEl): Promise<DrawItem[]> {
@@ -111,8 +147,7 @@ class SlideDrawer {
         }
       }
       case 'diagram': {
-        const items: DrawItem[] = []
-        for (const e of el.els) if (!(e.t === 'shape' && e.unseen)) for (const item of await this.element(e)) items.push(item)
+        const items = await this.elements(el.els)
         const at = fitDiagram(el)
         return [{ t: 'group', transform: boxMatrix(el.box), items: [{ t: 'group', transform: multiply(scale(at.k), translate(at.x, at.y)), items }] }]
       }
@@ -235,6 +270,19 @@ class SlideDrawer {
     return items
   }
 
+  /**
+   * The part of the slide's background `paint` that lies under the outline `d` of a shape at `box`: drawn where the
+   * slide has it, so that the shape's turn and flips do not move it. (The page is white under a see-through one.)
+   */
+  private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
+    const placed = multiply(flip, boxMatrix(box))
+    // (a flip is its own inverse)
+    const back = multiply(multiply(translate(-box.x, -box.y), rotate(-(box.rot ?? 0), box.w / 2, box.h / 2)), flip)
+    const at = transformPath(d, placed)
+    const slide = { x: 0, y: 0, ...this.under }
+    return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
+  }
+
   private async shape(el: Extract<SlideEl, { t: 'shape' }>): Promise<DrawItem[]> {
     let { box } = el
     const items: DrawItem[] = []
@@ -276,13 +324,18 @@ class SlideDrawer {
     for (const own of outlines) {
       const d = parsePath(own.d)
       const p = { ...own, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
-      if (!isLine && el.fill && p.fill !== 'none') for (const item of await this.fill(pathFill(el.fill, p.fill), p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+      if (!isLine && el.fill && p.fill !== 'none') {
+        const paint = pathFill(el.fill, p.fill)
+        if (!paint.under) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+        else shapeItems.push(await this.backgroundUnder(paint, p.d, box, flip))
+      }
       if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail))) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
-    // (a shape of no fill nor outline casts its text's shadow in PowerPoint: not drawn, as text drawn twice would be
-    // copied twice out of the PDF)
-    const shadow = el.shadow && shapeItems.length ? shadowItem(el.shadow, [items[0]], box) : null
+    // (a shape with no fill casts its text's shadow too, as in PowerPoint)
+    const bare = !el.fill || el.fill.t === 'none'
+    const cast = [...items, ...(bare ? text : [])]
+    const shadow = el.shadow ? shadowItem(el.shadow, cast, box) : null
     const glow = shapeItems.length ? this.effects(el.effects, [items[0]], box) : null
     items.push(...text)
     return [{ t: 'group', transform: boxMatrix(box), items: [...(shadow ? [shadow] : []), ...(glow ? [glow] : []), ...items] }]
@@ -344,7 +397,7 @@ class SlideDrawer {
       const c = parseColor(s.c)
       if (c) {
         const d = outline ? transformPath(parsePath(outline.line), flip) : rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w)
-        items.push(...(isCompound(s.cmpd) ? strokeItems(d, { ...s, head: undefined, tail: undefined }) : [{ t: 'path' as const, d, stroke: { paint: { t: 'color' as const, color: c }, width: s.w } }]))
+        items.push(...(isCompound(s.cmpd) ? strokeItems(d, { ...s, head: undefined, tail: undefined }) : [{ t: 'path' as const, d, stroke: strokeOf(s, c, s.w, outline ? 'round' : 'miter') }]))
       }
     }
     const glow = this.effects(el.effects, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
@@ -407,7 +460,7 @@ class SlideDrawer {
       if (!s || !c) return
       const d: Seg[] = [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }]
       if (isCompound(s.cmpd)) borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w), head: undefined, tail: undefined }))
-      else borders.push({ t: 'path', d, stroke: { paint: { t: 'color', color: c }, width: Math.max(1, s.w) } })
+      else borders.push({ t: 'path', d, stroke: strokeOf(s, c, Math.max(1, s.w)) })
     }
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
@@ -489,11 +542,11 @@ class SlideDrawer {
 
   private async paras(t: TextBody): Promise<ParaSpec[]> {
     const out: ParaSpec[] = []
-    for (const p of t.paras) out.push(await this.para(p))
+    for (const [i, p] of t.paras.entries()) out.push(await this.para(p, i))
     return out
   }
 
-  private async para(p: TextBody['paras'][number]): Promise<ParaSpec> {
+  private async para(p: TextBody['paras'][number], i: number): Promise<ParaSpec> {
     const font = this.opts.defaultFont ?? '"Calibri", Carlito, sans-serif'
     const style = (r: Omit<TRun, 'text'>): RunStyle => ({
       // (a symbol font after the text's own: for the pictures that have no Unicode character)
@@ -565,7 +618,7 @@ class SlideDrawer {
       marL: p.marL,
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
-      before: p.spcBef,
+      before: spaceAbove(p, i),
       after: p.spcAft,
       ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK }, ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
@@ -756,101 +809,24 @@ export function gradient(css: string, box: { x: number; y: number; w: number; h:
   return { t: 'linear', x0: cx - dx * half, y0: cy - dy * half, x1: cx + dx * half, y1: cy + dy * half, stops }
 }
 
-/** a line's dash pattern as the model writes it ("4 3", px) */
-const dashOf = (s: string | undefined) => (s ? s.split(/[\s,]+/).map(Number).filter((v) => Number.isFinite(v) && v >= 0) : undefined)
+/** `s` as a stroke of a page, `width` wide; `join`: what its corners are where the file says nothing */
+const strokeOf = (s: Stroke, c: Rgba, width = s.w, join: 'miter' | 'round' = 'round'): StrokeStyle => ({ paint: { t: 'color', color: c }, width, ...lineStyle(s, width, join) })
 
-/** a shape's outline, with its line ends: the line stops short of a head that ends in a point, as PowerPoint's does */
+/** a shape's outline, with its line ends (see `withEnds`) */
 function strokeItems(d: Seg[], s: Stroke): DrawItem[] {
   const c = parseColor(s.c)
   if (!c) return []
-  const stroke: StrokeStyle = { paint: { t: 'color', color: c }, width: s.w, join: 'round' }
-  const dash = dashOf(s.dash)
-  if (dash?.length && dash.some((v) => v > 0)) stroke.dash = dash
-  const ends: DrawItem[] = []
-  let line = d
-  // the head on the start of the first subpath, the tail on the end of the last, where they are open (./geometry.ts)
-  const subs = s.head || s.tail ? subpaths(d).map((x) => ({ closed: x.closed, segs: x.segs.map((p) => ({ ...p })) })) : []
-  if (subs.length) {
-    line = subs.flatMap((x) => x.segs)
-    const end = (kind: string, wSize: EndSize | undefined, lSize: EndSize | undefined, at: Exclude<Seg, { k: 'Z' }>, from: { x: number; y: number }, back: (dx: number, dy: number) => void) => {
-      const len = Math.hypot(at.x - from.x, at.y - from.y)
-      if (!len) return
-      const ux = (at.x - from.x) / len
-      const uy = (at.y - from.y) / len
-      const shape = lineEnd(kind, at.x, at.y, ux, uy, s.w, wSize, lSize)
-      if (!shape) return
-      if (shape.open) ends.push({ t: 'path', d: shape.d, stroke: { paint: { t: 'color', color: c }, width: s.w, join: 'miter', cap: 'butt' } })
-      else ends.push({ t: 'path', d: shape.d, fill: { t: 'color', color: c } })
-      // the line ends under the head, not past its point (no further than half the segment)
-      const cut = Math.min(shape.inset, len / 2)
-      if (cut > 0) back(-ux * cut, -uy * cut)
-    }
-    const tail = subs[subs.length - 1]
-    if (s.tail && !tail.closed) {
-      const segs = tail.segs as Exclude<Seg, { k: 'Z' }>[]
-      const last = segs[segs.length - 1]
-      const before = last.k === 'C' ? { x: last.x2, y: last.y2 } : segs[segs.length - 2]
-      end(s.tail, s.tailW, s.tailLen, last, before, (dx, dy) => {
-        last.x += dx
-        last.y += dy
-        if (last.k === 'C') (last.x2 += dx), (last.y2 += dy)
-      })
-    }
-    if (s.head && !subs[0].closed) {
-      const segs = subs[0].segs as Exclude<Seg, { k: 'Z' }>[]
-      const first = segs[0]
-      const second = segs[1].k === 'C' ? { x: segs[1].x1, y: segs[1].y1 } : segs[1]
-      end(s.head, s.headW, s.headLen, first, second, (dx, dy) => {
-        first.x += dx
-        first.y += dy
-        const nx = segs[1]
-        if (nx.k === 'C') (nx.x1 += dx), (nx.y1 += dy)
-      })
-    }
+  const { line, heads } = s.head || s.tail ? withEnds(d, s) : { line: d, heads: [] }
+  // a see-through line and its ends are drawn whole and then made see-through: of one color where they overlap
+  const color = heads.length ? { ...c, a: 1 } : c
+  const items: DrawItem[] = isCompound(s.cmpd)
+    ? compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: strokeOf(s, color, l.w) }))
+    : [{ t: 'path', d: line, stroke: strokeOf(s, color) }]
+  for (const head of heads) {
+    if (head.open) items.push({ t: 'path', d: head.d, stroke: { paint: { t: 'color', color }, width: s.w, join: 'miter', cap: 'butt' } })
+    else items.push({ t: 'path', d: head.d, fill: { t: 'color', color } })
   }
-  if (!isCompound(s.cmpd)) return [{ t: 'path', d: line, stroke }, ...ends]
-  return [...compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: { ...stroke, width: l.w } })), ...ends]
-}
-
-const END_SIZE: Record<EndSize, number> = { sm: 2, med: 3, lg: 5 }
-
-/**
- * A line end at (x, y) pointing along (ux, uy), sized as PowerPoint sizes them (2, 3 or 5 times the line's width, a
- * width under 2 pt counted as 2 pt): its outline, whether it is stroked (an open arrow), and how far the line stops
- * short of its end under it
- */
-export function lineEnd(kind: string, x: number, y: number, ux: number, uy: number, lineW: number, w?: EndSize, len?: EndSize): { d: Seg[]; open?: boolean; inset: number } | null {
-  const base = Math.max(lineW, 8 / 3)
-  const hw = (base * END_SIZE[w ?? 'med']) / 2
-  const l = base * END_SIZE[len ?? 'med']
-  // along the line (a) and across it (b) from the end
-  const p = (a: number, b: number) => ({ x: x + ux * a - uy * b, y: y + uy * a + ux * b })
-  const poly = (...q: { x: number; y: number }[]): Seg[] => [{ k: 'M', ...q[0] }, ...q.slice(1).map((v) => ({ k: 'L' as const, ...v })), { k: 'Z' }]
-  switch (kind) {
-    case 'triangle':
-      return { d: poly(p(0, 0), p(-l, hw), p(-l, -hw)), inset: l * 0.9 }
-    case 'stealth':
-      return { d: poly(p(0, 0), p(-l, hw), p(-l * 0.6, 0), p(-l, -hw)), inset: l * 0.55 }
-    case 'diamond':
-      return { d: poly(p(l / 2, 0), p(0, hw), p(-l / 2, 0), p(0, -hw)), inset: 0 }
-    case 'oval': {
-      // an ellipse about the end, turned along the line
-      const k = 0.5523
-      const a = l / 2
-      const pt = [p(a, 0), p(a, k * hw), p(k * a, hw), p(0, hw), p(-k * a, hw), p(-a, k * hw), p(-a, 0), p(-a, -k * hw), p(-k * a, -hw), p(0, -hw), p(k * a, -hw), p(a, -k * hw)]
-      const d: Seg[] = [{ k: 'M', ...pt[0] }]
-      for (let i = 0; i < 4; i++) {
-        const [c1, c2, e] = [pt[i * 3 + 1], pt[i * 3 + 2], pt[(i * 3 + 3) % 12]]
-        d.push({ k: 'C', x1: c1.x, y1: c1.y, x2: c2.x, y2: c2.y, x: e.x, y: e.y })
-      }
-      d.push({ k: 'Z' })
-      return { d, inset: 0 }
-    }
-    case 'arrow':
-      return { d: [{ k: 'M', ...p(-l, hw) }, { k: 'L', ...p(0, 0) }, { k: 'L', ...p(-l, -hw) }], open: true, inset: lineW / 2 }
-    default:
-      return null
-  }
+  return heads.length && c.a < 1 ? [{ t: 'group', opacity: c.a, items }] : items
 }
 
 /** the paragraph's text `scale` times as large, its lines `reduce` closer (text shrunk to fit its shape) */
@@ -880,7 +856,6 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   const flow = (tall: number) => {
     const at: { col: number; top: number }[] = []
     let col = 0
-    // (the first column from the text's top: the first paragraph's space before stays)
     let top = 0
     let height = 0
     for (let i = 0; i < lines.length; i++) {
@@ -930,8 +905,10 @@ function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
   const c = parseColor(sh.c)
   if (!c || c.a <= 0 || !items.length) return null
   const solid: Rgba = { ...c, a: 1 }
-  const shape = silhouette(items, solid)
-  if (!shape.length) return null
+  const flat = silhouette(items, solid)
+  if (!flat.length) return null
+  // (a shadow only moved is the group moved; a changed one has its paths changed, so that its blur is not changed with them)
+  const shape = slanted(sh) ? moved(flat, shadowMatrix(sh, box)) : flat
   const out: DrawItem[] = []
   if (sh.blur > 0.5) {
     const steps = Math.max(2, Math.min(8, Math.round(sh.blur / 2)))
@@ -946,17 +923,19 @@ function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
     }
   }
   out.push(...shape)
-  return { t: 'group', transform: shadowMatrix(sh, box), ...(c.a < 1 ? { opacity: c.a } : {}), items: out }
+  return { t: 'group', ...(slanted(sh) ? {} : { transform: shadowMatrix(sh, box) }), ...(c.a < 1 ? { opacity: c.a } : {}), items: out }
 }
 
-/** where a shadow is drawn, in its box's space: scaled about the point `algn` names, then moved */
-function shadowMatrix(sh: Shadow, box: Box): Matrix {
-  const [ax, ay] = ALIGN[sh.algn ?? 'b'] ?? [0.5, 1]
-  const px = ax * box.w
-  const py = ay * box.h
-  let m: Matrix = IDENTITY
-  if ((sh.sx ?? 1) !== 1 || (sh.sy ?? 1) !== 1) m = multiply(multiply(translate(-px, -py), scale(sh.sx ?? 1, sh.sy ?? 1)), translate(px, py))
-  return multiply(m, translate(sh.dx, sh.dy))
+/** `items` where the matrix `m` puts them: paths moved themselves, so that a blur grown around them stays as wide all round */
+function moved(items: DrawItem[], m: Matrix): DrawItem[] {
+  const k = Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]))
+  return items.map((it): DrawItem => {
+    if (it.t === 'path') return { ...it, d: transformPath(it.d, m), ...(it.stroke ? { stroke: { ...it.stroke, width: it.stroke.width * k, ...(it.stroke.dash ? { dash: it.stroke.dash.map((v) => v * k) } : {}) } } : {}) }
+    if (it.t !== 'group') return { t: 'group', transform: m, items: [it] }
+    const { transform, clip, items: held, ...group } = it
+    const inner = transform ? multiply(transform, m) : m
+    return { ...group, ...(clip ? { clip: transformPath(clip, inner) } : {}), items: moved(held, inner) }
+  })
 }
 
 /** how opaque a paint is: a gradient as its most opaque stop */
@@ -975,7 +954,9 @@ function silhouette(items: DrawItem[], c: Rgba): DrawItem[] {
       const stroke = it.stroke && it.stroke.width > 0 && alphaOf(it.stroke.paint) > 0 ? { ...it.stroke, paint: as(alphaOf(it.stroke.paint)) } : undefined
       if (fill || stroke) out.push({ t: 'path', d: it.d, ...(fill ? { fill } : {}), ...(it.rule ? { rule: it.rule } : {}), ...(stroke ? { stroke } : {}) })
     } else if (it.t === 'text') {
-      if (it.fill.a > 0) out.push({ ...it, fill: { ...c, a: c.a * it.fill.a } })
+      // (an `echo`: a copy and a search of the page have the text once)
+      const a = it.paint ? alphaOf(it.paint) : Math.max(it.fill.a, it.outline?.color.a ?? 0)
+      if (a > 0) out.push({ ...it, fill: { ...c, a: c.a * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { ...it.outline, color: { ...c, a: c.a * it.outline.color.a } } } : {}), echo: true })
     } else if (it.t === 'image') out.push({ t: 'path', d: rectPath(it.x, it.y, it.w, it.h), fill: as(it.opacity ?? 1) })
     else if (it.t === 'group') {
       const inner = silhouette(it.items, c)

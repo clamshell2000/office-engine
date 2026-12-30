@@ -106,8 +106,6 @@ for (const [name, body, sel, want] of BESIDE.slice(0, 4))
   })
 
 for (const [name, body, sel] of [
-  ['the end of a section', ends(cut('AAA', 'BBB')) + cut('CCC', 'DDD'), range('0', 1, '3', 1)],
-  ['the end of a section, and a table', cut('AAA', 'BBB') + ends(para('CCC')) + T + cut('EEE', 'FFF') + para('End'), range('1', 1, '5', 1)],
   ['a table of contents, and a table', cut('AAA', 'BBB') + T + TOC + para('End'), range('1', 1, '5', 1)],
 ] as const)
   test(`a page break beside it, and ${name} between: nothing is deleted, and nothing half`, async () => {
@@ -122,6 +120,27 @@ for (const [name, body, sel] of [
     expect(d.ed.input.lastSel).toEqual(sel)
     const again = await d.reopen()
     expect(shown(again.blocks)).toEqual(start)
+    d.close(), again.close()
+  })
+
+for (const [name, body, sel, want] of [
+  ['the end of a section', ends(cut('AAA', 'BBB')) + cut('CCC', 'DDD'), range('0', 1, '3', 1), ['ACC', '^DDD']],
+  ['the end of a section, and a table', cut('AAA', 'BBB') + ends(para('CCC')) + T + cut('EEE', 'FFF') + para('End'), range('1', 1, '5', 1), []],
+] as const)
+  test(`a page break beside it, and ${name} between: deleted, the break with it, and saved as shown`, async () => {
+    const d = await load(await bareDocx(body))
+    const start = shown(d.blocks)
+    opDelete(d.ed, sel)
+    await d.settle()
+    expect(d.blocks.some((b) => b.t === 'sect')).toBe(false)
+    if (want.length) expect(shown(d.blocks)).toContain(want[0])
+    const left = shown(d.blocks)
+    const again = await d.reopen()
+    expect(shown(again.blocks)).toEqual(left)
+    expect(await again.xml()).not.toContain('<w:pPr><w:sectPr')
+    d.ed.undo()
+    await d.settle()
+    expect(shown(d.blocks)).toEqual(start)
     d.close(), again.close()
   })
 

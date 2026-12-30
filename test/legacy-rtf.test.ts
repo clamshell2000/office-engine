@@ -781,7 +781,8 @@ describe('tables', () => {
     const c = t.rows[0].cells[0]
     expect(c.shd).toBe('#ffff00')
     expect(c.borders.t).toBe('0.5pt solid #000000')
-    expect(c.borders.b).toBe('2.25pt double #000000')
+    // (no width said: half a point for each of its three parts)
+    expect(c.borders.b).toBe('1.5pt double #000000')
     expect(t.rows[0].cells[1].borders.l).toBe('0.5pt solid #ff0000')
     expect(t.rows[0].cells[1].vAlign).toBe('middle')
     expect(t.rows[0].cells[0].pad).toEqual([0, 5.4, 0, 5.4])
@@ -1176,6 +1177,9 @@ describe('tables and sections', () => {
     expect(await part(doc(row('')))).not.toContain('tblpPr')
     const { blocks } = await open(doc(row('\\tposxc')))
     expect(blocks[0].t).toBe('tbl')
+    // and the view and the PDF have it: the table floats beside the paragraph after it
+    const { tables } = await open(doc(row('\\tposxr\\tpvpara\\tphmrg\\tdfrmtxtLeft180')))
+    expect(tables[0].fl).toMatchObject({ hRel: 'margin', hAlign: 'right', vRel: 'paragraph', dist: [0, 0, 0, 9] })
   })
 
   test('a right-to-left table keeps its columns from the right (#794)', async () => {
@@ -1300,4 +1304,10 @@ describe('a page background with a fill of another kind', () => {
     expect(await part(rtf)).toContain('<w:background w:color="FF0000"/>')
     expect(texts((await open(rtf)).paras)).toEqual(['text'])
   })
+})
+
+test('drop caps (\\dropcapli, \\dropcapt)', async () => {
+  const xml = await part(doc(String.raw`\pard\keepn\dropcapli3\dropcapt1 D\par\pard\dropcapli2\dropcapt2 M\par\pard rop\par`))
+  expect(xml).toContain('w:dropCap="drop" w:lines="3"')
+  expect(xml).toContain('w:dropCap="margin" w:lines="2"')
 })

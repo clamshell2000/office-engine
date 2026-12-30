@@ -1,3 +1,4 @@
+import { headerRows } from '../../core/docx/structure'
 import { isHidden } from '../../core/docx/table-look'
 import type { Block, Paragraph, Table, TableCell, TableRow } from '../../core/docx/types'
 
@@ -75,6 +76,24 @@ export function gapsOf(t: Table): Gap[][] {
 
 export type NewPara = (template: TableCell) => Paragraph
 
+/** the names of the rows of `t`, and of its first `n` columns: see `named` */
+export const rowIds = (t: { rows: { id?: number }[] }): number[] => t.rows.map((r, i) => r.id ?? -1 - i)
+export const colIds = (t: { cols: number[]; ids?: number[] }, n = t.cols.length): number[] => Array.from({ length: n }, (_, g) => t.ids?.[g] ?? -1 - g)
+
+/**
+ * `t` with a name for each row and column, as a command that puts some in or takes some out starts from. Two people who
+ * change a table at once mean the same row by it, wherever it stands by then (see `mergeTable`). While none was put in or
+ * taken out, their places name them, the same on every copy; a new one has the id of a paragraph made for it.
+ */
+export function named(t: Table): Table {
+  if (t.ids && t.rows.every((r) => r.id !== undefined)) return t
+  const ids = rowIds(t)
+  return { ...t, ids: colIds(t, gridOf(t).nCols), rows: t.rows.map((r, i) => (r.id === undefined ? { ...r, id: ids[i] } : r)) }
+}
+
+/** the name of a row or column made of the cells `made` (none: under merged cells alone) */
+const newId = (made: TableCell[], tpl: TableCell, mk: NewPara) => (made[0]?.blocks[0] as Paragraph | undefined ?? mk(tpl)).pid
+
 function blankCell(tpl: TableCell, mk: NewPara, colSpan = 1): TableCell {
   return { ...tpl, blocks: [mk(tpl)], colSpan, rowSpan: 1, made: true, tc: undefined }
 }
@@ -108,6 +127,7 @@ export function newRowAt(t: Table, ri: number, below: boolean): number {
 }
 
 export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Table {
+  t = named(t)
   const { cells, nCols, at } = gridOf(t)
   const target = newRowAt(t, ri, below)
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
@@ -142,9 +162,11 @@ export function insertRow(t: Table, ri: number, below: boolean, mk: NewPara): Ta
   }
   const tplRow = t.rows[ri]
   // (a new row is not the deleted one it stands beside)
-  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, tc: undefined, made: true }
+  const row: TableRow = { ...tplRow, ...(tplRow.before !== undefined ? { before } : {}), cells: newCells, id: newId(newCells, cells[0].cell, mk), tc: undefined, made: true }
   // (nor a hidden one: one that is shown for its merged cell, see `isHidden`)
   if (row.hidden) row.hidden = false
+  // (nor a header row, put in below them all: it is the first one of what they are the header of)
+  if (row.header && target >= headerRows(t.rows)) row.header = false
   rows.splice(target, 0, row)
   return { ...t, rows }
 }
@@ -162,6 +184,7 @@ function fillBefore(row: TableRow, g: number, tpl: TableCell, over: GridCell[], 
 
 export function deleteRow(t: Table, ri: number, mk: NewPara): Table | null {
   if (t.rows.length <= 1) return null
+  t = named(t)
   const { cells } = gridOf(t)
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   // (no further than the table's last row: a span an older editor, or a collaborator's, left may pass it)
@@ -192,7 +215,9 @@ export function deleteRow(t: Table, ri: number, mk: NewPara): Table | null {
 }
 
 export function insertCol(t: Table, g0: number, right: boolean, mk: NewPara): Table {
+  t = named(t)
   const { cells, nCols, at } = gridOf(t)
+  const made: TableCell[] = []
   const g = right ? g0 + 1 : g0
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
   const total = t.cols.reduce((a, b) => a + b, 0)
@@ -210,14 +235,19 @@ export function insertCol(t: Table, g0: number, right: boolean, mk: NewPara): Ta
     // (a row that merged cells from above cover whole has none of its own: made from the one beside the new column, or
     // the column would have a hole in that row)
     const tpl = (rowCells[Math.max(0, before - 1)] ?? at(ri, g - 1) ?? at(ri, g))?.cell
-    if (tpl) rows[ri].cells.splice(before, 0, blankCell(tpl, mk))
+    if (!tpl) return
+    made.push(blankCell(tpl, mk))
+    rows[ri].cells.splice(before, 0, made[made.length - 1])
   })
   const cols = [...(t.cols.length ? t.cols : new Array(nCols).fill(total / Math.max(1, nCols)))]
   cols.splice(g, 0, cols[Math.min(g0, cols.length - 1)] ?? 72)
-  return { ...t, rows, cols: total ? scaleCols(cols, total) : cols }
+  const ids = [...t.ids!]
+  ids.splice(g, 0, newId(made, cells[0].cell, mk)!)
+  return { ...t, rows, cols: total ? scaleCols(cols, total) : cols, ids }
 }
 
 export function deleteCol(t: Table, g: number): Table | null {
+  t = named(t)
   const { cells, nCols } = gridOf(t)
   if (nCols <= 1) return null
   const rows = t.rows.map((r) => ({ ...r, cells: [...r.cells] }))
@@ -246,7 +276,7 @@ export function deleteCol(t: Table, g: number): Table | null {
   const total = t.cols.reduce((a, b) => a + b, 0)
   const cols = [...t.cols]
   cols.splice(g, 1)
-  return { ...t, rows: left, cols: total && cols.length ? scaleCols(cols, total) : cols }
+  return { ...t, rows: left, cols: total && cols.length ? scaleCols(cols, total) : cols, ids: t.ids!.filter((_, k) => k !== g) }
 }
 
 /** whether two top-level blocks are the same one: a paragraph by its id, a table by its id or its body item, a section break by the paragraph of the file that has it */
@@ -411,7 +441,10 @@ export function fillCells(t: Table, r0: number, g0: number, seeds: CellSeed[][],
     const at = newRowAt(next, low, true)
     next = insertRow(next, low, true, mk)
     const made = next.rows[at]
-    const more = Array.from({ length: seeds.length - to.length - 1 }, () => ({ ...made, cells: made.cells.map((c) => ({ ...c, blocks: [mk(c)] })) }))
+    const more = Array.from({ length: seeds.length - to.length - 1 }, () => {
+      const cells = made.cells.map((c) => ({ ...c, blocks: [mk(c)] }))
+      return { ...made, cells, id: newId(cells, next.rows[low].cells[0], mk) }
+    })
     next.rows.splice(at + 1, 0, ...more)
     to = into()
   }
@@ -498,7 +531,7 @@ export function cellsIn(t: Table, r: CellRect, hidden = false): GridCell[] {
 export function tableOfCells(t: Table, r: CellRect): Table {
   const rows: TableRow[] = []
   for (let ri = r.r0; ri <= r.r1; ri++) {
-    const { before = 0, ...row } = t.rows[ri]
+    const { before = 0, id: _, ...row } = t.rows[ri]
     // (one shown for a merged cell that is not among these is shown here too)
     rows.push({ ...row, hidden: isHidden(t.rows[ri]) || undefined, ...(before > r.g0 ? { before: Math.min(before, r.g1 + 1) - r.g0 } : {}), cells: [] })
   }

@@ -3,7 +3,7 @@
  * workbook), the HYPERLINK function its formula calls, or the web and mail addresses written in its text.
  */
 import { findLinks } from '../url'
-import { parseFormula, stripFunctionPrefixes, type Ast } from './formula'
+import { ANY_NAME, parseFormula, stripFunctionPrefixes, type Ast } from './formula'
 import type { Rel } from '../opc'
 import { linksAfter, placeRels, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
@@ -158,7 +158,7 @@ async function formulaLink(wb: XlsxWorkbook, sheet: number, d: SheetData, r: num
   const key = r * MAX_COL + c
   let ast: Ast | undefined
   try {
-    ast = addressOf(parseFormula(formula.replace(/^=/, '')))
+    ast = addressOf(parseFormula(formula.replace(/^=/, ''), undefined, ANY_NAME))
   } catch {
     return undefined
   }

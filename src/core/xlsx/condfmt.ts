@@ -16,7 +16,7 @@ import { Area, originOf, within } from './cond-area'
 import { ICON_SETS } from './cond-icons'
 import { getDate1904, hasOrder, isoToSerial, setDate1904, setDayFirst } from './formula/dates'
 import { compare, parseNumberText } from './formula/values'
-import { FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
+import { ANY_NAME, FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
 import { formatText, formatValue, type ShownSigns } from './numfmt'
 import { borderCss, fillCss } from './styles'
 import { parseSqref } from './validation'
@@ -74,7 +74,7 @@ class Formula {
   readonly ast: Ast
 
   constructor(private text: string) {
-    this.ast = parseFormula(text)
+    this.ast = parseFormula(text, undefined, ANY_NAME)
     this.shift = translator(text)
   }
 
@@ -89,7 +89,7 @@ class Formula {
     let a = this.asts.get(text)
     if (a === undefined) {
       try {
-        a = parseFormula(text)
+        a = parseFormula(text, undefined, ANY_NAME)
       } catch {
         a = null
       }
@@ -142,7 +142,7 @@ function columnFree(a: Ast, names: XlsxWorkbook['names'], ranged = false, depth 
       const defs = depth < 8 ? names.get(a.name.toLowerCase()) : undefined
       return !!defs && defs.every((def) => {
         try {
-          return columnFree(parseFormula(def.text), names, ranged, depth + 1)
+          return columnFree(parseFormula(def.text, undefined, ANY_NAME), names, ranged, depth + 1)
         } catch {
           return false
         }
@@ -190,7 +190,7 @@ function sheetsRead(a: Ast, wb: XlsxWorkbook, own: number, out: Set<number>, dep
       if (depth >= 8) return false
       for (const def of defs) {
         try {
-          if (!sheetsRead(parseFormula(def.text), wb, own, out, depth + 1)) return false
+          if (!sheetsRead(parseFormula(def.text, undefined, ANY_NAME), wb, own, out, depth + 1)) return false
         } catch {
           // (a name that cannot be read reads nothing)
         }

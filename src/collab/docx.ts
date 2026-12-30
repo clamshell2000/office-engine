@@ -37,6 +37,7 @@ import { withReviews, type ReviewOp } from './docx-moves'
 import { cutsOf, reviewSteps } from './docx-review'
 import { givenRuns, namesOf } from '../react/docx/given'
 import { keepCells, leftAsIs, mergedInto, type Into } from '../react/docx/cells'
+import { mergeTable, readShape, sentShape, type SentShape } from '../react/docx/table-merge'
 import { dict } from '../core/dict'
 
 export interface DocxHost {
@@ -72,8 +73,11 @@ export type DocxOp =
    * their cell was merged into another, with the paragraph of it they would follow: text put in one goes there. Those an
    * Undo takes out of a merged cell too, with the text they have: one that has another by now is put there.
    * `put`: those it put in the cells: an editor that has none of that id takes it from `next`
+   * `was`: the tables it changed, as it found them, without what their cells hold: the change is what differs, and is made
+   * on the table as each editor has it (see table-merge.ts). A table of `next` that was there and is not among them is
+   * only one of the blocks around the change
    */
-  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: Into[]; put?: number[] }
+  | { t: 'blocks'; before: BKey[]; prev: BKey | null; next: Block[]; set?: number[]; gone?: number[]; moved?: Span[]; cells?: boolean; into?: Into[]; put?: number[]; was?: SentShape[] }
   /**
    * An edit of these paragraphs that changed nothing, or of which nothing was left to do by the time it was sent: the
    * others are only told of it, see `arrived`
@@ -997,7 +1001,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     const moved = c.moved ? movedIn(w.before, w.next, c.moved, set) : withoutEmpty(w.before, w.next)
     // (the paragraph the text of another goes to is written by the change)
     if (!c.moved && moved) for (const [from, , , to] of moved) if (from !== to && !set.includes(to)) set.push(to)
-    const told = this.toldOfCells(w.before, w.next)
+    const told = this.toldOfCells(w.before, w.next, w.bi)
     set.push(...told.set)
     push(
       { t: 'blocks', before: w.before.map(bkey).filter((k): k is BKey => !!k), prev, next: w.next.map((b) => this.tag(b)), ...(set.length ? { set } : {}), ...(gone.length ? { gone } : {}), ...(moved ? { moved } : {}), ...told.op },
@@ -1005,11 +1009,12 @@ export class DocxCollab implements Adapter<DocxOp> {
     )
   }
 
-  /** what a change of tables says of their cells: see `cells`, `into`, `put` and `set` of `DocxOp` */
-  private toldOfCells(before: Block[], next: Block[]): { set: number[]; op: { cells?: boolean; into?: Into[]; put?: number[] } } {
+  /** what a change of tables says of their cells, and of the tables: see `cells`, `into`, `put`, `was` and `set` of `DocxOp` */
+  private toldOfCells(before: Block[], next: Block[], bi: number): { set: number[]; op: { cells?: boolean; into?: Into[]; put?: number[]; was?: SentShape[] } } {
     const set: number[] = []
     const put: number[] = []
     const into: Into[] = []
+    const shapes: SentShape[] = []
     let cells = false
     for (const t of next) {
       const was = t.t === 'tbl' && before.find((b): b is Table => b.t === 'tbl' && matches(b, bkey(t)!))
@@ -1019,8 +1024,9 @@ export class DocxCollab implements Adapter<DocxOp> {
       const pids = new Set(pidsOf([was]))
       for (const p of parasOf(t)) if (!old.has(p)) (pids.has(p.pid!) ? set : put).push(p.pid!)
       into.push(...mergedInto(was, t))
+      if (t !== was) shapes.push(sentShape(t.fit ? was : this.ed.gridded(was, bi + before.indexOf(was)), t))
     }
-    return { set: uniq(set), op: { ...(cells ? { cells } : {}), ...(into.length ? { into } : {}), ...(put.length ? { put } : {}) } }
+    return { set: uniq(set), op: { ...(cells ? { cells, was: shapes } : {}), ...(into.length ? { into } : {}), ...(put.length ? { put } : {}) } }
   }
 
   // ---------------------------------------------------------------- adapter
@@ -1122,6 +1128,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         const keys = [...op.before, ...(op.prev ? [op.prev] : []), ...op.next.map(bkey).filter((k): k is BKey => !!k)]
         const out = keys.map((k) => ('p' in k ? 'p' + k.p : 's' in k ? 's' + k.s : 't' + (k.item ?? 'n' + k.tid)))
         for (const pid of pidsOf(op.next)) out.push('p' + pid)
+        // (put in at the top of the document, after no block: which of two such stands first is the server's order too)
+        if (!op.before.length && !op.prev) out.push('top')
         // the cells of a table it takes away too: typing in one of them, received while the removal is still on its
         // way, went to a table that was not there, and was missing from the table when the removal did not hold
         // (another table put between its blocks meanwhile) and the table came back as it was before that typing
@@ -1149,10 +1157,14 @@ export class DocxCollab implements Adapter<DocxOp> {
     return ed.busy ? undefined : (d ?? undefined)
   }
 
+  /** the paragraphs a change of a table took out of its cells when it was made here: somebody else's among them, that it says nothing of */
+  private readonly taken = new WeakMap<DocxOp, number[]>()
+
   conflicts(pending: DocxOp[], remote: DocxOp[]): boolean {
     // (which paragraphs or comments a review / settle changes is known only once it is made)
     if (remote.some((o) => o.t === 'review' || isSettle(o)) || pending.some(isSettle)) return true
     const mine = new Set(pending.flatMap((o) => this.touched(o)))
+    for (const o of pending) for (const pid of this.taken.get(o) ?? []) mine.add('p' + pid)
     // (the revert of a change of a table puts back its cells as they were: with those someone added a paragraph to since)
     for (const o of pending) if (o.t === 'blocks' && toldBy(o).cells) for (const b of this.st.blocks) if (b.t === 'tbl' && o.next.some((x) => matches(x, bkey(b)!))) for (const p of parasOf(b)) mine.add('p' + p.pid)
     // (a change of several blocks can be held up here by what someone else put between them: once that goes again, it is to be
@@ -1455,13 +1467,19 @@ export class DocxCollab implements Adapter<DocxOp> {
       const { set, gone, cells, into, put } = toldBy(op)
       if (cells) {
         const had = new Set([...pidsOf(op.next), ...gone])
+        const shapes = Array.isArray(op.was) ? op.was.filter(isObj) as unknown as SentShape[] : undefined
         next = next.map((b) => {
           const k = b.t === 'tbl' && bkey(b)
           const cur = k && op.before.some((x) => matches(b, x)) ? before.find((x): x is Table => x.t === 'tbl' && matches(x, k)) : undefined
           if (!cur || b.t !== 'tbl') return b
-          const t = keepCells(b, cur, had, set, into.values(), put)
+          const sent = shapes?.find((x) => matches(b, { tid: x.tid, item: x.item }))
+          if (shapes && !sent) return cur
+          const was = sent && readShape(sent, b)
+          const t = (was && mergeTable(was, b, cur, { set, put, into })) ?? keepCells(b, cur, had, set, into.values(), put)
           return leftAsIs(t, cur) ? cur : t
         })
+        const stay = new Set(pidsOf(next))
+        this.taken.set(op, pidsOf(before.filter((b) => b.t === 'tbl')).filter((pid) => !stay.has(pid)))
       }
       // paragraphs around a table keep their current text: the op is about the blocks, not their content. One that a
       // concurrent edit took away stays away (its text went where that edit put it; the file wouldn't get it back)

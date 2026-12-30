@@ -1,9 +1,10 @@
 import { Fragment, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { StringsProvider, type Strings } from '../strings'
+import { placeFloats } from '../docx/float'
 import { stylesText } from '../injectStyles'
 import { copyFonts } from '../common/fonts'
-import { layoutTabs } from '../docx/tabs'
+import { flowTabs, layoutTabs } from '../docx/tabs'
 import type { SvgPages } from '../../core/worker/protocol'
 
 /** Content laid out for paper: PDF / print and standalone HTML. */
@@ -30,6 +31,8 @@ export interface Printable {
   fonts?: SvgPages['fonts']
   /** a picture shown more than once is written into the web page once */
   sharePictures?: boolean
+  /** content that reflows (a document's web page): its own CSS, and how wide it is on paper (px) */
+  flow?: { css: string; width: number }
   /** pages that are SVG pictures, in place of `node`: added a few at a time, so that the tab answers */
   paper?: SvgPages['pages']
 }
@@ -94,8 +97,69 @@ html, body { margin: 0; padding: 0; background: #fff; }
 }
 `
 
+/** a document's web page, which reflows (see docx/flow-doc.tsx) */
+const FLOW_CSS = `
+.de-flow-section { margin: 0 auto; box-sizing: border-box; display: flow-root; isolation: isolate; }
+/* (a float of a header stays in it) */
+.de-flow-header, .de-flow-footer { display: flow-root; }
+/* a table, a formula: in a box that scrolls where it cannot be narrower */
+.de-flow-scroll { display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+.de-flow .de-flow-scroll > .de-tbl-wrap { margin: 0; }
+/* (no margin of the page to go out into from a cell, whose box cuts what stands out of it) */
+.de-flow td { --de-side: 0px; --de-side-right: 0px; }
+.de-flow .de-math { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; }
+.de-flow .de-math[data-display] { display: block; }
+/* (clipped a little past its box: the browser counts what is in a scaled box at its size before scaling) */
+.de-flow-fit { display: inline-block; position: relative; container-type: inline-size; vertical-align: bottom; text-indent: 0; overflow: clip; overflow-clip-margin: 6px; }
+.de-flow-fit > span { display: block; position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.de-flow-float { text-indent: 0; text-align: left; white-space: normal; max-width: 100%; }
+.de-flow-side, .de-flow-block { display: block; }
+/* (what it holds is as wide as it, a picture in the middle of a float that has the whole line) */
+.de-flow-float > span { display: block; }
+.de-flow-float > span:is(:has(> img), :has(> a > img)) { text-align: center; line-height: 0; }
+.de-flow-float > :is(.de-flow-fit, .de-tbox) { display: block; margin-inline: auto; }
+.de-flow-float.de-flow-row { display: flex; align-items: flex-end; justify-content: center; }
+.de-flow-float.de-flow-row > span { flex: 0 1 auto; }
+.de-flow-over, .de-flow-behind { position: absolute; display: block; }
+.de-flow-over { z-index: 1; }
+.de-flow-behind { z-index: -1; }
+.de-flow .de-p { position: relative; }
+.de-flow-strut { width: 0; }
+.de-flow-box { position: relative; max-width: 100%; }
+.de-flow-back { position: absolute; inset: 0; container-type: size; }
+.de-flow-back > .de-draw { display: block; }
+/* WebKit (only it knows hanging punctuation) scrolls to a tab that hangs past the end of a line */
+@supports (hanging-punctuation: first) {
+  .de-flow .de-flow-tabbed { overflow-x: clip; }
+}
+/* the tabs, said for any width of line (see flowTabs) */
+/* (a container takes no width from its text, and does not go round a float: under one that leaves it too little) */
+.de-flow .de-p[data-flow-tabs] { container-type: inline-size; min-width: min(100%, 12em); }
+.de-flow .de-tabchar[data-on]::before { letter-spacing: var(--docx-flow-gap, var(--docx-gap, 0px)); }
+/* (a drop cap is as wide as its letter, not as the column) */
+.de-flow .de-p[data-cap] { width: max-content; }
+.de-flow .de-print-notes { margin: 0 auto; background: transparent; padding-bottom: 24px; }
+@media screen {
+  .de-print.de-flow { padding: 0; }
+}
+/* (a break of a column only where there are columns: in one column it would start a column beside the page) */
+@media screen and (min-width: 521px) {
+  .de-flow .de-flow-cols .de-flow-column { break-before: column; }
+}
+/* (narrower than the paper: the columns of a table give way to what they hold) */
+@media screen and (max-width: 700px) {
+  .de-flow .de-tbl { table-layout: auto; }
+}
+@media print {
+  .de-flow-section, .de-flow .de-print-notes { max-width: none !important; padding: 0 !important; }
+  .de-flow-scroll { overflow: visible; }
+  .de-flow .de-flow-page { break-before: page; }
+  .de-flow .de-flow-column { break-before: column; }
+}
+`
+
 const cssFor = (p: Printable) =>
-  `${stylesText}\n${PRINT_CSS}\n@page { size: ${p.size}; margin: ${p.margin}; }\n` + Object.entries(p.named ?? {}).map(([name, size]) => `@page ${name} { size: ${size}; margin: ${p.margin}; }\n`).join('')
+  `${stylesText}\n${PRINT_CSS}\n${p.flow ? `${FLOW_CSS}\n${p.flow.css}\n` : ''}@page { size: ${p.size}; margin: ${p.margin}; }\n` + Object.entries(p.named ?? {}).map(([name, size]) => `@page ${name} { size: ${size}; margin: ${p.margin}; }\n`).join('')
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -332,7 +396,9 @@ async function mount(p: Printable, title: string, strings: Strings, { signal, fi
   style.textContent = cssFor(p)
   doc.head.appendChild(style)
   const host = doc.createElement('div')
-  host.className = 'de-print'
+  host.className = p.flow ? 'de-print de-flow' : 'de-print'
+  // (laid out as wide as the paper: the tabs are measured on lines of the document's width)
+  if (p.flow) frame.style.width = `${Math.ceil(p.flow.width) + 40}px`
   doc.body.appendChild(host)
   // (pictured pages are written as they are: React, rendering into the host later, would take them out again)
   const root = p.paper ? undefined : createRoot(host)
@@ -357,7 +423,10 @@ async function mount(p: Printable, title: string, strings: Strings, { signal, fi
     fitText(host, file)
     // (the tab stops of a Word document: as on the screen)
     layoutTabs(host)
+    if (p.flow) flowTabs(host)
     listElements(host)
+    // (the floats of a Word document's pages: where the pages stand now, with their pictures and fonts in)
+    placeFloats(host)
     oneOfEach(host)
     signal?.throwIfAborted()
   } catch (e) {

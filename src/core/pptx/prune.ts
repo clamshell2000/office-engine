@@ -97,7 +97,7 @@ export function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>(
 }
 
 /** `n` and every element below it, both branches of an `mc:AlternateContent` with them */
-function each(n: RNode, f: (x: RNode) => void) {
+export function each(n: RNode, f: (x: RNode) => void) {
   f(n)
   for (const c of n.c) if (isNode(c)) each(c, f)
 }
@@ -173,7 +173,7 @@ const delayOf = (group: RNode) => {
  * the place of did (on the click, after the previous one), and the groups after a group that went start as much
  * earlier as it took (the delay of the next one minus its own, as the file has them).
  */
-function keepSequences(timing: RNode): () => void {
+export function keepSequences(timing: RNode): () => void {
   const fixes: (() => void)[] = []
   each(timing, (seq) => {
     if (local(seq.q) !== 'seq') return
@@ -213,18 +213,16 @@ function aimsAt(tgtEl: RNode | undefined, gone: Set<number>): boolean {
 const EMPTY_GOES = /^(childTnLst|tnLst|subTnLst|stCondLst|endCondLst|nextCondLst|prevCondLst|Choice|Fallback)$/
 
 /**
- * Removes from the time node tree below `n` what targets a deleted shape; true when `n` is to go too: an effect on
- * the shape, a list left empty, a node whose children all went, a sequence only a click on the shape would start.
- * `cut` is given what is removed.
+ * Removes from the time node tree below `n` what `goes`; true when `n` is to go too: it goes itself, it is a list left
+ * empty, a node whose children all went, a sequence nothing is left to start. `cut` is given what is removed.
  */
-function pruneNode(n: RNode, gone: Set<number>, cut: (x: RNode) => void): boolean {
+function pruneNode(n: RNode, goes: (x: RNode) => boolean, cut: (x: RNode) => void): boolean {
   const l = local(n.q)
-  const acts = kidOf(n, 'cBhvr') ?? kidOf(n, 'cMediaNode')
-  if (acts && aimsAt(kidOf(acts, 'tgtEl'), gone)) return true
-  if (l === 'cond' || l === 'endSync') return aimsAt(kidOf(n, 'tgtEl'), gone)
+  if (goes(n)) return true
+  if (l === 'cond' || l === 'endSync') return false
   const lost = new Set<string>()
   n.c = n.c.filter((c) => {
-    if (!isNode(c) || !pruneNode(c, gone, cut)) return true
+    if (!isNode(c) || !pruneNode(c, goes, cut)) return true
     lost.add(local(c.q))
     cut(c)
     return false
@@ -237,7 +235,7 @@ function pruneNode(n: RNode, gone: Set<number>, cut: (x: RNode) => void): boolea
 }
 
 /** `shape id:build group` of every effect there is */
-function builds(timing: RNode): Set<string> {
+export function builds(timing: RNode): Set<string> {
   const out = new Set<string>()
   each(timing, (n) => {
     const grp = local(n.q) === 'cTn' ? getAttr(n, 'grpId') : undefined
@@ -246,14 +244,27 @@ function builds(timing: RNode): Set<string> {
   return out
 }
 
-/** prunes one `p:timing`; true when nothing is left of it */
-function pruneTiming(timing: RNode, gone: Set<number>, cut: (x: RNode) => void): boolean {
+/** what of a time node tree targets a shape of `gone`: an effect, a condition on a click of it */
+export function aimedAt(gone: Set<number>): (n: RNode) => boolean {
+  return (n) => {
+    const l = local(n.q)
+    if (l === 'cond' || l === 'endSync') return aimsAt(kidOf(n, 'tgtEl'), gone)
+    const acts = kidOf(n, 'cBhvr') ?? kidOf(n, 'cMediaNode')
+    return !!acts && aimsAt(kidOf(acts, 'tgtEl'), gone)
+  }
+}
+
+/**
+ * Prunes one `p:timing` of what `goes` (see `pruneNode`) and of the build entries that are then of nothing, those of
+ * the shapes `gone` too; true when nothing is left of it.
+ */
+export function pruneTiming(timing: RNode, goes: (x: RNode) => boolean, gone: Set<number> = new Set(), cut: (x: RNode) => void = () => {}): boolean {
   const before = builds(timing)
   const settle = keepSequences(timing)
   let changed = false
   timing.c = timing.c.filter((c) => {
     if (!isNode(c) || local(c.q) !== 'tnLst') return true
-    const drop = pruneNode(c, gone, (x) => ((changed = true), cut(x)))
+    const drop = pruneNode(c, goes, (x) => ((changed = true), cut(x)))
     if (drop) cut(c)
     changed ||= drop
     return !drop
@@ -286,7 +297,7 @@ function unaim(root: RNode, gone: Set<number>, cut: (x: RNode) => void) {
       const l = local(c.q)
       if ((l === 'stCxn' || l === 'endCxn') && gone.has(Number(getAttr(c, 'id') ?? NaN))) return false
       if (l === 'timing') {
-        if (!pruneTiming(c, gone, cut)) return true
+        if (!pruneTiming(c, aimedAt(gone), gone, cut)) return true
         cut(c)
         return false
       }

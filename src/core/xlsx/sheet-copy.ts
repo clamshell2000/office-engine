@@ -14,6 +14,7 @@ import { relIdsIn, relPrefixes } from '../pptx/prune'
 import { usedBlocks } from './comments'
 import { followNodes, rewriteDrawn, rewriteFor, rewriteTable } from './follow'
 import { renameSheetInFormula, tableRenamer } from './formula'
+import { quoteSheet } from './formula/refs'
 import { MAX_COL, MAX_ROWS } from './limits'
 import type { NotCopied } from './types'
 
@@ -194,7 +195,13 @@ export async function copySheet(pkg: OpcPackage, copy: SheetCopy, xml: string): 
       if (!own.any) return undefined
       const made = await pkg.clonePart(target, (t) => !TOGETHER.test(t))
       pkg.setPart(made, own.xml)
-      await rewriteDrawn(pkg, await partsUnder(pkg, made, 'drawing'), formula, copy.names, { from: from.name, to: to.name })
+      // (a chart names a name of the workbook as `[0]!Name`: the copy's own, where it gets one, see `copyLocalNames`)
+      const chart = (f: string) =>
+        formula(f.replace(/\[0\]!([\p{L}_\\][\p{L}\p{N}_.\\?]*)/gu, (all, name: string) => {
+          const def = /^_xl/i.test(name) ? undefined : copy.names.get(name.toLowerCase())
+          return def !== undefined && formula(def) !== def ? `${quoteSheet(to.name)}!${name}` : all
+        }))
+      await rewriteDrawn(pkg, await partsUnder(pkg, made, 'drawing'), chart, copy.names, { from: from.name, to: to.name })
       return made
     },
     table: async (r, target) => {

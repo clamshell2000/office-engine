@@ -799,6 +799,7 @@ class PdfWriter {
     }
     ctx.ops.push(`${n(stroke.width)} w`)
     if (stroke.dash?.length) ctx.ops.push(`[${stroke.dash.map(n).join(' ')}] 0 d`)
+    if (stroke.join === 'miter' && stroke.miter) ctx.ops.push(`${n(stroke.miter)} M`)
     ctx.ops.push(`${{ butt: 0, round: 1, square: 2 }[stroke.cap ?? 'butt']} J`, `${{ miter: 0, round: 1, bevel: 2 }[stroke.join ?? 'miter']} j`, ops + (together ? (evenodd ? ' B*' : ' B') : ' S'), 'Q')
   }
 

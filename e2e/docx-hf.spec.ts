@@ -534,6 +534,21 @@ describe('docx: a press on an object of a header or footer', () => {
       return { text: p.textContent!, x: r.left + 20, right: r.right - 5, y: r.top + r.height / 2 }
     })
 
+  test('the menu there offers no Paste, which has no place to go, and has it on the text (#1165)', async () => {
+    const v = await openLong()
+    await onPicture(v)
+    const off = async (name: RegExp) => v.page.getByRole('menuitem', { name }).first().isDisabled()
+    const at = await middle(v, '.de-hf img >> nth=0')
+    await v.page.mouse.click(...at, { button: 'right' })
+    expect([await off(/^Cut/), await off(/^Paste(?! without)/), await off(/^Paste without formatting/)]).toEqual([true, true, true])
+    await v.page.keyboard.press('Escape')
+    const p = await inView(v)
+    await v.page.mouse.click(p.x, p.y)
+    await v.page.mouse.click(p.x, p.y, { button: 'right' })
+    expect([await off(/^Paste(?! without)/), await off(/^Paste without formatting/)]).toEqual([false, false])
+    expect(v.errors).toEqual([])
+  })
+
   test('pages scrolled after it, no key edits, selects or moves a caret; a click in the text brings it back', async () => {
     const v = await openLong()
     const cases: [string, () => Promise<unknown>][] = [
@@ -558,7 +573,8 @@ describe('docx: a press on an object of a header or footer', () => {
         async () => {
           await v.page.evaluate(() => navigator.clipboard.writeText('PASTED'))
           await v.page.mouse.click(...(await middle(v, '.de-hf img >> nth=0')), { button: 'right' })
-          await v.page.getByRole('menuitem', { name: /^Paste/ }).first().click()
+          expect(await v.page.getByRole('menuitem', { name: /^Paste/ }).first().isDisabled()).toBe(true)
+          await v.page.keyboard.press('Escape')
         },
       ],
       [

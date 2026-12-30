@@ -18,9 +18,10 @@ import { knownEncoding } from '../encoding'
 import { XlsxWorkbook } from '../xlsx/workbook'
 import { XlsxEditor } from '../xlsx/editor'
 import { noteBoxes } from '../xlsx/comments'
+import { refuseLongComment } from '../xlsx/comment-limit'
 import { readChartSheet, readSheetDrawings } from '../xlsx/drawings'
 import { readSparklines } from '../xlsx/sparkline-read'
-import { loadDelimited, readAnew, readFields } from '../xlsx/import'
+import { loadDelimited, readFields, startOf, type DelimitedImport } from '../xlsx/import'
 import { checkSheetName } from '../names'
 import { signsOf } from '../xlsx/numfmt'
 import { nameOf, placeOfText } from '../xlsx/named'
@@ -69,10 +70,10 @@ const WRITES = new Set<string>([
   'pptx.setText', 'pptx.shapes', 'pptx.slides', 'pptx.image', 'pptx.undo', 'pptx.forget', 'collab.pptx.apply', 'collab.pptx.revert',
   // (a fingerprint of the document between two writes, never half-way through one)
   // (a copy is of the cells between two writes: what the view hears after its answer is all that changed them since)
-  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf',
+  'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf', 'xlsx.checks',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.whole', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -80,7 +81,7 @@ type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
 /** the answers of two edits made one after the other, as one */
 function joined(a: XlsxEditResult, b: XlsxEditResult): XlsxEditResult {
   const both = <T>(x: T[] | undefined, y: T[] | undefined) => (x || y ? [...new Set([...(x ?? []), ...(y ?? [])])] : undefined)
-  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated }
+  return { ...a, ...b, sheetwide: true, layout: b.layout ?? a.layout, recalc: both(a.recalc, b.recalc), styles: both(a.styles, b.styles), relocated: b.relocated ?? a.relocated, ...(a.tablesAlso || b.tablesAlso ? { tablesAlso: b.tablesAlso ?? a.tablesAlso } : {}) }
 }
 
 /**
@@ -249,12 +250,15 @@ export class Engine {
     this.original = imported === 'code' && bytes ? new Blob([bytes as BlobPart], { type: source.type || 'text/plain' }) : null
     let undrawn: string | undefined
     let titles: Record<string, string> | undefined
+    const imp: DelimitedImport | null = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, dateOrder: params.dateOrder, onWarning: (text: string) => this.emit('warning', { text }) } : null
+    // (an encoding nobody knows is said when the sheet is loaded)
+    const start = imp ? await startOf(imp).catch(() => undefined) : undefined
     let zip = mail
       ? await ZipArchive.open(new BlobSource(mail.docx))
       : converted
         ? await ZipArchive.open(new BlobSource(converted.file))
         : imported
-          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of))))
+          ? await ZipArchive.open(new BlobSource(await plainToOffice(text ?? '', imported, name, language, source.type, (why) => (undrawn = why), (of) => (titles = of), start?.dates)))
           : await ZipArchive.open(source)
     // OpenDocument text / spreadsheet / presentation packages
     if (!converted && !imported && !mail) {
@@ -263,6 +267,7 @@ export class Engine {
       if (converted?.notNative) this.notice = `This OpenDocument file is saved as a Word document: ${converted.notNative}`
       if (converted) zip = await ZipArchive.open(new BlobSource(converted.file))
     }
+    this.lost = converted?.lost
     let from: OpenResult['from'] = mail?.from
     // Apple Pages / Keynote / Numbers: converted to a Word document / PowerPoint presentation / Excel workbook, shown read-only
     if (isIworkZip(zip)) ({ zip, from } = await openIwork(zip))
@@ -279,11 +284,8 @@ export class Engine {
     // (a workbook, a presentation: a copy that joins a room opens a snapshot of it, see `OpcPackage.ownOrder`)
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
-    const imp = tabular ? { source, sep: imported === 'tsv' ? '\t' : undefined, budget: params.residentCells, pageRows: params.pageRows, encoding: params.encoding, onWarning: (text: string) => this.emit('warning', { text }) } : null
-    // (an encoding nobody knows is said when the sheet is loaded)
-    const anew = !!imp && (await readAnew(imp).catch(() => false))
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(anew ? { readAnew: true as const } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),
@@ -416,6 +418,7 @@ export class Engine {
       case 'comments.set':
       case 'xlsx.comment': {
         const id = args[0] as string
+        if (this.xlsx) refuseLongComment(this.xlsx.comments.list(), id, args[1])
         const c = args[1] === null ? null : checkedComment(args[1])
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
@@ -457,6 +460,8 @@ export class Engine {
         return this.xed().listValues(args[0] as number, args[1] as number, args[2] as number, signsOf(args[3]))
       case 'xlsx.copy':
         return this.xed().copy(args[0] as number, args[1] as Range, args[2] as boolean | undefined, signsOf(args[3]), args[4] as boolean | undefined)
+      case 'xlsx.checks':
+        return this.xed().checks(args[0] as number, args[1] as Range[])
       case 'xlsx.formatOf':
         return this.xed().formatOf(args[0] as number, args[1] as Range)
       case 'xlsx.formats':
@@ -485,9 +490,9 @@ export class Engine {
         checkSheetName(args[0] as BookOp)
         return this.withHistory(this.xed().bookOp(args[0] as BookOp))
       case 'xlsx.import': {
-        const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }
+        const p = (args[2] ?? {}) as { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string; dateOrder?: DelimitedImport['dateOrder'] }
         const source = await ungzipped(await openSource(args[1] as DocSource, { signal: this.abort.signal }))
-        return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
+        return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, dateOrder: p.dateOrder, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
         return this.withHistory(this.xed().recompute(this.xed().undo(args[0] as number | undefined)))
@@ -498,12 +503,14 @@ export class Engine {
       case 'collab.xlsx.vet':
         return this.xc().vet(args[0] as XOp)
       case 'collab.xlsx.fields': {
-        const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string }
+        const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string; dateOrder?: DelimitedImport['dateOrder'] }
         const source = await ungzipped(await openSource(args[0] as DocSource, { signal: this.abort.signal }))
-        return readFields({ source, sep: p.sep, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name)
+        return readFields({ source, sep: p.sep, encoding: p.encoding, dateOrder: p.dateOrder, date1904: this.xlsx?.date1904, onWarning: (text) => this.emit('warning', { text }) }, p.name)
       }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
+      case 'collab.xlsx.whole':
+        return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined, args[3] as string | undefined)
       case 'collab.xlsx.lost':
         return this.xc().lost(args[0] as string[])
       case 'collab.xlsx.records':
@@ -552,7 +559,7 @@ export class Engine {
       case 'xlsx.unlocked': {
         const wb = this.need(this.xlsx)
         const d = wb.sheetsData.get(args[0] as number)
-        return d?.done ? wb.unlocked(d) : undefined
+        return d?.done ? wb.unlocked(args[0] as number, d) : undefined
       }
       case 'xlsx.hrefs':
         return this.need(this.xlsx).hrefs(args[0] as number, args[1] as number, args[2] as number)
@@ -667,6 +674,8 @@ export class Engine {
     })
   }
 
+  /** what of the file is not in the one it was converted to (see `Converted.lost`) */
+  private lost?: string
   private warned = new Set<string>()
   /** the package was built here from a file that is no Office document: the language in its styles is none of that file's */
   private builtHere = false
@@ -732,6 +741,7 @@ export class Engine {
     const pres = this.pptx
     if (!pres) throw new Error('PDF output is written for documents, workbooks and presentations')
     const all = pres.meta.slides
+    if (!all.length) throw new Error('The presentation has no slides')
     for (const i of opts.slides ?? []) if (!all[i]) throw new Error(`No slide #${i}`)
     // hidden slides only when asked for, even when named: a list of pages does not show what was hidden
     const which = (opts.slides ?? all.map((s) => s.index)).filter((i) => opts.hidden || !all[i].hidden)
@@ -943,6 +953,8 @@ export class Engine {
   private async save(as?: 'docx', mark?: SaveMark): Promise<Blob> {
     // (nothing is edited in a PDF: the file as it is)
     if (this.pdfFile) return new Blob([(await this.pdfFile.read(0, this.pdfFile.size)) as BlobPart], { type: 'application/pdf' })
+    // (saved as .odt, the file keeps what was not converted)
+    if (this.lost && !(this.odt && as !== 'docx')) this.warn(this.lost)
     // (the .odt writer takes a note or a header part that lost something for a change it cannot write)
     if (this.docx && this.odt && as !== 'docx') return docxToOdt(this.odt, await saveDocx(this.docx, true), (text) => this.warn(text))
     /** says in an Office file that it was changed, when it was: `from` is the save before what is no edit of its own */
@@ -978,7 +990,7 @@ export class Engine {
     this.pkg = this.kind = this.docx = this.xlsx = this.xlsxEd = this.pptx = this.pdfFile = this.xcollab = this.pcollab = undefined
     this.plainText = this.original = this.textFile = this.mail = null
     this.markdown = false
-    this.fileName = this.odt = this.notice = undefined
+    this.fileName = this.odt = this.notice = this.lost = undefined
     this.warned.clear()
   }
 

@@ -347,7 +347,8 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   // the paragraph's runs, each one element: an object, a tab laid out to its stop, or a text node
   const runs: { o: number; n: number; el: HTMLElement; text?: Text }[] = []
   for (const sp of el.querySelectorAll<HTMLElement>(':scope > [data-o], :scope > a > [data-o], :scope > button > [data-o]')) {
-    if (sp.hasAttribute('data-empty')) continue
+    // (a float that takes no room is on no line, see `takesNoRoom`)
+    if (sp.hasAttribute('data-empty') || sp.classList.contains('de-float')) continue
     let o = Number(sp.dataset.o)
     if (sp.hasAttribute('data-obj')) {
       runs.push({ o, n: 1, el: sp })

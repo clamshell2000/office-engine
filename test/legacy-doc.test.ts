@@ -396,6 +396,15 @@ describe('Word 97 binary → DOCX', () => {
     expect(document).toContain('<w:framePr w:w="3000" w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="2880" w:yAlign="top"/>')
   })
 
+  test('drop caps (sprmPDcs)', async () => {
+    const d = new DocBuilder()
+    d.p('D', 0, sprm(0x442c, 1 | (3 << 3)))
+    d.p('M', 0, sprm(0x442c, 2 | (2 << 3)))
+    const { document } = await parts(d.build())
+    expect(document).toContain('w:dropCap="drop" w:lines="3"')
+    expect(document).toContain('w:dropCap="margin" w:lines="2"')
+  })
+
   test('pictures: device-independent bitmaps become BMP files, Windows metafiles get a placeable header', async () => {
     const rec = (inst: number, type: number, body: number[]) => Uint8Array.from([inst << 4 & 0xff, inst >> 4, type & 0xff, type >> 8, ...le32(body.length), ...body])
     // a 1x1 24-bit DIB: BITMAPINFOHEADER (40 bytes) and one padded pixel row

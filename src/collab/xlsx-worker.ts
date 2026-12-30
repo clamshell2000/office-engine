@@ -2,7 +2,7 @@
  * Worker side of XLSX collaboration: runs operations on the XlsxEditor without its undo
  * history, keeping one exact record per applied operation (for rebasing and shared undo).
  */
-import type { Change, HeaderRename, XfSpec, XlsxEditor, XRec } from '../core/xlsx/editor'
+import { standingCells, type Change, type HeaderRename, type XfSpec, type XlsxEditor, type XRec } from '../core/xlsx/editor'
 import type { MarkOwner } from '../core/xlsx/marks'
 import type { BookOp, CellInput, ClipCell, FmtBlock, Range, SheetOp, SheetProgress, SkipRows, XlsxEditResult } from '../core/xlsx/types'
 import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
@@ -12,8 +12,8 @@ import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
 import { checkedComment } from '../core/comments'
-import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
-import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
+import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type Move, type Peer, type XOp } from './xlsx-ops'
+import { followAll, lives, readableRecord, type SheetChange, type Why } from './xlsx-record'
 import type { ApplyKind } from './session'
 
 interface Rec {
@@ -25,6 +25,8 @@ interface Rec {
   epoch: number
   /** the record as content, once a structural change was made after it (null: nothing of it can be taken back) */
   x?: XRec | null
+  /** it could not be followed: its step is taken back whole or not at all (see `whole`) */
+  stuck?: boolean
   /** style table sizes before the op, when the op derived new styles (dropped again when it is undone) */
   styles?: Record<string, number>
   /**
@@ -61,6 +63,8 @@ export interface Carried {
   renamed?: HeaderRename[]
   /** the rows an edit of a selection leaves as they are (see `SkipRows`), whether or not it changed anything here */
   skip?: SkipRows
+  /** the tables a cut's clear takes whole where it was made (see `SheetOp` clear) */
+  keeps?: string[]
   /** what a change of rows, columns or sheets found (see `Did`) */
   did?: Did
   /** the growth of a table that a cell edit made here asks for, to be applied and shared after it */
@@ -81,6 +85,8 @@ export class XlsxCollabWorker {
   private paths?: readonly string[]
   /** the operations of this copy that said they took the cells past the number formats Excel reads */
   private toldFormats = new Set<string>()
+  /** of the operations that take back one step of cells cut and pasted: what the first of them found, for the others */
+  private stands = new Map<string, boolean>()
 
   constructor(
     private ed: XlsxEditor,
@@ -168,7 +174,7 @@ export class XlsxCollabWorker {
   /** the rows `op` leaves as they are by this copy's filter (undefined: it is no edit that leaves any out) */
   private async skipOf(op: XOp): Promise<SkipRows | undefined> {
     const rows = (r0: number, r1: number): SheetOp => ({ op: 'clear', range: { r0, c0: 0, r1, c1: 0 } })
-    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(op.range.r0, op.range.r1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
+    const of = op.t === 'fmt' ? (isRuns(op.patch.skip, MAX_TEXT_ROWS) ? undefined : rows(Math.max(0, op.range.r0 - 1), op.range.r1 + 1)) : op.t === 'replace' ? (isRuns(op.skip, MAX_TEXT_ROWS) ? undefined : rows(0, Infinity)) : op.t === 'sheet' ? op.op : undefined
     // (an edit of a sheet that is gone does nothing: see `run`)
     const sheet = of && 'sheet' in op ? this.wb.sheets.findIndex((s) => s.path === op.sheet) : -1
     return of && sheet >= 0 ? this.ed.skipOf(sheet, of) : undefined
@@ -201,6 +207,8 @@ export class XlsxCollabWorker {
     // do here must find nothing in those rows elsewhere either
     const skip = kind === 'local' ? await this.skipOf(op) : undefined
     if (skip) carried = { ...carried, skip }
+    // and a cut the tables it takes whole, as they lie here
+    if (kind === 'local' && op.t === 'sheet' && op.op.op === 'clear' && op.op.cut && !op.op.keeps) carried = { ...carried, keeps: this.ed.wholeIn(this.wb.sheets.findIndex((s) => s.path === op.sheet), op.op.cut) }
     // an operation taken back: what it changed, from this copy's record of it, when the operation does not say it
     if (op.t === 'revert' && op.rec === undefined) {
       const r = this.own(op.target)
@@ -220,6 +228,7 @@ export class XlsxCollabWorker {
               ? { ...op, rec: carried.rec }
               : op
     if (skip) run = leaving(run, skip)
+    if (carried?.keeps && run.t === 'sheet' && run.op.op === 'clear') run = { ...run, op: { ...run.op, keeps: carried.keeps } }
     // What the editor recorded before is not this operation's (edits made before the room was joined; an operation
     // that changes nothing records nothing): reverting it would undo those instead.
     this.ed.takeRecord()
@@ -358,6 +367,7 @@ export class XlsxCollabWorker {
         if (op.rec !== undefined) {
           if (!readableRecord(op.rec)) throw new SkipOp()
           await this.sheet(op.rec.sheet)
+          if (!(await this.cutStands(op))) return { sheet: this.index(op.rec.sheet), range: op.rec.range, stale: true, left: true }
           const said = await ed.adopted(op.rec, op.which)
           if (!said) throw new SkipOp()
           const res = { ...(await ed.restoreRecord(said.ch, op.which)), undone: op.which === 'prev' }
@@ -371,6 +381,49 @@ export class XlsxCollabWorker {
         return { ...(await ed.restoreRecord(ch, op.which)), undone: op.which === 'prev' }
       }
     }
+  }
+
+  /**
+   * Whether the step of cells cut and pasted that `op` is of can be taken back as things are now (see
+   * `XlsxEditor.cutStands`): somebody may have typed, sorted or deleted since it was asked for. The first of its
+   * operations to be applied tells, and the others, which come right after it, do as it did.
+   */
+  private async cutStands(op: Extract<XOp, { t: 'revert' }>): Promise<boolean> {
+    const told = this.stands.get(op.id)
+    if (told !== undefined) {
+      this.stands.delete(op.id)
+      return told
+    }
+    if (!Array.isArray(op.peers)) return true
+    const of = (move: Move) => (op.move === move ? op.rec : op.peers!.find((p) => p?.move === move && readableRecord(p.rec))?.rec)
+    const [cut, paste] = [of('cut'), of('paste')]
+    if (!cut || !paste) return true
+    for (const r of [cut, paste]) if (this.wb.sheets.some((s) => s.path === r.sheet)) await this.sheet(r.sheet)
+    // (and the tables it took can go back: somebody may have merged cells where they were since it was asked for)
+    const stands = this.tablesFree([...(cut.tables ?? []), ...(paste.tables ?? [])], op.which) && (await this.ed.cutStands(cut, paste, op.which))
+    for (const p of op.peers) if (typeof p?.op === 'string') this.stands.set(p.op, stands)
+    return stands
+  }
+
+  /** whether the tables `moves` took are still where they were left, and the place each goes back to is free */
+  private tablesFree(moves: NonNullable<XRec['tables']>, which: 'prev' | 'next'): boolean {
+    const { tables, sheets, sheetsData } = this.wb
+    for (const m of moves) {
+      const [now, then] = which === 'prev' ? [{ path: m.to, at: m.is }, { path: m.from, at: m.was }] : [{ path: m.from, at: m.was }, { path: m.to, at: m.is }]
+      const t = tables.find((t) => t.part === m.part)
+      // (a table that went since is left out; one that is elsewhere is somebody's)
+      if (!t || !now.at || !then.at) continue
+      const on = sheets.findIndex((s) => s.path === then.path)
+      // (moved on, or with columns somebody typed beside it: the part has a list of them)
+      if (t.sheet !== sheets.find((s) => s.path === now.path)?.name || t.r0 !== now.at.r0 || t.c0 !== now.at.c0 || t.c1 - t.c0 !== then.at.c1 - then.at.c0 || on < 0) return false
+      const g = then.at
+      const over = (o: Range) => o.r0 <= g.r1 && o.r1 >= g.r0 && o.c0 <= g.c1 && o.c1 >= g.c0
+      if (tables.some((o) => o.sheet === sheets[on]!.name && !moves.some((x) => x.part === o.part) && over(o))) return false
+      const d = sheetsData.get(on)
+      // (nor over the filter of the sheet: a table pasted there is refused)
+      if (d && (d.merges.some(over) || (d.filter && over(d.filter)))) return false
+    }
+    return true
   }
 
   /**
@@ -394,7 +447,11 @@ export class XlsxCollabWorker {
   private async record(r: Rec): Promise<XRec | null> {
     if (r.x === undefined && r.since === this.changes.length) return (await this.ed.portable(r.ch!, r.paths)) ?? null
     let x = r.x !== undefined ? r.x : ((await this.ed.portable(r.ch!, r.paths)) ?? null)
-    if (x && r.since < this.changes.length) x = followAll(x, this.changes.slice(r.since))
+    if (x && r.since < this.changes.length) {
+      const why: Why = {}
+      x = followAll(x, this.changes.slice(r.since), why)
+      if (why.stuck) r.stuck = true
+    }
     r.since = this.changes.length
     r.ch = undefined
     return (r.x = x)
@@ -403,6 +460,39 @@ export class XlsxCollabWorker {
   /** what the operations `ops` changed, as a `revert` of each says it */
   records(ops: string[]): Promise<(XRec | null)[]> {
     return Promise.all(ops.map((op) => this.own(op)).map((r) => (r ? this.record(r) : null)))
+  }
+
+  /**
+   * Whether the step the operations `ops` make can be taken back (`which` 'prev') or made again as a whole: none of
+   * them stuck, nor out of reach; where it moved cells (`cut`, the operation that cleared them), not without that one;
+   * the cells still
+   * where it moved them and their place free (`cutStands`), and the tables it took still where it left them, their place
+   * free. Null: it cannot, and nothing of it is to be
+   * taken. Else what the others are to know of each when a change of rows or columns gets to the room first (`Peer`).
+   */
+  async whole(ops: string[], which: 'prev' | 'next', cut?: string, paste?: string): Promise<(Peer | null)[] | null> {
+    // (`undefined`: no record of it here, so nothing is known against taking it)
+    const recs: (XRec | null | undefined)[] = []
+    for (const op of ops) {
+      const r = this.own(op)
+      recs.push(r && (await this.record(r)))
+      if (r?.stuck) return null
+    }
+    if (cut !== undefined && recs[ops.indexOf(cut)] === null && recs.some((x) => x)) return null
+    const [cleared, pasted] = [cut, paste].map((op) => (op === undefined ? undefined : recs[ops.indexOf(op)]))
+    if (cleared && pasted !== undefined) {
+      for (const r of [cleared, pasted]) if (r && this.wb.sheets.some((s) => s.path === r.sheet)) await this.sheet(r.sheet)
+      // (nothing left of the paste: all it brought was deleted)
+      if (!(await this.ed.cutStands(cleared, pasted ?? { ...cleared, cells: [] }, which))) return null
+    }
+    if (!this.tablesFree(recs.flatMap((x) => x?.tables ?? []), which)) return null
+    return recs.map((x, i): Peer | null => {
+      if (!x) return null
+      const move: Move | undefined = cleared && pasted ? (ops[i] === cut ? 'cut' : ops[i] === paste ? 'paste' : undefined) : undefined
+      // (of cells cut and pasted, the others are told what stands in them, to see whether the step still does: no formats)
+      const cells = move ? standingCells(x.cells) : []
+      return { rec: { sheet: x.sheet, range: x.range, cells, styles: {}, tables: x.tables, parts: x.parts, tails: x.tails, sort: x.sort, ...(move ? { columns: x.columns } : {}) }, ...(cut === ops[i] ? { need: true as const } : {}), ...(move ? { move } : {}) }
+    })
   }
 
   /** of the operations `ops`, those a shared undo can take nothing of back any more: what they changed is gone */

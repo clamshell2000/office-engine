@@ -1435,7 +1435,7 @@ describe('tables', () => {
 
   test('a table that splits after some body rows repeats its header rows on the next page', async () => {
     const rows = [['H0'], ['H1'], ...Array.from({ length: 5 }, (_, i) => [`r${i}`])]
-    const pages = await layout(many(50) + table(rows, { header: 2 }))
+    const pages = await layout(many(49) + table(rows, { header: 2 }))
     expect(pages.length).toBe(2)
     const cells = pages.map((p) => texts(p.items).map((t) => t.text).filter((t) => !/^p\d+$/.test(t)))
     expect(cells).toEqual([['H0', 'H1', 'r0', 'r1'], ['H0', 'H1', 'r2', 'r3', 'r4']])
@@ -1447,11 +1447,11 @@ describe('tables', () => {
     const cells = (pages: Page[]) => pages.map((p) => texts(p.items).map((t) => t.text).filter((t) => t !== 'Intro'))
     for (const trPr of ['<w:tblHeader w:val="0"/>', '<w:tblHeader w:val="false"/>', '<w:tblHeader w:val="off"/>', '<w:tblHeader/>', '<w:tblHeader w:val="1"/>']) {
       const pages = cells(await layout(para('Intro') + table(rows, { trPr: () => trPr })))
-      expect(pages).toEqual([all.slice(0, 53), all.slice(53)])
+      expect(pages).toEqual([all.slice(0, 50), all.slice(50)])
     }
     // the first row only: not shown again
-    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '' : '<w:tblHeader w:val="0"/>') })))[1][0]).toBe('r54')
-    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '<w:tblHeader w:val="0"/>' : '<w:tblHeader w:val="on"/>') })))[1].slice(0, 2)).toEqual(['r0', 'r54'])
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '' : '<w:tblHeader w:val="0"/>') })))[1][0]).toBe('r51')
+    expect(cells(await layout(table(rows, { trPr: (r) => (r ? '<w:tblHeader w:val="0"/>' : '<w:tblHeader w:val="on"/>') })))[1].slice(0, 2)).toEqual(['r0', 'r51'])
   })
 
   test('header rows taller than the page: the table still ends, every row once', async () => {
@@ -1682,17 +1682,17 @@ describe('what is higher than what is left of a page', () => {
     const parts = (height: number) => ({ ...noteParts([sized('note')]), sectPr: sect(12240, 960 + height, 480) })
     const line = (word: string, ref = '') => `<w:p><w:r><w:t>${word}</w:t></w:r>${ref}</w:p>`
     const on = (pages: Page[]) => pages.map((p) => words(p).join(' '))
-    // a line of 16 px, one of 21.3 with the raised mark, the separator's 18.4 and the note's 16: 1076 twips; half a pixel is 8
+    // a line of 16 px, one more with the raised mark, the separator's 18.4 and the note's 16: 996 twips; half a pixel is 8
     const below = line('a') + line('b', noteRef(1))
     const inCell = line('a') + tbl(tr(tc(line('b', noteRef(1))), '<w:cantSplit/>'))
     for (const body of [below, inCell]) {
-      expect(on(await layout(body, parts(1076)))).toEqual(['a b note'])
-      expect(on(await layout(body, parts(1068)))).toEqual(['a', 'b note'])
+      expect(on(await layout(body, parts(996)))).toEqual(['a b note'])
+      expect(on(await layout(body, parts(988)))).toEqual(['a', 'b note'])
     }
     // at the top of a page there is nowhere to take the line: the note has the blank upper half of the separator's room
     for (const body of [line('b', noteRef(1)), tbl(tr(tc(line('b', noteRef(1)))))]) {
-      for (const height of [836, 828, 700]) expect(on(await layout(body, parts(height)))).toEqual(['b note'])
-      expect(on(await layout(body, parts(680)))).toEqual(['b', 'note'])
+      for (const height of [756, 748, 620]) expect(on(await layout(body, parts(height)))).toEqual(['b note'])
+      expect(on(await layout(body, parts(600)))).toEqual(['b', 'note'])
     }
     // the second line of a paragraph at the top of a page, whose note has no room: not put on the page without it
     const two = `<w:p><w:r><w:t>a</w:t></w:r><w:r><w:br/><w:t>b</w:t></w:r>${noteRef(1)}</w:p>`

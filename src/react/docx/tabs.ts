@@ -96,8 +96,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
       const e = n as Element
       const whole = e.matches('img, math, svg, .de-pic, .de-ddgm, .de-rule, .de-tbox')
       // (what floats over the page takes no width)
-      if (whole && !e.matches('.de-float')) add([e.getBoundingClientRect()])
-      if (whole) walker.currentNode = lastIn(e)
+      const floats = e.matches('.de-float, .de-float-of, .de-flow-float, .de-flow-strut')
+      if (whole && !floats) add([e.getBoundingClientRect()])
+      if (whole || floats) walker.currentNode = lastIn(e)
       continue
     }
     const len = n.textContent?.length ?? 0
@@ -108,6 +109,9 @@ function widthBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | und
   }
   return b > a ? b - a : 0
 }
+
+/** in an object that is drawn elsewhere and is on no line (see `takesNoRoom`) */
+const afloat = (n: Node): boolean => !!(n.nodeType === 1 ? (n as Element) : n.parentElement)?.closest('.de-float, .de-float-of')
 
 /** the last node of `n`'s content, `n` itself where it has none: where a walk goes on to pass it over */
 const lastIn = (n: Node): Node => (n.lastChild ? lastIn(n.lastChild) : n)
@@ -121,7 +125,7 @@ function textBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement | unde
   walker.currentNode = from
   let out = ''
   for (let n = walker.nextNode(); n && n !== to && !out.includes('\n'); n = walker.nextNode()) {
-    if (n.nodeType === 3 && !from.contains(n)) out += n.nodeValue
+    if (n.nodeType === 3 && !from.contains(n) && !afloat(n)) out += n.nodeValue
     // (a slide's line break)
     else if (n.nodeName === 'BR') break
   }
@@ -142,7 +146,7 @@ function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined
       if (n.nodeType !== 1) continue
       if (to && n.contains(to)) return along(n.firstChild)
       out.push(n as HTMLElement)
-      if ((n as Element).matches('[data-obj]')) continue
+      if ((n as Element).matches('[data-obj], .de-float-of')) continue
       const br = n.textContent!.indexOf('\n')
       if (br >= 0) return br === n.textContent!.length - 1 ? 1 : -1
     }
@@ -159,7 +163,7 @@ function heldBy(pel: HTMLElement, from: HTMLElement, to: HTMLElement | undefined
 function brokenBetween(pel: HTMLElement, from: HTMLElement, to: HTMLElement): boolean {
   const walker = pel.ownerDocument.createTreeWalker(pel, NodeFilter.SHOW_TEXT)
   walker.currentNode = from
-  for (let n = walker.nextNode(); n && !to.contains(n); n = walker.nextNode()) if (n.nodeValue!.includes('\n')) return true
+  for (let n = walker.nextNode(); n && !to.contains(n); n = walker.nextNode()) if (n.nodeValue!.includes('\n') && !afloat(n)) return true
   return false
 }
 
@@ -222,6 +226,9 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
   /** where the lines end, and how far out text at a stop past that may end (0: not at all, as where every line is stretched) */
   const right = width - indR
   const most = !plain || cs.direction === 'rtl' ? 0 : width + (pel.closest('td, th, .de-tbox') ? 0 : (parseFloat(cs.getPropertyValue('--docx-past')) || 0) * PX)
+  // (in PowerPoint the text at a right, centre or decimal stop past a slide's box ends at the box's edge, on its line;
+  // where lines do not wrap, the box goes as far as the stop)
+  const clamps = !doc && !pel.closest('.de-nowrap')
   /** how far to the right of where the line has it the text stands since the last tab */
   let shift = 0
   /** what the tab's gap is so far */
@@ -244,7 +251,8 @@ function* tabSteps(pel: HTMLElement): Generator<() => void, void> {
         return { x, stop: { pos: abs === 'center' ? (a + b) / 2 : abs === 'right' ? b : a, a: abs } as Stop, leader: undefined }
       }
       // the next stop set; past the last one, the next default stop (they count from the text margin)
-      const set = stops.find((s) => s.pos > x + 0.5)
+      let set = stops.find((s) => s.pos > x + 0.5)
+      if (set && clamps && set.a !== 'left' && set.pos > right + 0.5) set = { ...set, pos: right, a: 'right' }
       // (a hanging indent is a stop too: the text after a tab on the first line starts where the other lines do)
       const stop: Stop = x < indL - 0.5 && !(set && set.pos <= indL + 0.5) ? { pos: indL, a: 'left' } : (set ?? { pos: (Math.floor((x + 0.5) / every) + 1) * every, a: 'left' })
       return { x, stop, leader: stop.ld }
@@ -359,7 +367,7 @@ function longWord(marker: HTMLElement, pel: HTMLElement, range: Range, scale: nu
   let line: number | undefined
   let cut = false
   for (let n = walker.nextNode(); n; n = walker.nextNode()) {
-    if (marker.contains(n)) continue
+    if (marker.contains(n) || afloat(n)) continue
     if (n.nodeType === 1) {
       if ((n as Element).matches('[data-obj], img, math, svg')) break
       continue
@@ -464,4 +472,68 @@ export function layoutTabs(root: ParentNode | null | undefined) {
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
   layoutParas(paras)
   for (const pel of apart) layoutParas([pel])
+}
+
+/** `k` shares of the paragraph's width and `c` px */
+const fluid = (k: number, c: number) => `calc(${+(k * 100).toFixed(3)}cqw ${c < 0 ? '-' : '+'} ${Math.abs(c).toFixed(2)}px)`
+
+/**
+ * The tabs laid out by `layoutTabs`, for a page that is read at other widths (the web page, which runs no script): each
+ * gap is said in CSS by what it was for. A tab to the right edge or the middle goes there on every narrower line;
+ * another one keeps its width while the text after it fits, and gives way where it does not.
+ */
+export function flowTabs(root: ParentNode) {
+  const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('[data-cap]') && tabsOf(p).some((t) => t.hasAttribute('data-on')))
+  // (the margins and held text of a stop past the edge: they are of one width of line)
+  for (const pel of paras) {
+    for (const t of tabsOf(pel)) t.style.marginLeft = ''
+    for (const el of pel.querySelectorAll<HTMLElement>('[data-held]')) {
+      delete el.dataset.held
+      el.style.removeProperty('--docx-held')
+    }
+  }
+  const writes: (() => void)[] = []
+  for (const pel of paras) {
+    const view = pel.ownerDocument.defaultView!
+    const cs = view.getComputedStyle(pel)
+    const px = (v: string) => parseFloat(v) || 0
+    const rtl = cs.direction === 'rtl'
+    const box = pel.getBoundingClientRect()
+    const pad = [px(cs.paddingLeft) + px(cs.borderLeftWidth), px(cs.paddingRight) + px(cs.borderRightWidth)]
+    const width = box.width - pad[0] - pad[1]
+    const tabs = tabsOf(pel)
+    /** where the text after the tab before starts on this line, as a measure and as it is said */
+    let last: { top: number; at: number; k: number; c: number } | undefined
+    for (const [i, t] of tabs.entries()) {
+      const r = t.getBoundingClientRect()
+      const x = rtl ? box.right - pad[1] - r.right : r.left - box.left - pad[0]
+      const gap = r.width
+      const after = widthBetween(pel, t, tabs[i + 1])
+      const same = last && Math.abs(r.top - last.top) < r.height / 2 ? last : undefined
+      const [k, c] = same ? [same.k, same.c + x - same.at] : [0, x]
+      const end = x + gap + after
+      // (what the tab's own space takes without a gap set)
+      const bare = gap - px(t.style.getPropertyValue('--docx-gap'))
+      // (before the start of the lines, in a hanging indent, which a narrower page makes smaller)
+      const from = k ? c : Math.max(0, c)
+      // (never quite nothing: a number stays apart from the text before it)
+      const most = (share: number, taken: number) => `min(${gap.toFixed(2)}px, max(${Math.min(gap, 6).toFixed(2)}px, ${fluid(share - k, -(from + taken) - 0.5)}))`
+      let want: string
+      let next: { k: number; c: number }
+      if (end >= width - 2) {
+        want = most(1, after)
+        next = { k: 1, c: -after }
+      } else if (after && Math.abs(x + gap + after / 2 - width / 2) < 2) {
+        want = most(0.5, after / 2)
+        next = { k: 0.5, c: -after / 2 }
+      } else {
+        want = most(1, after)
+        next = { k, c: c + gap }
+      }
+      last = { top: r.top, at: x + gap, ...next }
+      writes.push(() => t.style.setProperty('--docx-flow-gap', `calc(${want} - ${bare.toFixed(2)}px)`))
+    }
+    writes.push(() => (pel.dataset.flowTabs = ''))
+  }
+  for (const write of writes) write()
 }

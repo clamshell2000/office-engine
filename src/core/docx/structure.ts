@@ -24,19 +24,79 @@ export interface ListItem {
 
 const TYPES: Record<string, string> = dict({ decimal: '1', lowerLetter: 'a', upperLetter: 'A', lowerRoman: 'i', upperRoman: 'I' })
 
-/** the paragraph as a list item: its marker, and how deep it is (by its indent: 36 pt a level) */
-export function listItem(p: Paragraph): ListItem | null {
+/** the paragraph as a list item: its marker. How deep it is, its neighbours say: see `ListLevels` */
+export function listItem(p: Paragraph): Omit<ListItem, 'depth'> | null {
   if (!p.marker) return null
   const label = p.marker.text.trim()
   const m = /^([\da-zA-Z]+)([.)])$/.exec(label)
   const bullet = !label || (p.lst ? p.lst === 'bullet' : !/^[\da-zA-Z]{1,4}[.)]$/.test(label))
-  const item: ListItem = { bullet, depth: Math.max(0, Math.round(((p.ps.indL ?? 36) - 36) / 36)), label, delim: m?.[2] === ')' ? ')' : '.' }
+  const item: Omit<ListItem, 'depth'> = { bullet, label, delim: m?.[2] === ')' ? ')' : '.' }
   if (bullet || !m) return item
   const num = p.marker.num
   if (num) {
     if (TYPES[num.fmt] && formatNumber(num.n, num.fmt) === m[1]) return { ...item, n: num.n, type: TYPES[num.fmt] }
   } else if (/^\d+$/.test(m[1])) return { ...item, n: Number(m[1]), type: '1' }
   return item
+}
+
+/** a list item that later ones may stand in */
+interface Above {
+  list: string
+  /** its level in its list (w:ilvl) */
+  ilvl: number
+  indent: number
+  /** the levels its indent makes, 36 pt each */
+  steps: number
+  depth: number
+}
+
+/** a list whose items stand this much further in (pt) than those right above it is in them: less than a level of any of Word's own lists */
+const DEEPER = 12
+
+/**
+ * How deep the list items of a body, a cell, a header stand, asked block by block in their order. Within one list
+ * (w:numId) the level the file gives an item says it: Word's own 1. / 1.1. / 1.1.1. goes in by 21.6 pt a level, others by
+ * other steps. Of two lists the indents say it, and so they do for an item set further in by hand.
+ */
+export class ListLevels {
+  private open: Above[] = []
+  /** the block before is a list item too */
+  private near = false
+
+  /** something else stands between the item before and the next */
+  apart() {
+    this.near = false
+  }
+
+  /** the block as a list item, with its depth (0: the top); null: it is none. `headings`: a heading with a number is one too */
+  item(b: Block, headings = false): ListItem | null {
+    const item = b.t === 'p' && (headings || !headingLevel(b)) ? listItem(b) : null
+    if (!item) {
+      this.apart()
+      return null
+    }
+    const p = b as Paragraph
+    const indent = p.ps.indL ?? 36
+    // (a depth beyond Word's nine levels says nothing: a file cannot nest what is made of it without end)
+    const steps = Math.min(8, Math.max(0, Math.round((indent - 36) / 36)))
+    const q: Above = { list: p.marker!.list ?? '', ilvl: Math.min(8, Math.max(0, p.ilvl ?? 0)), indent, steps, depth: 0 }
+    q.depth = Math.min(8, this.depthOf(q))
+    this.open.push(q)
+    this.near = true
+    return { ...item, depth: q.depth }
+  }
+
+  private depthOf(q: Above): number {
+    for (let top = this.open.at(-1); top; top = this.open.at(-1)) {
+      const same = top.list === q.list
+      if (same ? q.ilvl > top.ilvl || (q.ilvl === top.ilvl && q.steps > top.steps) : this.near && (q.steps > top.steps || q.indent - top.indent >= DEEPER))
+        // (a level of the list may be left out, and is counted)
+        return same ? top.depth + Math.max(1, q.ilvl - top.ilvl) : Math.max(top.depth + 1, q.steps, q.ilvl)
+      this.open.pop()
+      if (same && q.ilvl === top.ilvl && q.steps === top.steps) return top.depth
+    }
+    return Math.max(q.ilvl, q.steps)
+  }
 }
 
 /** an item's place: its level (1 the top), and which of how many items of its list at that level it is */
@@ -62,8 +122,10 @@ export function listPlaces(blocks: Block[]): Map<ListMarker, ListPlace> {
   /** the open sets of each list, the outermost first, and how many headings there were when it was last looked at */
   const lists = new Map<string, { open: Set_[]; headings: number }>()
   let headings = 0
+  const levels = new ListLevels()
   const close = (s: Set_) => s.items.forEach((m, i) => places.set(m, { level: s.level, pos: i + 1, size: s.items.length }))
   for (const b of blocks) {
+    const item = levels.item(b)
     if (b.t !== 'p') continue
     if (headingLevel(b)) {
       // (the bullet sets it ends are closed when their list is next looked at: nothing joins them until then, and to
@@ -71,7 +133,6 @@ export function listPlaces(blocks: Block[]): Map<ListMarker, ListPlace> {
       headings++
       continue
     }
-    const item = listItem(b)
     if (!item) continue
     const id = b.marker!.list ?? ''
     let of = lists.get(id)
@@ -81,8 +142,7 @@ export function listPlaces(blocks: Block[]): Map<ListMarker, ListPlace> {
       of.headings = headings
       while (open.length && open[open.length - 1].bullet) close(open.pop()!)
     }
-    // (nine levels, as Word has: a file cannot nest what is made of them without end)
-    const level = Math.min(9, item.depth + 1)
+    const level = item.depth + 1
     while (open.length && open[open.length - 1].level > level) close(open.pop()!)
     let set = open[open.length - 1]
     if (set?.level === level) {

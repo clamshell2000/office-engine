@@ -120,11 +120,12 @@ describe('which copy the clipboard holds', () => {
     expect(holdsCopy({ ...copy, marked: false, text: null }, '', '')).toBe(false)
   })
 
+  const HEAD = '<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8">'
   test('the HTML: a table of the cells, one cell as words, nothing past what a table is written for', () => {
     expect(copyHtml('x', 'a <b>\t"two\nlines"\n&\t')).toBe(
-      '<meta charset="utf-8"><table data-office-engine-copy="x"><tbody><tr><td style="white-space:pre-wrap">a &lt;b&gt;</td><td style="white-space:pre-wrap">two<br style="mso-data-placement:same-cell">lines</td></tr><tr><td style="white-space:pre-wrap">&amp;</td><td style="white-space:pre-wrap"></td></tr></tbody></table>',
+      `${HEAD}<style>table{mso-displayed-decimal-separator:"\\.";mso-displayed-thousand-separator:"\\,"}</style></head><body><!--StartFragment--><table data-office-engine-copy="x"><tbody><tr><td style="white-space:pre-wrap">a &lt;b&gt;</td><td style="white-space:pre-wrap">two<br style="mso-data-placement:same-cell">lines</td></tr><tr><td style="white-space:pre-wrap">&amp;</td><td style="white-space:pre-wrap"></td></tr></tbody></table><!--EndFragment--></body></html>`,
     )
-    expect(copyHtml('x', 'word')).toBe('<meta charset="utf-8"><span data-office-engine-copy="x" style="white-space:pre-wrap">word</span>')
+    expect(copyHtml('x', 'word')).toBe(`${HEAD}</head><body><!--StartFragment--><span data-office-engine-copy="x" style="white-space:pre-wrap;mso-displayed-decimal-separator:&quot;\\.&quot;;mso-displayed-thousand-separator:&quot;\\,&quot;">word</span><!--EndFragment--></body></html>`)
     expect(copyHtml('x', '')).toBeNull()
     expect(copyHtml('x', 'a\n'.repeat(20_001))).toBeNull()
     expect(copyIdOf(copyMark('k9-z'))).toBe('k9-z')

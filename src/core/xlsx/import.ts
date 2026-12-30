@@ -8,7 +8,8 @@
  * counting rows, and a page is read again when its rows are shown, edited, searched or saved, the least recently
  * used pages making room (`RowPages`). A sheet under the budget is not affected: all its rows are in memory.
  */
-import { FIELD_FORMATS, SIGNS_SAMPLE, detectSeparator, fieldForm, fieldSigns, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
+import { SIGNS_SAMPLE, detectSeparator, fieldForm, fieldFormat, datedRows, fieldSigns, separatorBefore107, sepDirective, type FieldSigns } from '../convert'
+import { dateFormat, orderIn, readDate, type DateColumn, type DateColumns, type DateOrder, type OpenColumn } from '../date-columns'
 import { composes, isMostlyUtf8, isWindows1258, knownEncoding, UTF8_REPLACEMENT_WARNING, utf8Stats } from '../encoding'
 import { fileBase } from '../names'
 import type { ByteSource } from '../source'
@@ -22,10 +23,14 @@ import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_
 export interface DelimitedImport {
   /** the workbook's style of each of `FIELD_FORMATS`; left out in a workbook made for the file, which has them in that order */
   styles?: number[]
-  /** makes the style of one of `FIELD_FORMATS` not in `styles` yet, as the first cell takes it */
-  styleOf?: (format: number) => number
-  /** only to tell which of `FIELD_FORMATS` (from 1) the file's cells take, in the order they first do: no rows are kept */
-  formats?: Set<number>
+  /** makes the style of a number format not in `styles` yet, as the first cell takes it */
+  styleOf?: (code: string) => number
+  /** only to tell which formats the file's cells take (by their number, see `fieldFormat`), in the order they first do: no rows are kept */
+  formats?: Map<number, string>
+  /** the order of day and month in the file's dates, where the file does not say it */
+  dateOrder?: DateOrder
+  /** the workbook the rows go into counts its days from 1904 */
+  date1904?: boolean
   /** the text's bytes (a File, a buffer, a URL) */
   source: ByteSource
   /** field separator; told from the start of the file when missing (`detectSeparator`) */
@@ -124,7 +129,7 @@ export interface RowSink {
   maxRow: number
   maxCol: number
   /** how the fields are read; `styles`: the workbook's style of each of `FIELD_FORMATS` (left out: its place + 1); `used`: told which of them cells take */
-  read?: FieldSigns & { styles?: number[]; styleOf?: (format: number) => number; used?: Set<number> }
+  read?: FieldSigns & { styles?: number[]; styleOf?: (code: string) => number; used?: Map<number, string> }
 }
 
 /** the separator of a file whose start reads `sample`, and the characters of its `sep=` line that are no row */
@@ -134,12 +139,67 @@ function separatorOf(imp: DelimitedImport, sample: string, cut: boolean): { sep:
   return directive && sep === directive.sep ? { sep, skipped: directive.next, eol: directive.eol } : { sep, skipped: 0 }
 }
 
+/** how much of a file is looked through at once for the order of day and month its start does not say */
+const PART = 1 << 18
+/** a row longer than this ends the search: a quote that is never closed makes one of all that follows */
+const LONGEST = 1 << 24
+
+/** the rows that say the order of day and month in the columns `open`, each the first that does: as far down the file as they are */
+async function rowsOfOrder(imp: DelimitedImport, enc: Encoding, total: number, sep: string, open: OpenColumn[]): Promise<string[][]> {
+  const found: string[][] = []
+  const decoder = new TextDecoder(enc.label)
+  const rows = datedRows(sep)
+  const reader = imp.source.stream(enc.skip, total - enc.skip).getReader()
+  try {
+    for (let text = '', done = false; !done && open.length; ) {
+      const next = await reader.read()
+      done = next.done
+      text += decoder.decode(next.value, { stream: !done })
+      // (a row longer than a part is read again with the next one: not until there is twice as much of it)
+      if (!done && text.length < Math.max(PART, rows.left())) continue
+      const said = rows.push(text, done)
+      text = ''
+      for (const { fields, length } of said) {
+        if (length > LONGEST) return found
+        const still = open.filter((col) => orderIn(fields, col, imp.date1904) === undefined)
+        if (still.length < open.length) found.push(fields)
+        open = still
+        if (!open.length) break
+      }
+      if (rows.left() > LONGEST) return found
+    }
+    return found
+  } finally {
+    void reader.cancel().catch(() => {})
+  }
+}
+
+/** what `rowsOfOrder` found in a file, which is asked for before it is read and when it is */
+const orders = new WeakMap<ByteSource, { of: string; rows: Promise<string[][]> }>()
+
+/** the signs of the file whose start reads `sample`, and its columns of dates: the same for everyone who reads it, whole or by pages */
+async function signsOfFile(imp: DelimitedImport, enc: Encoding, total: number, sep: string, sample: string, skip: number): Promise<FieldSigns> {
+  const cut = total - enc.skip > SIGNS_SAMPLE
+  const open: OpenColumn[] = []
+  const opts = { skip, order: imp.dateOrder, date1904: imp.date1904, onOpen: (col: OpenColumn) => void open.push(col) }
+  const signs = fieldSigns(sep, sample, cut, opts)
+  if (!open.length || !cut) return signs
+  const of = JSON.stringify([enc.label, enc.skip, sep, skip, !!imp.date1904])
+  let known = orders.get(imp.source)
+  if (known?.of !== of) {
+    orders.set(imp.source, (known = { of, rows: rowsOfOrder(imp, enc, total, sep, open.slice()) }))
+    // (a part that did not come: asked for again the next time)
+    known.rows.catch(() => orders.delete(imp.source))
+  }
+  return fieldSigns(sep, sample, cut, { ...opts, onOpen: undefined, further: await known.rows })
+}
+
 /**
- * Whether the file opens as another table than before revision 107: with another separator, or without its `sep=` line.
- * The history of a room made on the table of before does not fit it (see `CSV_REV`). From the start of the file alone,
- * before its rows are read.
+ * What is to be told of a file before its rows are read. `anew`: it opens as another table than
+ * before revision 107, with another separator or without its `sep=` line: the history of a room made on the table of
+ * before does not fit it (see `CSV_REV`). `dates`: its columns of dates.
  */
-export async function readAnew(imp: DelimitedImport): Promise<boolean> {
+export async function startOf(imp: DelimitedImport): Promise<{ anew: boolean; dates?: DateColumns }> {
   const src = imp.source
   const enc = encodingOf(src.size ? await src.read(0, Math.min(src.size, 3)) : new Uint8Array(0), src.type, imp.encoding)
   const total = await textEnd(src, enc)
@@ -151,8 +211,10 @@ export async function readAnew(imp: DelimitedImport): Promise<boolean> {
   } catch {
     sample = new TextDecoder('windows-1252').decode(bytes)
   }
-  const { sep, skipped } = separatorOf(imp, sample, total - enc.skip > SIGNS_SAMPLE)
-  return skipped > 0 || sep !== (imp.sep ?? separatorBefore107(sample))
+  const cut = total - enc.skip > SIGNS_SAMPLE
+  const { sep, skipped } = separatorOf(imp, sample, cut)
+  const { dates } = await signsOfFile(imp, enc, total, sep, sample, skipped)
+  return { anew: skipped > 0 || sep !== (imp.sep ?? separatorBefore107(sample)), dates }
 }
 
 /** Streams a delimited text file into `d`; the rows are reported as they come. */
@@ -247,8 +309,8 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
       const [c, t, v, st] = [row[k] as number, row[k + 1], row[k + 2], row[k + 3] as number]
       // (-0 is 0 to everybody, as it is once sent)
       const cell: CellInput =
-        // (read into a sheet of its own here, a cell's style is the place of its format in `FIELD_FORMATS`)
-        t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, st ? FIELD_FORMATS[st - 1] : ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
+        // (read into a sheet of its own here, a cell's style is the number of its format, see `fieldFormat`)
+        t === T_NUM ? { r, c, input: String(v), read: ['n', (v as number) + 0, st ? fieldFormat(st, d.read) : ''] } : t === T_BOOL ? { r, c, input: v ? 'TRUE' : 'FALSE', read: ['b', !!v] } : { r, c, input: v as string, read: ['s'] }
       // (its keys and numbers, and three bytes for a letter)
       const bytes = 64 + cell.input.length * 3
       if (size + bytes > PART_BYTES) {
@@ -307,7 +369,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const tell = () => imp.onWarning?.(notes.join(' '))
   const { sep, skipped, eol } = separatorOf(imp, sample, total - enc.skip > SIGNS_SAMPLE)
   const start = enc.skip + skipped * enc.unit
-  d.read = { ...fieldSigns(sep, sample, total - enc.skip > SIGNS_SAMPLE), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
+  d.read = { ...(await signsOfFile(imp, enc, total, sep, sample, skipped)), styles: imp.styles, styleOf: imp.styleOf, used: imp.formats }
   const form = (d.form = new FormReader(sep, new TextDecoder(enc.label).encoding, enc.skip > 0, d.xtra, d.read.pointGroups ? ',' : '.', !!skipped))
   /** bytes scanned but not yet parsed (parsing stops at row ends, and at the first page that stays in the file) */
   const queue = new ByteQueue(start)
@@ -591,6 +653,8 @@ export const longestLine = (text: string): number => text.split('\n').reduce((n,
 class Parser {
   private readonly sepCode: number
   private readonly decimalComma: boolean
+  /** the columns of dates, by column */
+  private readonly dates?: (DateColumn | undefined)[]
   private field = ''
   private quoted = false
   /** the field was opened with a quote */
@@ -623,6 +687,7 @@ class Parser {
   ) {
     this.sepCode = sep.charCodeAt(0)
     this.decimalComma = sep === ';'
+    this.dates = sink.read?.dates?.cols
     this.widths = widths ? [] : null
   }
 
@@ -708,7 +773,11 @@ class Parser {
       if (c + 1 > this.widest) this.widest = c + 1
       return
     }
-    const { k, fmt } = fieldForm(v, this.sink.read ?? { decimalComma: this.decimalComma, pointGroups: this.decimalComma })
+    const column = this.dates?.[c]
+    const date = column ? readDate(v, column) : NaN
+    const form = Number.isNaN(date) ? fieldForm(v, this.sink.read ?? { decimalComma: this.decimalComma, pointGroups: this.decimalComma }) : null
+    const k = form ? form.k : date
+    const fmt = form ? form.fmt : dateFormat
     if (k === null) {
       let text = v
       if (v.length > MAX_CELL_TEXT) {
@@ -725,10 +794,10 @@ class Parser {
     } else if (typeof k === 'boolean') this.row.push(c, T_BOOL, k ? 1 : 0, 0)
     else {
       const read = this.sink.read
-      if (fmt) read?.used?.add(fmt)
-      this.form.field('numbers', quoted, v)
-      if (this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v, fmt ? FIELD_FORMATS[fmt - 1] : undefined)
-      this.row.push(c, T_NUM, k, fmt && (read?.styles ? (read.styles[fmt - 1] ??= read.styleOf?.(fmt) ?? 0) : fmt))
+      if (fmt && read?.used && !read.used.has(fmt)) read.used.set(fmt, fieldFormat(fmt, read))
+      this.form.field(form ? 'numbers' : 'dates', quoted, v)
+      if (form && this.decimalComma) this.form.number(this.r * MAX_COL + c, k, v, fmt ? fieldFormat(fmt, read) : undefined)
+      this.row.push(c, T_NUM, k, fmt && (read?.styles ? (read.styles[fmt - 1] ??= read.styleOf?.(fieldFormat(fmt, read)) ?? 0) : fmt))
     }
     this.cells++
     if (c > this.sink.maxCol) this.sink.maxCol = c

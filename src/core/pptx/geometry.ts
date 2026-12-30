@@ -366,6 +366,24 @@ export function presetFrame(geom: string, w: number, h: number, adj?: Adj) {
 }
 
 /**
+ * A speech bubble whose tail ends in its body is its body alone, as PowerPoint draws it: the standard's formulas would
+ * cut the tail into it as a notch. The tip is `adj1`, `adj2` from the middle, in hundred-thousandths of the sides.
+ */
+function calloutBody(geom: string, adj: Adj, w: number, h: number): { geom: string; adj?: Record<string, number> } | undefined {
+  if (!/^wedge(Rect|RoundRect|Ellipse)Callout$/.test(geom)) return undefined
+  const x = (adj?.adj1 ?? -20833) / 100000
+  const y = (adj?.adj2 ?? 62500) / 100000
+  if (geom === 'wedgeEllipseCallout') return Math.hypot(x, y) <= 0.5 ? { geom: 'ellipse' } : undefined
+  if (Math.abs(x) > 0.5 || Math.abs(y) > 0.5) return undefined
+  if (geom === 'wedgeRectCallout') return { geom: 'rect' }
+  const corner = adj?.adj3 ?? 16667
+  // (and not in what a rounded corner leaves out)
+  const r = (Math.min(w, h) * corner) / 100000
+  const past = (at: number, side: number) => Math.max(0, Math.abs(at) * side - (side / 2 - r))
+  return Math.hypot(past(x, w), past(y, h)) <= r ? { geom: 'roundRect', adj: { adj: corner } } : undefined
+}
+
+/**
  * What a shape is painted from, in the order it is painted: a custom geometry's own paths, or the preset's (a custom
  * geometry that has no path: its box). A name the standard does not have (a typo, a later standard's shape) has its box
  * as an outline and no fill: what lies under it stays in sight, and its line and text are where they belong.
@@ -373,6 +391,8 @@ export function presetFrame(geom: string, w: number, h: number, adj?: Adj) {
 export function shapeParts({ geom = 'rect', adj, path, paths }: { geom?: string; adj?: Adj; path?: string; paths?: GeomPath[] }, w: number, h: number): GeomPath[] {
   if (paths) return paths
   if (path !== undefined) return [{ d: path }]
+  const body = calloutBody(geom, adj, w, h)
+  if (body) return shapeParts(body, w, h)
   const def = presetDef(geom)
   // (`custom` is the parser's name for a custom geometry)
   if (!def) return [{ d: `M0 0 L${f(w)} 0 L${f(w)} ${f(h)} L0 ${f(h)} Z`, ...(geom === 'custom' ? {} : { fill: 'none' }) }]

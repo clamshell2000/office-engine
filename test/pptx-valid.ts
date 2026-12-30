@@ -185,6 +185,43 @@ function partProblems(z: Unzipped, part: string): string[] {
   return out
 }
 
+/**
+ * The problems of the animations of one part: a time node list without a node, a target that is no shape of the slide,
+ * a paragraph past the end of its text, a build entry of no effect.
+ */
+function timingProblems(z: Unzipped, part: string): string[] {
+  const out: string[] = []
+  const says = (why: string) => out.push(`${part}: ${why}`)
+  const nodes = parseRaw(strFromU8(z[part])).filter(isNode)
+  // (by shape id, how many paragraphs its text has)
+  const shapes = new Map<string, number>()
+  const under = (n: RNode, name: string): RNode[] => [...(local(n.q) === name ? [n] : []), ...n.c.filter(isNode).flatMap((c) => under(c, name))]
+  const read = (n: RNode) => {
+    const kids = n.c.filter(isNode)
+    const id = kids.filter((c) => /^nv\w+Pr$/.test(local(c.q))).flatMap((c) => under(c, 'cNvPr'))[0]
+    if (id) shapes.set(attr(id, 'id')!, kids.filter((c) => local(c.q) === 'txBody').flatMap((b) => b.c.filter((p) => isNode(p) && local(p.q) === 'p')).length)
+    kids.forEach(read)
+  }
+  nodes.forEach(read)
+  for (const timing of nodes.flatMap((n) => under(n, 'timing'))) {
+    const built = new Set<string>()
+    for (const tn of under(timing, 'cTn')) {
+      const grp = attr(tn, 'grpId')
+      if (grp !== undefined) for (const t of under(tn, 'spTgt')) built.add(`${attr(t, 'spid')}:${grp}`)
+    }
+    for (const list of ['childTnLst', 'tnLst', 'subTnLst', 'stCondLst', 'bldLst'].flatMap((name) => under(timing, name))) {
+      if (!list.c.some(isNode)) says(`an empty ${local(list.q)}`)
+    }
+    for (const t of under(timing, 'spTgt')) {
+      const paras = shapes.get(attr(t, 'spid')!)
+      if (paras === undefined) says(`an animation of shape ${attr(t, 'spid')}, which is not there`)
+      else for (const rg of under(t, 'pRg')) if (Number(attr(rg, 'st')) > Number(attr(rg, 'end')) || Number(attr(rg, 'end')) >= paras) says(`paragraphs ${attr(rg, 'st')}-${attr(rg, 'end')} of shape ${attr(t, 'spid')}, which has ${paras}`)
+    }
+    for (const b of under(timing, 'bldP')) if (!built.has(`${attr(b, 'spid')}:${attr(b, 'grpId')}`)) says(`a build entry of shape ${attr(b, 'spid')} without an effect`)
+  }
+  return out
+}
+
 /** the slide list of the presentation: its ids, and what the sections and the zooms say of them */
 function listProblems(z: Unzipped): string[] {
   const out: string[] = []
@@ -214,6 +251,7 @@ export function presentationProblems(z: Unzipped, original?: Unzipped): string[]
       if (end && !r.external && z[r.target] && !overrides.get(r.target)?.endsWith(end)) out.push(`${r.target}: the content type of a ${kind(r.type)} is ${overrides.get(r.target) ?? 'not said'}`)
     }
     out.push(...partProblems(z, part))
+    if (/^ppt\/slides\/[^/]+\.xml$/.test(part)) out.push(...timingProblems(z, part))
   }
   return [...new Set(out)]
 }

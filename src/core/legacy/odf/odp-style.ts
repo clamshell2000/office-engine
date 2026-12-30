@@ -17,6 +17,8 @@ export interface Props {
   t: Record<string, string>
   /** table column and row properties */
   c: Record<string, string>
+  /** the `style:tab-stops` of the paragraph properties */
+  tabs?: ONode
   /** text:list-style inside the graphic properties (the bullets of presentation outline styles) */
   list?: ONode
   /** style:list-style-name of the style */
@@ -72,6 +74,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
     const key = GROUP[g.name]
     if (!key) continue
     mergeAttrs(out[key], g.attrs)
+    if (key === 'p') out.tabs = child(g, 'style:tab-stops') ?? out.tabs
     if (key === 'g') {
       const list = child(g, 'text:list-style')
       if (list) out.list = list
@@ -82,7 +85,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
 
 /** `over` merged onto a copy of `base` */
 export function overlay(base: Props, over: Props): Props {
-  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, list: base.list, listName: base.listName }
+  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, tabs: over.tabs ?? base.tabs, list: base.list, listName: base.listName }
   mergeAttrs(out.g, over.g)
   mergeAttrs(out.p, over.p)
   mergeAttrs(out.t, over.t)
@@ -107,8 +110,11 @@ export class OdpStyles {
   private defaultCache = new Map<string, Props>()
 
   readonly stylesRoot?: ONode
+  /** tab stops are counted from the paragraph's indent (else from the text box's edge) */
+  readonly tabsRelative: boolean
 
   constructor(pkg: OdfPackage) {
+    this.tabsRelative = pkg.setting('TabsRelativeToIndent') !== 'false'
     this.st = pkg.styles
     this.stylesRoot = pkg.stylesRoot
     const maps: Record<string, Map<string, ONode>> = {

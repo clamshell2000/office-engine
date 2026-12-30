@@ -5,7 +5,7 @@
  * A table style's line is the weakest there is: it shows on an edge only where neither a cell format nor a conditional
  * format gives a line, from either side of it, whatever the weight. Its sides are marked in the format (`weakSides`).
  */
-import type { CellCss, Merge } from './types'
+import type { BorderLine as GivenLine, CellCss, FmtPatch, Merge } from './types'
 
 export type Side = 'borderTop' | 'borderBottom' | 'borderLeft' | 'borderRight'
 
@@ -85,4 +85,21 @@ export function facingBorder(r: number, c: number, side: Side, next: number, m: 
   else if (m && side === 'borderRight' && next > m.c1) c = m.c1
   else if (m && side === 'borderLeft' && next < m.c0) c = m.c0
   return givenBorder(r, c, side, m, own)
+}
+
+export type EdgeSide = 'top' | 'bottom' | 'left' | 'right'
+
+const EDGES: EdgeSide[] = ['top', 'bottom', 'left', 'right']
+
+/** the lines a format puts on the outer edges of its range (null: takes away); an edge it says nothing of is not named */
+export function outerEdges(patch: FmtPatch): Partial<Record<EdgeSide, GivenLine | null>> {
+  const out: Partial<Record<EdgeSide, GivenLine | null>> = {}
+  if (patch.clear || patch.block || patch.xf !== undefined) return out
+  for (const side of EDGES) {
+    if (patch.lines) {
+      if (patch.lines[side] !== undefined) out[side] = patch.lines[side]
+    } else if (patch.border === 'none') out[side] = null
+    else if (patch.border === 'all' || patch.border === 'outer' || patch.border === side) out[side] = { style: patch.borderStyle ?? 'thin', color: patch.borderColor ?? '#000000' }
+  }
+  return out
 }

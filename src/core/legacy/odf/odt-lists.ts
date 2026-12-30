@@ -2,7 +2,7 @@
 import { escAttr } from '../../raw'
 import { child, children, type ONode, toPt } from './common'
 import { rPrXml, tw, type RP } from './odt-props'
-import { dict } from '../../dict'
+import { numFmt } from './number-kinds'
 
 /** what a list level does to its paragraphs */
 export interface Level {
@@ -14,20 +14,6 @@ export interface Level {
   /** label-width-and-position mode: the indents add to the paragraph's own left margin */
   relative: boolean
   start: number
-}
-
-const NUM_FMT: Record<string, string> = dict({ '1': 'decimal', a: 'lowerLetter', A: 'upperLetter', i: 'lowerRoman', I: 'upperRoman', '': 'none' })
-
-function numFmt(f: string | undefined): string {
-  if (f === undefined) return 'decimal'
-  if (f in NUM_FMT) return NUM_FMT[f]
-  if (/^0+1\b/.test(f)) return 'decimalZero'
-  if (/^1st/i.test(f)) return 'ordinal'
-  if (/^one\b/i.test(f)) return 'cardinalText'
-  if (/^first\b/i.test(f)) return 'ordinalText'
-  if (/^a\b/.test(f)) return 'lowerLetter'
-  if (/^A\b/.test(f)) return 'upperLetter'
-  return 'decimal'
 }
 
 const LEVEL_KINDS = new Set(['text:list-level-style-number', 'text:outline-level-style', 'text:list-level-style-bullet', 'text:list-level-style-image'])
@@ -219,9 +205,20 @@ export class OdtNumbering {
     return this.nums[numId - 1]?.starts?.[level]
   }
 
+  /** the levels of each list style by level (asked for every heading: a style can say a great many) */
+  private defined = new Map<ONode, Map<number, ONode>>()
+
   /** whether a list style numbers a level (not bullets nor nothing) */
   numbered(ls: ONode, level: number): boolean {
-    const el = children(ls).find((e) => LEVEL_KINDS.has(e.name) && Number(e.attrs['text:level'] ?? 1) - 1 === level)
+    let defs = this.defined.get(ls)
+    if (!defs) {
+      this.defined.set(ls, (defs = new Map()))
+      for (const e of children(ls)) {
+        const l = Number(e.attrs['text:level'] ?? 1) - 1
+        if (LEVEL_KINDS.has(e.name) && !defs.has(l)) defs.set(l, e)
+      }
+    }
+    const el = defs.get(level)
     return !!el && (el.name === 'text:list-level-style-number' || el.name === 'text:outline-level-style') && numFmt(el.attrs['style:num-format']) !== 'none'
   }
 

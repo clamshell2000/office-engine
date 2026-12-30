@@ -6,6 +6,7 @@
 import type { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
+import { artLines, artSize, warpXml } from '../art/wordart'
 import { geomXml, isLineType } from '../art/geometry'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
 import { P, Props, readFopt, shapeColors, type Prop } from '../art/props'
@@ -153,6 +154,9 @@ function frameXml(b: Box, child?: [number, number, number, number]): string {
   const ch = child ? { x: coord(child[0]), y: coord(child[1]), cx: ext(child[2]), cy: ext(child[3]) } : undefined
   return xfrmXml({ x: coord(b.x), y: coord(b.y), cx: ext(b.w), cy: ext(b.h), rot: b.rot, flipH: b.flipH, flipV: b.flipV }, ch)
 }
+
+/** the bodyPr of WordArt: its warp, and no room taken from the frame */
+const artBodyPr = (warp: string) => `<a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" rtlCol="0" fromWordArt="1">${warp}<a:noAutofit/></a:bodyPr>`
 
 /** Writes the shapes of drawings into one part (a slide, layout, master or notes page). */
 export class DrawingWriter {
@@ -309,7 +313,8 @@ export class DrawingWriter {
       return `<p:cxnSp>${this.nv('CxnSp', s, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${frameXml(f)}${geom}${ln}${this.shadow(p)}</p:spPr></p:cxnSp>`
     }
     if (!ph && !hasText && !fill && !ln) return ''
-    const txBody = hasText || ph ? `<p:txBody>${this.bodyPr(p, block === undefined && !!wordArt)}<a:lstStyle/>${body || '<a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p>'}</p:txBody>` : ''
+    const art = glyphs ? warpXml(s.spt, p, f.w, f.h) : ''
+    const txBody = hasText || ph ? `<p:txBody>${art ? artBodyPr(art) : this.bodyPr(p, block === undefined && !!wordArt)}<a:lstStyle/>${body || '<a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p>'}</p:txBody>` : ''
     const nvPr = ph ? `<p:nvPr>${ph}</p:nvPr>` : '<p:nvPr/>'
     const locks = ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${hasText && !fill && !ln ? ' txBox="1"' : ''}/>`
     const kind = ph ? 'Placeholder' : hasText ? 'TextBox' : 'Shape'
@@ -330,8 +335,9 @@ export class DrawingWriter {
     const p = s.props
     const font = p.str(P.gtextFont)
     const color = this.colors(p).fill ?? '000000'
-    const lines = text.replace(/[\r\n]+$/, '').split(/\r\n|\r|\n|\u000b/)
-    const size = Math.max(1, Math.min(4000, Math.round((f.h / 8 / Math.max(1, lines.length)) * 0.8)))
+    const lines = artLines(text)
+    // (master units are eighths of a point)
+    const size = Math.max(1, Math.min(4000, Math.floor(artSize(lines, f.w / 8, f.h / 8, font, p.flag(0x00ff, 5, false)))))
     const latin = font ? `<a:latin typeface="${escAttr(font)}"/>` : ''
     const bold = p.flag(0x00ff, 5, false) ? ' b="1"' : ''
     const italic = p.flag(0x00ff, 4, false) ? ' i="1"' : ''

@@ -105,7 +105,7 @@ describe('the web page download', () => {
   const core = (inner: string) => `<?xml version="1.0"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/">${inner}</cp:coreProperties>`
   const doc = body + '<w:p><w:bookmarkStart w:id="2" w:name="_Toc1"/><w:r><w:t>the same name again</w:t></w:r><w:bookmarkEnd w:id="2"/></w:p>'
 
-  test('a table over pages has its header cells on each, and the lists of a footnote are lists', async () => {
+  test('a table over pages is one table with its header cells once, and the lists of a footnote are lists', async () => {
     const note = `<w:footnote w:id="1">${item('in a note')}${item('and another')}</w:footnote>`
     const rows = [['Name', 'Value'], ...Array.from({ length: 30 }, (_, i) => [`row ${i}`, `${i}`])]
     const blob = await bareDocx(`<w:p><w:r><w:t>see</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>${table(rows, { header: 1 })}`, {
@@ -119,8 +119,8 @@ describe('the web page download', () => {
     const page = await v.ctx.newPage()
     await page.setContent(text)
     const tables = await page.locator('table').evaluateAll((els) => els.map((t) => [...t.querySelectorAll('[role=columnheader]')].map((c) => c.textContent).join(' ')))
-    expect(tables.length).toBeGreaterThan(1)
-    expect(tables).toEqual(tables.map(() => 'Name Value'))
+    expect(tables).toEqual(['Name Value'])
+    expect(await page.locator('thead [role=columnheader]').count()).toBe(2)
     expect(await page.locator('[aria-hidden] [role=columnheader]').count()).toBe(0)
     expect((await page.locator('.de-print-notes ol > li').allTextContents()).map((t) => t.replace(/^\d+\./, ''))).toEqual(['in a note', 'and another'])
     expect(v.errors).toEqual([])
@@ -134,7 +134,7 @@ describe('the web page download', () => {
     await page.setContent(text)
     expect(await page.title()).toBe('Trip <report>')
     expect(await page.locator('html').getAttribute('lang')).toBe('en-US')
-    // (on each page it is on: a run of items is a list, a deeper one a list in the item above it)
+    // (a run of items is a list, a deeper one a list in the item above it)
     expect(await page.locator('ol > li').evaluateAll((els) => els.map((e) => e.firstElementChild!.textContent))).toEqual(['1.one', 'a)one a', '2.two', '3.three'])
     expect(await page.locator('ol > li > ol > li').allTextContents()).toEqual(['a)one a'])
     expect(await page.locator('h1, h2').allTextContents()).toEqual(['First part', 'Second part'])
@@ -142,7 +142,7 @@ describe('the web page download', () => {
     expect(await page.locator('td[role=columnheader]').allTextContents()).toEqual(expect.arrayContaining(['Name', 'Value']))
     expect(await page.locator('#_Toc1').count()).toBe(1)
     expect(await page.locator('a[href="#_Toc1"]').count()).toBe(1)
-    // the lists add nothing to the look: each paragraph is where the pages have it without them
+    // the lists add nothing to the look: each paragraph is where it is without them
     const boxes = () => page.locator('.de-p').evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round) }))
     const listed = await boxes()
     await page.evaluate(() => {

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { HandoffContext } from './documentHandoff'
 import { passwordError, PasswordError } from '../core/filetype'
 import { extOf, PLAIN_EXT, unpackedName } from '../core/plain'
 import { CODE_EXT } from '../core/syntax'
@@ -60,15 +61,20 @@ export const openedFrom = new WeakMap<DocumentClient, DocSource>()
  * `ask`: asked for the password of a protected file (the document is `loading` meanwhile). Without it the state's `error`
  * is a `PasswordError`; set `options.password` to open the file again with one.
  */
-export function useDocument(src: DocSource | null | undefined, options: OpenOptions = {}, keep: boolean | 'all' = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
+export function useDocument(src: DocSource | null | undefined, options: OpenOptions & { readerDateOrder?: OpenOptions['dateOrder']; inRoom?: boolean } = {}, keep: boolean | 'all' = false, ask?: AskPassword, reread?: () => boolean): DocumentState {
   const [state, setState] = useState<Omit<DocumentState, 'retry'>>({ client: null, error: null, loading: !!src, progress: null })
-  const { name, worker, credentials, language, password, nativeOdf } = options
+  const { name, worker, credentials, language, password, nativeOdf, inRoom } = options
+  // the order of day and month of a text file's dates: the host's; else, for a document of one's own, the reader's
+  const own = !inRoom && !options.dateOrder ? options.readerDateOrder : undefined
+  const dateOrder = options.dateOrder ?? own
   const headersKey = options.headers ? JSON.stringify(options.headers) : ''
   const mailKey = options.mail ? JSON.stringify(options.mail) : ''
   const shown = useRef<DocumentClient | null>(null)
+  const handoff = useContext(HandoffContext)
+  const adopted = handoff?.current && { client: handoff.current.client, loading: false, error: null, progress: null }
   // what the next document is opened with is what these are by then: a new one opens nothing again
-  const latest = useRef({ name, worker, credentials, language, headersKey })
-  latest.current = { name, worker, credentials, language, headersKey }
+  const latest = useRef({ name, worker, credentials, language, headersKey, dateOrder, own })
+  latest.current = { name, worker, credentials, language, headersKey, dateOrder, own }
   /** what of them a change of which may let a failed attempt succeed */
   const given = JSON.stringify([name ?? null, headersKey, credentials ?? null, language ?? null])
   /** the attempt under way or made last */
@@ -92,8 +98,17 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
     if (shown.current && shown.current !== c) shown.current.destroy()
     shown.current = c
   }
-  useEffect(() => () => show(null), [])
+  useEffect(() => () => {
+    if (handoff?.current?.client !== shown.current) show(null)
+  }, [])
   useEffect(() => {
+    if (handoff && adopted) {
+      handoff.current = undefined
+      show(adopted.client)
+      attempt.current.ext = extOf(latest.current.name ?? '')
+      setState(adopted)
+      return
+    }
     if (!src) {
       show(null)
       setState({ client: null, error: null, loading: false, progress: null })
@@ -108,7 +123,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
     }
     // a load given up (another source, the viewer gone) ends its worker: a large file is not downloaded and read to the end for nothing
     const giveUp = new AbortController()
-    const { name, worker, credentials, language, headersKey } = latest.current
+    const { name, worker, credentials, language, headersKey, dateOrder, own } = latest.current
     const made = { given: JSON.stringify([name ?? null, headersKey, credentials ?? null, language ?? null]), ext: extOf(name ?? ''), language, done: false, failed: false }
     attempt.current = made
     const params = {
@@ -117,6 +132,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
       credentials,
       language,
       nativeOdf: odfRef.current,
+      dateOrder,
       headers: headersKey ? JSON.parse(headersKey) : undefined,
       mail: mail ? JSON.parse(mail) : undefined,
       password,
@@ -139,6 +155,7 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
           return setState((s) => ({ ...s, loading: false, held: { why: c.info.undrawn!, of: src } }))
         }
         openedFrom.set(c, src)
+        c.readerDateOrder = !!own
         show(c)
         c.on('progress', (p) => live && shown.current === c && setState((s) => ({ ...s, progress: p })))
         setState((s) => ({ ...s, client: c, loading: false, held: null }))
@@ -183,9 +200,15 @@ export function useDocument(src: DocSource | null | undefined, options: OpenOpti
   useEffect(() => {
     if (state.client?.info?.mail && state.client === shown.current && openedMail.current !== mailKey) setAgain((n) => n + 1)
   }, [mailKey, state.client])
+  // a file read in the reader's order of day and month that is now shared: the others read it without that order
+  useEffect(() => {
+    const c = state.client
+    if (inRoom && c && c === shown.current && c.readerDateOrder && c.info.dateColumns === 'order' && reread?.()) setAgain((n) => n + 1)
+  }, [inRoom, state.client])
   // only after a failed one: a document that is open is not read again under its edits
   const retry = useCallback(() => {
     if (attempt.current.failed) setAgain((n) => n + 1)
   }, [])
-  return { ...state, retry }
+  // The first render already belongs to the document being adopted, before its effects have run.
+  return { ...(adopted ?? state), retry }
 }

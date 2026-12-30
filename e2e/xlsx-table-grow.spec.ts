@@ -188,10 +188,65 @@ async function room(lag: number, params: Record<string, boolean> = {}) {
 }
 
 /** the workbook opened without a room (too large for an address: served) */
-async function alone(formulas: number) {
+async function alone(formulas: number, params: Record<string, boolean> = {}, setup?: (v: Viewer) => Promise<void>) {
   const id = 'g' + Math.random().toString(36).slice(2, 8)
   await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: new Uint8Array(await (await totals(formulas)).arrayBuffer()), headers: { 'X-File-Name': 'list.xlsx' } })
-  return viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'list.xlsx', editable: true })
+  return viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'list.xlsx', editable: true, ...params }, setup && { setup })
+}
+
+/**
+ * A slow machine at the one moment that matters, made so that it comes every time: the grid has just drawn something
+ * (a scroll, begun here), the effects of that drawing have not run, and now the answer comes that the row is there. React
+ * goes on `LATE` ms later, a piece at a time, so whatever those effects ask for is done before the row's cell is drawn
+ * as the selected one. `__late.on` begins it; `__late.then` is done right after the answer.
+ */
+const LATE = 20
+const lateDraw = async (v: Viewer) =>
+  void (await v.page.addInitScript((ms) => {
+    const late: { on: boolean; heard: boolean; then?: () => void } = ((window as any).__late = { on: false, heard: false })
+    const post = MessagePort.prototype.postMessage
+    MessagePort.prototype.postMessage = function (this: MessagePort, ...a: unknown[]) {
+      const go = () => (post as (...a: unknown[]) => void).apply(this, a)
+      if (late.on) setTimeout(go, ms)
+      else go()
+    } as typeof post
+    // (React's scheduler ends its turn once 5 ms have gone by its clock)
+    const now = performance.now.bind(performance)
+    let ahead = 0
+    let steps = 0
+    performance.now = () => now() + (steps > 0 ? (steps--, (ahead += 3)) : ahead)
+    const own = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!
+    Object.defineProperty(Worker.prototype, 'onmessage', {
+      ...own,
+      set(this: Worker, fn: (e: MessageEvent) => void) {
+        own.set!.call(this, (e: MessageEvent) => {
+          if (!late.on || e.data?.result?.addedRow === undefined) return fn.call(this, e)
+          const grid = document.querySelector('.de-grid')!
+          const drawn = new MutationObserver(() => {
+            drawn.disconnect()
+            late.heard = true
+            steps = 400
+            fn.call(this, e)
+            // (the page hears it in turns of its own)
+            void Promise.resolve().then(() => Promise.resolve()).then(() => setTimeout(() => late.then?.()))
+          })
+          setTimeout(() => {
+            drawn.observe(grid, { childList: true, subtree: true })
+            grid.scrollTop = 400
+          }, 300)
+        })
+      },
+    })
+  }, LATE))
+/** the machine is quick again, the grid at its top */
+const inTime = async (v: Viewer) => {
+  await v.page.waitForFunction(() => (window as any).__late.heard)
+  await v.page.waitForTimeout(600)
+  await v.page.evaluate(() => {
+    ;(window as any).__late.on = false
+    document.querySelector('.de-grid')!.scrollTop = 0
+  })
+  await v.page.waitForTimeout(300)
 }
 
 /** types `text`, a tab character being the key */
@@ -235,6 +290,46 @@ describe('xlsx: what is done between Tab and the row it adds', () => {
     }
   })
 
+  test('and where the grid is drawn late: not into the cell Tab was pressed in (#1456)', async () => {
+    const v = await alone(300, {}, lateDraw)
+    await v.clickCell('B3')
+    await v.page.evaluate(() => void ((window as any).__late.on = true))
+    await v.page.keyboard.press('Tab')
+    await keys(v, 'Cup\t40')
+    await v.page.keyboard.press('Enter')
+    await inTime(v)
+    expect(await column(v, 'A3', 'B3', 'A4', 'B4', 'A5', 'B5')).toEqual(['Ink', '3', 'Cup', '40', 'Total', '45'])
+    expect(v.errors).toEqual([])
+  })
+
+  test('nor where the user goes elsewhere, or saves, before it is drawn (#1456)', async () => {
+    for (const then of ['press', 'save'] as const) {
+      const v = await alone(300, { controller: true, onSave: true }, lateDraw)
+      await v.clickCell('B3')
+      await v.page.evaluate((then) => {
+        const late = (window as any).__late
+        late.on = true
+        late.then = () => {
+          if (then === 'save') return void window.__ctl.save()
+          const { x, y } = document.querySelector('.de-grid')!.getBoundingClientRect()
+          document.elementFromPoint(x + 300, y + 200)!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, composed: true, clientX: x + 300, clientY: y + 200, button: 0, buttons: 1 }))
+          window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x + 300, clientY: y + 200 }))
+        }
+      }, then)
+      await v.page.keyboard.press('Tab')
+      await keys(v, 'Cup\t40')
+      await inTime(v)
+      await v.waitShown('B5', '45')
+      expect(await column(v, 'A3', 'B3', 'A4', 'B4', 'A5')).toEqual(['Ink', '3', 'Cup', '40', 'Total'])
+      if (then === 'save') {
+        const sheet = await xlsxSheet(fromB64((await v.waitEvent('save')).b64))
+        expect(['B3', 'A4', 'B4'].map(sheet.cell)).toEqual(['3', 'Cup', '40'])
+      }
+      expect(v.errors).toEqual([])
+      await v.ctx.close()
+    }
+  })
+
   test('keys that end or move an entry keep their place: Tab Cup Tab 5 Enter, typed at once', async () => {
     const { v } = await room(300)
     await v.clickCell('B3')
@@ -247,6 +342,24 @@ describe('xlsx: what is done between Tab and the row it adds', () => {
     expect(await column(v, 'B3', 'A4', 'B4', 'B5')).toEqual(['3', 'Cup', '40', '45'])
     // (Enter after Tab: back to the column the entries began in)
     await selected(v, 'A5')
+    expect(v.errors).toEqual([])
+  })
+
+  test('the date and the time by their keys go into the new row, once though the first is held (#1369)', async () => {
+    const { v } = await room(300)
+    await v.clickCell('B3')
+    await v.page.keyboard.press('Tab')
+    await v.page.keyboard.down('Control')
+    for (let i = 0; i < 3; i++) await v.page.keyboard.down('Semicolon')
+    await v.page.keyboard.up('Semicolon')
+    await v.page.keyboard.up('Control')
+    await v.page.keyboard.type(' ')
+    await v.page.keyboard.press('Control+Shift+Semicolon')
+    await keys(v, '\t40')
+    await v.page.keyboard.press('Enter')
+    await v.waitShown('B5', '45')
+    expect(await column(v, 'B3', 'B4', 'B5')).toEqual(['3', '40', '45'])
+    expect(await v.formula('A4')).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d(:00)?$/)
     expect(v.errors).toEqual([])
   })
 

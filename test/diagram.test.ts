@@ -1272,3 +1272,55 @@ describe('PlantUML state: concurrent regions', () => {
     expect(uml('[*] --> A\n--\n[*] --> B')).toBe('Not drawn: line 3 “--”')
   })
 })
+
+describe('PlantUML and Mermaid: <<stereotype>> labels on arrows and messages (#1365)', () => {
+  test('PlantUML use case, class, state, and sequence labels keep guillemets', () => {
+    const usecase = graphOf(parsePlantUml('@startuml\n(A) ..> (B) : <<include>>\n(C) ..> (A) : <<extend>>\n(A) --> (D) : <<HTTPS>> port 443\n(A) --> (E) : reads >\n(A) --> (F) : < writes\n(A) --> (G) : <<include>> >\n(A) --> (H) : <b><<code>></b>\n@enduml')[0])
+    expect(usecase.edges.map((e) => e.label)).toEqual([
+      '«include»',
+      '«extend»',
+      '«HTTPS» port 443',
+      'reads',
+      'writes',
+      '«include»',
+      '«code»',
+    ])
+
+    const [rendered] = renderDiagrams('plantuml', '@startuml\n(A) ..> (B) : <<include>>\n(C) ..> (A) : <<extend>>\n@enduml')
+    checkSvg(rendered.svg, rendered.w, rendered.h)
+    expect(rendered.note).toBeUndefined()
+    const shown = texts(rendered.svg)
+    expect(shown).toContain('«include»')
+    expect(shown).toContain('«extend»')
+
+    const cls = graphOf(parsePlantUml('@startuml\nclass A\nclass B\nA ..> B : <<use>>\n@enduml')[0])
+    expect(cls.edges.map((e) => e.label)).toEqual(['«use»'])
+
+    const seq = parsePlantUml('@startuml\nAlice -> Bob : <<create>>\n@enduml')[0]
+    expect(seq.t === 'sequence' && seq.seq.events.map((e) => (e.t === 'msg' ? e.text : ''))).toEqual(['«create»'])
+
+    const state = graphOf(parsePlantUml('@startuml\nstate A\nstate B\nA --> B : <<event>>\n@enduml')[0])
+    expect(state.edges.map((e) => e.label)).toEqual(['«event»'])
+  })
+
+  test('Mermaid sequence, class, state, ER, and flowchart labels keep guillemets without allowing tag injection', () => {
+    const seq = parseMermaid('sequenceDiagram\n  Alice->>Bob: <<create>>')
+    expect(seq.t === 'sequence' && seq.seq.events.map((e) => (e.t === 'msg' ? e.text : ''))).toEqual(['«create»'])
+
+    const cls = graphOf(parseMermaid('classDiagram\n  A ..> B : <<use>>'))
+    expect(cls.edges.map((e) => e.label)).toEqual(['«use»'])
+
+    const state = graphOf(parseMermaid('stateDiagram-v2\n  A --> B : <<trigger>>'))
+    expect(state.edges.map((e) => e.label)).toEqual(['«trigger»'])
+
+    const er = graphOf(parseMermaid('erDiagram\n  A ||--o{ B : "<<rel>>"'))
+    expect(er.edges.map((e) => e.label)).toEqual(['«rel»'])
+
+    const flow = graphOf(parseMermaid('flowchart LR\n  A -->|<<include>>| B'))
+    expect(flow.edges.map((e) => e.label)).toEqual(['«include»'])
+
+    const [safe] = renderDiagrams('mermaid', 'flowchart LR\n  A["<<script>alert(1)</script>>"] --> B')
+    checkSvg(safe.svg, safe.w, safe.h)
+    expect(safe.svg).not.toContain('<script')
+  })
+})

@@ -279,11 +279,68 @@
  *   (`(?i)`), REGEXEXTRACT with return mode 1, VDB from a part of a period and INDEX with one number over a block give
  *   what Excel gives: a copy of before would sort and filter by other results. In a document, a numbered list pasted from
  *   elsewhere begins at its own number, and what is only a copied part of one goes on in the list it is put in
- * - 127: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
+ * - 127: a document is saved otherwise, so that Word opens it: a part that a frame has for itself is copied for a second
+ *   frame, a content control that holds more than its kind may is rich text, text moved away is `w:t`, and text joined
+ *   out of a control keeps the control around itself. Copies of before would not agree on the fingerprint.
+ *   In a presentation, a connector duplicated with its shapes is joined to the copies, and one moved or resized
+ *   without them lets go (a copy of before leaves its ends as they were); a first slide of a deck without any takes the
+ *   title layout. Pasted and duplicated shapes bring their animations, and the paragraph numbers of the animations follow
+ *   a text that is edited: a copy of before writes neither (`PRec.timing` carries them when they are taken back, a text
+ *   edit's `lines` which paragraph went where when the words do not say it). A paste
+ *   also brings table styles and 3D models, and takes a custom show the deck lacks off what it pastes.
+ *   The text of a new slide, shape or placeholder is in the language of the slide's layout, not in US English.
+ *   Where a paragraph of a document is cut in two, each half keeps the bookmarks at its text, and one end of a
+ *   bookmark that is deleted is put at what is left of its text: a copy of before would save the first half with all of them.
+ *   Text that is made from no run of the file is not hidden where the paragraph mark is, and what is pasted into a cell
+ *   is written for the cell it goes into. An HTML file is read into another document: its lists have levels,
+ *   colors by name and the look of table rows count.
+ *   In a sheet, a negative number that rounds to zero is shown without a sign: `TEXT()` and filters of a copy of before
+ *   would give another text. `COUNTIF` counts the empty cells of a whole column, and a bond function without one of its
+ *   dates is `#N/A`.
+ *   Cells cut that hold a whole end of a range take that end along; a duplicated
+ *   sheet gets a local name for each name of the workbook that points at it; a cut that holds a whole table takes
+ *   the table with it; a row inserted into a table gets the formulas of its calculated columns; a sort leaves
+ *   references to other sheets as they are; `Table[@Column]` reads the row of the
+ *   formula's cell from other sheets too; validations and conditional formats go on over rows and columns
+ *   inserted right after them; the clear of a cut leaves the header cells of a table it takes whole, and the
+ *   paste that moves the table empties them. The
+ *   point is the decimal mark of a semicolon file that has one number no other mark explains (`fieldSigns`)
+ * - 128: cells merged keep the first value there is, not that of the upper-left cell, which may be empty. A cell in a range
+ *   that a protected sheet lets everyone edit can be edited: a copy of before refuses it. Undo and Redo of cells cut are made
+ *   whole or not at all, decided by every copy from what the operations say of each other (`revert.move`, `Peer.op`), and
+ *   give rules back to the cells cut only; a merge that arrives over a table, an array or a PivotTable is dropped, and a
+ *   table that arrives on merged cells unmerges them. Numbers under a format with a section for text keep their sign, and
+ *   `QUERY` leaves out empty cells: `TEXT()`, filters and results of a copy of before would be others.
+ *   `IF` and `IFERROR` give 0 for an empty cell in an array, `COUNTA` counts every value of one, and a fill goes on with
+ *   values that have empty cells between them.
+ * - 129: a column of dates of a CSV / TSV holds dates, not text (`date-columns.ts`; see `DATES_REV`)
+ * - 130: a `fill` operation on a shape of *Slide background fill* takes `useBgFill` off it. The text of a page of HTML that
+ *   a document holds whole (`w:altChunk`) is aligned as the page says: a copy of before holds the document without that.
+ * - 131: a workbook computed with "precision as displayed" (`calcPr fullPrecision="0"`) holds what its number formats
+ *   show: of formulas and of what is typed, and anew when a format changes. A copy of before keeps every digit. And a
+ *   `clear` by the Delete key (`checks`) unticks checkboxes, or takes them away with their format: a copy of before
+ *   empties the cells and keeps the boxes.
+ * - 132: a section break of a document is deleted with what is around it. A copy of before would save the section that
+ *   is first then without the headers it had from the breaks that went. Nor would it save the same after a picture with
+ *   a size as a share of the page is resized (the share stays in its file), or a border of several lines is set.
+ *   An HTML file (or one a document holds whole) with MathML that says no TeX is read with a formula there, where a
+ *   copy of before reads text, and one that writes its formulas twice is read without the second writing.
+ * - 134: a change of a table says what it found (`was` of `blocks`, see docx.ts), and is put together with what others changed
+ *   of the table meanwhile: a copy of before takes the whole table as the change left it.
+ * - 135: text of a slide is put together by paragraph and within it: a text edit says what it was made of (`was`), and a
+ *   copy whose text another has changed since keeps both, as does a shared undo of it. A copy of before writes the
+ *   edit over the other's. A border set or cleared on an edge of a sheet is that of both cells beside it. A formula pasted
+ *   on another sheet names the sheet of the names it uses. A row put in below the header rows of a table says that it is
+ *   none of them (`header: false`).
+ * - 136: a header or footer the dialog makes anew in bold says so of complex scripts too (`w:bCs`), as a line it changes
+ *   already did: a copy of before writes `w:b` alone.
+ * - 137: a format of a whole row gives a cell to each place where the row crosses a column of another format, also when
+ *   that format has all the row is given: a copy of before makes none there, and shows the row's format in it.
+ * - 138: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions are left untouched, and comment changes converge in every order
  */
-export const OPS_REV = 127
+export const OPS_REV = 138
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -310,9 +367,15 @@ export const HTML_REV = 80
  */
 export const CSV_REV = 107
 
+/**
+ * The same for a CSV or TSV file with columns of dates (`OpenResult.dateColumns`), which were text: a replacement, a
+ * fill or a removal of duplicate rows made over the texts would do something else over the dates.
+ */
+export const DATES_REV = 129
+
 /** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean } | undefined): number =>
-  info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; dateColumns?: string } | undefined): number =>
+  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */

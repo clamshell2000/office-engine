@@ -5,7 +5,8 @@
 import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import { child, children, isEl, textContent, toHex, toPt, type ONode } from './common'
-import { customGeom, ellipseGeom, frameBox, linePoints, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Box, type Geom } from './odp-geom'
+import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
+import { frameBox, linePoints, type Box } from './transform'
 import { emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
 import { bodyPrXml, fitScale, padding, paragraphsXml, rPrXml, shrinks, type ParaMetric, type TextEnv, type TextFrame } from './odp-text'
 
@@ -26,8 +27,10 @@ export interface DrawEnv extends TextEnv, FillEnv {
   /** shape ids in the current part */
   ids: { n: number }
   image(el: ONode): Promise<Img | undefined>
-  /** a file of the package by path */
-  file(path: string): Promise<Uint8Array | undefined>
+  /** whether an embedded object is a chart */
+  isChart(object: ONode): Promise<boolean>
+  /** an object's content is not in the converted file */
+  lost(): void
   /** geometry of a placeholder (by presentation class) for frames without their own */
   placeholderBox(cls: string): Box | undefined
   /** p:ph of a presentation class in this part (undefined: drawn as a plain shape) */
@@ -227,24 +230,18 @@ export class Drawer {
     const object = child(el, 'draw:object') ?? child(el, 'draw:object-ole')
     const images = children(el, 'draw:image')
     const plugin = child(el, 'draw:plugin')
+    // (a chart or other object is not converted: its picture stands for it, else a box with its name)
+    if (object || plugin) env.lost()
     if (images.length) {
       const pic = await this.picture(el, images, box, props)
       if (pic) return { xml: pic, box }
     }
     if (object || plugin || child(el, 'draw:applet') || child(el, 'draw:floating-frame')) {
       if (cls && el.attrs['presentation:placeholder'] === 'true' && !object && !plugin) return undefined
-      const label = plugin ? 'Media' : cls === 'chart' || (object && (await this.isChart(object))) ? 'Chart' : 'Object'
+      const label = plugin ? 'Media' : cls === 'chart' || (object && (await env.isChart(object))) ? 'Chart' : 'Object'
       return { xml: this.objectBox(el, box, label), box }
     }
     return undefined
-  }
-
-  private async isChart(object: ONode): Promise<boolean> {
-    if (descendantsHas(object, 'office:chart')) return true
-    const href = object.attrs['xlink:href']
-    if (!href) return false
-    const bytes = await this.env.file(href.replace(/^\.\//, '').replace(/\/$/, '') + '/content.xml')
-    return !!bytes && new TextDecoder().decode(bytes.subarray(0, 8192)).includes('office:chart')
   }
 
   /** a gray box with a label, where a chart or an embedded object (not converted) was */
@@ -577,9 +574,3 @@ function propsOfNode(s: ONode): Props {
   }
   return p
 }
-
-function descendantsHas(n: ONode, name: string, depth = 0): boolean {
-  if (depth > 6) return false
-  return n.kids.some((k) => isEl(k) && (k.name === name || descendantsHas(k, name, depth + 1)))
-}
-

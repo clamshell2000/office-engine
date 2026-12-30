@@ -1,4 +1,5 @@
 import { createElement } from 'react'
+import { HandoffContext, type DocumentHandoff } from './react/documentHandoff'
 import { createRoot, type Root } from 'react-dom/client'
 import { DocViewer, type DocViewerProps } from './react/DocViewer'
 import type { Icons } from './react/edit/Toolbar'
@@ -34,12 +35,19 @@ export interface SaveEventDetail {
 
 /** Framework-free embedding: renders the viewer into `el`. */
 export function mount(el: HTMLElement, options: MountOptions): MountedViewer {
+  return mountViewer(el, options)
+}
+
+function mountViewer(el: HTMLElement, options: MountOptions, handoff?: DocumentHandoff): MountedViewer {
   let root: Root | null = createRoot(el)
   let props = options
   const ownController = createViewerController()
   let controller = options.controller ?? ownController
   const shadow = el.getRootNode() instanceof ShadowRoot ? (el.getRootNode() as ShadowRoot) : undefined
-  const render = () => root?.render(createElement(DocViewer, { ...props, controller, styleTarget: shadow }))
+  const render = () => {
+    const view = createElement(DocViewer, { ...props, controller, styleTarget: shadow })
+    root?.render(handoff ? createElement(HandoffContext.Provider, { value: handoff }, view) : view)
+  }
   render()
   return {
     get controller() { return controller },
@@ -68,6 +76,7 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * file-menu / open / about / capture-select-all / warn-before-leaving ("false" to turn off), native-odf (OpenDocument text files are saved as .odt), theme ("light" | "dark" | "auto"),
  * save="host" (the page receives the saved file, by the `save` event, in place of a download),
  * locale (BCP 47 tag for number/date formatting and numeric input: "de-DE" reads 1,5), fonts (a JSON list of `{ family, src, weight?, style?, unicodeRange? }` with URLs);
+ * date-order ("dmy" | "mdy": which comes first in the dates of a CSV / TSV file that does not say it; see DocViewer `dateOrder`);
  * auto-format (what a document changes as it is typed: "links", "typography" or both; "false": nothing; without it: links);
  * pdfjs (the address of pdf.js's module file, `…/build/pdf.min.mjs`, for PDF files);
  * real-time collaboration: collab (hub WebSocket URL), room, user (display name), base (snapshot seq `src` was opened at), keep-unsent ("false":
@@ -80,9 +89,10 @@ const ElementBase: typeof HTMLElement = typeof HTMLElement === 'undefined' ? (cl
  * and, with `save="host"`, `save` (`SaveEventDetail`).
  */
 export class OfficeViewerElement extends ElementBase {
-  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format']
+  static observedAttributes = ['src', 'name', 'language', 'toolbar', 'thumbnails', 'editable', 'save', 'download', 'file-menu', 'open', 'about', 'capture-select-all', 'warn-before-leaving', 'theme', 'collab', 'room', 'user', 'base', 'keep-unsent', 'comments', 'locale', 'fonts', 'headless', 'pdfjs', 'native-odf', 'auto-format', 'date-order']
   private viewer?: MountedViewer
   private mountedIn?: Document
+  private readonly handoff: DocumentHandoff = { moving: false }
   // a moved element's scroll containers start again from 0, and nothing can be read once it is out of the document
   private readonly scrolled = new WeakMap<Element, [number, number]>()
   private readonly onScroll = (e: Event) => {
@@ -174,7 +184,9 @@ export class OfficeViewerElement extends ElementBase {
     if (this.viewer) {
       if (this.mountedIn === this.ownerDocument) return this.restoreScroll()
       // another document: the viewer's listeners and selection belong to the old one
+      this.handoff.moving = true
       this.unmount()
+      this.handoff.moving = false
     }
     this.mountedIn = this.ownerDocument
     const shadow = this.shadowRoot ?? this.attachShadow({ mode: 'open' })
@@ -182,7 +194,7 @@ export class OfficeViewerElement extends ElementBase {
     host.style.cssText = 'width:100%;height:100%'
     shadow.innerHTML = '<style>:host{display:block;height:480px;position:relative}</style>'
     shadow.appendChild(host)
-    this.viewer = mount(host, this.props())
+    this.viewer = mountViewer(host, this.props(), this.handoff)
     shadow.addEventListener('scroll', this.onScroll, true) // added once: the same function again is ignored
   }
 
@@ -204,7 +216,16 @@ export class OfficeViewerElement extends ElementBase {
     this.viewer?.destroy()
     this.viewer = undefined
     if (this.shadowRoot) this.shadowRoot.innerHTML = ''
-    // (its unsaved changes are gone with it)
+    if (!this.handoff.moving) this.closeDocument()
+  }
+
+  private closeDocument() {
+    // a second move or a removal may come before React has taken the document
+    if (this.handoff.current) {
+      this.handoff.current.saveSession.live = false
+      this.handoff.current.client.destroy()
+      this.handoff.current = undefined
+    }
     if (this.dirty) this.onDirtyChange(false)
   }
 
@@ -224,8 +245,10 @@ export class OfficeViewerElement extends ElementBase {
   }
 
   private props(): MountOptions {
+    const src = this._file ?? this.getAttribute('src')
+    if (this.handoff.current && this.handoff.current.src !== src) this.closeDocument()
     return {
-      src: this._file ?? this.getAttribute('src'),
+      src,
       name: this.getAttribute('name') ?? undefined,
       language: this.getAttribute('language') || undefined,
       toolbar: this.hasAttribute('toolbar') ? this.getAttribute('toolbar') !== 'false' : undefined,
@@ -239,6 +262,7 @@ export class OfficeViewerElement extends ElementBase {
       captureSelectAll: this.getAttribute('capture-select-all') !== 'false',
       warnBeforeLeaving: this.getAttribute('warn-before-leaving') !== 'false',
       nativeOdf: this.hasAttribute('native-odf') ? this.getAttribute('native-odf') !== 'false' : undefined,
+      dateOrder: (['dmy', 'mdy'] as const).find((o) => o === this.getAttribute('date-order')),
       autoFormat: formatAttr(this.getAttribute('auto-format')),
       theme: THEMES.find((t) => t === this.getAttribute('theme')),
       icons: this._icons,

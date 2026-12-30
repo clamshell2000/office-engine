@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import type { Page } from 'playwright-core'
 import { parasToDocx } from '../src/core/convert'
 import { bareDocx } from '../test/docx-builder'
 import { testFont } from '../test/font-builder'
@@ -6,6 +7,44 @@ import { linesPdf } from '../test/pdf-builder'
 import { useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
+
+async function moveIntoFrame(page: Page) {
+  await page.waitForFunction(() => (document.getElementById('wc') as any).controller.snapshot().dirty)
+  await page.evaluate(() => {
+    const frame = document.createElement('iframe')
+    frame.style.cssText = 'width:100%;height:500px'
+    document.body.prepend(frame)
+    frame.contentDocument!.body.append(document.getElementById('wc')!)
+  })
+  return page.frameLocator('iframe').locator('#wc')
+}
+
+async function editableFile(name?: string, body?: string) {
+  const v = await viewer({}, { page: 'embed.html' })
+  const wc = v.page.locator('#wc')
+  await wc.locator('.de-page-inner').first().waitFor()
+  if (name) await v.ctx.route('**/gen/' + name, (r) => r.fulfill({ body }))
+  await wc.evaluate((el, name) => {
+    el.setAttribute('save', 'host')
+    el.setAttribute('editable', '')
+    el.setAttribute('file-menu', 'true')
+    if (name) el.setAttribute('src', 'gen/' + name)
+    el.addEventListener('save', (e) => {
+      e.preventDefault()
+      ;(window as any).saved = (e as CustomEvent).detail
+    })
+  }, name)
+  return { v, wc }
+}
+
+async function saveInFrame(page: Page) {
+  await page.frameLocator('iframe').locator('#wc .de-bar button.de-mode', { hasText: 'Save' }).click()
+  await page.waitForFunction(() => (window as any).saved)
+  return page.evaluate(async () => {
+    const { name, file } = (window as any).saved
+    return { name, text: await file.text() }
+  })
+}
 
 describe('embedding without React', () => {
   test('<office-viewer>: shadow DOM, attributes, load event', async () => {
@@ -118,17 +157,92 @@ describe('embedding without React', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('<office-viewer>: moved into another document, the viewer is mounted again there (#427)', async () => {
-    const v = await viewer({}, { page: 'embed.html' })
-    await v.page.locator('#wc .de-page-inner').first().waitFor()
-    await v.page.evaluate(() => {
-      const frame = document.createElement('iframe')
-      frame.style.cssText = 'width:100%;height:500px'
-      document.body.prepend(frame)
-      frame.contentDocument!.body.append(document.getElementById('wc')!)
+  test('<office-viewer>: moved into another document, the viewer is mounted again there and keeps the open document (#427, #1194)', async () => {
+    const paras = Array.from({ length: 50 }, (_, i) => ({ runs: [{ text: `Paragraph ${i + 1}` }] }))
+    const docx = Buffer.from(await (await parasToDocx(paras)).arrayBuffer())
+    const v = await viewer({}, { page: 'embed.html', setup: (v) => v.ctx.route('**/gen/move.docx', (r) => r.fulfill({ body: docx })) })
+    const wc = v.page.locator('#wc')
+    await wc.locator('.de-page-inner').first().waitFor()
+    await wc.evaluate((el) => {
+      el.setAttribute('save', 'host')
+      el.setAttribute('src', 'gen/move.docx')
     })
-    await v.page.frameLocator('iframe').locator('#wc .de-page-inner').first().waitFor()
-    await v.page.waitForFunction(() => (window as any).__wcEvents.length === 2)
+    await wc.getByText('Paragraph 1', { exact: true }).waitFor()
+    await wc.locator('.de-bar button.de-mode', { hasText: 'Edit' }).click()
+    await wc.getByText('Paragraph 2', { exact: true }).click()
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type(' typed')
+    await wc.getByText('Paragraph 2 typed', { exact: true }).waitFor()
+    const loads = () => v.page.evaluate(() => (window as any).__wcEvents.length)
+    const before = await loads()
+
+    const moved = await moveIntoFrame(v.page)
+    await moved.locator('.de-page-inner').first().waitFor()
+    // the view is made anew in the frame, the open document handed to it: one `load` for the new view, no re-open of the file
+    await v.page.waitForFunction((n) => (window as any).__wcEvents.length === n + 1, before)
+    // what was typed is still there, as when the element moves within its page
+    await moved.getByText('Paragraph 2 typed', { exact: true }).waitFor()
+    expect(await moved.evaluate((el) => ({
+      dirty: (el as any).controller.snapshot().dirty,
+      asks: !window.dispatchEvent(new Event('beforeunload', { cancelable: true })),
+    }))).toEqual({ dirty: true, asks: true })
+    expect(await v.page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true)
+    expect(v.errors).toEqual([])
+  })
+
+  for (const [name, body] of [['move.md', 'one\n\ntwo\n'], ['move.html', '<p>one</p><p>two</p>']]) {
+    test('<office-viewer>: edits to ' + name + ' are saved after a move into a frame (#1194)', async () => {
+      const { v, wc } = await editableFile(name, body)
+      await wc.getByText('one', { exact: true }).click()
+      await v.page.keyboard.press('End')
+      await v.page.keyboard.type(' typed')
+      await wc.getByText('one typed', { exact: true }).waitFor()
+      const moved = await moveIntoFrame(v.page)
+      await moved.getByText('one typed', { exact: true }).waitFor()
+      expect(await saveInFrame(v.page)).toEqual({ name, text: body.replace('one', 'one typed') })
+      await moved.locator('.de-save-dirty').waitFor({ state: 'detached' })
+      expect(await moved.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true)
+      expect(v.errors).toEqual([])
+    })
+  }
+
+  test('<office-viewer>: moved right after a change in the Code pane, the page is built of it in the frame', async () => {
+    const { v, wc } = await editableFile('move.md', 'one\n\ntwo\n')
+    await wc.getByText('two', { exact: true }).waitFor()
+    await wc.locator('button', { hasText: /^Code$/ }).first().click()
+    await wc.getByTestId('de-source-input').fill('one\n\nchanged\n')
+    const moved = await moveIntoFrame(v.page)
+    await moved.locator('.de-page-inner').getByText('changed', { exact: true }).waitFor()
+    expect(await moved.getByTestId('de-source-input').inputValue()).toBe('one\n\nchanged\n')
+    expect(await saveInFrame(v.page)).toEqual({ name: 'move.md', text: 'one\n\nchanged\n' })
+    expect(v.errors).toEqual([])
+  })
+
+  test('<office-viewer>: a source file from File → Open keeps its edits in a frame (#1194)', async () => {
+    const { v, wc } = await editableFile()
+    await wc.evaluate((el) => el.setAttribute('name', 'original.docx'))
+    await v.chooseFile(() => v.menu('Open…'), { name: 'move.ts', mimeType: 'text/plain', buffer: Buffer.from('const x = 1\r\n') })
+    await wc.getByTestId('de-source-input').fill('const x = 2\n')
+    const moved = await moveIntoFrame(v.page)
+    const shown = await moved.getByTestId('de-source-input').inputValue()
+    expect({ shown, saved: await saveInFrame(v.page) }).toEqual({ shown: 'const x = 2\n', saved: { name: 'move.ts', text: 'const x = 2\r\n' } })
+    expect(v.errors).toEqual([])
+  })
+
+  test('<office-viewer>: a save the host accepts after the move clears the warning in the frame (#1194)', async () => {
+    const { v, wc } = await editableFile('move.ts', 'const x = 1\n')
+    await wc.getByTestId('de-source-input').fill('const x = 2\n')
+    await wc.evaluate((el) => el.addEventListener('save', (e) => {
+      ;(e as CustomEvent).detail.waitUntil(new Promise((resolve) => ((window as any).stored = resolve)))
+    }))
+    await wc.locator('.de-save-dirty').click()
+    await v.page.waitForFunction(() => (window as any).stored)
+    const moved = await moveIntoFrame(v.page)
+    await moved.locator('.de-save-dirty').waitFor()
+    await v.page.evaluate(() => (window as any).stored())
+    await moved.locator('.de-save-dirty, .de-mode[aria-disabled=true]').waitFor({ state: 'detached' })
+    expect(await moved.evaluate((el) => (el as any).controller.snapshot().saving)).toBe(false)
+    expect(await moved.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true)
     expect(v.errors).toEqual([])
   })
 

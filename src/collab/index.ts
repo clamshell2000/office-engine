@@ -69,7 +69,7 @@ interface AnyAdapter extends Adapter<unknown> {
   captures(method: keyof Methods): boolean
   intercept(method: keyof Methods, args: unknown[]): Promise<unknown> | undefined
   submit?: (op: never) => Promise<unknown>
-  submitAll?: (ops: never[]) => Promise<unknown[]>
+  submitAll?: (ops: never[], check?: () => Promise<boolean>) => Promise<unknown[] | null>
   push?: (op: never, undo: never) => void
   nextId?: () => string
   onPresence?: (p: never) => void
@@ -182,6 +182,8 @@ function leave(client: DocumentClient, adapter: AnyAdapter, session: CollabSessi
 export function startCollab(client: DocumentClient, opts: CollabOptions): Collab {
   // (what such a file is edited as is not the document the others of the room, or its server, have of it)
   if (client.info?.ext === 'odt') throw new Error('An OpenDocument file opened to be saved in its own format (nativeOdf) cannot be edited in a room: open it without that option')
+  // (the others of a room read the file with what the host gives all of them)
+  if (client.readerDateOrder && client.info?.dateColumns === 'order') throw new Error('The dates of this file were read in the order of day and month of the viewer, which others in a shared document may not have: save a copy of what was edited and reopen the document')
   const transport = typeof opts.transport === 'string' ? new WebSocketTransport(opts.transport) : opts.transport
   const docx = client.kind === 'docx' ? new DocxCollab(client) : undefined
   const adapter = (docx ?? (client.kind === 'xlsx' ? new XlsxCollab(client) : new PptxCollab(client))) as unknown as AnyAdapter
@@ -193,7 +195,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   const session: CollabSession<unknown> = new CollabSession<unknown>(transport, adapter, { room: opts.room, user: opts.user, base: opts.base, needs: needsRev(client.info), resume, digestDelay: opts.digestDelay, unsent: store && { store, kind: client.kind } })
   prior?.session.followedBy(session)
   adapter.submit = (op) => session.submit(op)
-  adapter.submitAll = (ops) => session.submitAll(ops)
+  adapter.submitAll = (ops, check) => session.submitAll(ops, check)
   adapter.push = (op, undo) => session.push(op, undo)
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)
@@ -262,5 +264,5 @@ export { CollabSession, type Adapter, type CollabStatus, type Unsent } from './s
 export { indexedUnsent, type UnsentHead, type UnsentItem, type UnsentReason, type UnsentRecord, type UnsentStore } from './unsent'
 export { MemoryTransport, WebSocketTransport, type ClosedWhy, type Transport, type TransportStatus } from './transport'
 export type { Batch, ClientMsg, Entry, HubMsg, PeerInfo, Snapshot, UserInfo } from './protocol'
-export { CSV_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
+export { CSV_REV, DATES_REV, DIAGRAM_REV, HTML_REV, MARKDOWN_REV, OPS_REV } from './protocol'
 export { encode, decode } from './codec'

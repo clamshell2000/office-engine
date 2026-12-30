@@ -825,9 +825,6 @@ describe('a point without a fill', () => {
     expect(circle(await marked(NONE)).toLowerCase()).toBe('fill="none" stroke="#ff0000" stroke-width="1"')
     expect(circle(await marked(`${NONE}<a:ln>${NONE}</a:ln>`))).toBe('fill="none"')
     expect(circle(await marked('')).toLowerCase()).toBe('fill="#ff0000" stroke="#ff0000" stroke-width="1"')
-    // a point of a line has no fill to leave out: its key in a legend by points keeps its color
-    const keys = await draw(chart(line(ser(0, 'S', [3, 1, 4], { before: dPt(2, NONE) }), '<c:varyColors val="1"/>') + AXES, { legend: 'r' }))
-    expect(keys).not.toContain('fill="none"/><text')
   })
 })
 
@@ -1082,5 +1079,166 @@ describe('the steps of a date axis left to Excel', () => {
 
   test('the file that gives a major unit keeps it', async () => {
     expect((await labels([45292, 45293, 45322], '<c:majorUnit val="7"/>')).slice(0, 3)).toEqual(['1-Jan-24', '8-Jan-24', '15-Jan-24'])
+  })
+})
+
+describe('"Vary colors by point" (#1379)', () => {
+  const VARY = '<c:varyColors val="1"/>'
+  const TREND = '<c:trendline><c:name>Trend</c:name><c:trendlineType val="linear"/></c:trendline>'
+  const north = ser(0, 'North', [20, 35, 30], { before: TREND })
+  const off = (plot: string) => plot.replaceAll(VARY, '')
+  const legend = (svg: string) => svg.match(/<text [^>]*>(?:North|South|Trend|Q\d)<\/text>/g)!.map((t) => t.replace(/<[^>]+>/g, ''))
+
+  test('columns beside a line have one color, on the same axes or on others', async () => {
+    const target = ser(1, 'South', [25, 26, 27])
+    const other = `<c:lineChart><c:grouping val="standard"/>${VARY}${target}<c:axId val="3"/><c:axId val="4"/></c:lineChart>`
+    for (const plot of [bar(ser(0, 'North', [20, 35, 30]), { extra: VARY }) + line(target, VARY) + AXES, bar(ser(0, 'North', [20, 35, 30]), { extra: VARY }) + other + AXES + axis('catAx', 3, 4, 'b') + axis('valAx', 4, 3, 'r')]) {
+      const svg = await draw(chart(plot, { legend: 'r' }))
+      // (the line's markers are squares)
+      expect(new Set(bars(svg).filter((b) => b.w > 20).map((b) => b.fill)).size).toBe(1)
+      expect(svg).toBe(await draw(chart(off(plot), { legend: 'r' })))
+    }
+  })
+
+  test('one series alone has a color for each column and bubble, and its points in the legend, then its trend line', async () => {
+    const svg = await draw(chart(bar(north, { extra: VARY }) + AXES, { legend: 'r' }))
+    expect(new Set(bars(svg).map((b) => b.fill)).size).toBe(3)
+    expect(legend(svg).filter((t) => !t.startsWith('Q'))).toEqual(['Trend'])
+    expect(legend(svg).filter((t) => t.startsWith('Q'))).toHaveLength(6)
+    const bubbles = `<c:bubbleChart>${VARY}<c:ser><c:idx val="0"/><c:order val="0"/><c:xVal>${nums([1, 2, 3])}</c:xVal><c:yVal>${nums([4, 6, 5])}</c:yVal><c:bubbleSize>${nums([1, 1, 1])}</c:bubbleSize></c:ser>${IDS}</c:bubbleChart>`
+    const drawn = await draw(chart(bubbles + axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l')))
+    expect(new Set([...drawn.matchAll(/<circle [^>]*fill="([^"]+)"/g)].map((m) => m[1])).size).toBe(3)
+  })
+
+  test('what is drawn in one color has its name in the legend, with its trend line: lines, areas, points and radars', async () => {
+    const points = `<c:scatterChart><c:scatterStyle val="lineMarker"/>${VARY}<c:ser><c:idx val="0"/><c:order val="0"/><c:tx><c:v>North</c:v></c:tx>${TREND}<c:xVal>${nums([1, 2, 3])}</c:xVal><c:yVal>${nums([4, 6, 5])}</c:yVal></c:ser>${IDS}</c:scatterChart>${axis('valAx', 1, 2, 'b')}${axis('valAx', 2, 1, 'l')}`
+    const plain = ser(0, 'North', [20, 35, 30])
+    for (const [plot, names] of [
+      [line(north, VARY) + AXES, ['North', 'Trend']],
+      [points, ['North', 'Trend']],
+      [`<c:areaChart><c:grouping val="standard"/>${VARY}${plain}${IDS}</c:areaChart>${AXES}`, ['North']],
+      [`<c:radarChart><c:radarStyle val="marker"/>${VARY}${plain}${IDS}</c:radarChart>${AXES}`, ['North']],
+      [`<c:radarChart><c:radarStyle val="filled"/>${VARY}${plain}${IDS}</c:radarChart>${AXES}`, ['North']],
+    ] as [string, string[]][]) {
+      const svg = await draw(chart(plot, { legend: 'r' }))
+      expect(legend(svg).filter((t) => !t.startsWith('Q'))).toEqual(names)
+      expect(svg).toBe(await draw(chart(off(plot), { legend: 'r' })))
+    }
+  })
+})
+
+describe('columns and an axis that ends before their values (#1380)', () => {
+  const V = [10, 47, 34, 21, 58, 45]
+  const cats = str(['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'])
+  /** a value axis from 20 to 45 */
+  const ends = (o: { min?: number; max?: number; log?: boolean; reverse?: boolean; pos?: string } = {}) =>
+    axis('catAx', 1, 2, 'b') +
+    axis('valAx', 2, 1, o.pos ?? 'l', '', o.reverse).replace('</c:scaling>', `${o.log ? '<c:logBase val="10"/>' : ''}<c:max val="${o.max ?? 45}"/><c:min val="${o.min ?? 20}"/></c:scaling>`)
+  /** the plot, without the margin its markers have */
+  const plotOf = (svg: string) => {
+    const tag = /<clipPath id="de-plot">(<rect [^>]*>)/.exec(svg)![1]
+    const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((a) => attr(tag, a))
+    return { x: x + 6, y: y + 6, right: x + w - 6, bottom: y + h - 6 }
+  }
+  /** each bar's two ends, from the category axis on: `[from, to]` as parts of the plot */
+  const spans = (svg: string, horizontal = false) => {
+    const p = plotOf(svg)
+    return bars(svg).map((b) => {
+      const [at, size] = horizontal ? [b.x, b.w] : [b.y, b.h]
+      const parts = horizontal ? [at - p.x, at + size - p.x].map((v) => v / (p.right - p.x)) : [p.bottom - at - size, p.bottom - at].map((v) => v / (p.bottom - p.y))
+      return parts.map((v) => Math.round(v * 20) / 20 + 0)
+    })
+  }
+  const one = (o: Ser = {}) => ser(0, 'Sales', V, { cats, ...o })
+
+  test('stop at its end, and there is none for a value before its start', async () => {
+    const want = [[0, 1], [0, 0.55], [0, 0.05], [0, 1], [0, 1]]
+    expect(spans(await draw(chart(bar(one()) + ends())))).toEqual(want)
+    expect(spans(await draw(chart(bar(one(), { dir: 'bar' }) + ends({ pos: 'b' }))), true)).toEqual(want)
+    // from the top down
+    expect(spans(await draw(chart(bar(one()) + ends({ reverse: true }))))).toEqual([[0, 1], [0.45, 1], [0.95, 1], [0, 1], [0, 1]])
+  })
+
+  test('so do the parts of a stack, and columns on a log axis', async () => {
+    const parts = ser(0, 'A', [10, 30, 50]) + ser(1, 'B', [20, 30, 10])
+    // (20 to 45: 10 + 20 is seen from 20 to 30, 30 + 30 to the end, and of 50 + 10 the first alone)
+    expect(spans(await draw(chart(bar(parts, { grouping: 'stacked', extra: '<c:overlap val="100"/>' }) + ends())))).toEqual([[0, 0.4], [0, 0.4], [0.4, 1], [0, 1]])
+    // a value so little past a log axis' start that it is nothing beside its end
+    expect(spans(await draw(chart(bar(ser(0, 'S', [0.5, 100, 1e12])) + ends({ log: true, min: 1, max: 1e10 }))))).toEqual([[0, 0.2], [0, 1]])
+  })
+
+  test('the label of a column that is cut stands at the cut, and one that is not there has none', async () => {
+    const svg = await draw(chart(bar(one({ before: '<c:dLbls><c:numFmt formatCode="0.0" sourceLinked="0"/><c:showVal val="1"/></c:dLbls>' })) + ends()))
+    expect(texts(svg).map((t) => t.text).filter((t) => t.includes('.'))).toEqual(['47.0', '34.0', '21.0', '58.0', '45.0'])
+    expect(at(svg, '58.0').y).toBe(at(svg, '45.0').y)
+    expect(at(svg, '47.0').y).toBe(at(svg, '45.0').y)
+  })
+
+  test('its error bar stops there too, without a cap', async () => {
+    const errors = '<c:errBars><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="4"/><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr></c:errBars>'
+    const svg = await draw(chart(bar(one({ before: errors })) + ends()))
+    const p = plotOf(svg)
+    const lines = [...svg.matchAll(/<line [^>]*stroke="#ff0000"[^>]*>/g)].map((m) => m[0])
+    for (const l of lines) for (const y of ['y1', 'y2']) expect(attr(l, y) > p.y - 1 && attr(l, y) < p.bottom + 1).toBe(true)
+    // Feb (43 to 51), Mar (30 to 38), Apr (17 to 25) and Jun (41 to 49): five of their eight ends are on the axis
+    expect(lines.filter((l) => attr(l, 'x1') === attr(l, 'x2'))).toHaveLength(4)
+    expect(lines.filter((l) => attr(l, 'y1') === attr(l, 'y2'))).toHaveLength(5)
+  })
+
+  test('up-down bars end with the axis', async () => {
+    const pair = ser(0, 'Open', [10, 30, 5]) + ser(1, 'Close', [30, 60, 15])
+    const svg = await draw(chart(line(pair, '<c:upDownBars><c:gapWidth val="150"/><c:upBars/><c:downBars/></c:upDownBars>') + ends()))
+    // (after them the squares of the series' markers)
+    expect(spans(svg).slice(0, 2)).toEqual([[0, 0.4], [0.4, 1]])
+    expect(bars(svg)).toHaveLength(2 + 3)
+  })
+
+  describe('an area', () => {
+    const area = (values: number[], o: Parameters<typeof ends>[0] = {}, h = 320) =>
+      draw(chart(`<c:areaChart><c:grouping val="standard"/>${ser(0, 'Sales', values, { cats })}${IDS}</c:areaChart>` + ends(o)), 480, h)
+    /** what is seen of it, and the shape itself */
+    const cutOf = (svg: string) => {
+      const tag = /<clipPath id="de-area0">(<rect [^>]*>)/.exec(svg)![1]
+      const [x, y, w, h] = ['x', 'y', 'width', 'height'].map((a) => attr(tag, a))
+      const at = [.../<polygon points="([^"]+)"/.exec(svg)![1].matchAll(/([-\d.]+),([-\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])])
+      const [xs, ys] = [at.map((q) => q[0]), at.map((q) => q[1])]
+      return { left: Math.min(...xs) - x, right: x + w - Math.max(...xs), top: y, bottom: y + h, floor: at.at(-1)![1], ys }
+    }
+
+    test('below the start of the axis is not seen, whatever the height of the chart', async () => {
+      for (let h = 300; h < 312; h++) {
+        const c = cutOf(await area([5, 10, 8], {}, h))
+        expect(Math.min(...c.ys)).toBe(c.floor)
+        expect(Math.abs(c.bottom - c.floor)).toBeLessThan(0.02)
+      }
+    })
+
+    test('is cut at the end it is past alone: its outline has room on the other sides', async () => {
+      const high = cutOf(await area([30, 60, 25]))
+      expect(high.bottom - high.floor).toBeCloseTo(6, 1)
+      expect(Math.min(high.left, high.right)).toBeGreaterThan(5.9)
+      // (60 is above 45, the end: 15 of the axis' 25 more)
+      expect(high.top - Math.min(...high.ys)).toBeCloseTo(((high.floor - high.top) * 15) / 25, 0)
+      const turned = cutOf(await area([30, 60, 25], { reverse: true }))
+      expect(turned.floor - turned.top).toBeCloseTo(6, 1)
+      expect(Math.max(...turned.ys) - turned.bottom).toBeCloseTo(((turned.bottom - turned.floor) * 15) / 25, 0)
+    })
+
+    test('of a second axis is cut at the ends of that one', async () => {
+      const group = (i: number, values: number[], ids: string) => `<c:areaChart><c:grouping val="standard"/>${ser(i, `S${i}`, values, { cats })}${ids}</c:areaChart>`
+      const second = ends().replaceAll(/<c:(axId|crossAx) val="([12])"/g, (_, n: string, id: string) => `<c:${n} val="${Number(id) + 2}"`)
+      const svg = await draw(chart(group(0, [30, 60, 25], IDS) + group(1, [5, 30, 40], IDS.replace('"1"', '"3"').replace('"2"', '"4"')) + ends() + second))
+      const cuts = [...svg.matchAll(/<clipPath id="([^"]+)">(<rect [^>]*>)/g)].filter((m) => m[1].startsWith('de-area')).map((m) => ({ id: m[1], y: attr(m[2], 'y'), h: attr(m[2], 'height') }))
+      const p = plotOf(svg)
+      // (the first is past the end of its axis, the other below the start)
+      const near = cuts.map((c) => [c.y - p.y, c.y + c.h - p.bottom].map((v) => Math.round(v / 6) * 6 + 0))
+      expect(near).toEqual([[0, 6], [-6, 0]])
+      expect(new Set(cuts.map((c) => c.id)).size).toBe(2)
+      expect([...svg.matchAll(/url\(#(de-area[^)]*)\)/g)].map((m) => m[1])).toEqual(cuts.map((c) => c.id))
+    })
+
+    test('within its axis is drawn as it was', async () => {
+      expect(await area(V, { min: 0, max: 60 })).not.toContain('de-area')
+    })
   })
 })

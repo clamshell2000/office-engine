@@ -1,7 +1,7 @@
 /** Tracked changes of the rows and cells of a table: a row put in or deleted, a cell of a column that was. */
 import { goesWith } from '../../core/docx/spec'
 import type { Block, Paragraph, Table, TableCell, TableRow, TrackMark } from '../../core/docx/types'
-import { deleteRow, gridOf, keepShown, scaleCols, type NewPara } from './tables'
+import { deleteRow, gridOf, keepShown, named, scaleCols, type NewPara } from './tables'
 import { changeSpans, resolveRuns } from './track'
 
 /** the tracked changes of row `r` itself and of its cells (a column that was put in is one in each of them) */
@@ -61,6 +61,7 @@ export const GOES: TrackMark = { k: 'del' }
  */
 export function without(t: Table, back: boolean, mk: NewPara): Table | null {
   if (t.rows.every((r) => r.tc === GOES)) return null
+  if (t.rows.some((r) => r.tc === GOES || r.cells.some((c) => c.tc === GOES))) t = named(t)
   let out: Table | null = t
   for (let ri = t.rows.length - 1; ri >= 0 && out; ri--) if (out.rows[ri].tc === GOES) out = deleteRow(out, ri, mk)
   if (!out || !out.rows.some((r) => r.cells.some((c) => c.tc === GOES))) return out
@@ -78,7 +79,7 @@ export function without(t: Table, back: boolean, mk: NewPara): Table | null {
   keepShown(out, rows)
   const total = out.cols.reduce((a, b) => a + b, 0)
   const cols = out.cols.filter((_, g) => !goes[g])
-  return cols.length ? without({ ...out, rows, cols: total ? scaleCols(cols, total) : cols }, back, mk) : null
+  return cols.length ? without({ ...out, rows, cols: total ? scaleCols(cols, total) : cols, ids: out.ids!.filter((_, g) => !goes[g]) }, back, mk) : null
 }
 
 /**

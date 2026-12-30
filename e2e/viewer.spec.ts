@@ -100,12 +100,13 @@ describe('viewing', () => {
     const first = page.locator('.de-slide-inner').first()
     const text = await first.innerText()
     for (const t of ['Order handling', 'Receive order', 'In stock?', 'Pick, pack and ship', 'yes', 'no']) expect(text).toContain(t)
-    // every shape is a path: the masters' fills are painted, the connectors end in line ends
+    // every shape is a path: the masters' fills are painted, the connectors are a line and its head
     expect(await first.locator('svg path[fill="#dbeafe"]').count()).toBe(3)
-    expect(await first.locator('svg path[marker-end]').count()).toBe(7)
+    const links = first.locator('svg g:has(> path[fill="none"] + path)')
+    expect(await links.count()).toBe(7)
     // a label sits on its connector: its middle is on the line
     const label = (await first.getByText('yes', { exact: true }).boundingBox())!
-    const link = (await first.locator('svg path[marker-end]').nth(2).boundingBox())!
+    const link = (await links.nth(2).boundingBox())!
     expect(Math.abs(label.y + label.height / 2 - (link.y + link.height / 2))).toBeLessThan(3)
     expect(label.x).toBeGreaterThan(link.x)
     expect(label.x + label.width).toBeLessThan(link.x + link.width)

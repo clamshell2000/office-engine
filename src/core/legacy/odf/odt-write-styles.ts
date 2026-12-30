@@ -3,6 +3,7 @@
  * the automatic styles that hold them. A new style is a copy of the one the paragraph (cell, table) had with the
  * changed attributes set, so that what the converter does not read stays.
  */
+import { lineCount, styleOf, thickness } from '../../docx/border-lines'
 import { dict } from '../../dict'
 import { hexColor as hex, HIGHLIGHT } from '../../docx/styles'
 import { overStyles } from '../../docx/toggle'
@@ -222,9 +223,9 @@ const LINE: Record<string, string> = dict({
 export function borderAttr(n: RNode | undefined): string {
   const a = attrsOf(n)
   if (!n || !a.val || a.val === 'nil' || a.val === 'none') return 'none'
-  const w = (Number(a.sz) || 4) / 8
-  // (each line of a double border is a third of the whole: see `border` in odt-props)
-  return `${pts((a.val === 'double' ? w * 3 : w) * 20)} ${LINE[a.val] ?? 'solid'} ${hex(a.color) ?? '#000000'}`
+  // (ODF says the width of the whole border: a double line is taken apart again in `border` of odt-props)
+  const w = thickness(styleOf(a.val), (Number(a.sz) || 4) / 8)
+  return `${pts(w * 20)} ${LINE[a.val] ?? (lineCount(styleOf(a.val)) > 1 ? 'double' : 'solid')} ${hex(a.color) ?? '#000000'}`
 }
 
 const SIDES = ['top', 'left', 'bottom', 'right'] as const

@@ -9,6 +9,7 @@ import { measureOf, type Measure } from './anchors'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
+import { ofDateColumn, withTime } from '../date-columns'
 import { everyDigit, plainDialect, separated, separatorCheck, topLines, writeField, type FormReader, type TextDialect } from './dialect'
 import { comparable, searcher } from '../find'
 import { percentText } from '../number-input'
@@ -20,15 +21,16 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
+import { checkboxComplements } from './checkbox'
 import { quoteSheet } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
-import { unlockedCells } from './unlocked'
-import { stripFunctionPrefixes, wholeColumns, withFunctionPrefixes, type PivotInfo, type TableInfo } from './formula'
+import { EditRanges, unlockedCells } from './unlocked'
+import { stripFunctionPrefixes, supportedFunctions, wholeColumns, withFunctionPrefixes, type LocalName, type PivotInfo, type TableInfo } from './formula'
 import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
@@ -293,6 +295,21 @@ export class RowAttrMap extends Map<number, RowAttrs> {
 }
 
 /**
+ * The values of a filter as a file names them, with what the cells of its column (`text`) show now for a number that is
+ * less than 0 and shows as zero (`zeros`, see `shownCol`): up to 0.24.0 that had a minus (`-0`, `-0 m2`), and is named
+ * so in the files saved then. Not where cells show it with the minus still, as with the format `0;-0`.
+ *
+ * So too for what the text section of a format showed then (`before`: what that was, and what the cells show now): `3`
+ * for -3 in `0;@`. Not where another cell shows 3: the file does not say which of the two was meant.
+ */
+export function withZeros(shown: string[], text: string[], zeros: Set<string>, before?: Map<string, Set<string>>): string[] {
+  if (!zeros.size && !before?.size) return shown
+  const now = new Set(text)
+  const more = (v: string) => (now.has(v) ? [] : [...(v[0] === '-' && zeros.has(v.slice(1)) ? [v.slice(1)] : []), ...(before?.get(v) ?? [])])
+  return [...new Set(shown.flatMap((v) => [v, ...more(v)]))]
+}
+
+/**
  * Whether a row's entry says anything of the row, so that it is kept: the one answer for all that takes something out
  * of an entry. (Under `zeroHeight` an entry that only says the row is shown says much: without it the row is hidden.)
  */
@@ -301,6 +318,8 @@ export const rowSays = (a: RowAttrs): boolean => a.ht !== undefined || !!a.hidde
 export class SheetData implements MarkHolder {
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
+  /** of a workbook computed with "precision as displayed": the number a cell of style `style` holds for `v` */
+  asShown?: (v: number, style: number) => number
   /** how the fields of the text file it is being read from are read (`RowSink.read`) */
   read?: RowSink['read']
   /** the form of the text file its rows were read from: a download as the same kind of file is written in it */
@@ -352,6 +371,8 @@ export class SheetData implements MarkHolder {
   autoRowH = new Map<number, number>()
   /** attributes of <sheetProtection> when the sheet is protected (`sheet="1"`) */
   protection?: Record<string, string>
+  /** the ranges everyone may edit though the sheet is protected, as the file has them: see `EditRanges` */
+  editRanges: string[] = []
   /** whole-sheet rewrite needed (rows/cols inserted or deleted) */
   get structural() {
     return this.marks.has(F.structural)
@@ -566,6 +587,8 @@ export interface ListItem {
 
 /** links of a sheet past which the rest are not read (Excel keeps 65,530 at most) */
 const MAX_LINKS = 100_000
+/** what a <protectedRange> says of who may edit it: with one of these not everyone may, unasked */
+const EDIT_LIMITS = ['password', 'algorithmName', 'hashValue', 'saltValue', 'securityDescriptor']
 
 /** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep */
 const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
@@ -624,6 +647,8 @@ class SheetHandler implements SaxHandler {
   /** last column of the row so far, and whether a cell came before it (a row is kept in column order, one cell per column) */
   private rowLast = -1
   private rowUnordered = false
+  /** the <protectedRange> being read lets everyone edit its cells */
+  private forAll = false
   /** inside <rowBreaks> / <colBreaks>; the header or footer of <headerFooter> being read */
   private breaks: 'row' | 'col' | '' = ''
   private hf = ''
@@ -780,6 +805,15 @@ class SheetHandler implements SaxHandler {
       case 'sheetProtection':
         if (a.sheet === '1' || a.sheet === 'true') this.d.protection = { ...a }
         return
+      case 'protectedRange':
+        this.forAll = a.sqref !== undefined && !EDIT_LIMITS.some((x) => a[x] !== undefined)
+        if (this.forAll) this.d.editRanges.push(a.sqref!)
+        return
+      // (the people who may edit the range: written as an attribute, or as an element of it)
+      case 'securityDescriptor':
+        if (this.forAll) this.d.editRanges.pop()
+        this.forAll = false
+        return true
       case 'pane':
         if (a.state === 'frozen' || a.state === 'frozenSplit') {
           this.d.frozen = panesRead(a.ySplit, a.xSplit, this.topLeft)
@@ -1346,6 +1380,10 @@ function inColumns(runs: [number, number][], c: number): boolean {
   return false
 }
 
+let functions: Set<string> | undefined
+/** the names of the functions formulas have */
+const functionNames = () => (functions ??= new Set(supportedFunctions()))
+
 export class XlsxWorkbook {
   sheetsData = new Map<number, SheetData>()
   /**
@@ -1370,6 +1408,8 @@ export class XlsxWorkbook {
   lockStructure = false
   /** `<calcPr iterate>`: circular references are computed in rounds, this many at most, until no value moves by more than `delta` */
   iterate?: { count: number; delta: number }
+  /** `<calcPr fullPrecision="0">`, Excel's "Set precision as displayed": a cell holds what its number format shows of it */
+  precisionAsShown = false
   /** the defined names, by name in lower case: what each stands for, and the sheet it is local to (see `loadNames`) */
   names = new Map<string, DefinedName[]>()
   /** the tables (lists with a header row) of all the sheets, for structured references */
@@ -1378,6 +1418,8 @@ export class XlsxWorkbook {
   pivots: PivotInfo[] = []
   /** the cell metadata records (`cm`, counted from 1) that mark a dynamic array formula */
   dynamicCm = new Set<number>()
+  /** the values of `xfComplement i` that make a cell a checkbox (`checkbox.ts`) */
+  checkboxes = new Set<number>()
   /** the record a dynamic array formula written by this engine names (set when the file is saved) */
   dynamicRecord = 0
   private sstLoading?: Promise<void>
@@ -1402,6 +1444,23 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+      callable: this.callable,
+    }
+  }
+  /** whether a name belongs to the sheet written before it and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
+  readonly callable = (sheet: string, name: string): boolean => {
+    const defs = this.names.get(name.toLowerCase())
+    if (!defs || functionNames().has(name.toUpperCase())) return false
+    const at = this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
+    return at >= 0 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
+  }
+  /** which names are local to sheet `from`; `on`: but those a formula on that sheet finds there, its own or the workbook's */
+  localNames(from: number, on?: number): LocalName {
+    return (name, call) => {
+      const defs = this.names.get(name)
+      if (!defs?.some((d) => d.local === from) || (on !== undefined && defs.some((d) => d.local === undefined || d.local === on))) return false
+      // (a function of that name comes before it where it is called)
+      return !call || this.callable(this.sheets[from].name, name)
     }
   }
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
@@ -1446,8 +1505,11 @@ export class XlsxWorkbook {
     const themeRel = relOfType(rels, 'theme')
     const theme = parseTheme(themeRel ? await pkg.xml(themeRel.target) : undefined)
     const stylesPath = stylesPartOf(pkg, rels)
-    const stylesRoot = stylesPath ? await pkg.xml(stylesPath) : undefined
-    const styles = parseSheetStyles(stylesRoot, theme)
+    // (with its `extLst`, where a format says it is a checkbox)
+    const stylesRoot = stylesPath && pkg.has(stylesPath) ? parseXml(await pkg.text(stylesPath)) : undefined
+    const bagRel = relOfType(rels, 'FeaturePropertyBag')
+    const checkboxes = checkboxComplements(bagRel && pkg.has(bagRel.target) ? await pkg.xml(bagRel.target).catch(() => undefined) : undefined)
+    const styles = parseSheetStyles(stylesRoot, theme, checkboxes)
     const indexed = customIndexed(stylesRoot)
     // where the file comes by ranges, a color is no reason to fetch a sheet, or to hold the opening back: asked for
     // afterwards (`tabColors`)
@@ -1471,6 +1533,7 @@ export class XlsxWorkbook {
       const delta = Number(calcPr.iterateDelta ?? 0.001)
       wb.iterate = { count: count >= 1 ? Math.min(count, 32767) : 100, delta: delta >= 0 ? delta : 0.001 }
     }
+    wb.precisionAsShown = calcPr.fullPrecision === '0' || calcPr.fullPrecision === 'false'
     wb.active = active
     wb.indexedColors = indexed
     wb.tabColorsLater = later
@@ -1484,6 +1547,7 @@ export class XlsxWorkbook {
       return new Map<string, ExternalSheet>()
     })
     wb.dayFirst = await readDateOrder(pkg).catch(() => false)
+    wb.checkboxes = checkboxes
     wb.dynamicCm = await readDynamicCm(pkg, rels).catch(() => new Set<number>())
     wb.comments = await readXlsxComments(pkg, mainPath, rels, sheets).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
@@ -1585,8 +1649,10 @@ export class XlsxWorkbook {
     const pass = new Uint8Array(Math.max(0, f.r1 - f.r0)).fill(1)
     for (const [c, crit] of cols) {
       if (c === but || !('shown' in crit)) continue
-      const want = new Set(crit.shown.map((v) => v.toLowerCase()))
-      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1)
+      const zeros = new Set<string>()
+      const before = new Map<string, Set<string>>()
+      const { text } = await this.shownCol(d, c, f.r0 + 1, f.r1, zeros, before)
+      const want = new Set(withZeros(crit.shown, text, zeros, before).map((v) => v.toLowerCase()))
       for (let i = 0; i < pass.length; i++) if (pass[i] && !want.has(text[i].toLowerCase())) pass[i] = 0
     }
     return pass
@@ -1692,8 +1758,22 @@ export class XlsxWorkbook {
   }
 
   /** the cells of a protected sheet that can be typed in; undefined: it is not protected */
-  unlocked(d: SheetData): UnlockedRows[] | undefined {
-    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs) : undefined
+  unlocked(sheet: number, d: SheetData): UnlockedRows[] | undefined {
+    return d.protection && !d.pages ? unlockedCells(d, this.styles.xfs, this.editRanges(sheet, d)) : undefined
+  }
+
+  private editRangesAt = new WeakMap<SheetData, { rev: number; ranges: EditRanges }>()
+
+  /** the ranges of the protected sheet `d` everyone may edit, where they are now; undefined: it has none */
+  editRanges(sheet: number, d: SheetData): EditRanges | undefined {
+    if (!d.editRanges.length) return undefined
+    let had = this.editRangesAt.get(d)
+    if (had?.rev !== this.followRev) {
+      const { path } = this.sheets[sheet]
+      const shifts = this.followLog.slice(this.followSince.get(path) ?? 0).flatMap((c) => (c.kind === 'shift' && c.path === path ? [c.shift] : []))
+      this.editRangesAt.set(d, (had = { rev: this.followRev, ranges: new EditRanges(d.editRanges, shifts) }))
+    }
+    return had.ranges
   }
 
   /**
@@ -1719,6 +1799,7 @@ export class XlsxWorkbook {
       sheets: this.sheets,
       styles: this.styles.xfs.map((x) => x.css),
       formats: this.styles.xfs.map((x) => x.numFmt),
+      local: Object.fromEntries(this.styles.xfs.flatMap((x, i) => (x.local ? [[i, x.local]] : []))),
       baseFont: this.styles.baseFont,
       date1904: this.date1904,
       ...(this.active ? { active: this.active } : {}),
@@ -1804,6 +1885,8 @@ export class XlsxWorkbook {
       return existing.loading ?? Promise.resolve()
     }
     const d = new SheetData()
+    // (the table of styles as it is then: it grows with what is edited)
+    if (this.precisionAsShown) d.asShown = (v, style) => roundAsShown(v, this.styles.xfs[style]?.numFmt)
     this.sheetsData.set(index, d)
     d.hearing.push({ emit, onBytes })
     const path = this.sheets[index]?.path
@@ -1882,6 +1965,51 @@ export class XlsxWorkbook {
   }
 
   private stale?: Promise<void>
+
+  /**
+   * What the formulas of the cells `asked` (by sheet name) give, where that is a text; the others' results are not
+   * taken, and no other formula's. Every value the file holds is read as it is stored.
+   */
+  async textsAt(asked: ReadonlyMap<string, ReadonlySet<number>>): Promise<Map<string, Map<number, string>>> {
+    await Promise.all(this.sheets.map((s) => this.loadSheet(s.index, () => {})))
+    await this.settled()
+    const wanted: { sheet: number; key: number }[] = []
+    const cells: { sheet: number; key: number }[] = []
+    const lost: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.sheetsData) {
+      const keys = asked.get(this.sheets[sheet].name)
+      if (!keys || d.error) continue
+      expandShared(d)
+      for (const key of keys) {
+        wanted.push({ sheet, key })
+        if (d.formulas.has(key)) cells.push({ sheet, key })
+      }
+      // (a cell of an array formula has its value from the formula in the first one. Only a cell without a formula of
+      // its own is one, and no more is gone through than the array or those cells have: there may be many of both)
+      const loose = new Set([...keys].filter((k) => !d.formulas.has(k)))
+      if (!loose.size) continue
+      const inside = (k: number, rg: Merge) => Math.floor(k / MAX_COL) >= rg.r0 && Math.floor(k / MAX_COL) <= rg.r1 && k % MAX_COL >= rg.c0 && k % MAX_COL <= rg.c1
+      const takes = (rg: Merge) => {
+        const before = loose.size
+        if ((rg.r1 - rg.r0 + 1) * (rg.c1 - rg.c0 + 1) > before) {
+          for (const k of loose) if (inside(k, rg)) loose.delete(k)
+        } else for (let r = rg.r0; r <= rg.r1; r++) for (let c = rg.c0; c <= rg.c1; c++) loose.delete(r * MAX_COL + c)
+        return loose.size < before
+      }
+      for (const [key, rg] of d.arrays) if (d.formulas.has(key) && takes(rg) && !keys.has(key)) cells.push({ sheet, key })
+      // (and the ones left are of a formula that could not be written: it names another file, say)
+      for (const key of loose) lost.push({ sheet, key })
+    }
+    this.calc.invalidate()
+    const out = new Map<string, Map<number, string>>()
+    for (const { sheet, key, text } of this.calc.textsOf(cells, wanted, lost)) {
+      const name = this.sheets[sheet].name
+      let texts = out.get(name)
+      if (!texts) out.set(name, (texts = new Map()))
+      texts.set(key, text)
+    }
+    return out
+  }
   /** told the values of a sheet changed after it was read (computed in the background): the views read its cells again */
   onValues?: (p: SheetProgress) => void
 
@@ -2003,7 +2131,7 @@ export class XlsxWorkbook {
       p.filter = sheetFilter(d)
       p.tableFilters = this.tableFilters(sheet)
       p.tableEnds = this.tableEnds(sheet)
-      p.unlocked = this.unlocked(d)
+      p.unlocked = this.unlocked(sheet, d)
       // (blocks read while the sheet came in say nothing of its conditional formats, which follow its rows)
       if (d.ruled) p.restyled = true
     }
@@ -2172,15 +2300,17 @@ export class XlsxWorkbook {
 
   /**
    * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
-   * where the cell is not one): what the sheet's filter compares, and lists in order.
+   * where the cell is not one): what the sheet's filter compares, and lists in order. `zeros` gets what those below 0
+   * show that show as zero does; `before` what the text section of a format showed up to 0.24.0 (see `withZeros`).
    */
-  async shownCol(d: SheetData, col: number, r0: number, r1: number): Promise<{ text: string[]; num: Float64Array }> {
+  async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>, before?: Map<string, Set<string>>): Promise<{ text: string[]; num: Float64Array }> {
     const n = Math.max(0, r1 - r0 + 1)
     const text = new Array<string>(n).fill('')
     const num = new Float64Array(n).fill(NaN)
     if (!n) return { text, num }
     await this.ensure(d, r0, r1)
     const xfs = this.styles.xfs
+    const zeroAs = new Map<string | undefined, string>()
     for (let i = 0; i < n; i++) {
       const row = d.rows[r0 + i]
       if (!row) continue
@@ -2193,6 +2323,13 @@ export class XlsxWorkbook {
       if (t === T_NUM) {
         text[i] = formatValue(v as number, xf.numFmt, this.date1904).text
         num[i] = v as number
+        if (zeros && num[i] < 0) {
+          if (!zeroAs.has(xf.numFmt)) zeroAs.set(xf.numFmt, formatValue(0, xf.numFmt, this.date1904).text)
+          if (zeroAs.get(xf.numFmt) === text[i]) zeros.add(text[i])
+        }
+        // (one that shows nothing now is no longer told from an empty cell)
+        const was = before && text[i] ? shownAsText(num[i], xf.numFmt) : undefined
+        if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
       else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'
@@ -2456,6 +2593,13 @@ export class XlsxWorkbook {
     const blobs: Blob[] = []
     let parts: BlobPart[] = []
     let held = 0
+    /** the formats of columns of dates by the cells' styles ('': another) */
+    const dates = new Map<number, string>()
+    const dateColumn = (st: number) => {
+      let code = dates.get(st)
+      if (code === undefined) dates.set(st, (code = ofDateColumn((code = this.styles.xfs[st]?.numFmt ?? '')) ? code : ''))
+      return code
+    }
     /** a letter that is not ASCII was written */
     let letters = false
     const step = d.pages?.size ?? 4096
@@ -2485,7 +2629,16 @@ export class XlsxWorkbook {
           if (all) out = formatValue(number!, all, this.date1904, false, signs).text
           // (shown by its format with the file's mark, where the cell has the other one: `1.10` among decimal commas)
           if (mark !== form.decimal && c[3] !== 0) out = out.replace(/^([^.,]*\d)[.,](\d[^.,]*)$/, `$1${mark}$2`)
-          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect)
+          // (what the format of a column of dates does not show would be lost: a formula's number that is no date, a
+          // number filled or pasted there)
+          const code = own && number !== undefined ? dateColumn(c[2]) : ''
+          if (code) {
+            const seconds = Math.round(number! * 86400)
+            if (number! < (this.date1904 ? 0 : 61)) out = csvField(c, number, undefined, true, mark)
+            else if (exact && seconds % 86400) out = formatValue(number!, withTime(code, seconds % 60 !== 0), this.date1904, false, signs).text
+          }
+          const date = !!form.quotedDates && number !== undefined && this.kindOf(this.styles.xfs[c[2]]?.numFmt ?? '').date
+          line[c[0]] = writeField(out, c[3] === 0, form, row.r < protect, date)
         })
         lines.push(line.join(form.sep))
         next++
@@ -2601,7 +2754,7 @@ export class XlsxWorkbook {
 
   /** the format a cell with style `xf` is shown in to a reader with `signs` */
   private shownFormat(xf: { numFmt?: string; local?: 14 | 22 } | undefined, signs?: ShownSigns): string {
-    return (signs?.date && xf?.local ? signs.date + (xf.local === 22 ? ' h:mm' : '') : xf?.numFmt) ?? ''
+    return dateOf(xf?.local, signs) ?? xf?.numFmt ?? ''
   }
 
   /** the text shown for the date a file has as one (`t="d"`), at `row[k]` */

@@ -5,7 +5,7 @@
  */
 import { decodeEntities, MAX_IMG, parseHtml, type LElement } from './html'
 import { PAGE_LIMITS, tooLarge, ZIP_LIMITS } from './limits'
-import { binary, decodeWords, fileName, header, headerText, parseEntity, parseParams, partBytes, splitMultipart, type Entity } from './mail/mime'
+import { binary, decodeCharset, decodeWords, fileName, header, headerText, parseEntity, parseParams, partBytes, splitMultipart, type Entity } from './mail/mime'
 import { pictureExt } from './mail/picture'
 import { nextMatch } from './scan'
 import { isSvg } from './svgfile'
@@ -408,7 +408,48 @@ const listed = (parts: Iterable<Part>) => {
 }
 
 /**
- * The page of an MHTML file, its pictures in it (unless `pictures` is false: a workbook takes none); the file's text
+ * The style sheets the page links to and the file has, written into it where their links stand, as a browser applies
+ * them. A sheet that is not in the file keeps its link: nothing is fetched.
+ */
+function withSheets(html: string, parts: Part[], page: Part): string {
+  if (!parts.some((p) => p.type === 'text/css')) return html
+  const links: { from: number; to: number; href: string; media: string }[] = []
+  let base = ''
+  const todo: LElement[] = [parseHtml(html, true)]
+  while (todo.length) {
+    for (const k of todo.pop()!.childNodes) {
+      if (k.nodeType !== 1) continue
+      const el = k as LElement
+      todo.push(el)
+      if (el.tagName === 'BASE') base ||= el.getAttribute('href') ?? ''
+      const rel = el.tagName === 'LINK' ? (el.getAttribute('rel') ?? '').toLowerCase().split(/\s+/) : []
+      const href = el.tagName === 'LINK' ? el.getAttribute('href') : null
+      if (href && rel.includes('stylesheet') && !rel.includes('alternate')) links.push({ from: el.from, to: el.inner, href, media: el.getAttribute('media') ?? '' })
+    }
+  }
+  const sheets = parts.filter((p) => p !== page && p.type === 'text/css')
+  const find = finder(sheets, baseAt(base, baseAt(page.at, page.within)), links.map((l) => l.href))
+  const used = new Set<Part>()
+  const out: string[] = []
+  let at = 0
+  let length = html.length
+  for (const l of links.sort((a, b) => a.from - b.from)) {
+    const p = find(l.href)
+    // (one linked twice is written once)
+    if (!p || used.has(p)) continue
+    used.add(p)
+    const css = decodeCharset(partBytes(p.e), p.charset).replace(/<\/(?=style)/gi, '<\\/')
+    if ((length += css.length) > ZIP_LIMITS.string) break
+    // (a sheet for print or for a screen of some size is one in a rule of that kind, which hides nothing here)
+    const media = l.media.replace(/[^\w\s,():.-]/g, '').trim()
+    out.push(html.slice(at, l.from), `<style>${media && media.toLowerCase() !== 'all' ? `@media ${media}{${css}}` : css}</style>`)
+    at = l.to
+  }
+  return out.join('') + html.slice(at)
+}
+
+/**
+ * The page of an MHTML file, its style sheets and pictures in it (no pictures when `pictures` is false: a workbook takes none); the file's text
  * when it has no page. `encoding`: of a part that does not say its own. `decoded`: the bytes are the UTF-8 of a file
  * read as text, in the encoding it was saved in whole: what stands in them as it is, is in no other one any more.
  * `warn` is told which pictures could not be put in.
@@ -420,8 +461,10 @@ export function mhtmlToHtml(bytes: Uint8Array, opts: { pictures?: boolean; encod
   const asItIs = !page || !/^\s*(?:base64|quoted-printable)\s*$/i.test(header(page.e, 'content-transfer-encoding') ?? '')
   // (one that says UTF-8 and is not is read as what it is)
   const charset = opts.decoded && asItIs ? 'utf-8' : page?.charset ? (/^utf-?8$/i.test(page.charset) ? undefined : page.charset) : opts.decoded ? undefined : opts.encoding
-  const html = readText(page ? partBytes(page.e) : bytes, charset && `text/html; charset=${charset}`, undefined, opts.warn, true).text
-  if (!page || opts.pictures === false || parts.length < 2) return html
+  const own = readText(page ? partBytes(page.e) : bytes, charset && `text/html; charset=${charset}`, undefined, opts.warn, true).text
+  if (!page || parts.length < 2) return own
+  const html = withSheets(own, parts, page)
+  if (opts.pictures === false) return html
 
   const { refs, sets, sources, base } = pictureRefs(html, parseHtml(html, true))
   const others = parts.filter((p) => p !== page)

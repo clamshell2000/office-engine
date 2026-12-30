@@ -16,6 +16,8 @@ export interface Participant {
   fill?: string
   /** index in `Sequence.boxes` of the group box it is declared in */
   box?: number
+  /** its place in the row, where it is told one (PlantUML `order 10`): 0 is that of all others */
+  order?: number
 }
 
 export interface SeqBox {
@@ -43,7 +45,7 @@ export interface Sequence {
   events: SeqEvent[]
   /** participants drawn again at the bottom (default true) */
   footer?: boolean
-  /** Mermaid `box … end` groups of participants */
+  /** Mermaid `box … end`, PlantUML `box … end box`: groups of participants */
   boxes?: SeqBox[]
 }
 
@@ -266,6 +268,11 @@ export function renderSequence(s: Sequence): Rendered {
   for (let k = 1; k < n; k++) gap[k] = (boxes[k - 1].w + boxes[k].w) / 2 + 28
   let leftExtra = 0
   let rightExtra = 0
+  // the group boxes that have participants: from which to which
+  const groups = (s.boxes ?? []).flatMap((bx, bi) => {
+    const ks = ps.flatMap((p, k) => (p.box === bi ? [k] : []))
+    return ks.length ? [{ bx, from: ks[0], to: ks[ks.length - 1], more: 0 }] : []
+  })
   const need = (a: number, b: number, v: number) => {
     if (a > b) [a, b] = [b, a]
     if (a === b) return
@@ -303,6 +310,17 @@ export function renderSequence(s: Sequence): Rendered {
       } else if (b + 1 < n) need(b, b + 1, tw + 16 + boxes[b + 1].w / 2)
       else rightExtra = Math.max(rightExtra, tw + 16 - boxes[b].w / 2)
     }
+  }
+  // a title longer than its box makes the box wider, on both sides, and moves what stands beside it
+  for (const g of groups) {
+    if (!g.bx.label) continue
+    let have = (boxes[g.from].w + boxes[g.to].w) / 2 + 20
+    for (let k = g.from + 1; k <= g.to; k++) have += gap[k]
+    g.more = Math.max(0, textWidth(g.bx.label, 12, true) + 16 - have) / 2
+    if (g.from) gap[g.from] += g.more
+    else leftExtra = Math.max(leftExtra, g.more)
+    if (g.to + 1 < n) gap[g.to + 1] += g.more
+    else rightExtra = Math.max(rightExtra, g.more)
   }
   const cx: number[] = []
   // frames add a margin on the outer lifelines
@@ -536,15 +554,13 @@ export function renderSequence(s: Sequence): Rendered {
   const out = new Svg()
   const lifeTop = top + headH
   // group boxes: around the heads and lifelines of their participants, behind everything
-  s.boxes?.forEach((bx, bi) => {
-    const ks = ps.map((p, k) => (p.box === bi ? k : -1)).filter((k) => k >= 0)
-    if (!ks.length) return
-    const x0 = Math.max(2, cx[ks[0]] - boxes[ks[0]].w / 2 - 10)
-    const x1 = Math.max(cx[ks[ks.length - 1]] + boxes[ks[ks.length - 1]].w / 2 + 10, x0 + (bx.label ? textWidth(bx.label, 12, true) + 16 : 0))
+  for (const { bx, from, to, more } of groups) {
+    const x0 = Math.max(2, cx[from] - boxes[from].w / 2 - 10 - more)
+    const x1 = cx[to] + boxes[to].w / 2 + 10 + more
     width = Math.max(width, x1 + 2)
     out.rect(x0, top - boxH + 2, x1 - x0, height - MARGIN / 2 - (top - boxH + 2), { fill: bx.fill ?? 'rgba(200, 210, 230, 0.35)', stroke: THEME.muted, sw: 1 }, 2)
     if (bx.label) out.text((x0 + x1) / 2, top - boxH + 14, bx.label, { anchor: 'middle', size: 12, bold: true })
-  })
+  }
   for (let k = 0; k < n; k++) out.line(cx[k], lifeTop, cx[k], ended.get(k) ?? (footer ? y : y - 6), { stroke: '#9aa3b2', sw: 1, dash: '5 4' })
   out.raw(svgBack.body())
   for (const b of bars) {

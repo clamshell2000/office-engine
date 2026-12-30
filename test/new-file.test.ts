@@ -83,6 +83,26 @@ describe('#410 a new document is on the paper and in the language of who makes i
     expect([...langs]).toEqual(['de-DE'])
   })
 
+  test('#1397 so are those of the slides and shapes added to it', async () => {
+    const engine = new Engine(() => {})
+    await engine.open(await newFile('pptx', { language: 'vi-VN' }, ['de-DE'], NOW), {})
+    await engine.call('pptx.slides', [{ op: 'add', after: 0 }])
+    await engine.call('pptx.slides', [{ op: 'add', after: 1, layout: 'blank' }])
+    const box = { x: 10, y: 10, w: 200, h: 80 }
+    await engine.call('pptx.shapes', [1, [{ op: 'insert', kind: 'text', box, text: 'Kế hoạch' }, { op: 'insert', kind: 'rect', box, text: 'Quý tới' }]])
+    // (its layout has no text: the master's)
+    await engine.call('pptx.shapes', [2, [{ op: 'insert', kind: 'rect', box }]])
+    const p = await parts((await engine.call('save', [])) as Blob)
+    const langs = (n: number) => [...p.get(`ppt/slides/slide${n}.xml`)!.matchAll(/ lang="([^"]*)"/g)].map((m) => m[1])
+    expect(langs(2)).toEqual(Array(5).fill('vi-VN'))
+    expect(langs(3)).toEqual(['vi-VN'])
+    // a slide that gets its placeholders with another layout
+    const { layouts } = (await engine.call('pptx.layouts', [2])) as { layouts: { path: string; type: string }[] }
+    await engine.call('pptx.shapes', [2, [{ op: 'layout', layout: layouts.find((l) => l.type === 'obj')!.path }]])
+    const q = await parts((await engine.call('save', [])) as Blob)
+    expect([...q.get('ppt/slides/slide3.xml')!.matchAll(/ lang="([^"]*)"/g)].map((m) => m[1])).toEqual(Array(3).fill('vi-VN'))
+  })
+
   test('what is made of a file does not depend on who opens it: no paper, language or date of theirs', async () => {
     for (const b of [await parasToDocx([]), await rowsToXlsx([]), await blankPptx()]) expect([...(await parts(b)).keys()].filter((k) => /docProps|settings/.test(k))).toEqual([])
     const p = await parts(await parasToDocx([]))

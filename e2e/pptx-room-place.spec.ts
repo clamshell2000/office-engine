@@ -215,3 +215,40 @@ test('the slide, and the sheet, another is on has a mark in the list', async () 
   }
   for (const v of [ann, bob, cat, dan]) expect(v.errors).toEqual([])
 })
+
+test('a word composed in a new shape while the slide is moved is in that shape', async () => {
+  const [a, b] = await pair()
+  const ime = await a.page.context().newCDPSession(a.page)
+  // (the shape comes while the word is composed, and the moved slide is read after the word has ended: both are held back)
+  const held = (call: string) =>
+    a.page.evaluate((call) => {
+      const w = window as unknown as { __go?: () => void }
+      const post = Worker.prototype.postMessage
+      const waiting: (() => void)[] = []
+      Worker.prototype.postMessage = function (this: Worker, m: unknown, ...more: never[]) {
+        if ((JSON.stringify(m) ?? '').slice(0, 300).includes(`"${call}"`)) waiting.push(() => post.call(this, m, ...more))
+        else post.call(this, m, ...more)
+      }
+      w.__go = () => {
+        Worker.prototype.postMessage = post
+        for (const send of waiting) send()
+      }
+    }, call)
+  const go = () => a.page.evaluate(() => (window as unknown as { __go: () => void }).__go())
+  const there = (v: Viewer, slide: number) => v.page.locator(`.de-slide-frame[data-slide="${slide}"] [data-top]`)
+  const n = await there(b, 1).count()
+  await held('collab.pptx.apply')
+  await a.pick('Insert', 'Rectangle')
+  await ime.send('Input.imeSetComposition', { text: 'Việt', selectionStart: 4, selectionEnd: 4 })
+  await a.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.de-shape-type')?.value === 'Việt')
+  await go()
+  for (const v of [a, b]) await there(v, 1).nth(n).waitFor()
+  await held('pptx.slide')
+  await command(b, 1, en.pptx.moveDown)
+  await a.page.waitForFunction(() => document.querySelector('.de-thumb[aria-current="true"] .de-thumb-n')?.textContent === '2')
+  await ime.send('Input.insertText', { text: 'Việt' })
+  await a.page.waitForTimeout(300)
+  await go()
+  for (const v of [a, b]) await there(v, 2).getByText('Việt', { exact: true }).waitFor()
+  expect(a.errors).toEqual([])
+})

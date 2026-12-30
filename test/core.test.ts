@@ -163,7 +163,7 @@ describe('numfmt', () => {
     expect(f(5, '@"x"@')).toBe('5x5')
   })
   test('the sign of a fraction is kept whatever its literals hold; under 1/999 the value is what it was', () => {
-    expect([f(0.001, '# ???/???'), f(-0.001, '# ???/???'), f(-0.0001, '# ???/???'), f(-0.001, '?/?'), f(-0.01, '# ?/8')]).toEqual(['   1/999', '-   1/999', '-0        ', '-0/1', '-0    '])
+    expect([f(0.001, '# ???/???'), f(-0.001, '# ???/???'), f(-0.0001, '# ???/???'), f(-0.001, '?/?'), f(-0.01, '# ?/8')]).toEqual(['   1/999', '-   1/999', '-0        ', '0/1', '-0    '])
     // a `/` in a literal, in a currency tag or escaped is not the fraction's
     expect([f(-1.5, '"w/ "# ?/?'), f(-0.5, '"N/A "?/?'), f(-1.5, '\\/# ?/?')]).toEqual(['-w/ 1 1/2', '-N/A 1/2', '-/1 1/2'])
     expect([f(-2.25, '[$kr/-414] # ?/?'), f(-2.5, '[$B/.-180A] # ??/??'), f(-0.75, '"w/o "?/4')]).toEqual(['-kr/ 2 1/4', '-B/. 2  1/2 ', '-w/o 3/4'])

@@ -2,7 +2,7 @@
 import { A, guard, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
 import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
-import { bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
+import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
 
 /** N and T take a reference: in the older formula language a range gives them its first cell (not the one of the formula's row). */
 function firstCell(def: FnDef): FnDef {
@@ -33,7 +33,8 @@ function logicals(args: Val[], ev: Ev): boolean[] {
 /**
  * Each element of `picked` names the argument its own element of the result is taken from (else it is the element: an
  * error, say). An argument is computed once, and only when an element names it, unless `vals` has it already. The
- * result has the common shape of `picked` and those arguments, a single row or column repeated.
+ * result has the common shape of `picked` and those arguments, a single row or column repeated. An empty cell taken into
+ * it is the number 0, as in Excel: an average counts it (but one of a query stays empty, see `Ev.blanks`).
  */
 function chosen(a: Ast[], picked: Value[][], ev: Ev, vals = new Map<number, Value | Value[][]>()): Val {
   for (const row of picked) for (const k of row) if (typeof k === 'number' && !vals.has(k)) vals.set(k, ev.operand(arg(a[k], ev, false), false))
@@ -47,7 +48,7 @@ function chosen(a: Ast[], picked: Value[][], ev: Ev, vals = new Map<number, Valu
   return spread(ev, h, w, (i, j) => {
     const k = pick(picked, i, j)
     const v = typeof k === 'number' ? vals.get(k)! : k
-    return Array.isArray(v) ? pick(v, i, j) : v
+    return (Array.isArray(v) ? pick(v, i, j) : v) ?? (ev.blanks ? null : 0)
   })
 }
 
@@ -102,7 +103,12 @@ function iferror(naOnly: boolean) {
     const v = ev.operand(raw, top || ev.intersects())
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
     if (Array.isArray(v)) {
-      if (!v.some((row) => row.some(hit))) return raw
+      if (!v.some((row) => row.some(hit))) {
+        // (the values of a range, not the range, an error in it or not; one longer than the cells that are read of it stays
+        // the range, for its length. Its empty cells are 0, as in `chosen`)
+        const read = raw instanceof RangeV ? !ev.naming && raw.h === v.length && raw.w === v[0].length : v.some((row) => row.includes(null))
+        return read ? new ArrayV(v.map((row) => row.map((x) => x ?? (ev.blanks ? null : 0)))) : raw
+      }
       // the value and the other one are spread over one shape, as by IF (past the value's own cells is #N/A)
       const alt = ev.single(arg(a[1], ev, false), false)
       const h = Math.max(v.length, Array.isArray(alt) ? alt.length : 1)

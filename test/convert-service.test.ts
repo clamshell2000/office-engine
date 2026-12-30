@@ -97,8 +97,10 @@ describe('convert', () => {
     expect(html).toContain('<td style="background:#ddeeff;color:#000000">x</td>')
     expect(html).toContain('<ol>\n<li>one</li>\n<li><div style="background:#eeeeee;color:#000000">two</div></li></ol>')
     expect(html).toContain('<div class="box" style="background:#ffffff;color:#000000">\n<p>box</p>\n</div>')
-    // white pages: as before
-    expect((await at('auto')).replace('<span style="background:#ffff00">', '')).not.toContain('background')
+    // white pages: the same fills, as light text cannot be read without its own (#1364); a white box needs none
+    const white = await at('auto')
+    for (const filled of ['<p style="background:#ffffff', '<span style="background:#000080;color:#ffffff">b</span>', '<td style="background:#ddeeff;color:#000000">x</td>', '<div style="background:#eeeeee;color:#000000">two</div>']) expect(white).toContain(filled)
+    expect(white).toContain('</ol>\n<p>box</p>')
   })
 
   test('a workbook as CSV: formulas the file has no value for are computed', async () => {

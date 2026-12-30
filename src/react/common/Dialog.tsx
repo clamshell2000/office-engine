@@ -15,6 +15,8 @@ export interface PromptSpec {
   /** the viewer asks on its own (the file needs it): a focus outside the viewer is not taken away */
   unasked?: boolean
   onOk: (value: string) => void
+  /** the value follows the document while the box is open: `set` changes what is typed; the answer stops it */
+  follow?: (set: (change: (value: string) => string) => void) => () => void
   /** closed without OK (Cancel, Escape, a click outside) */
   onCancel?: () => void
   /** extra button (e.g. "Remove link") */
@@ -27,6 +29,7 @@ export function PromptDialog({ spec, onClose }: { spec: PromptSpec; onClose: () 
   const t = useStrings()
   const Dialog = useHostUI().Dialog ?? DefaultDialog
   const [v, setV] = useState(spec.initial ?? '')
+  useEffect(() => spec.follow?.(setV), [spec.follow])
   const ref = useCallback(
     (el: HTMLInputElement | HTMLTextAreaElement | null) => {
       if (!el || (spec.unasked && focusElsewhere(el))) return

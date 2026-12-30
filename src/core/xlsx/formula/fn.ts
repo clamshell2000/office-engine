@@ -51,6 +51,13 @@ export interface Ev {
   lambda(args: Ast[]): Val
   /** ISOMITTED(parameter) */
   omitted(arg: Ast): Val
+  /**
+   * What is empty in the result of the formula leaves its cell empty, and is no 0 there. QUERY says so: it is a function
+   * of Google Sheets, where an empty cell stays one through whatever the formula does with it (IFERROR, SORT, INDEX…).
+   */
+  blanks: boolean
+  /** the cells of the formula are asked for, not its values */
+  readonly naming: boolean
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
@@ -60,8 +67,9 @@ export type FnDef =
   /**
    * args evaluated first; `scalarArgs` => args inherit the caller's top-level (implicit intersection) context.
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
+   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[] }
   /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
   | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
 
@@ -88,12 +96,13 @@ export function pick<T>(d: T[][], i: number, j: number): T | FormulaError {
  * Scalar function, lifted element-wise over array arguments (array formulas / SUMPRODUCT(LEN(A1:A3))).
  * At the formula top level a multi-cell range argument is implicitly intersected instead.
  */
-export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value): FnDef {
+export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value, omittedAsNA?: readonly number[]): FnDef {
   return {
     kind: 'eager',
     min,
     max,
     scalarArgs: true,
+    omittedAsNA,
     fn: (args, ev, top) => {
       let h = 1
       let w = 1

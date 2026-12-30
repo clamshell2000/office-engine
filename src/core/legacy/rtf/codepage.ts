@@ -36,6 +36,16 @@ export function namedAlphabet(name: string): { name: string; cpg: number } | und
 
 const ALPHABET_CP: Record<string, number> = { Cyr: 1251, CE: 1250, Greek: 1253, Tur: 1254, Hebrew: 1255, Arabic: 1256, Baltic: 1257, Vietnamese: 1258 }
 
+/**
+ * A font's name without the ending that says what its character set says too: Word and old Windows list a font once for
+ * each set ("Verdana (Vietnamese)" of set 163 is Verdana). A name with an ending that its set does not say stays: a font
+ * may really be called so.
+ */
+export function fontOfSet(name: string, charset: number | undefined, cpg?: number): string {
+  const listed = namedAlphabet(name)
+  return listed && (cpg ?? (charset === undefined ? undefined : CHARSET_CP[charset])) === listed.cpg ? listed.name : name
+}
+
 /** the code page of a font's \fcharset, given the document's code page */
 export function charsetCp(charset: number | undefined, ansi: number): number {
   if (charset === undefined) return ansi

@@ -201,12 +201,12 @@ describe('xlsx data validation', () => {
     const xml = rulesOf(await sheetXml(o))
     expect(xml).toContain(`sqref="A4"><formula1>$F$3:$F$4</formula1>`)
     expect(xml).toContain(`sqref="D4:D6"><formula1>$F$3:$F$6</formula1>`)
-    // the cells of a rule deleted: the rule is gone
-    await op(o, { op: 'deleteCols', at: 1, n: 1 })
+    // the cells of a rule deleted (with the column put in right after them, which the rule went on over): the rule is gone
+    await op(o, { op: 'deleteCols', at: 1, n: 2 })
     expect(rulesOf(await sheetXml(o))).not.toContain('Red,Green,Blue')
     await o.engine.call('xlsx.undo', [])
     expect((await rule(o, 'B4')).values).toEqual(['Red', 'Green', 'Blue'])
-    expect(rulesOf(await sheetXml(o))).toContain(`sqref="B4:B6"><formula1>"Red,Green,Blue"</formula1>`)
+    expect(rulesOf(await sheetXml(o))).toContain(`sqref="B4:C6"><formula1>"Red,Green,Blue"</formula1>`)
   })
 
   test('a list naming a sheet that is renamed reads it by its new name, here and in the file', async () => {

@@ -77,7 +77,9 @@ export function clipRead(html: string): ClipPara[] {
       const set = setOf((r.t === 'text' && r.d) || {}, href)
       // (the drawn character of a symbol font, as `clipHtml` writes it: that font has no such character)
       if (set.font && isSymbolFont(set.font) && !/[\u0000-\u00ff\uf000-\uf0ff]/.test(r.text)) delete set.font
-      if (r.text) runs.push({ text: r.text, set, ...(href ? { href } : {}) })
+      // (no formula is put into a slide: its TeX, between the delimiters that say it is one)
+      const text = r.t === 'ref' && r.math ? r.math.delim + r.text + r.math.delim : r.text
+      if (text) runs.push({ text, set, ...(href ? { href } : {}) })
     }
     return { runs, lvl: Math.min(8, p.level ?? 0), ...(p.list ? { list: p.list } : {}) }
   })

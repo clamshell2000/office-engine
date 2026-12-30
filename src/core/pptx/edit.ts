@@ -5,6 +5,8 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
+import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
+import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
   clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
@@ -15,6 +17,9 @@ import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
 import { throughGroup } from './group'
 import { rawItems } from './paras'
+import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
+import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
+import { addAnimations, aims, animationsOf, retarget, saidOf, timingOf, triggers } from './timing'
 import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
@@ -55,8 +60,12 @@ function branches(n: RNode): RNode[] {
 
 export function idOf(n: RNode): number | undefined {
   if (local(n.q) === 'AlternateContent') {
-    const first = branches(n)[0]
-    return first && idOf(first)
+    // (the first branch's that has one: what the view calls it too, see TreeBuilder)
+    for (const b of branches(n)) {
+      const id = idOf(b)
+      if (id !== undefined) return id
+    }
+    return undefined
   }
   const nv = kidsOf(n).find((c) => /^nv.*Pr$/.test(local(c.q)))
   const id = nv ? getAttr(kidOf(nv, 'cNvPr') ?? nv, 'id') : undefined
@@ -359,6 +368,17 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
     }
     relIdsIn(node, prefixes, ids)
   }
+  // the animations of the shapes go with them, and the sounds those play
+  const theirs = new Set<number>()
+  for (const s of shapes) idsIn(s, theirs)
+  const timing = timingOf(nodes)
+  // (what a click on a shape that stays starts among theirs goes too: a paste beside that shape keeps it)
+  const stay = triggers(timing)
+  for (const id of theirs) stay.delete(id)
+  const moving = animationsOf(timing, theirs, stay)
+  const clicked = marksOf(nodes, moving.timing ? triggers(moving.timing) : new Set(), theirs)
+  if (moving.timing) relIdsIn(moving.timing, prefixes, ids)
+  const said = saidOf(timing, theirs)
   // a diagram's drawing is named by its data, not by the slide's shapes
   const rels = await pres.pkg.rels(path)
   for (const id of [...ids]) {
@@ -376,7 +396,54 @@ export async function copyShapes(pres: PptxPresentation, index: number, tops: nu
     const { whole } = await relink(clone(node), prefixes, async (rid) => (short.has(rid) || !Object.hasOwn(held.rels, rid) ? undefined : rid))
     if (!whole) stays.push([i, idOf(node)!])
   }
-  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...(stays.length ? { stays } : {}) }
+  const styles = await tableStylesOf(pres, stylesUsed(shapes))
+  const shows = await showsUsed(pres, shapes)
+  const named = { ...(styles.length ? { styles } : {}), ...(shows ? { shows } : {}) }
+  const animated = {
+    ...(moving.timing ? { timing: serialize([moving.timing]) } : {}),
+    ...(moving.left ? { effectsLeft: moving.left } : {}),
+    ...(Object.keys(clicked).length ? { triggers: clicked } : {}),
+    ...(said ? { said: markOf(said) } : {}),
+  }
+  return { v: 1, shapes: shapes.map((n) => serialize([n])), ns: declared(nodes), ...held, ...named, ...animated, ...(stays.length ? { stays } : {}) }
+}
+
+const markOf = (text: string) => hexOf(hash128Bytes(new TextEncoder().encode(text)), 32)
+
+/** by id, a mark of each shape of `ids` (but those of `but`) as the slide has it */
+function marksOf(nodes: RChild[], ids: ReadonlySet<number>, but: ReadonlySet<number>): Record<string, string> {
+  const out: Record<string, string> = {}
+  const walk = (n: RNode) => {
+    const id = SHAPE_ELEMENT.test(local(n.q)) ? idOf(n) : undefined
+    if (id !== undefined && ids.has(id) && !but.has(id)) out[id] ??= markOf(serialize([n]))
+    for (const c of n.c) if (isNode(c)) walk(c)
+  }
+  for (const n of nodes) if (isNode(n)) walk(n)
+  return out
+}
+
+/** declares on `node`, written as `xml`, what its prefixes meant where it was copied; false when one means nothing here */
+function declareAs(node: RNode, xml: string, ns: Record<string, string>, there: Record<string, string>): boolean {
+  const own = new Set([...xml.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map((m) => m[1]))
+  const used = new Set([...xml.matchAll(/<\/?([\w.-]+):|\s([\w.-]+):[\w.-]+\s*=|\sRequires\s*=\s*["']([\w.-]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]))
+  let readable = true
+  for (const prefix of used) {
+    if (prefix === 'xmlns' || prefix === 'xml') continue
+    const uri = Object.hasOwn(ns, prefix) ? ns[prefix] : undefined
+    if (uri && uri !== there[prefix] && !new RegExp(`\\sxmlns:${prefix.replace(/\./g, '\\.')}\\s*=`).test(node.a)) setAttr(node, `xmlns:${prefix}`, uri)
+    else if (!uri && !there[prefix] && !own.has(prefix)) readable = false
+  }
+  return readable
+}
+
+/** notes the new shapes that got animations: a save drops those when the shape is not there (an undo of another's took it) */
+function noteAnimated(pres: PptxPresentation, path: string, timing: RNode, now: IdMap) {
+  const there = new Set(now.values())
+  walkOoxml(timing, (n) => {
+    const spid = Number(getAttr(n, 'spid'))
+    if (there.has(spid)) pres.note(path, `#${spid}`)
+    return false
+  })
 }
 
 const SHAPE_ELEMENT = /^(sp|cxnSp|pic|grpSp|graphicFrame|AlternateContent)$/
@@ -422,56 +489,109 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
     const node = parseRaw(xml).find(isNode)
     if (!node || !SHAPE_ELEMENT.test(local(node.q)) || !branches(node).length || !branches(node).every((b) => /^(sp|cxnSp|pic|grpSp|graphicFrame|contentPart)$/.test(local(b.q)))) continue
     // every prefix it is written in means there what it meant where it was copied
-    const own = new Set([...xml.matchAll(/\sxmlns:([\w.-]+)\s*=/g)].map((m) => m[1]))
-    const used = new Set([...xml.matchAll(/<\/?([\w.-]+):|\s([\w.-]+):[\w.-]+\s*=|\sRequires\s*=\s*["']([\w.-]+)/g)].map((m) => m[1] ?? m[2] ?? m[3]))
-    let readable = true
-    for (const prefix of used) {
-      if (prefix === 'xmlns' || prefix === 'xml') continue
-      const uri = Object.hasOwn(clip.ns, prefix) ? clip.ns[prefix] : undefined
-      if (uri && uri !== there[prefix] && !new RegExp(`\\sxmlns:${prefix.replace(/\./g, '\\.')}\\s*=`).test(node.a)) setAttr(node, `xmlns:${prefix}`, uri)
-      else if (!uri && !there[prefix] && !own.has(prefix)) readable = false
-    }
-    if (!readable) continue
+    if (!declareAs(node, xml, clip.ns, there)) continue
 
     const prefixes = relPrefixes(`<x${root.a}>${serialize([node])}</x>`)
     const linked = await relink(node, prefixes, async (rid) => (await bring(rid))?.id)
     if (!linked.whole) whole = false
-    if (linked.keep) shapes.push(node)
+    if (!linked.keep) continue
+    if (!(await dropMissingShows(pres, node, clip.shows))) whole = false
+    shapes.push(node)
   }
   if (!shapes.length) return !clip.shapes.length
   if (shapes.length < clip.shapes.length) whole = false
+  if (!(await pasteTableStyles(pres, clip, stylesUsed(shapes), there))) whole = false
 
   // ids of their own, those of what groups hold too; a connector stays joined to what came with it
-  const own: RNode[] = []
-  const again: RNode[] = []
-  const ends: [RNode, RNode][] = []
-  const collect = (n: RNode, fallback: boolean) => {
-    if (local(n.q) === 'cNvPr') (fallback ? again : own).push(n)
-    for (const c of n.c) {
-      if (!isNode(c)) continue
-      if (/^(stCxn|endCxn)$/.test(local(c.q))) ends.push([n, c])
-      collect(c, fallback || local(c.q) === 'Fallback')
-    }
-  }
-  for (const s of shapes) collect(s, false)
-  const was = own.map((c) => getAttr(c, 'id'))
-  const extra = again.filter((c) => !was.includes(getAttr(c, 'id')))
-  const ids = allocIds(nodes, want, own.length + extra.length, taken)
-  const now = new Map(was.map((id, k) => [id, ids[k]]))
-  extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
-  for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
-  own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
-  for (const [holder, end] of ends) {
-    const to = now.get(getAttr(end, 'id'))
-    if (to === undefined) holder.c = holder.c.filter((c) => c !== end)
-    else setAttr(end, 'id', String(to))
-  }
+  const now = renumber(shapes, (n) => allocIds(nodes, want, n, taken))
+  rejoin(shapes, now)
+  if (!(await pasteAnimations(pres, path, nodes, clip, now, taken, bring, there))) whole = false
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1e5, Math.min(1e5, v)) : 0)
   for (const s of shapes) for (const b of branches(s)) shift(b, num(op.dx), num(op.dy))
   const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
   tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
   tree.self = false
   return whole
+}
+
+/** gives the deck the styles of the pasted tables it lacks; false when one cannot be brought as it was */
+async function pasteTableStyles(pres: PptxPresentation, clip: ShapeClip, used: Set<string>, there: Record<string, string>): Promise<boolean> {
+  let whole = true
+  const styles: RNode[] = []
+  for (const xml of clip.styles ?? []) {
+    const node = wellFormed(xml) ? parseRaw(xml).find(isNode) : undefined
+    if (!node || local(node.q) !== 'tblStyle' || !used.has(getAttr(node, 'styleId') ?? '') || !declareAs(node, xml, clip.ns, there)) continue
+    // (a picture a style fills cells with stays behind)
+    if (!(await relink(node, relPrefixes(xml), async () => undefined)).whole) whole = false
+    styles.push(node)
+  }
+  await addTableStyles(pres, styles)
+  return whole
+}
+
+/**
+ * Gives the pasted shapes (`now`: their ids, by those they had) their animations. A cut pasted back where it was finds
+ * them as they were, in their place in the order, and they are of the pasted shapes; else those the copy brought come
+ * after the slide's. False when some of them do not come.
+ */
+async function pasteAnimations(
+  pres: PptxPresentation,
+  path: string,
+  nodes: RChild[],
+  clip: ShapeClip,
+  now: IdMap,
+  taken: number[],
+  bring: (rid: string) => Promise<{ id: string } | undefined>,
+  there: Record<string, string>,
+): Promise<boolean> {
+  const was = new Set(now.keys())
+  const held = timingOf(nodes)
+  if (held && clip.said) {
+    // (the shapes are gone from this slide, and it says of them all that the copy was made with)
+    const present = new Set<number>()
+    for (const n of nodes) if (isNode(n)) idsIn(n, present)
+    const gone = new Set(taken.filter((id) => !present.has(id)))
+    const named = aims(held)
+    if ([...was].every((id) => gone.has(id) || !named.has(id)) && markOf(saidOf(held, was)) === clip.said) {
+      retarget(held, now)
+      noteAnimated(pres, path, held, now)
+      return true
+    }
+  }
+  let all = !clip.effectsLeft
+  if (!clip.timing) return all
+  const xml = clip.timing
+  const node = wellFormed(xml) ? parseRaw(xml).find(isNode) : undefined
+  if (!node || local(node.q) !== 'timing' || !declareAs(node, xml, clip.ns, there)) return false
+  // (the shapes to click that are here as they were where the copy was made: what they start still does)
+  const clicked = clip.triggers ?? {}
+  const marks = marksOf(nodes, new Set(Object.keys(clicked).map(Number)), was)
+  const here = new Set(Object.keys(marks).filter((id) => marks[id] === clicked[id]).map(Number))
+  const carried = animationsOf(node, was, here)
+  if (carried.left) all = false
+  const timing = carried.timing
+  if (!timing) return all
+  // a sound that cannot be brought goes from its effect, which stays
+  const prefixes = relPrefixes(`<x${rootEl(nodes)!.a}>${serialize([timing])}</x>`)
+  const to = new Map<string, string>()
+  for (const rid of relIdsIn(timing, prefixes)) {
+    const got = await bring(rid)
+    if (got) to.set(rid, got.id)
+  }
+  const sounds = (n: RNode) => {
+    n.c = n.c.filter((c) => !(isNode(c) && local(c.q) === 'subTnLst' && [...relIdsIn(c, prefixes)].some((id) => !to.has(id))) || ((all = false), false))
+    for (const c of n.c) if (isNode(c)) sounds(c)
+  }
+  sounds(timing)
+  const linked = await relink(timing, prefixes, async (rid) => to.get(rid))
+  if (!linked.whole) all = false
+  retarget(timing, now)
+  addAnimations(nodes, timing)
+  const made = timingOf(nodes)!
+  // (the namespaces declared for what came, on the slide's own element)
+  for (const m of timing.a.matchAll(/\s(xmlns:[\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (getAttr(made, m[1]) === undefined) setAttr(made, m[1], m[2] ?? m[3])
+  noteAnimated(pres, path, made, now)
+  return all
 }
 
 /** gives each of `items` its part of `total`, in proportion to what its `attr` says now: they add up to it exactly */
@@ -522,7 +642,8 @@ function fillXml(A: string, color: string | null) {
   return hex ? el(A + 'solidFill', {}, [el(A + 'srgbClr', { val: hex })]) : el(A + 'noFill')
 }
 
-function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text?: string, rid?: string, svg?: string): string {
+/** `lang`: the language of its text */
+function shapeXml(kind: string, id: number, box: Box, A: string, P: string, lang: string, text?: string, rid?: string, svg?: string): string {
   const off = `<${A}off x="${emu(box.x)}" y="${emu(box.y)}"/><${A}ext cx="${emu(box.w)}" cy="${emu(box.h)}"/>`
   if (kind === 'image') {
     return (
@@ -531,7 +652,7 @@ function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text
       `<${P}spPr><${A}xfrm>${off}</${A}xfrm><${A}prstGeom prst="rect"><${A}avLst/></${A}prstGeom></${P}spPr></${P}pic>`
     )
   }
-  const para = (t: string) => `<${A}p><${A}r><${A}rPr lang="en-US" dirty="0"/><${A}t>${escText(t)}</${A}t></${A}r></${A}p>`
+  const para = (t: string) => `<${A}p><${A}r><${A}rPr lang="${lang}" dirty="0"/><${A}t>${escText(t)}</${A}t></${A}r></${A}p>`
   if (kind === 'text') {
     return (
       `<${P}sp><${P}nvSpPr><${P}cNvPr id="${id}" name="TextBox ${id}"/><${P}cNvSpPr txBox="1"/><${P}nvPr/></${P}nvSpPr>` +
@@ -551,7 +672,7 @@ function shapeXml(kind: string, id: number, box: Box, A: string, P: string, text
     `<${P}spPr><${A}xfrm>${off}</${A}xfrm><${A}prstGeom prst="${escAttr(String(kind))}"><${A}avLst/></${A}prstGeom></${P}spPr>` +
     `<${P}style><${A}lnRef idx="2"><${A}schemeClr val="accent1"><${A}shade val="50000"/></${A}schemeClr></${A}lnRef><${A}fillRef idx="1"><${A}schemeClr val="accent1"/></${A}fillRef>` +
     `<${A}effectRef idx="0"><${A}schemeClr val="accent1"/></${A}effectRef><${A}fontRef idx="minor"><${A}schemeClr val="lt1"/></${A}fontRef></${P}style>` +
-    `<${P}txBody><${A}bodyPr rtlCol="0" anchor="ctr"/><${A}lstStyle/><${A}p><${A}pPr algn="ctr"/>${text ? `<${A}r><${A}rPr lang="en-US" dirty="0"/><${A}t>${escText(text)}</${A}t></${A}r>` : ''}<${A}endParaRPr lang="en-US" dirty="0"/></${A}p></${P}txBody></${P}sp>`
+    `<${P}txBody><${A}bodyPr rtlCol="0" anchor="ctr"/><${A}lstStyle/><${A}p><${A}pPr algn="ctr"/>${text ? `<${A}r><${A}rPr lang="${lang}" dirty="0"/><${A}t>${escText(text)}</${A}t></${A}r>` : ''}<${A}endParaRPr lang="${lang}" dirty="0"/></${A}p></${P}txBody></${P}sp>`
   )
 }
 
@@ -591,7 +712,7 @@ async function editSlide(pres: PptxPresentation, index: number, fn: (nodes: RChi
 }
 
 /** undoes / redoes the last edit (a shape edit, or a change of the slide list); returns the slide shown and its model */
-export async function undoShapes(pres: PptxPresentation, redo = false): Promise<{ index: number; model: SlideModel; meta?: PresentationMeta } | null> {
+export async function undoShapes(pres: PptxPresentation, redo = false): Promise<{ index: number; model?: SlideModel; meta?: PresentationMeta } | null> {
   const e = (redo ? pres.redoStack : pres.undoStack).pop()
   if (!e) return null
   ;(redo ? pres.undoStack : pres.redoStack).push(e)
@@ -604,7 +725,8 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
     const meta = await refreshMeta(pres)
     pres.pruneText()
     const index = Math.max(0, Math.min(meta.count - 1, e.focus?.[redo ? 1 : 0] ?? 0))
-    return { index, model: await pres.slide(index), meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }
+    // (no slide at all: the first one of an empty deck was taken back)
+    return { index, model: meta.count ? await pres.slide(index) : undefined, meta: { ...meta, slides: meta.slides.map((x) => ({ ...x })) } }
   }
   pres.pkg.setPart(e.path, redo ? e.after : e.before)
   if (e.gen) pres.genRestore(e.path, e.gen[redo ? 1 : 0])
@@ -680,7 +802,6 @@ async function applyParts(pres: PptxPresentation, parts: PartPatch[], redo: bool
       if (pkg.paths().some((x) => x.toLowerCase().endsWith('.' + ext.toLowerCase()))) await pkg.ensureDefaultType(ext, type)
     }
   }
-  pres.forgetParts(parts.map((p) => p.path))
 }
 
 export async function addSlideImage(pres: PptxPresentation, index: number, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<string> {
@@ -747,7 +868,6 @@ async function ownParts(pres: PptxPresentation, path: string, nodes: RChild[], s
       pres.pkg.setPart(to, data.replace(/(\brelId\s*=\s*["'])[^"']+/, `$1${renamed.get(drawing)}`))
     }
   }
-  pres.forgetParts(parts.values())
   const rename = (n: RNode) => {
     for (const m of n.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
       const now = prefixes.has(m[1]) ? renamed.get(m[3] ?? m[4] ?? '') : undefined
@@ -789,6 +909,8 @@ async function setLook(pres: PptxPresentation, index: number, nodes: RChild[], s
   }
   if (op.op === 'fill') {
     removeKids(pr, (k) => FILLS.has(k))
+    // (a fill of its own takes the place of the slide background's, which PowerPoint would else still show)
+    setAttr(shape, 'useBgFill', undefined)
     setOrdered(pr, fillXml(A, op.color), op.color ? 'solidFill' : 'noFill', SPPR_ORDER)
   } else {
     const ln = clone(kidOf(pr, 'ln') ?? el(A + 'ln'))
@@ -939,6 +1061,12 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
   const read = ops.some((o) => o.op === 'format') ? textsOf(await pres.slide(index)) : undefined
   const written = new Set<number>()
   let partly = false
+  // the copies the duplications of this call made, all copied together, and the new ids of what they were made of
+  const copies: RNode[] = []
+  const copied: IdMap = new Map()
+  // the shapes moved or resized, and those of them that stand otherwise than they did
+  const moved = new Set<RNode>()
+  const changed = new Set<RNode>()
   const model = await editSlide(pres, index, async (nodes, tree, A, P) => {
     const path = pres.meta.slides[index].path
     const rels = await pres.pkg.rels(path)
@@ -954,7 +1082,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         const [id] = allocIds(nodes, op.id, 1, taken())
         const media = op.rid ? (await pres.pkg.rels(path)).get(op.rid)?.target : undefined
         const svg = media ? pres.svgOf.get(media) : undefined
-        const xml = shapeXml(op.kind, id, op.box, A, P, op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
+        const xml = shapeXml(op.kind, id, op.box, A, P, await textLang(pres, relOfType(rels, 'slideLayout')?.target), op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
         tree.c.push(parseRaw(xml)[0])
         continue
       }
@@ -993,7 +1121,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
       if (!hit) continue
       const { node, i } = hit
       switch (op.op) {
-        case 'xfrm':
+        case 'xfrm': {
+          moved.add(node)
+          const stood = JSON.stringify(branches(node).map(emuBox))
           // every branch of a wrapped shape moves (what is no shape of a kind that has a place is left)
           for (const b of branches(node)) {
             if (b !== node && !/^(sp|cxnSp|pic|grpSp|graphicFrame|contentPart)$/.test(local(b.q))) continue
@@ -1004,7 +1134,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
             }
             setXfrm(b, box, A, P)
           }
+          if (JSON.stringify(branches(node).map(emuBox)) !== stood) changed.add(node)
           break
+        }
         case 'delete': {
           let noted = pres.deleted.get(path)
           if (!noted) pres.deleted.set(path, (noted = new Set()))
@@ -1029,22 +1161,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         }
         case 'duplicate': {
           const copy = clone(node)
-          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries. A
-          // fallback says the same shapes as its choice, by the same ids
-          const own: RNode[] = []
-          const again: RNode[] = []
-          const collect = (n: RNode, fallback: boolean) => {
-            if (local(n.q) === 'cNvPr') (fallback ? again : own).push(n)
-            for (const c of n.c) if (isNode(c)) collect(c, fallback || local(c.q) === 'Fallback')
-          }
-          collect(copy, false)
-          const was = own.map((c) => getAttr(c, 'id'))
-          const extra = again.filter((c) => !was.includes(getAttr(c, 'id')))
-          const ids = allocIds(nodes, op.id, own.length + extra.length, taken())
-          const now = new Map(was.map((id, k) => [id, ids[k]]))
-          extra.forEach((c, k) => now.set(getAttr(c, 'id'), ids[own.length + k]))
-          for (const c of again) setAttr(c, 'id', String(now.get(getAttr(c, 'id'))))
-          own.forEach((c, k) => setAttr(c, 'id', String(ids[k])))
+          // the copy and what it holds (a group's shapes) get new ids: the copy's is the one the operation carries
+          for (const [was, now] of renumber([copy], (n) => allocIds(nodes, op.id, n, taken()))) copied.set(was, now)
+          copies.push(copy)
           const dx = op.dx ?? 16
           const dy = op.dy ?? 16
           for (const b of branches(copy)) {
@@ -1084,6 +1203,18 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         }
       }
     }
+    rejoin(copies, copied)
+    // and their animations, all copied together
+    const there = new Set<number>()
+    idsIn(tree, there)
+    const moving = animationsOf(timingOf(nodes), new Set(copied.keys()), there)
+    if (moving.lost) partly = true
+    if (moving.timing) {
+      retarget(moving.timing, copied)
+      addAnimations(nodes, moving.timing)
+      noteAnimated(pres, path, timingOf(nodes)!, copied)
+    }
+    letGo([...moved], (s) => changed.has(s))
   }, written)
   // (said to who pasted: what they copied is not all there)
   return partly ? { ...model, pasteLeft: true } : model
@@ -1098,8 +1229,10 @@ async function presNodes(pres: PptxPresentation) {
   let lst = kidOf(root, 'sldIdLst')
   if (!lst) {
     lst = el(P + 'sldIdLst')
-    const at = root.c.findIndex((c) => isNode(c) && local(c.q) === 'sldMasterIdLst')
-    root.c.splice(at + 1, 0, lst)
+    // (after the lists of the masters, the last of them there is)
+    let at = 0
+    root.c.forEach((c, i) => isNode(c) && /^(sldMaster|notesMaster|handoutMaster)IdLst$/.test(local(c.q)) && (at = i + 1))
+    root.c.splice(at, 0, lst)
   }
   return { nodes, root, P, lst }
 }
@@ -1165,22 +1298,17 @@ async function pickLayout(pres: PptxPresentation, refSlide: string | undefined, 
   if (!want || !Object.hasOwn(LAYOUT_TYPES, want)) {
     const before = layouts.find((l) => l.path === current)
     if (before && before.type !== 'title') return current
-    want = 'content'
+    // (the first slide of a deck is a title slide)
+    want = refSlide ? 'content' : 'title'
   }
   return layouts.find((l) => LAYOUT_TYPES[want!].includes(l.type))?.path ?? current ?? layouts[0]?.path
 }
 
-interface Placeholder {
-  type?: string
-  idx?: string
-}
 const phElement = (shape: RNode): RNode | undefined => {
   const nv = shape.c.find((c): c is RNode => isNode(c) && /^nv.*Pr$/.test(local(c.q)))
   return kidOf(kidOf(nv, 'nvPr'), 'ph')
 }
 const holderOf = (ph: RNode): Placeholder => ({ type: getAttr(ph, 'type'), idx: getAttr(ph, 'idx') })
-/** which placeholders may stand for one another: the two titles; text and content of any kind, a subtitle among them */
-const phClass = (p: Placeholder) => (p.type === 'title' || p.type === 'ctrTitle' ? 'title' : !p.type || ['body', 'obj', 'subTitle'].includes(p.type) ? 'body' : p.type)
 /** those a new slide does not get, and a change of layout does not add */
 const FOOTERS = ['dt', 'ftr', 'sldNum']
 
@@ -1195,17 +1323,32 @@ async function layoutHolders(pres: PptxPresentation, layoutPath: string): Promis
   })
 }
 
-/** an empty placeholder of a slide for the layout's `ph`; `name` as the layout writes it */
-const emptyHolder = (ph: Placeholder & { name?: string }, id: number, A: string, P: string) =>
+/**
+ * The language new text gets on a slide with the layout `layoutPath`: that of the layout's own text, else of its master's.
+ * (Not that of the slides: every copy of a shared document has the same layouts at any moment, but not the same text.)
+ */
+async function textLang(pres: PptxPresentation, layoutPath: string | undefined): Promise<string> {
+  const master = layoutPath && relOfType(await pres.pkg.rels(layoutPath), 'slideMaster')?.target
+  for (const path of [layoutPath, master]) {
+    if (!path || !pres.pkg.has(path)) continue
+    const lang = /<(?:[\w.-]+:)?(?:rPr|endParaRPr)\s(?:[^>]*\s)?lang="([\w-]+)"/.exec(await pres.pkg.text(path))?.[1]
+    if (lang) return lang
+  }
+  return 'en-US'
+}
+
+/** an empty placeholder of a slide for the layout's `ph`; `name` as the layout writes it, `lang`: the language of its text */
+const emptyHolder = (ph: Placeholder & { name?: string }, id: number, A: string, P: string, lang: string) =>
   `<${P}sp><${P}nvSpPr><${P}cNvPr id="${id}" name="${escAttr(ph.name ?? `Placeholder ${id}`)}"/><${P}cNvSpPr><${A}spLocks noGrp="1"/></${P}cNvSpPr>` +
   `<${P}nvPr><${P}ph${ph.type ? ` type="${escAttr(ph.type)}"` : ''}${ph.idx ? ` idx="${escAttr(ph.idx)}"` : ''}/></${P}nvPr></${P}nvSpPr>` +
-  `<${P}spPr/><${P}txBody><${A}bodyPr/><${A}lstStyle/><${A}p><${A}endParaRPr lang="en-US" dirty="0"/></${A}p></${P}txBody></${P}sp>`
+  `<${P}spPr/><${P}txBody><${A}bodyPr/><${A}lstStyle/><${A}p><${A}endParaRPr lang="${lang}" dirty="0"/></${A}p></${P}txBody></${P}sp>`
 
 async function newSlideXml(pres: PptxPresentation, layoutPath: string | undefined): Promise<string> {
   let shapes = ''
   if (layoutPath) {
     let id = 2
-    for (const ph of await layoutHolders(pres, layoutPath)) if (!FOOTERS.includes(ph.type ?? '')) shapes += emptyHolder(ph, id++, 'a:', 'p:')
+    const lang = await textLang(pres, layoutPath)
+    for (const ph of await layoutHolders(pres, layoutPath)) if (!FOOTERS.includes(ph.type ?? '')) shapes += emptyHolder(ph, id++, 'a:', 'p:', lang)
   }
   return (
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<p:sld xmlns:a="${NS_A}" xmlns:r="${NS_R}" xmlns:p="${NS_P}"><p:cSld><p:spTree>` +
@@ -1226,10 +1369,44 @@ function emptyShape(shape: RNode): boolean {
   return !held
 }
 
+/** the `a:blipFill` of a shape that shows a picture */
+const pictureFill = (shape: RNode) => (local(shape.q) === 'pic' ? kidOf(shape, 'blipFill') : kidOf(kidOf(shape, 'spPr'), 'blipFill'))
+
+/** (a picture as the fill of a shape with text, or of a title, is its look: such a shape holds text) */
+const holdsOf = (shape: RNode, ph: Placeholder): Holds => {
+  const filled = () => !!pictureFill(shape) && ph.type !== 'title' && ph.type !== 'ctrTitle' && !kidsOf(kidOf(shape, 'txBody'), 'p').some((p) => rawItems(p).length)
+  return local(shape.q) === 'pic' || ph.type === 'pic' || filled() ? 'picture' : local(shape.q) === 'graphicFrame' ? 'object' : 'text'
+}
+
+/**
+ * Crops the picture of `shape`, in the frame `from` until now, for the frame `to` (see `cropFor`). Its own width over
+ * height is read from its file, else told by the frame it was in.
+ */
+async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, from: Box, to: Box, A: string): Promise<void> {
+  const fill = pictureFill(shape)
+  if (!fill || kidOf(fill, 'tile') || !(from.w > 0 && from.h > 0 && to.w > 0 && to.h > 0)) return
+  if (Math.abs(from.w / from.h - to.w / to.h) < 1e-3) return
+  let rect = kidOf(fill, 'srcRect')
+  const crop = ['l', 't', 'r', 'b'].map((k) => (Number(rect && getAttr(rect, k)) || 0) / 100000) as Crop
+  const blip = kidOf(fill, 'blip')
+  const part = blip && (await pres.pkg.rels(path)).get(getAttr(blip, 'r:embed') ?? '')?.target
+  const file = part && pres.pkg.has(part) ? pictureInfo(new Uint8Array(await (await pres.pkg.blob(part)).arrayBuffer())) : null
+  const picture = file?.w && file.h ? file.w / file.h : (from.w / (1 - crop[0] - crop[2])) / (from.h / (1 - crop[1] - crop[3]))
+  const next = cropFor(crop, picture, to.w / to.h)
+  if (!rect) {
+    rect = el(A + 'srcRect')
+    const at = fill.c.findIndex((c) => isNode(c) && local(c.q) === 'blip')
+    fill.c.splice(at + 1, 0, rect)
+    fill.self = false
+  }
+  ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
+}
+
 /**
  * Gives slide `index` the layout `layout`, as PowerPoint's *Layout* does: its placeholders take the types and numbers of
- * the layout's that match them (and with them their places, where they say none of their own); one with no match keeps
- * its place and what it holds, an empty one goes; the layout's others are added, empty.
+ * the layout's that match them (`matchHolders`), and with them their places, where they say none of their own, a picture
+ * cropped for its new one; one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
+ * an empty one goes; the layout's others are added, empty.
  */
 async function changeLayout(pres: PptxPresentation, index: number, layout: string, want?: unknown): Promise<SlideModel> {
   const info = pres.meta.slides[index]
@@ -1249,20 +1426,13 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), to: undefined as Placeholder | undefined }] : []
+    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
   })
-  const free = await layoutHolders(pres, layout)
-  const match = (fits: (a: Placeholder, b: Placeholder) => boolean) => {
-    for (const s of slide) {
-      if (s.to) continue
-      const i = free.findIndex((f) => fits(s.ph, f))
-      if (i >= 0) [s.to] = free.splice(i, 1)
-    }
-  }
-  match((a, b) => phClass(a) === phClass(b) && (a.idx ?? '0') === (b.idx ?? '0'))
-  match((a, b) => phClass(a) === phClass(b))
-  // (a picture, table or chart goes into a place for content)
-  match((a, b) => phClass(b) === 'body' && ['pic', 'chart', 'tbl', 'dgm', 'media', 'clipArt'].includes(a.type ?? ''))
+  const places = await layoutHolders(pres, layout)
+  matchHolders(slide, places).forEach((to, i) => (slide[i].to = to))
+  const free = places.filter((f) => !slide.some((s) => s.to === f))
+  // (the frames the pictures are in, before the layout is another)
+  for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
 
   let prefixes: Set<string> | undefined
   const rels = await pres.pkg.rels(path)
@@ -1286,12 +1456,15 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
         const box = await pres.placeOf(index, idOf(s.top)!)
         if (box) setXfrm(b, box, A, P)
       }
+      // (and takes nothing from a place of the new one that happens to have its number)
+      if (s.ph.type !== 'title' && s.ph.type !== 'ctrTitle') for (const b of s.all) if (phElement(b)) setAttr(phElement(b)!, 'idx', NO_PLACE)
     }
   }
   const add = free.filter((f) => !FOOTERS.includes(f.type ?? ''))
   if (add.length) {
     const ids = allocIds(nodes, want, add.length, deletedIds(pres.deleted.get(path)))
-    const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P))[0])
+    const lang = await textLang(pres, layout)
+    const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P, lang))[0])
     const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
     tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
     tree.self = false
@@ -1301,13 +1474,24 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   pres.pkg.setPart(path, gen)
   await setLayoutRel(pres, path, layout)
   pres.touched = true
+  // the frames of the new layout are known now: a picture that takes one is cropped for it
+  let after = gen
+  const moved = slide.filter((s) => s.from)
+  if (moved.length) {
+    for (const s of moved) {
+      const to = await pres.placeOf(index, idOf(s.top)!)
+      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A)
+    }
+    after = serialize(nodes)
+    pres.pkg.setPart(path, after)
+  }
   await pres.syncText(path)
   // (the slide's relationships change with it: taken back as a change of the slide list is, both parts)
   pres.undoStack.push({
     path: '',
     before: '',
     after: '',
-    parts: [{ path, before, after: gen }, { path: rp, before: relsBefore, after: await pres.pkg.text(rp) }],
+    parts: [{ path, before, after }, { path: rp, before: relsBefore, after: await pres.pkg.text(rp) }],
     focus: [index, index],
   })
   if (pres.undoStack.length > 200) pres.undoStack.shift()
@@ -1365,6 +1549,16 @@ function syncSections(root: RNode, lst: RNode, placed?: string): void {
   }
 }
 
+/** an id for a new slide: they go from 256 up to below 2147483648 (`ST_SlideId`); a file may already hold the highest */
+function freeSlideId(ids: number[]): number {
+  const next = ids.reduce((a, b) => Math.max(a, b), 255) + 1
+  if (next < 0x80000000) return next
+  const used = new Set(ids)
+  let id = 256
+  while (used.has(id)) id++
+  return id
+}
+
 async function insertSlidePart(pres: PptxPresentation, after: number, xml: string, rels: string): Promise<string> {
   const path = pres.pkg.freeName('ppt/slides', 'slide', 'xml')
   pres.pkg.setPart(path, xml)
@@ -1372,8 +1566,7 @@ async function insertSlidePart(pres: PptxPresentation, after: number, xml: strin
   await pres.pkg.setContentType(path, SLIDE_CT)
   const rid = await pres.pkg.addRel(pres.mainPath, SLIDE_REL, path)
   const { nodes, root, P, lst } = await presNodes(pres)
-  const ids = kidsOf(lst, 'sldId').map((s) => Number(getAttr(s, 'id') ?? 0))
-  const id = Math.max(255, ...ids) + 1
+  const id = freeSlideId(kidsOf(lst, 'sldId').map((s) => Number(getAttr(s, 'id') ?? 0)))
   const entry = el(P + 'sldId', { id: String(id), ...relIdAttrs(root, 'id', rid) })
   const items = kidsOf(lst, 'sldId')
   const at = after < 0 ? 0 : lst.c.indexOf(items[Math.min(after, items.length - 1)]) + 1
@@ -1610,7 +1803,6 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       }
       rels = serialize(rn)
       const copy = await insertSlidePart(pres, op.after ?? op.index, xml, rels)
-      pres.forgetParts(made.values())
       // the copy's notes name the copy as their slide
       const notes = relOfType(await pres.pkg.rels(copy), 'notesSlide')?.target
       if (notes && pres.pkg.has(relsPathFor(notes))) {

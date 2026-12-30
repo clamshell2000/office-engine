@@ -10,7 +10,7 @@ import { LEGACY_EXT, legacyFormatOf } from '../../core/legacy'
 const OFFICE = new Set(['docx', 'dotx', 'xlsx', 'xltx', 'pptx', 'potx', 'pages', 'key', 'numbers', ...VISIO_EXT, ...Object.keys(MAIL_EXT)])
 
 /** `accept` of the File → Open picker */
-export const OPEN_ACCEPT = [...OFFICE, ...Object.keys(LEGACY_EXT), ...Object.keys(PLAIN_EXT), ...Object.keys(MORE_CODE_EXT), 'gz', 'pdf'].map((e) => '.' + e).join(',')
+export const OPEN_ACCEPT = [...OFFICE, ...Object.keys(LEGACY_EXT), ...Object.keys(PLAIN_EXT), ...Object.keys(MORE_CODE_EXT), 'mht', 'mhtml', 'gz', 'pdf'].map((e) => '.' + e).join(',')
 
 export interface Imported {
   src: Blob

@@ -4,7 +4,7 @@
  * user typed) and what the growth says in a table's part. `XlsxEditor` applies it, the same in every copy of a room.
  */
 import { el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
-import { parseFormula, parseStructured, withFunctionPrefixes, type Ast, type TableInfo } from './formula'
+import { ANY_NAME, parseFormula, parseStructured, withFunctionPrefixes, type Ast, type TableInfo } from './formula'
 import type { Range, SheetOp } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -20,7 +20,7 @@ export interface Written {
 function totals(formula: string, t: TableInfo, c: number, first: number, end: number): boolean {
   let ast: Ast
   try {
-    ast = parseFormula(formula)
+    ast = parseFormula(formula, undefined, ANY_NAME)
   } catch {
     return false
   }
@@ -150,7 +150,7 @@ export function readableGrowth(op: Extract<SheetOp, { op: 'table' }>): boolean {
   if (x === undefined) return true
   if (!x || !at(x.r, MAX_ROWS) || !at(x.c, MAX_COL) || typeof x.f !== 'string' || x.f.length > MAX_FORMULA) return false
   try {
-    parseFormula(x.f)
+    parseFormula(x.f, undefined, ANY_NAME)
     return true
   } catch {
     return false

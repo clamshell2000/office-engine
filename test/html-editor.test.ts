@@ -150,6 +150,17 @@ const lines = (blocks: any[]): string[] => {
   return all.length === 1 && !all[0] ? [] : all
 }
 
+/** the items of lists that have a text: the level, the number or bullet, the text (a list with an attribute may number itself otherwise) */
+const items = (blocks: any[]): string[] =>
+  blocks.flatMap((b) => {
+    if (b.t === 'tbl') return b.rows.flatMap((r: any) => r.cells.flatMap((c: any) => items(c.blocks)))
+    const text = b.t === 'p' && b.lst ? textOf(b).replace(/\s+/g, '') : ''
+    return text ? [`${b.ilvl ?? 0} ${b.lst === 'number' ? b.marker?.text : '*'} ${text}`] : []
+  })
+
+/** a page's own look: no edit may write it at a paragraph or a cell */
+const BODY = '<html><head><title>t</title></head>\n<body style="font-family:Georgia;color:#333333;font-size:12pt;background:#eeeeee">\n'
+
 /**
  * Empty lines are compared on pages with nothing the document does not show and no table (the editor puts an empty
  * paragraph between two tables), and no item with blocks of its own (a paragraph, a quote, a list): a new or emptied
@@ -180,7 +191,8 @@ test('random edits by the editor: the file reads as the document, and what is no
     seed = n * 7919 + 13
     made = 0
     kept = []
-    const src = Array.from({ length: 2 + rnd(4) }, block).join('\n') + '\n'
+    const page = Array.from({ length: 2 + rnd(4) }, block).join('\n') + '\n'
+    const src = n % 3 ? page : BODY + page + '</body></html>\n'
     const done: string[] = []
     const fail = (why: string, out = '') => failed.push(`seed ${n}: ${why}\n  ${JSON.stringify(src)}\n  ${done.join(' ')}\n  ${JSON.stringify(out)}`)
     let d: Doc | undefined
@@ -202,6 +214,8 @@ test('random edits by the editor: the file reads as the document, and what is no
         const again = (await d.client.call('text.reread', out.text, 'a.html')) as any[]
         if (said(again) !== said(d.st.blocks)) fail(`text: ${said(d.st.blocks)} read as ${said(again)}`, out.text)
         else if (!kept.length && !src.includes('<table') && !oddBoxes(src) && !sameLines(lines(d.st.blocks), lines(again), out.text)) fail(`lines: ${JSON.stringify(lines(d.st.blocks))} read as ${JSON.stringify(lines(again))}`, out.text)
+        else if (JSON.stringify(items(again)) !== JSON.stringify(items(d.st.blocks))) fail(`lists: ${JSON.stringify(items(d.st.blocks))} read as ${JSON.stringify(items(again))}`, out.text)
+        else if (/Georgia|#333|#eee|12pt|16px/.test(out.text.replace(BODY, ''))) fail('the look of the page written again', out.text)
         const cut = done.some((x) => /^(delRow|delCol|delete)/.test(x))
         const gone = kept.filter((k) => new RegExp(`${k}(?!\\d)`).test(src) && !new RegExp(`${k}(?!\\d)`).test(out.text) && !(cut && k.startsWith('CELL')))
         if (gone.length) fail(`gone: ${gone.join(' ')}`, out.text)

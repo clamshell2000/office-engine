@@ -39,7 +39,8 @@ describe('DOCX shapes on screen', () => {
       const page = document.querySelector('.de-page-inner')!
       const boxes = [...page.querySelectorAll<HTMLElement>('.de-tbox')]
       const frames = boxes.map((b) => b.querySelector<HTMLElement>('.de-tframe')!)
-      const marker = page.querySelector('.de-ddgm path[marker-end]')
+      // (a line that ends in an arrow: the line, then its head, filled)
+      const [line, head] = page.querySelectorAll<SVGPathElement>('.de-ddgm svg g > path')
       const [ellipse, cropped] = [...page.querySelectorAll<HTMLElement>('.de-pic')]
       const float = page.querySelector<HTMLElement>('.de-float')!
       const para = float.closest<HTMLElement>('.de-p')!
@@ -50,7 +51,11 @@ describe('DOCX shapes on screen', () => {
         cut: frames[1].scrollHeight > frames[1].clientHeight,
         grown: boxes[2].offsetHeight,
         outline: boxes[2].querySelector<HTMLElement>('.de-draw')!.offsetHeight,
-        dash: marker?.getAttribute('stroke-dasharray'),
+        dash: line?.getAttribute('stroke-dasharray'),
+        head: head?.getAttribute('fill'),
+        // the head's tip is where the line of the file ends, and the line itself stops under the head
+        reach: head.getBoundingClientRect().right - line.closest('svg')!.getBoundingClientRect().right,
+        under: line.getBoundingClientRect().right < head.getBoundingClientRect().right,
         clip: ellipse.querySelector<HTMLElement>('div[style*="clip-path"]')?.style.clipPath.slice(0, 5),
         cut2: cropped.querySelector('img')!.offsetWidth / cropped.offsetWidth,
         floatTakes: para.offsetHeight,
@@ -66,6 +71,9 @@ describe('DOCX shapes on screen', () => {
     expect(got.grown).toBeGreaterThan(80)
     expect(Math.abs(got.outline - got.grown)).toBeLessThanOrEqual(1)
     expect(got.dash).toBeTruthy()
+    expect(got.head).toBe('rgb(255,0,0)')
+    expect(Math.abs(got.reach)).toBeLessThan(1)
+    expect(got.under).toBe(true)
     expect(got.clip).toBe('path(')
     expect(got.cut2).toBeCloseTo(2, 1)
     // the floating line takes no room: its paragraph is one line high
@@ -113,7 +121,7 @@ describe('DOCX shapes on screen', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('floating shapes stand where the page has them, behind or over the text; pictures in groups are shown', async () => {
+  test('floating shapes and pictures stand where the page has them, behind or over the text; pictures in groups are shown', async () => {
     const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape'
     const WPG = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup'
     const pos = (tag: string, from: string, at: number | string) => `<wp:${tag} relativeFrom="${from}">${typeof at === 'string' ? `<wp:align>${at}</wp:align>` : `<wp:posOffset>${at}</wp:posOffset>`}</wp:${tag}>`
@@ -142,13 +150,15 @@ describe('DOCX shapes on screen', () => {
         const r = e.getBoundingClientRect()
         return { x: (r.left - from.left) / z, y: (r.top - from.top) / z, right: (r.right - from.left) / z, bottom: (r.bottom - from.top) / z, w: r.width / z }
       }
-      const [behind, line, orange] = [...page.querySelectorAll('.de-float')].map(rel)
+      const [behind, line, orange] = [...page.querySelectorAll('.de-float:not(.de-float-pic, .de-float-row)')].map(rel)
       const tabbed = [...page.querySelectorAll('.de-p')].find((p) => p.textContent!.includes('left'))!
       return { behind, line, orange, first: rel(page.querySelector('img')!), tabbed: rel(tabbed.querySelector('.de-pic')!), width: (page as HTMLElement).offsetWidth, height: (page as HTMLElement).offsetHeight }
     })
     const cm = 96 / 2.54
-    // (a group of one picture is that picture, in the line as before)
+    // (a group of one picture is that picture, at its place on the page)
     expect(got.first.w).toBeCloseTo(3 * cm, 0)
+    expect(got.first.x).toBeCloseTo(10 * cm, 0)
+    expect(got.first.y).toBeCloseTo(6 * cm, 0)
     expect(got.behind.x).toBeCloseTo(96 + 6 * cm, 0)
     expect(got.line.right).toBeCloseTo(got.width - 96, 0)
     expect(got.orange.x).toBeCloseTo(16 * cm, 0)
@@ -156,7 +166,7 @@ describe('DOCX shapes on screen', () => {
     // the cropped picture ends at the right tab's stop
     expect(got.tabbed.right).toBeCloseTo(96 + 600, 0)
     // behind the text, and over the paper
-    const shot = await v.page.locator('.de-page-inner .de-float').first().screenshot()
+    const shot = await v.page.locator('.de-page-inner .de-float:not(.de-float-pic, .de-float-row)').first().screenshot()
     const blueSeen = await v.page.evaluate(async (b) => {
       const img = await createImageBitmap(new Blob([Uint8Array.from(atob(b), (c) => c.charCodeAt(0))]))
       const c = new OffscreenCanvas(img.width, img.height).getContext('2d')!
@@ -227,7 +237,7 @@ describe('DOCX shapes on screen', () => {
       const over = words.filter((w) => shapes.some((s) => w.left < s.right - 1 && w.right > s.left + 1 && w.top + w.height / 2 > s.top && w.top + w.height / 2 < s.bottom))
       return { shapes: shapes.length, floats: page.querySelectorAll('.de-float').length, words: words.length, over: over.length }
     })
-    expect(got).toEqual({ shapes: 4, floats: 0, words: 4, over: 0 })
+    expect(got).toEqual({ shapes: 4, floats: 4, words: 4, over: 0 })
     expect(v.errors).toEqual([])
   })
 

@@ -221,10 +221,13 @@ export function textContent(n: ONode | string): string {
 
 /** a length in points: "2.5cm", "12pt", "0.5in", "10mm", "1pc", "96px"; undefined for none or a percentage */
 export function toPt(v: string | undefined): number | undefined {
-  const m = /^\s*(-?[\d.]+(?:e-?\d+)?)\s*(cm|mm|in|inch|pt|pc|px|em)?\s*$/i.exec(v ?? '')
+  // (a length is short: the pattern over a long run of spaces takes minutes)
+  if (v === undefined || v.length > 100) return undefined
+  const m = /^\s*(-?[\d.]+(?:e-?\d+)?)\s*(cm|mm|in|inch|pt|pc|px|em)?\s*$/i.exec(v)
   if (!m) return undefined
   const n = Number(m[1])
-  if (!Number.isFinite(n)) return undefined
+  // (no page is a billion points wide, and every unit of one that large stays a number)
+  if (!(Math.abs(n) <= 1e9)) return undefined
   switch ((m[2] ?? 'pt').toLowerCase()) {
     case 'cm':
       return (n * 72) / 2.54
@@ -369,6 +372,8 @@ export class OdfStyles {
   }
 }
 
+export const ODF_PASSWORD_MESSAGE = 'Password-protected OpenDocument files are not supported'
+
 /** An OpenDocument file: its content, styles, settings and other parts. */
 export class OdfPackage {
   private constructor(
@@ -382,6 +387,20 @@ export class OdfPackage {
   }
 
   readonly styles: OdfStyles
+
+  /** an object's content (a chart, an embedded file) did not make it into the converted file */
+  lostObjects = false
+
+  /** whether an embedded object (draw:object) is a chart: its document inline (flat XML) or in a folder of the package */
+  async isChart(object: ONode): Promise<boolean> {
+    const holds = (n: ONode, depth: number): boolean => depth < 6 && n.kids.some((k) => isEl(k) && (k.name === 'office:chart' || holds(k, depth + 1)))
+    if (holds(object, 0)) return true
+    const href = object.attrs['xlink:href']
+    if (!href || !this.zip || /^[a-z][a-z0-9+.-]*:/i.test(href)) return false
+    const path = href.replace(/^\.\//, '').replace(/\/$/, '') + '/content.xml'
+    // (the chart element stands after the styles, which can be long)
+    return this.zip.has(path) && new TextDecoder().decode((await this.zip.bytes(path)).subarray(0, 1 << 20)).includes('<office:chart')
+  }
 
   /** one XML document, not a package: its relative addresses count from the file itself, not from inside it */
   get flat(): boolean {
@@ -407,7 +426,7 @@ export class OdfPackage {
       for (const e of children(manifest)) {
         const path = Object.entries(e.attrs).find(([k]) => k.endsWith(':full-path'))?.[1]
         if ((path === 'content.xml' || path === 'styles.xml') && children(e).some((k) => k.name.endsWith(':encryption-data'))) {
-          throw new Error('Password-protected OpenDocument files are not supported')
+          throw new Error(ODF_PASSWORD_MESSAGE)
         }
       }
     }
@@ -454,6 +473,15 @@ export class OdfPackage {
     return this.zip.has(path) ? this.zip.bytes(path) : undefined
   }
 
+  /**
+   * LibreOffice and OpenOffice write the space between a header and the body into the header's height as well as on
+   * its own; others are read as XSL-FO says, the space beside the height.
+   */
+  get heightsIncludeSpace(): boolean {
+    const generator = child(child(this.meta, 'office:meta'), 'meta:generator')
+    return !!generator && /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(textContent(generator))
+  }
+
   /** a config:config-item of settings.xml by name (the first found, for the first view) */
   setting(name: string): string | undefined {
     for (const it of descendants(this.settings, 'config:config-item')) if (it.attrs['config:name'] === name) return textContent(it)
@@ -486,4 +514,38 @@ export function odfProps(metaRoot: ONode | undefined): DocProps | undefined {
     modified: isoDate(get('dc:date')),
     custom,
   }
+}
+
+// ---------------------------------------------------------------- tab stops
+
+export interface Tab {
+  val: 'left' | 'center' | 'right' | 'decimal' | 'clear'
+  /** points from the paragraph's left indent */
+  pos: number
+  leader?: string
+}
+
+const TAB_TYPE: Record<string, Tab['val']> = dict({ left: 'left', center: 'center', right: 'right', char: 'decimal' })
+
+const LEADER: Record<string, string> = dict({ '.': 'dot', '-': 'hyphen', _: 'underscore', '·': 'middleDot', '…': 'dot' })
+
+/** the stops of a `style:tab-stops` element, their positions as the file has them */
+export function tabStops(el: ONode): Tab[] {
+  return children(el, 'style:tab-stop').flatMap((t): Tab[] => {
+    const pos = toPt(t.attrs['style:position'])
+    if (pos === undefined) return []
+    const tab: Tab = { val: TAB_TYPE[t.attrs['style:type'] ?? 'left'] ?? 'left', pos }
+    const lt = t.attrs['style:leader-text'] ?? t.attrs['style:leader-char']
+    const lstyle = t.attrs['style:leader-style']
+    if (lt && lt !== ' ') tab.leader = LEADER[lt] ?? 'dot'
+    else if (lstyle && lstyle !== 'none') tab.leader = lstyle === 'solid' ? 'underscore' : lstyle === 'dash' || lstyle === 'long-dash' ? 'hyphen' : 'dot'
+    return [tab]
+  })
+}
+
+/** how far a header or footer reaches into the page (pt): its height with the space toward the body */
+export function headerDepth(props: Record<string, string>, space: 'fo:margin-bottom' | 'fo:margin-top', included: boolean): number {
+  const height = toPt(props['svg:height']) ?? toPt(props['fo:min-height']) ?? 0
+  const gap = toPt(props[space]) ?? 0
+  return included ? Math.max(height, gap) : height + gap
 }

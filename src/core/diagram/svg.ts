@@ -287,9 +287,20 @@ export function withoutTags(s: string, start: RegExp = TAG_START): string {
   return last ? out + s.slice(last) : s
 }
 
+/**
+ * `<<name>>` as the signs it stands for, `«name»`: before a part of it is taken for a tag or for an arrowhead. With
+ * spaces inside it is one only where it is all there is (`1 << 2 and 3 >> 1`).
+ */
+export function guillemets(s: string): string {
+  if (!s.includes('<<')) return s
+  const all = s.trim()
+  const name = all.startsWith('<<') && all.endsWith('>>') ? all.slice(2, -2).trim() : ''
+  return name && !/[<>\n]/.test(name) ? `«${name}»` : s.replace(/<<(?=[^<>\s])([^<>\n]*)(?<!\s)>>/g, '«$1»')
+}
+
 /** Mermaid / PlantUML / DOT label text: entity codes, <br>, markdown-string quotes, tags dropped. */
 export function labelText(s: string): string {
-  return withoutTags(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n'))
+  return withoutTags(guillemets(s.replace(/<br\s*\/?>/gi, '\n').replace(/\\n/g, '\n')))
     .replace(/#(\d+);/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
     .replace(/#([a-z]+);/gi, (m, name: string) => ({ quot: '"', amp: '&', lt: '<', gt: '>', nbsp: ' ', apos: "'" })[name.toLowerCase()] ?? m)
     .replace(/&(quot|amp|lt|gt|nbsp|apos|#\d+);/g, (m, e: string) =>

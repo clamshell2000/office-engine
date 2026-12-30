@@ -35,7 +35,7 @@ describe('the minus sign in a number format with conditions', () => {
     expect([f(-3, '[<-100]0'), f(-3, '[>0]0')]).toEqual(['-3', '-3'])
     expect(f(-3, '[<0]@;0')).toBe('-3')
     // without conditions
-    expect([f(-3, '0'), f(-0.25, '0'), f(-3, '0;-0'), f(-3, '0;(0)'), text(-0.25, '0')]).toEqual(['-3', '-0', '-3', '(3)', '0'])
+    expect([f(-3, '0'), f(-0.25, '0'), f(-3, '0;-0'), f(-3, '0;(0)'), text(-0.25, '0')]).toEqual(['-3', '0', '-3', '(3)', '0'])
   })
   test('an .ods with a limit other than 0 keeps the sign LibreOffice shows', () => {
     const NS = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:number="urn:oasis:names:tc:opendocument:xmlns:datastyle:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0"'

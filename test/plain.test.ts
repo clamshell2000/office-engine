@@ -523,7 +523,7 @@ describe('list items the reader finds', () => {
     const ps = htmlParas(`<p><img src="${png}"></p><ol start="3"><li>a<ul><li>x</li></ul></li><li>b</li></ol>`)
     expect(ps.flatMap((p) => p.runs).some((r) => r.picture)).toBe(true)
     const items = ps.filter((p) => p.list)
-    expect(items.map((p) => [p.list, p.level, p.start])).toEqual([['number', undefined, 3], ['bullet', undefined, undefined], ['number', undefined, undefined]])
+    expect(items.map((p) => [p.list, p.level, p.start])).toEqual([['number', undefined, 3], ['bullet', 1, undefined], ['number', undefined, undefined]])
     expect(items[2].listId).toBe(items[0].listId!)
     expect(items[1].listId).not.toBe(items[0].listId)
   })

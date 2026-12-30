@@ -9,6 +9,7 @@
  *   SNAPSHOT_EVERY=500    batches between snapshots (also taken when a room goes idle)
  *   KEEP=0                snapshots kept per room (0: all — the version history)
  *   STOP_TIMEOUT=30       seconds given to the snapshots taken when the server is told to stop
+ *   DATE_ORDER=dmy        the `dateOrder` (dmy or mdy) the clients of the rooms open CSV files with, when they are given one
  *
  * Stopped with SIGINT or SIGTERM, it takes no more edits, takes a snapshot of every room that has batches past its
  * last one (loaded or not by then), and exits, within STOP_TIMEOUT: with 1 when some room still has, or when edits
@@ -47,6 +48,8 @@ const BUCKET = process.env.S3_BUCKET ?? process.env.AWS_BUCKET
 const SNAPSHOT_EVERY = Number(process.env.SNAPSHOT_EVERY ?? 500)
 const KEEP = Number(process.env.KEEP ?? 0)
 const STOP_TIMEOUT = Number(process.env.STOP_TIMEOUT ?? 30)
+const DATE_ORDER = (['dmy', 'mdy'] as const).find((o) => o === process.env.DATE_ORDER)
+if (process.env.DATE_ORDER && !DATE_ORDER) throw new Error('DATE_ORDER is dmy or mdy')
 
 // ---------------------------------------------------------------- storage
 
@@ -78,7 +81,7 @@ async function replay<T>(room: string, epoch: string, from: number, batches: Bat
   if (!base) throw new Error(`snapshot ${from} of ${room} is missing`)
   // (the upload keeps its name and type, which say what it is: a Markdown file is no plain text)
   const upload = base.meta.init || base.meta.seq === 0 ? await store.head(room) : null
-  const open = () => DocumentClient.open(upload ? new File([base.bytes as BlobPart], upload.name, { type: upload.type }) : new Blob([base.bytes as BlobPart]), { worker })
+  const open = () => DocumentClient.open(upload ? new File([base.bytes as BlobPart], upload.name, { type: upload.type }) : new Blob([base.bytes as BlobPart]), { worker, dateOrder: DATE_ORDER })
   const client = await open()
   try {
     return await use(client, await compact(client, { from: base.meta, batches, ...(asBase ? { fresh: open } : {}) }))

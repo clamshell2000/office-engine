@@ -1,3 +1,4 @@
+import { XF_COMPLEMENT_URI } from './checkbox'
 import { customIndexed, sheetColor } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
@@ -116,7 +117,7 @@ export function borderCss(b: XEl, col: ColorOf): CellCss {
   return css
 }
 
-export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyles {
+export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes?: ReadonlySet<number>): SheetStyles {
   const indexed = customIndexed(root)
   const col = (el: XEl | undefined) => sheetColor(el, theme, indexed)
   const numFmts = new Map<number, string>()
@@ -194,6 +195,8 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme): SheetStyl
       // (0, or none: by the text, see `readsRtl`)
       if (al.a.readingOrder === '1' || al.a.readingOrder === '2') css.direction = al.a.readingOrder === '2' ? 'rtl' : 'ltr'
     }
+    const complement = kids(kid(xf, 'extLst'), 'ext').find((x) => x.a.uri === XF_COMPLEMENT_URI)
+    if (checkboxes?.has(Number(kid(complement, 'xfComplement')?.a.i ?? NaN))) css.checkbox = 1
     const { locked: lock, hidden } = kid(xf, 'protection')?.a ?? {}
     return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(hidden === '1' || hidden === 'true' ? { hidden: true } : {}), ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}), ...((id === 14 || id === 22) && !numFmts.has(id) ? { local: id } : {}) }
   })

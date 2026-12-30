@@ -27,6 +27,7 @@ import { OdtRecord } from './odt-record'
 import type { OdtStyles, RunCtx } from './odt-styles'
 import { type Block, type BlockHost, type Cont, type ListAt, type Num, ofFile, patched, writeFlow } from './odt-write-blocks'
 import { around, type Atom, atomKey, atomsOf, CannotSave, drawingId, drawingOf, imageXml, type InlineHost, type Link, redrawn, uncase, writeInline } from './odt-write-inline'
+import { NUM_FORMAT } from './number-kinds'
 import { attrsOf, bidiOf, markOf, type Patch, paraPatch, type Props, propsKey, propsOf, pts, sameProp, StyleWriter, textPatch } from './odt-write-styles'
 import { gridOf, isMade, lookKey, type TableWriteHost, writeTable } from './odt-write-table'
 
@@ -1304,8 +1305,6 @@ function rangesOf(xml: string): (num: number) => boolean {
   return (num) => s.has(num) && e.has(num)
 }
 
-const NUM_FORMAT = new Map([['decimal', '1'], ['decimalZero', '01'], ['lowerLetter', 'a'], ['upperLetter', 'A'], ['lowerRoman', 'i'], ['upperRoman', 'I'], ['none', '']])
-
 /** a list made in the editor as a list style */
 function listStyleXml(name: string, abs: RNode): string {
   const pt = (v: string | undefined) => `${(Number(v) || 0) / 20}pt`
@@ -1330,7 +1329,7 @@ function listStyleXml(name: string, abs: RNode): string {
     const shown = m ? m[2].split('%').length - 1 : 0
     const start = attrsOf(kidOf(l, 'start')).val
     return (
-      `<text:list-level-style-number text:level="${at}"${m?.[1] ? ` style:num-prefix="${escAttr(m[1])}"` : ''}${m?.[3] ? ` style:num-suffix="${escAttr(m[3])}"` : ''} style:num-format="${m ? (NUM_FORMAT.get(fmt) ?? '1') : ''}"` +
+      `<text:list-level-style-number text:level="${at}"${m?.[1] ? ` style:num-prefix="${escAttr(m[1])}"` : ''}${m?.[3] ? ` style:num-suffix="${escAttr(m[3])}"` : ''} style:num-format="${m ? escAttr(NUM_FORMAT.get(fmt) ?? '1') : ''}"` +
       `${start && start !== '1' ? ` text:start-value="${escAttr(start)}"` : ''}${shown > 1 ? ` text:display-levels="${Math.min(shown, at)}"` : ''}>${props}</text:list-level-style-number>`
     )
   })

@@ -175,7 +175,8 @@ describe('what OFFSET and INDIRECT ask for is found when a spill fills it', () =
 })
 
 test('a copy of a sheet computes what reads the original by a name: not what was copied from a circle there', async () => {
-  const src = await book({ names: '<definedName name="nm">S!$A$1</definedName>', sheets: [{ name: 'S', rows: '<row r="1"><c r="A1"><v>1</v></c></row>' }] })
+  // (by a name that is not of the sheet itself: one that is, the copy has of its own cells)
+  const src = await book({ names: '<definedName name="nm">INDIRECT("S!A1")</definedName>', sheets: [{ name: 'S', rows: '<row r="1"><c r="A1"><v>1</v></c></row>' }] })
   const client = await DocumentClient.open(src, { worker: false })
   await client.call('xlsx.load', 0)
   await client.call('xlsx.set', 0, [{ r: 0, c: 0, input: '=nm+1' }])

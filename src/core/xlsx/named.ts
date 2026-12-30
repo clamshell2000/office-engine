@@ -2,7 +2,7 @@
  * The Name box: the place a text typed there names (`B7`, `A1:C9`, `'Sheet 2'!A:A`, a defined name, a table), and the
  * name of the cells selected.
  */
-import { parseFormula, type Ast } from './formula'
+import { ANY_NAME, parseFormula, type Ast } from './formula'
 import type { Range } from './types'
 import { colIndex, MAX_COL, MAX_ROWS, type XlsxWorkbook } from './workbook'
 
@@ -66,7 +66,7 @@ export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: nu
   const first = (t: string, depth: number): ReturnType<typeof placeOfText> => {
     let ast: Ast
     try {
-      ast = parseFormula(t)
+      ast = parseFormula(t, undefined, wb.callable)
     } catch {
       return undefined
     }
@@ -84,7 +84,7 @@ export function placeOfText(wb: XlsxWorkbook, sheet: number, text: string, r: nu
 function areasIn(text: string): string[] {
   let ast: Ast
   try {
-    ast = parseFormula(`(${text})`)
+    ast = parseFormula(`(${text})`, undefined, ANY_NAME)
   } catch {
     return []
   }

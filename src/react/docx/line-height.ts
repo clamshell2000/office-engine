@@ -3,7 +3,7 @@
  * makes of `line-height: normal`. Read once per font, as a ratio of the size, so that a multiple of it can be asked for
  * and no rounding adds up line after line (of `normal` itself, a browser rounds ascent and descent to whole px).
  */
-import { onFonts } from '../common/fonts'
+import { onArrivals, onFonts } from '../common/fonts'
 
 /** where nothing can be read (no DOM, a document with no body) */
 const USUAL = 1.17
@@ -16,6 +16,7 @@ function listen() {
   listening = true
   document.fonts?.addEventListener('loadingdone', () => ratios.clear())
   onFonts(() => ratios.clear())
+  onArrivals(() => ratios.clear())
 }
 
 export function lineRatio(font: string, bold?: boolean, italic?: boolean): number {

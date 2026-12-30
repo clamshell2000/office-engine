@@ -267,11 +267,12 @@ describe('tracking edge cases', () => {
     expect((r.next[0].runs[1] as { tc: TrackMark }).tc.ins?.author).toBe('Lan')
   })
 
-  test('pictures removed while tracking go for real, the text around them is tracked', () => {
+  test('a picture removed while tracking is struck out with the text around it (#1258)', () => {
     const img: Inline = { t: 'img', target: 'x.png', w: 1, h: 1 }
     const b = P([T('a'), img, T('b')])
     const n = P(deleteRange(b.runs as RRun[], 0, 3) as Inline[])
-    expect(show(trackSel([b], [n], '0', at(0), { a: { pa: '0', o: 0 }, f: { pa: '0', o: 3 } }, ME).next[0])).toBe('[-ab]')
+    expect(show(trackSel([b], [n], '0', at(0), { a: { pa: '0', o: 0 }, f: { pa: '0', o: 3 } }, ME).next[0])).toBe('[-a]￼[-b]')
+    expect(trackSel([b], [n], '0', at(0), { a: { pa: '0', o: 0 }, f: { pa: '0', o: 3 } }, ME).next[0].runs.map((r) => r.tc?.k)).toEqual(['del', 'del', 'del'])
   })
 
   test('accepting part of a change leaves the rest of it (the two ends join again)', () => {

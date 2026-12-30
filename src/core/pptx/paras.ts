@@ -46,7 +46,7 @@ const textOf = (c: RNode) => {
 /**
  * What a paragraph says: runs of the same properties count as one, a field is all it says, an equation is all its bytes
  */
-function key(p: RNode): string {
+export function paraKey(p: RNode): string {
   const out: [string, string, string?][] = []
   for (const c of rawItems(p)) {
     const l = local(c.q)
@@ -96,7 +96,7 @@ export function keepParas(cur: RNode[], built: RNode[], template: (i: number) =>
   const says = (p: RNode) => {
     const xml = serialize(p)
     let k = known.get(xml)
-    if (k === undefined) known.set(xml, (k = key(p)))
+    if (k === undefined) known.set(xml, (k = paraKey(p)))
     return k
   }
   const match = align(cur.map(says), built.map(says))

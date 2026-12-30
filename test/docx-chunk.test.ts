@@ -53,6 +53,12 @@ describe('a page of HTML in place of the text', () => {
     expect(await zip.text('word/_rels/document.xml.rels')).not.toContain('aFChunk')
   })
 
+  test('its text stands where the page puts it (#1363)', async () => {
+    const x = await openDoc(chunk(), html(page('<h1 align=center>Report</h1><p style="text-align:right">Ann</p><p>text</p><table><tr><td align=right>9</td></tr></table>')))
+    expect(x.st.blocks.slice(0, 3).map((b) => (b as Paragraph).ps.align)).toEqual(['center', 'right', undefined])
+    expect(((x.st.blocks[3] as Table).rows[0].cells[0].blocks[0] as Paragraph).ps.align).toBe('right')
+  })
+
   test('opening it is no change; typed into, saved and opened again it says the same', async () => {
     const x = await openDoc(chunk() + para(''), html(page('<p>Dear Ann,</p><p>all is well.</p>')))
     expect(await x.client.call('dirty')).toBe(false)

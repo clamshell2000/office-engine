@@ -16,6 +16,8 @@ export interface TextDialect {
   quotes: 'needed' | 'texts' | 'all'
   /** a blank field is written as `""` */
   quotedBlanks?: boolean
+  /** dates are in quotes, though numbers and texts need not be */
+  quotedDates?: boolean
   eol: string
   /** the last line ends with no line break */
   open?: boolean
@@ -49,6 +51,7 @@ export class FormReader {
   private texts = { quoted: 0, bare: 0 }
   private numbers = { quoted: 0, bare: 0 }
   private blanks = { quoted: 0, bare: 0 }
+  private dates = { quoted: 0, bare: 0 }
   /** a text was in quotes that did not need them */
   private wanton = false
 
@@ -68,7 +71,7 @@ export class FormReader {
     return new FormReader(this.sep, this.encoding, this.bom, xtra, this.decimal)
   }
 
-  field(kind: 'texts' | 'numbers' | 'blanks', quoted: boolean, text: string): void {
+  field(kind: 'texts' | 'numbers' | 'blanks' | 'dates', quoted: boolean, text: string): void {
     this[kind][quoted ? 'quoted' : 'bare']++
     if (quoted && kind === 'texts' && !this.wanton && !needsQuotes(text, this.sep)) this.wanton = true
   }
@@ -87,13 +90,14 @@ export class FormReader {
 
   /** the form, as far as the file was read */
   dialect(): TextDialect {
-    const { texts, numbers, blanks, wanton } = this
-    const all = wanton && !texts.bare && !numbers.bare
+    const { texts, numbers, blanks, dates, wanton } = this
+    const all = wanton && !texts.bare && !numbers.bare && !dates.bare
     return {
       sep: this.sep,
       decimal: this.decimal,
       quotes: all ? 'all' : wanton && !texts.bare ? 'texts' : 'needed',
       ...(blanks.quoted && !blanks.bare ? { quotedBlanks: true } : {}),
+      ...(!all && dates.quoted && !dates.bare ? { quotedDates: true } : {}),
       eol: this.eol ?? PLAIN.eol,
       ...(this.open ? { open: true } : {}),
       ...(this.directive ? { directive: true } : {}),
@@ -152,9 +156,9 @@ export function separatorCheck(form: TextDialect) {
   }
 }
 
-/** a field as it is written; `text`: it is no number and no boolean */
-export function writeField(v: string, text: boolean, form: TextDialect, protect = false): string {
+/** a field as it is written; `text`: it is no number and no boolean; `date`: a number shown as a date */
+export function writeField(v: string, text: boolean, form: TextDialect, protect = false, date = false): string {
   const other = protect && text && /[\t;,|]/.test(v)
-  const quoted = v === '' ? !!form.quotedBlanks : form.quotes === 'all' || (form.quotes === 'texts' && text) || other || needsQuotes(v, form.sep)
+  const quoted = v === '' ? !!form.quotedBlanks : form.quotes === 'all' || (form.quotes === 'texts' && text) || (date && !!form.quotedDates) || other || needsQuotes(v, form.sep)
   return quoted ? inQuotes(v) : v
 }

@@ -140,7 +140,7 @@ export class PptxCollab implements Adapter<POp> {
         const id = this.id()
         this.since.push(id)
         this.text = textKey(this.path(a[0]), a[1], a[3])
-        return this.local({ t: 'text', id, slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3], ...(a[5] ? { size: a[5] } : {}) }).then((r) => (r as PptxCollabResult).model)
+        return this.local({ t: 'text', id, slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3], ...(a[5] ? { size: a[5] } : {}), ...(a[6] ? { base: a[6] } : {}), ...(a[7] ? { back: true as const } : {}) }).then((r) => (r as PptxCollabResult).model)
       }
       case 'pptx.shapes': {
         // a new shape's id is chosen here, once: later edits of it (same burst, before the hub's order is known) name it
@@ -321,7 +321,10 @@ export class PptxCollab implements Adapter<POp> {
     // so, and does nothing anywhere: applied by the others from what they hold, it would be applied by some of them.
     if (kind === 'local' && op.t === 'text' && !op.xml) {
       op.xml = carried?.xml ?? []
+      if (carried?.lines) op.lines = carried.lines
+      if (carried?.was) op.was = carried.was
       delete op.paras
+      delete op.base
     }
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
     if (kind === 'remote') {

@@ -855,6 +855,7 @@ function stateDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     const c = scope[scope.length - 1]
     // (outside a composite state there is nothing to part)
     if (c !== undefined) b.part(c)
+    else left.add(at0.line, at0.l)
   }
   const note = (text: string, of: string | undefined, id = `__note${notes++}`) => {
     b.node(id, { label: text, shape: 'note', style: { fill: '#fff6c8', stroke: '#c9a227' } }, cur())
@@ -885,7 +886,7 @@ function stateDiagram(body: string[], nums: number[], left: Undrawn, title?: str
       continue
     }
     if (l === '{' && declared !== undefined) {
-      composite(declared, declared)
+      composite(declared, b.named(declared) ?? declared)
       declared = undefined
       continue
     }
@@ -901,14 +902,17 @@ function stateDiagram(body: string[], nums: number[], left: Undrawn, title?: str
       const [, label, id, kind, cls, open, shut] = m
       if (cls) classes.set(id, [...(classes.get(id) ?? []), cls])
       if (open) {
-        composite(id, label ? mText(label) : id)
+        composite(id, label ? mText(label) : (b.named(id) ?? id))
         if (shut) {
           scope.pop()
           opened.pop()
         }
         continue
       }
-      if (!b.isCluster(id)) b.node(id, kind === 'fork' || kind === 'join' ? { shape: 'bar', label: '' } : kind === 'choice' ? { shape: 'diamond', label: '' } : label ? { label: mText(label) } : {}, cur())
+      if (b.isCluster(id)) {
+        // (named after what is in it was told)
+        if (label) b.cluster(id, mText(label))
+      } else b.node(id, kind === 'fork' || kind === 'join' ? { shape: 'bar', label: '' } : kind === 'choice' ? { shape: 'diamond', label: '' } : label ? { label: mText(label) } : {}, cur())
       declared = id
       continue
     }
@@ -998,9 +1002,9 @@ function stateDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     n.style = styled(n.id, n.style)
   }
   for (const c of b.g.clusters) {
-    // (a composite state described: the description is its title)
+    // (a composite state described: the description is its title, or stands under the name it was given)
     const d = desc.get(c.id)
-    if (d) c.label = d.join('\n')
+    if (d) c.label = [...(b.named(c.id) ? [c.label] : []), ...d].join('\n')
     c.style = styled(c.id, c.style)
   }
   b.g.title = title

@@ -86,6 +86,8 @@ function lines(d: Doc) {
         // (a page break put in: it and the paragraph mark after it stand at the end of the line)
         if (then?.t === 'p' && markOnly(then) && then.pid === b.pid) return
         if (b.end?.k !== 'del' && !(then?.br?.tc?.k === 'del' && then.pid === b.pid)) cur = null
+      } else if (b.t === 'sect' && cur) {
+        // (the mark before it is struck: the break goes with it, and the line goes on)
       } else if (b.t !== 'tbl' || b.rows.some((r: any) => r.tc?.k !== 'del')) {
         cur = null
         // (a merged cell of a deleted row is of the next one that is not)
@@ -262,7 +264,7 @@ async function random(shape: string, runs: number, steps: number) {
       if (shape === 'rows' && ((k === 'back' && !s[1]) || (k === 'del' && s[1] === liveLen(L[s[0]])))) continue
       // (over a table: from a paragraph beside it to another. Over a section break the two stay apart, as the first holds it)
       const across = s[0] !== e[0] && !off.ed.span(L[s[0]].parts[0].pa, L[e[0]].parts.at(-1)!.pa)
-      if (across && (L[s[0]].c || L[e[0]].c || (k !== 'seldel' && k !== 'type') || shape === 'sect')) continue
+      if (across && (L[s[0]].c || L[e[0]].c || (k !== 'seldel' && k !== 'type'))) continue
       // a whole line or an empty one taken out: see below
       if ((s[0] !== e[0] && s[1] === 0) || !liveLen(L[s[0]]) || (k === 'back' && !s[1] && s[0] > 0 && !liveLen(L[s[0] - 1]))) lineGone = true
       // (nor is the look of a pasted heading or centered line given to the paragraph it goes into, as it is with tracking off)

@@ -7,8 +7,10 @@
  */
 import { cleanAddress, cleanAlt, awayWords, webAddress } from './docx/away'
 import { detectSeparator, parasToDocx, parseCsv, rowsToXlsx, sepDirective, sheetsToXlsx, textToParas, type ImportPara, type ImportRun } from './convert'
+import type { DateColumns } from './date-columns'
 import { diagramAlt, DIAGRAM_EXT, DIAGRAM_NAME, FENCE_LANG, renderDiagrams, sniffDiagram, type DiagramLang } from './diagram'
-import { fileParas, htmlToSheets, parseHtml, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
+import type { RunSet } from './docx/types'
+import { fileParas, htmlToSheets, parseHtml, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara, type Read } from './html'
 import { gunzip, isGzip } from './gzip'
 import { BlobSource, type ByteSource } from './source'
 import { isSvg, svgImage } from './svgfile'
@@ -16,7 +18,7 @@ import { dict } from './dict'
 import { extOf, fileBase, unpackedName } from './names'
 import { readText } from './textfile'
 import { utf8Stats } from './encoding'
-import { describeBinary, isZip, pageInstead, unreadText } from './filetype'
+import { describeBinary, isMhtml, isZip, pageInstead, unreadText } from './filetype'
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
@@ -185,18 +187,20 @@ function isText(b: Uint8Array, named = false): boolean {
 /** the text of a file, in the encoding `readText` reads it in */
 export const decodeText = (b: Uint8Array, type?: string, encoding?: string, onWarning?: (text: string) => void): string => readText(b, type, encoding, onWarning).text
 
-/** a web page saved as one file (MHTML: a MIME message whose parts are the HTML and its pictures) */
-export const isMhtml = (text: string) => /^\s*(?:(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n)+/i.test(text) && /^Content-Type:\s*(?:multipart\/related|text\/html)/im.test(text.slice(0, 2048))
+export { isMhtml }
 
 /** extensions that do not tell what a text is, and those of web pages that are not in PLAIN_EXT: the content decides */
 const UNTOLD_EXT = new Set(['dat', 'data', 'prn', 'tmp', 'shtml', 'xht', 'mht', 'mhtml'])
+
+/** the names browsers and Word give a web page saved as one file */
+const MHTML_EXT = new Set(['mht', 'mhtml'])
 
 /** a name with an extension that says its text is something else than a page or a table (not `Report 12.2026`, `v1.2`) */
 const saysOther = (name?: string) => /\.[a-z][\w+-]{0,15}$/i.test(name ?? '') && !UNTOLD_EXT.has(extOf(name))
 
 /**
- * A file with neither a known extension nor a MIME type: SVG, HTML, delimited rows, or text. `other`: its extension says
- * it is no page and no table, so it is code (`x = f(a, b)` on each line is not two columns).
+ * A file with neither a known extension nor a MIME type: MHTML, SVG, HTML, delimited rows, or text. `other`: its extension
+ * says it is no page and no table, so it is code (`x = f(a, b)` on each line is not two columns).
  */
 function sniff(text: string, whole: boolean, other = false): PlainFormat {
   // trimStart also drops a byte order mark
@@ -205,6 +209,7 @@ function sniff(text: string, whole: boolean, other = false): PlainFormat {
   if (diagram) return diagram
   if (isSvg(t)) return 'svg'
   if (other) return 'code'
+  if (isMhtml(t)) return 'html'
   const lead = t.replace(/^(?:<!--[\s\S]*?-->\s*)+/, '')
   if (
     /^<(!doctype\s+html|html|head|body|table|meta|style|link)[\s>]/i.test(lead) ||
@@ -244,7 +249,7 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     if (/^\s*\{\\(u?rtf|pwd)/.test(text)) return null
     const unread = unreadText(text)
     if (unread) throw new Error(unread)
-    return isMhtml(text) ? 'html' : sniff(text, whole)
+    return sniff(text, whole)
   }
   // a gzip-compressed plain file (.svgz, .csv.gz): the name inside says the format, also once the server has unpacked it
   const inner = unpackedName(name)
@@ -267,6 +272,8 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     return null
   }
   if (byExt) return byExt
+  // (also where a server that does not know the name calls it plain text)
+  if (MHTML_EXT.has(ext) && isMhtml(new TextDecoder('windows-1252').decode(head))) return 'html'
   if (code && (!mime || mime === 'text') && !isExcelMime(type)) return 'code'
   if (!head.length) return null
   // a diagram or an SVG served as plain text
@@ -278,7 +285,7 @@ export function plainFormat(name: string | undefined, type: string | undefined, 
     const text = decodeText(head, type)
     const unread = unreadText(text)
     if (unread) throw new Error(unread)
-    return isMhtml(text) ? 'html' : sniff(text, whole)
+    return sniff(text, whole)
   }
   return mime ?? sniff(new TextDecoder().decode(head), whole, saysOther(inner ?? name))
 }
@@ -398,9 +405,24 @@ export function readPage(html: string, from?: Read['from']): { root: LElement; p
   return { root, paras: fileParas(root, { from, special: diagramBlock }) }
 }
 
-/** HTML: the page's text, its diagram blocks as drawings (no levels, tables or pictures) */
+/** what a page gives all its text by its `<html>` and `<body>`: a font, a size, a color, a background */
+export function pageLook(root: LElement): RunSet {
+  const kid = (el: LElement, tag: string) => el.childNodes.find((k) => k.nodeType === 1 && (k as LElement).tagName === tag) as LElement | undefined
+  const html = kid(root, 'HTML')
+  const body = kid(html ?? root, 'BODY')
+  const { fontName, sz, color, hl } = [html, body].reduce<Ctx>((c, el) => (el ? styleOf(el, c) : c), {})
+  return { ...(fontName ? { font: fontName } : {}), ...(sz ? { sz } : {}), ...(color ? { color } : {}), ...(hl ? { hl } : {}) }
+}
+
+function htmlDocx(html: string): Promise<Blob> {
+  const { root, paras } = readPage(html)
+  const look = pageLook(root)
+  return parasToDocx(importParas(paras, { levels: true, look }), { page: { look } })
+}
+
+/** HTML: the page's text, its lists with their levels, its tables, its diagram blocks as drawings */
 export function htmlParas(html: string): ImportPara[] {
-  return importParas(readPage(html).paras)
+  return importParas(readPage(html).paras, { levels: true })
 }
 
 /** an SVG file's picture, or (when it has no <svg> element) why, and its text */
@@ -427,12 +449,12 @@ function pictureDocx(paras: ImportPara[]): Promise<Blob> {
  * Builds the workbook (CSV, TSV) or document (text, Markdown, HTML, SVG, diagrams, code) a plain file opens as; `name`
  * names the sheet, `language` is a source file's; `undrawn` is told why an SVG or diagram file has no picture.
  */
-export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void): Promise<Blob> {
+export function plainToOffice(text: string, format: PlainFormat, name = '', language = '', type = '', undrawn?: (why: string) => void, titles?: (of: Record<string, string>) => void, dates?: DateColumns): Promise<Blob> {
   switch (format) {
     case 'csv':
     case 'tsv': {
       const sep = format === 'tsv' ? '\t' : detectSeparator(text)
-      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';')
+      return rowsToXlsx(parseCsv(text, sep), fileBase(name) || 'Sheet1', sep === ';', dates)
     }
     case 'text':
       // (the Ctrl+Z an old DOS program ends a file with is no paragraph)
@@ -447,7 +469,7 @@ export function plainToOffice(text: string, format: PlainFormat, name = '', lang
         }
         return sheetsToXlsx(sheets)
       }
-      return parasToDocx(htmlParas(text))
+      return htmlDocx(text)
     case 'svg':
       return pictureDocx(svgParas(text, undrawn))
     case 'mermaid':

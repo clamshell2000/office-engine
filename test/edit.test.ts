@@ -700,10 +700,11 @@ describe('xlsx toolbar ops', () => {
     const mem = new Blob([await Bun.file(S('sample.xlsx')).arrayBuffer()])
     const { engine, cell } = await openXlsx(mem)
     const f1: any = await engine.call('xlsx.format', [0, { r0: 2, c0: 0, r1: 3, c1: 0 }, { valign: 'top', rotate: 45, borderStyle: 'dashed', border: 'outer' }])
-    const css = f1.styles.at(-1).css
+    // (the format of the cell: the cells beside the outline may get one of their own too)
+    const xf = (await cell(2, 0))[2]
+    const { css } = f1.styles.find((x: any) => x.index === xf)
     expect(css.alignItems).toBe('flex-start')
     expect(css.textRotate).toBe(45)
-    const xf = (await cell(2, 0))[2]
     // paint format copies the exact style; clear resets it
     await engine.call('xlsx.format', [0, { r0: 5, c0: 5, r1: 5, c1: 5 }, { xf }])
     expect((await cell(5, 5))[2]).toBe(xf)

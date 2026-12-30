@@ -10,6 +10,9 @@ import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '
 import { escAttr, escText, isNode, keptNamespaces, kidOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, type RNode } from '../raw'
 import type { PartData } from '../zipwrite'
 import { decodeEntities, kid, kids, textOf, type XEl } from '../xml'
+import { guidOf, guidRe, tooLongComment } from './comment-limit'
+import { MAX_COMMENT_TEXT } from './limits'
+import { quoteSheet } from './formula/refs'
 import { declared, type Namespaces } from './follow'
 import type { SheetInfo } from './types'
 import { colName, parseRef } from './workbook'
@@ -61,6 +64,11 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   personsPath?: string
   /** sheet path → its comment parts as the file has them (a save writes into a copy of the package: nothing of it is kept here) */
   readonly parts = new Map<string, { threaded?: string; legacy?: string; vml?: string; vmlRid?: string }>()
+  /**
+   * the sheets with a thread whose copy for older programs is longer than Excel reads (up to 0.24.0 one was saved so):
+   * a save with changes writes them again
+   */
+  readonly longCopies = new Set<string>()
   // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
   protected override ranked = false
 
@@ -175,6 +183,22 @@ function rawNotes(xml: string): Map<string, string> {
   return out
 }
 
+/** what a save says of comments longer than that (of a file that came with them, or of a version that took them); undefined: there is none */
+export function longComments(store: XlsxComments, sheets: SheetInfo[]): string | undefined {
+  const long = store.list().filter((c) => tooLongComment(c.text))
+  if (!long.length) return undefined
+  const at = new Set<string>()
+  for (const c of long) {
+    const p = ((c.parent && store.get(c.parent)) || c).at
+    const name = p && 'sheet' in p && sheets.find((s) => s.path === p.sheet)?.name
+    if (name) at.add(`${quoteSheet(name)}!${colName((p as { c: number }).c)}${(p as { r: number }).r + 1}`)
+  }
+  if (!at.size) return undefined
+  const [cells, n] = [[...at], MAX_COMMENT_TEXT.toLocaleString('en-US')]
+  const where = cells.length > 4 ? `${cells.slice(0, 3).join(', ')} and ${cells.length - 3} more cells` : cells.join(', ')
+  return `The comments at ${where} are longer than the ${n} characters Excel reads in one: it may report the saved file as damaged. Shorten them, and save again.`
+}
+
 /** a GUID for a note at `ref` of `sheet`: the same every time the file is read */
 function noteId(sheet: string, ref: string): string {
   let h1 = 0x811c9dc5
@@ -264,7 +288,11 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
       const authors = kids(kid(root, 'authors'), 'author').map((a) => a.t)
       for (const c of kids(kid(root, 'commentList'), 'comment')) {
         const ref = c.a.ref
-        if (!ref || refs.has(ref.toUpperCase())) continue
+        if (!ref) continue
+        if (refs.has(ref.toUpperCase())) {
+          if (legacyText(c).length > MAX_COMMENT_TEXT) store.longCopies.add(s.path)
+          continue
+        }
         const name = authors[Number(c.a.authorId)] ?? ''
         // the legacy copy of a threaded comment whose thread part is missing: not a note of its own
         if (name.startsWith('tc=')) continue
@@ -335,11 +363,6 @@ export async function copyComments(pkg: OpcPackage, store: XlsxComments, from: s
   }
 }
 
-const guidRe = /^\{[0-9A-F-]{36}\}$/i
-
-/** the GUID a comment is written with: its own, or one made from it (the same at every save; its replies name it) */
-const guidOf = (id: string) => (guidRe.test(id) ? id : guidFrom('xlsx comment\n' + id))
-
 /** the number in the name of a sheet's part (`xl/worksheets/sheet3.xml`: 3) */
 const sheetNo = (path: string) => /(\d+)\.[^./]+$/.exec(path)?.[1]
 
@@ -357,10 +380,19 @@ function partName(pkg: OpcPackage, sheet: string, dir: string, base: string, ext
 const LEGACY_NOTE =
   'Your version of Excel allows you to read this threaded comment; however, any edits to it will get removed if the file is opened in a newer version of Excel. Learn more: https://go.microsoft.com/fwlink/?linkid=870924'
 
+const LEGACY_CUT = '…\n\n[This copy of the comments ends here: the threaded comment has the rest]'
+
+/** the thread in one text, for programs that do not read threads: no longer than Excel reads (the thread itself is written whole) */
 function legacyBody(root: DocComment, replies: DocComment[]): string {
   let t = `[Threaded comment]\n\n${LEGACY_NOTE}\n\nComment:\n    ${root.text}`
-  for (const r of replies) t += `\nReply:\n    ${r.text}`
-  return t
+  for (const r of replies) {
+    if (t.length > MAX_COMMENT_TEXT) break
+    t += `\nReply:\n    ${r.text}`
+  }
+  if (t.length <= MAX_COMMENT_TEXT) return t
+  // (not between the two halves of a character)
+  const end = MAX_COMMENT_TEXT - LEGACY_CUT.length
+  return t.slice(0, /[\ud800-\udbff]/.test(t[end - 1]) ? end - 1 : end) + LEGACY_CUT
 }
 
 /**
@@ -663,8 +695,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     if (!list) bySheet.set(at.sheet, (list = []))
     list.push(t)
   }
-  // the sheets with a comment that was added, changed, moved or deleted (the others have nothing to write)
-  const changed = new Set<string>()
+  // the sheets with a comment that was added, changed, moved or deleted, or with a copy too long (the others have nothing to write)
+  const changed = new Set<string>(store.longCopies)
   for (const id of store.touched) {
     const o = store.orig.get(id)
     if (o) changed.add(o.sheet)

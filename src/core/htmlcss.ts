@@ -1,7 +1,8 @@
 /**
  * The little of CSS the HTML reader takes besides an element's look (see html.ts): what a browser would not show, where
- * a paragraph of a file stands, and which rules of a style sheet are for an element of a paste.
+ * a paragraph of a file stands, which rules of a style sheet are for an element of a paste, and the colors of functions.
  */
+import { hslToRgb, rgbToHex } from './color'
 
 /** what the reading needs of an element */
 export interface Styled {
@@ -210,7 +211,7 @@ export function rulesFor(sheets: string[]): ((el: Styled) => string[]) | undefin
  * said so. A rule that cannot be judged here (a selector with more than one element in it, a `@media` query) hides
  * nothing, and what it may show is shown.
  */
-export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
+export function hiddenBy(sheets: string[]): (el: Styled) => boolean | 'unseen' {
   const rules = new Map<string, Rule[]>()
   /** what rules that cannot be judged may show, by what the elements they are for are found by ('': any) */
   const may = new Map<string, Said[]>()
@@ -274,11 +275,16 @@ export function hiddenBy(sheets: string[]): (el: Styled) => boolean {
   return (el) => {
     // (a page hides its body until a script has run: what it holds is what there is to read)
     if (el.tagName === 'BODY' || el.tagName === 'HTML') return false
+    // ('unseen': not visible, and still where it is: see `shownRows`)
+    let unseen = false
     for (const x of styleOf(el).values()) {
       if (!off(x) || mayShow(el, x)) continue
-      if (x.prop !== 'visibility' || !showsAgain(el)) return true
+      if (x.prop !== 'visibility') return true
+      if (showsAgain(el)) continue
+      if (x.value !== 'hidden') return true
+      unseen = true
     }
-    return false
+    return unseen && 'unseen'
   }
 }
 
@@ -311,4 +317,25 @@ export function placeOf(el: Styled, outer: Place): Place {
     }
   }
   return align === outer.align && indent === outer.indent ? outer : { align, indent }
+}
+
+/** a number of `rgb()` or `hsl()`: a percentage is so many hundredths of `whole`, a bare one counts in steps of `one` */
+function amount(v: string, whole: number, one = 1): number {
+  const m = /^([-+]?(?:\d+(?:\.\d*)?|\.\d+))(%|deg)?$/.exec(v)
+  return !m ? NaN : m[2] === '%' ? (Number(m[1]) / 100) * whole : Number(m[1]) * one
+}
+
+/**
+ * `rgb()` and `hsl()` as CSS lets them be written (`rgb(100% 0% 0%)`, `hsl(0, 100%, 50%)`), as '#rrggbb'. One that is
+ * partly see-through is not said (what is behind it would count), but as `rgba(1, 2, 3, .5)`: that is read as `rgb(1, 2, 3)`.
+ */
+export function functionColor(css: string): string | undefined {
+  const m = /^(rgb|hsl)a?\(([^()]*)\)/.exec(css)
+  const v = m?.[2].trim().split(/\s*[,/]\s*|\s+/) ?? []
+  const seen = v.length === 4 ? amount(v[3], 1) : 1
+  if (v.length < 3 || v.length > 4 || !(seen >= 1 || (seen > 0 && /^rgba?\(\d+,\s*\d+,\s*\d+,\s*[\d.]+\)/.test(css)))) return undefined
+  const [x, y, z] = m![1] === 'rgb' ? v.slice(0, 3).map((n) => amount(n, 255)) : [amount(v[0], NaN), amount(v[1], 1, 0.01), amount(v[2], 1, 0.01)]
+  if (![x, y, z].every(Number.isFinite)) return undefined
+  const part = (n: number) => Math.max(0, Math.min(1, n))
+  return rgbToHex(m![1] === 'rgb' ? [x, y, z] : hslToRgb([(((x % 360) + 360) % 360) / 360, part(y), part(z)]))
 }

@@ -6,7 +6,7 @@
 import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
-import { INTERSECT, parseFormula, type Ast } from './parser'
+import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
 import { colIndex } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
@@ -46,6 +46,8 @@ const MAX_NUMBER = 9.99999999999999e307
 export interface Book {
   sheets?: ReadonlySet<string>
   names?: { has(name: string): boolean }
+  /** the names that can be called with their sheet before them (see `parseFormula`) */
+  callable?: Callable
 }
 
 // ---------------------------------------------------------------- the signs as they are meant
@@ -412,7 +414,7 @@ export function excelFault(f: string, book: Book = {}): ExcelFault | undefined {
   callFaults(f, (t, kind) => (fault ??= { kind, name: t.v }), params)
   if (fault) return fault
   try {
-    return grammar(parseFormula(f), book, params)
+    return grammar(parseFormula(f, undefined, book.callable), book, params)
   } catch {
     return undefined
   }

@@ -5,6 +5,7 @@
  */
 import { escAttr, escText } from '../../raw'
 import { geomXml, isLineType } from './geometry'
+import { artLines, artSize, warpXml } from './wordart'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, srcRectXml, turned, xfrmXml, type Frame } from './paint'
 import { P, shapeColors, type Props } from './props'
 
@@ -128,7 +129,9 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
       xml: (id) => `<wps:wsp>${inGroupPr(grouped, 'Connector', id)}<wps:cNvCnPr/><wps:spPr>${xfrmXml(frame)}${geom}${ln}</wps:spPr><wps:bodyPr/></wps:wsp>`,
     }
   }
-  const attrs = anchorAttrs(s.props, art)
+  // WordArt: its warp, and no room taken from the frame
+  const warp = art ? warpXml(s.spt, s.props, frame.cx, frame.cy) : ''
+  const attrs = warp ? ' wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" fromWordArt="1"' : anchorAttrs(s.props, art)
   const name = art ? 'WordArt' : body ? 'Text Box' : 'Shape'
   // "fit shape to text", as the file says; where it says nothing the box grows rather than cut text that was shown whole
   const fit = body && !art && s.props.flag(P.textBooleans, 1, true) ? '<a:spAutoFit/>' : '<a:noAutofit/>'
@@ -140,16 +143,16 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
       `<wps:spPr>${xfrmXml(frame)}${geom}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}</wps:spPr>` +
       // (a shape without text still gets an empty text box: views show its box)
       (body || !content.bare ? `<wps:txbx><w:txbxContent>${body || '<w:p/>'}</w:txbxContent></wps:txbx>` : '') +
-      `<wps:bodyPr rot="0"${attrs.includes(' vert=') ? '' : ' vert="horz"'}${attrs}>${fit}</wps:bodyPr></wps:wsp>`,
+      `<wps:bodyPr rot="0"${attrs.includes(' vert=') ? '' : ' vert="horz"'}${attrs}>${warp}${fit}</wps:bodyPr></wps:wsp>`,
   }
 }
 
 /** WordArt where it cannot be a watermark: its text in its font and fill color, as large as the frame takes */
 function wordArtBody(s: ArtShape, f: Frame): string {
   const font = s.props.str(P.gtextFont)
-  const lines = (s.props.str(P.gtextUNICODE) ?? '').replace(/[\r\n]+$/, '').split(/\r\n|\r|\n|\u000b/).slice(0, 100)
-  // half-points: a line takes 1.25 times its size
-  const size = Math.max(2, Math.min(3276, Math.round((f.cy / 12700 / lines.length / 1.25) * 2)))
+  const lines = artLines(s.props.str(P.gtextUNICODE) ?? '')
+  // half-points
+  const size = Math.max(2, Math.min(3276, Math.floor(artSize(lines, f.cx / 12700, f.cy / 12700, font, s.props.flag(0x00ff, 5, false)) * 2)))
   const fonts = font ? `<w:rFonts w:ascii="${escAttr(font)}" w:hAnsi="${escAttr(font)}"/>` : ''
   const color = s.props.flag(P.fillBooleans, 4, true) ? `<w:color w:val="${colors(s.props).fill}"/>` : ''
   const rPr = `<w:rPr>${fonts}${color}<w:sz w:val="${size}"/></w:rPr>`

@@ -1,4 +1,5 @@
 import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
+import { NO_PLACE } from './holders'
 import { linkedFrame } from './linked'
 import { throughGroup } from './group'
 import { frameCrop, stretched } from './picfill'
@@ -17,19 +18,22 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
+import { boundsOf } from './group-fx'
+import { tableEdges } from './table-edges'
 import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
-import { attrValue, decodeXml, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
+import { attrValue, decodeXml, embedOf, kid, kids, num, path, textOf, type XEl, SLIDE_UNDERSTOOD } from '../xml'
 import { chartTheme } from '../xlsx/chart-theme'
 import { parseColor } from '../draw/path'
 import { chartKeys, MAX_READ_POINTS, pointBudget, readSavedChart, showable, type ChartModel, type PointBudget } from '../xlsx/chart'
-import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
+import type { Effects, ClickAction, ShowJump, Box, EndSize, Fill, PParaSpec, PicFx, PresentationMeta, PRunSet, Shadow, SlideEl, RunLook, GroupFx, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from './types'
 import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
+import { movedTo, paragraphText, paragraphsOf, retime, type Line } from './timing'
 import { dict, own } from '../dict'
 import { safeHref } from '../url'
 import { REL_NS } from '../ooxml'
@@ -311,7 +315,7 @@ interface Layout extends Part {
 
 const ALGN: Record<string, TPara['algn']> = dict({ l: 'left', ctr: 'center', r: 'right', just: 'justify', dist: 'justify', thaiDist: 'justify', justLow: 'justify' })
 const DASH: Record<string, string> = dict({
-  dash: '4 3', sysDash: '3 1', dot: '1 1', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
+  dash: '4 3', sysDash: '3 1', dot: '1 3', sysDot: '1 1', lgDash: '8 3', dashDot: '4 3 1 3', lgDashDot: '8 3 1 3',
   lgDashDotDot: '8 3 1 3 1 3', sysDashDot: '3 1 1 1', sysDashDotDot: '3 1 1 1 1 1',
 })
 
@@ -447,6 +451,24 @@ export interface UndoEntry {
   of?: number
 }
 
+/**
+ * Where the paragraphs of a text went in an edit, as its references (`PParaSpec.k`) tell it, which only the copy that
+ * made it can read: `was` marks the text they were said of, `to` is the new number of each old one (-1: gone). Lines
+ * that say the same are told apart by this alone.
+ */
+export interface ParaMoves { was: string; to: number[] }
+
+const markOfLines = (lines: string[]) => hexOf(hash128(JSON.stringify(lines)), 16)
+
+/** what `lines` says, when it was said of the text `said`; else what the words say */
+function movesOf(lines: ParaMoves | undefined, said: string[], now: string[]): number[] {
+  const sound = lines && Array.isArray(lines.to) && lines.to.length === said.length && lines.was === markOfLines(said)
+  // (in order, each a paragraph there is: what another sends is not taken as it is)
+  let last = -1
+  if (sound && lines.to.every((x) => x === -1 || (Number.isInteger(x) && x > last && x < now.length && (last = x) >= 0))) return lines.to
+  return movedTo(said.map((text) => ({ text })), now.map((text) => ({ text })))
+}
+
 /** the run maps of the edited texts of one slide (see `genMaps`) */
 export type GenSnap = [key: string, map: GenPara[]][]
 
@@ -490,14 +512,14 @@ export class PptxPresentation {
   /** the comments (read in `open`) */
   comments = new PptxComments()
   private layouts = new Map<string, Promise<Layout>>()
-  /** charts by part, read once however many slides show them */
+  /** charts by part (and by what was written under its name), read once however many slides show them */
   private charts = new Map<string, Promise<ChartModel | null>>()
   /** the points the presentation's charts may still read together: one read past them keeps its placeholder */
   private chartPoints = pointBudget()
   private chartKey = chartKeys()
   /** the points of the charts each slide shows: the slides together have a budget of them (a chart on a master is on every slide) */
   private shownPoints = new Map<number, PointBudget>()
-  private tableStyles?: Promise<Map<string, XEl>>
+  private tableStyles?: { as: string; read: Promise<Map<string, XEl>> }
   readonly meta: PresentationMeta
 
   private constructor(
@@ -536,7 +558,7 @@ export class PptxPresentation {
       console.warn('[office-engine] the note of deletions not read:', e.message)
       return new Map()
     })
-    pres.comments = await readPptxComments(pkg, rels, slides, meta).catch((e: Error) => {
+    pres.comments = await readPptxComments(pkg, rels, slides, meta, (slide) => pres.placeholders(slide)).catch((e: Error) => {
       console.warn('[office-engine] comments not read:', e.message)
       return new PptxComments()
     })
@@ -607,17 +629,22 @@ export class PptxPresentation {
     return l
   }
 
-  private getTableStyles(): Promise<Map<string, XEl>> {
-    if (!this.tableStyles) {
-      this.tableStyles = (async () => {
-        const map = new Map<string, XEl>()
-        const rel = relOfType(await this.pkg.rels(this.mainPath), 'tableStyles')
-        const root = rel ? await this.pkg.xml(rel.target) : undefined
-        for (const s of kids(root, 'tblStyle')) map.set(s.a.styleId, s)
-        return map
-      })()
+  private async getTableStyles(): Promise<Map<string, XEl>> {
+    const rel = relOfType(await this.pkg.rels(this.mainPath), 'tableStyles')
+    // (a paste may give the deck a style, or the part itself)
+    const as = rel ? `${rel.target}#${this.pkg.writesOf(rel.target)}` : ''
+    if (this.tableStyles?.as !== as) {
+      this.tableStyles = {
+        as,
+        read: (async () => {
+          const map = new Map<string, XEl>()
+          const root = rel ? await this.pkg.xml(rel.target) : undefined
+          for (const s of kids(root, 'tblStyle')) map.set(s.a.styleId, s)
+          return map
+        })(),
+      }
     }
-    return this.tableStyles
+    return this.tableStyles.read
   }
 
   /**
@@ -690,7 +717,7 @@ export class PptxPresentation {
       const model = models[k]
       const shown = i >= 0 && model ? showable(room, model) : undefined
       // (a chart's labels are colored by what shows through it: a copy per background, with a picture of its own)
-      if (shown) els[i] = { t: 'chart', box: c.el.box, model: under ? { ...shown, under, key: `${shown.key} ${under}` } : shown, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}), ...(c.el.alt ? { alt: c.el.alt } : {}) }
+      if (shown) els[i] = { t: 'chart', box: c.el.box, model: under ? { ...shown, under, key: `${shown.key} ${under}` } : shown, ...(c.el.top !== undefined ? { top: c.el.top } : {}), ...(c.el.action ? { action: c.el.action } : {}), ...(c.el.alt ? { alt: c.el.alt } : {}), ...(c.el.grpFx ? { grpFx: c.el.grpFx } : {}) }
     })
     this.shownPoints.set(index, { left: MAX_READ_POINTS - others.left - room.left, spare: MAX_READ_POINTS - others.spare - room.spare })
     return {
@@ -730,8 +757,8 @@ export class PptxPresentation {
       const at = frame && drawnSize(frame, found)
       const inner = r.diagram(found, shown.colors)
       if (!inner.length) continue
-      const { box, top, action, alt } = d.el
-      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}) }
+      const { box, top, action, alt, grpFx } = d.el
+      els[i] = { t: 'diagram', box, w: at ? emuToPx(at.cx) : d.w, h: at ? emuToPx(at.cy) : d.h, els: inner, ...(top !== undefined ? { top } : {}), ...(action ? { action } : {}), ...(alt ? { alt } : {}), ...(grpFx ? { grpFx } : {}) }
     }
   }
 
@@ -754,12 +781,12 @@ export class PptxPresentation {
 
   /** a chart in the colors of the slide that shows it: read once per color map */
   private chart(target: string, theme: Theme, clrMap: Record<string, string>): Promise<ChartModel | null> {
-    const as = `${target} ${Object.entries(clrMap).sort().join(' ')}`
+    const as = `${target}#${this.pkg.writesOf(target)} ${Object.entries(clrMap).sort().join(' ')}`
     let c = this.charts.get(as)
     if (!c) {
       c = (async () => {
         const model = this.pkg.has(target)
-          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, budget: this.chartPoints })
+          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, budget: this.chartPoints })
           : null
         return model && { ...model, key: this.chartKey(as) }
       })().catch((e: Error) => {
@@ -836,16 +863,32 @@ export class PptxPresentation {
     }
   }
 
+  private places = new Map<string, { xml: string; layout?: string; of: Promise<Map<number, Box>> }>()
   /**
-   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
-   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   * Where the placeholders of slide `path` stand, by their ids (none where its layout cannot be read). Kept until the
+   * slide is another, or has another layout: the comments ask at every save.
    */
+  async placeholders(path: string): Promise<Map<number, Box>> {
+    const xml = await this.pkg.text(path)
+    const layout = relOfType(await this.pkg.rels(path), 'slideLayout')?.target
+    const had = this.places.get(path)
+    if (had?.xml === xml && had.layout === layout) return had.of
+    const read = async () => (await this.renderer(this.meta.slides.findIndex((s) => s.path === path), await this.part(path), new Date())).placeholders()
+    const of = read().catch(() => new Map<number, Box>())
+    this.places.set(path, { xml, layout, of })
+    return of
+  }
+
   /** see `SlideRenderer.placeOf` */
   async placeOf(index: number, id: number): Promise<Box | undefined> {
     const info = this.meta.slides[index]
     return info && (await this.renderer(index, await this.part(info.path), new Date())).placeOf(id)
   }
 
+  /**
+   * What `shape` of slide `path` (parsed: `nodes`) holds was changed: an `mc:Fallback` around it would go on showing it
+   * as it was, to a reader that takes that one. It goes, and a save drops what only it used.
+   */
   async dropFallback(path: string, nodes: RChild[], shape: RNode): Promise<void> {
     const gone = takeFallbacks(rootEl(nodes)!, shape)
     if (!gone.length) return
@@ -864,11 +907,6 @@ export class PptxPresentation {
     let noted = this.deleted.get(path)
     if (!noted) this.deleted.set(path, (noted = new Set()))
     noted.add(key)
-  }
-
-  /** parts were written anew under names that may have been others': what was read of those is forgotten */
-  forgetParts(paths: Iterable<string>) {
-    for (const p of paths) this.charts.delete(p)
   }
 
   genMap(path: string, sid: number, cell?: [number, number]): GenPara[] | undefined {
@@ -919,9 +957,10 @@ export class PptxPresentation {
    * The paragraphs `paras` say, built from the template `orig` of text `key`: the properties of a paragraph are those
    * of the template paragraph `k` (left out: the last one the template had first), those of a run are those of the
    * template run `src`, with what the edit sets on top. A paragraph that says what one of the text's (`shape`) says is
-   * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from.
+   * that one, as it is (see `keepParas`). `map`: the reference each paragraph and run was built from. `lines`: where
+   * the paragraphs of the text went, when the references say more of it than the words do (see `ParaMoves`).
    */
-  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[] } {
+  private buildParas(key: string, orig: RNode, shape: RNode, paras: PParaSpec[]): { nodes: RNode[]; map: GenPara[]; lines?: ParaMoves } {
     const origBody = kidOf(orig, 'txBody')
     const origParas = kidsOf(origBody, 'p')
     const A = prefixOf((kidOf(origBody, 'bodyPr') ?? origParas[0])?.q ?? 'a:x') || 'a:'
@@ -995,7 +1034,19 @@ export class PptxPresentation {
       return node
     })
     const at = (i: number) => (paras[i].k !== undefined ? origParas[paras[i].k!] : undefined)
-    return { nodes: keepParas(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes, at), map }
+    const kept = keepParas(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes, at)
+    return { nodes: kept, map, lines: this.paraMoves(key, shape, paras, kept) }
+  }
+
+  /** see `ParaMoves`; undefined when the words alone say the same */
+  private paraMoves(key: string, shape: RNode, paras: PParaSpec[], nodes: RNode[]): ParaMoves | undefined {
+    const said = paragraphsOf(shape)
+    const now = nodes.map(paragraphText)
+    const gm = this.genMaps.get(key)
+    const was: Line[] = said.map((text, i) => ({ text, k: gm ? gm[i]?.k : i }))
+    const to = movedTo(was, now.map((text, i) => ({ text, k: paras[i].k })))
+    const words = movedTo(said.map((text) => ({ text })), now.map((text) => ({ text })))
+    return to.some((x, i) => x !== words[i]) ? { was: markOfLines(said), to } : undefined
   }
 
   /**
@@ -1092,7 +1143,7 @@ export class PptxPresentation {
    * Writes `nodes` as the paragraphs of the text of shape `sid` (its table cell `cell`) on slide `index`. `map`: the
    * references they were built from (see `intern`). `size`: what the text takes, for a shape that grows to it.
    */
-  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[] }, step: boolean, size?: TextSize): Promise<SlideModel> {
+  private async writeParas(index: number, sid: number, cell: [number, number] | undefined, make: (key: string, orig: RNode, shape: RNode) => { nodes: RNode[]; map?: GenPara[]; lines?: ParaMoves; merged?: true }, step: boolean, size?: TextSize): Promise<SlideModel> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1111,7 +1162,7 @@ export class PptxPresentation {
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
     dropDeadLinks(origShape, await this.pkg.rels(p))
-    const { nodes, map } = make(key, origShape, shape)
+    const { nodes, map, lines, merged } = make(key, origShape, shape)
     await this.linkRels(p, nodes)
     // (given as XML by a copy that made them before a slide they link to went)
     const rels = await this.pkg.rels(p)
@@ -1128,10 +1179,16 @@ export class PptxPresentation {
       shape.self = false
     }
     const had = serialize(kidsOf(txBody, 'p'))
+    const said = cell ? [] : paragraphsOf(shape)
     const keep = txBody.c.filter((c) => !(isNode(c) && local(c.q) === 'p'))
     txBody.c = [...keep, ...nodes]
     txBody.self = false
-    const read = size && !cell ? await this.slide(index) : undefined
+    // (the animations name paragraphs by their numbers)
+    if (!cell) {
+      const now = paragraphsOf(shape)
+      retime(curNodes, sid, movesOf(lines, said, now), now.length)
+    }
+    const read = size && !cell && !merged ? await this.slide(index) : undefined
     const sized = !!read && (fitToText(curNodes, shape, read, sid, size!) || shrinkText(shape, read, sid, size!))
     if (sized || serialize(nodes) !== had) await this.dropFallback(p, curNodes, shape)
     const text = serialize(curNodes)
@@ -1149,7 +1206,8 @@ export class PptxPresentation {
       }
       this.redoStack = []
     }
-    return this.slide(index)
+    const model = await this.slide(index)
+    return merged ? { ...model, merged } : model
   }
 
   /**
@@ -1213,7 +1271,7 @@ export class PptxPresentation {
    * `paras` (`k`, `src`) mean something in this copy only (its templates are its own); the paragraphs they give are
    * what every copy writes (`setTextXml`).
    */
-  async textXml(index: number, sid: number, paras: PParaSpec[], cell?: [number, number]): Promise<{ xml: string[]; map: GenPara[] }> {
+  async textXml(index: number, sid: number, paras: PParaSpec[], cell?: [number, number]): Promise<{ xml: string[]; map: GenPara[]; lines?: ParaMoves }> {
     const info = this.meta.slides[index]
     if (!info) throw new Error(`No slide #${index}`)
     const p = info.path
@@ -1230,17 +1288,21 @@ export class PptxPresentation {
     }
     dropDeadLinks(orig, await this.pkg.rels(p))
     const made = this.buildParas(key, orig, shape, paras)
-    return { xml: made.nodes.map((n) => serialize(n)), map: made.map }
+    return { xml: made.nodes.map((n) => serialize(n)), map: made.map, ...(made.lines && !cell ? { lines: made.lines } : {}) }
   }
 
   /**
    * Writes paragraphs given as XML (see `textXml`) as the text of shape `sid`: nothing of this copy's templates goes
    * into them, so every copy that holds the shape writes the same. `map`: the references they were built from here,
-   * when they were (the copy that made the edit).
+   * when they were (the copy that made the edit). `lines`: where the paragraphs went, as that copy saw it.
    */
-  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize): Promise<SlideModel> {
+  async setTextXml(index: number, sid: number, xml: string[], cell?: [number, number], map?: GenPara[], step = false, size?: TextSize, lines?: ParaMoves, combine?: (cur: RNode[], nodes: RNode[]) => { paras: RNode[]; to: number[] } | undefined): Promise<SlideModel> {
     const nodes = xml.map(paraNode)
-    return this.writeParas(index, sid, cell, () => ({ nodes, map }), step, size)
+    return this.writeParas(index, sid, cell, (_key, _orig, shape) => {
+      const both = combine?.(kidsOf(kidOf(shape, 'txBody'), 'p'), nodes)
+      // (what was measured, and where the lines went as its author saw them, was of its text alone)
+      return both ? { nodes: both.paras, merged: true as const, lines: { was: markOfLines(paragraphsOf(shape)), to: both.to } } : { nodes, map, lines }
+    }, step, size)
   }
 
   /**
@@ -1391,6 +1453,32 @@ function sigOfProps(rPr: XEl | undefined): { rp?: string } {
 /** of the elements of a line, those of which one takes the place of another: its fill, its dash, its joins */
 const lineKind = (n: string) => (FILLS.has(n) ? 'fill' : /Dash$/.test(n) ? 'dash' : /^(round|bevel|miter)$/.test(n) ? 'join' : n)
 
+const isJoin = (x: XEl) => x.n === 'round' || x.n === 'bevel' || x.n === 'miter'
+
+/** an `ST_PositivePercentage`, in hundred-thousandths or with a `%`, as a fraction */
+const share = (v: string | undefined, not: number) => {
+  const n = v === undefined ? NaN : parseFloat(v) / (v.endsWith('%') ? 100 : 100000)
+  return Number.isFinite(n) && n >= 0 ? n : not
+}
+
+/** as many dashes and gaps as a custom dash is read for */
+const MAX_DASHES = 64
+
+/**
+ * The dashes a line `ln` of width `w` says (`a:prstDash`, or `a:custDash` with lengths as shares of the width), as
+ * px: undefined where it says none, '' for a solid line
+ */
+function dashOf(ln: XEl | undefined, w: number): string | undefined {
+  const custom = kid(ln, 'custDash')
+  const preset = kid(ln, 'prstDash')?.a.val
+  const lengths = custom
+    ? kids(custom, 'ds').slice(0, MAX_DASHES).flatMap((d) => [share(d.a.d, 0), share(d.a.sp, 0)])
+    : preset !== undefined
+      ? (DASH[preset]?.split(' ').map(Number) ?? [])
+      : undefined
+  return lengths?.map((n) => +(Math.min(n, 1000) * w).toFixed(2)).join(' ')
+}
+
 /** a shape's line: what each of its chain says of it, the shape's own over what it inherits */
 function lineOf(chain: XEl[]): XEl | undefined {
   let out: XEl | undefined
@@ -1474,6 +1562,9 @@ export function bodyPlace(a: Record<string, string>): { ins: [number, number, nu
     ...(a.vert && a.vert !== 'horz' ? { vert: a.vert } : {}),
   }
 }
+
+/** groups with effects one inside another that are drawn */
+const MAX_EFFECT_GROUPS = 8
 
 class SlideRenderer {
   /** the text of the slide's title placeholder, once walked */
@@ -1567,7 +1658,7 @@ class SlideRenderer {
           return { t: 'grad', css: `linear-gradient(${ang}deg, ${list})` }
         }
         case 'blipFill': {
-          const id = kid(c, 'blip')?.a['r:embed']
+          const id = embedOf(kid(c, 'blip'))
           const rel = id ? rels.get(id) : undefined
           if (!rel || rel.external) return undefined
           const fx = this.effects(kid(c, 'blip'), phClr)
@@ -1657,6 +1748,8 @@ class SlideRenderer {
     const dir = ((num(sh.a.dir, 0)! / 60000 - (turns ? 0 : rot)) * Math.PI) / 180
     const sx = num(sh.a.sx, 100000)! / 100000
     const sy = num(sh.a.sy, 100000)! / 100000
+    // (a slant of a quarter turn would be a line without end)
+    const [kx, ky] = [sh.a.kx, sh.a.ky].map((v) => clamp(num(v, 0)! / 60000, -89, 89))
     return {
       c,
       blur: Math.max(0, emuToPx(num(sh.a.blurRad, 0))),
@@ -1664,6 +1757,9 @@ class SlideRenderer {
       dy: +(dist * Math.sin(dir)).toFixed(3),
       ...(sx !== 1 ? { sx } : {}),
       ...(sy !== 1 ? { sy } : {}),
+      ...(kx ? { kx } : {}),
+      ...(ky ? { ky } : {}),
+      ...(!turns && rot && (sx !== 1 || sy !== 1 || kx || ky) ? { still: true as const } : {}),
       ...(sh.a.algn && sh.a.algn !== 'b' ? { algn: sh.a.algn } : {}),
     }
   }
@@ -1725,11 +1821,20 @@ class SlideRenderer {
     if (!color && refIdx) color = refColor ?? (refLn ? colorOf(kid(refLn, 'solidFill'), this.cc(refColor)) : undefined)
     if (!color) return undefined
     const wEmu = num(ln?.a.w) ?? num(refLn?.a.w) ?? 9525
-    const dash = kid(ln, 'prstDash')?.a.val ?? kid(refLn, 'prstDash')?.a.val
     const s: Stroke = { c: color, w: Math.max(0.5, emuToPx(wEmu)) }
     const cmpd = ln?.a.cmpd ?? refLn?.a.cmpd
     if (isCompound(cmpd)) s.cmpd = cmpd
-    if (dash && DASH[dash]) s.dash = DASH[dash].split(' ').map((d) => +(Number(d) * s.w).toFixed(2)).join(' ')
+    const dash = dashOf(ln, s.w) ?? dashOf(refLn, s.w)
+    if (dash) s.dash = dash
+    const cap = ln?.a.cap ?? refLn?.a.cap
+    if (cap === 'rnd' || cap === 'sq') s.cap = cap === 'rnd' ? 'round' : 'square'
+    const join = ln?.c.find(isJoin) ?? refLn?.c.find(isJoin)
+    if (join?.n === 'bevel') s.join = 'bevel'
+    else if (join?.n === 'miter') {
+      s.join = 'miter'
+      // (800 % is what PowerPoint writes; under 1 no corner is pointed)
+      s.miter = clamp(share(join.a.lim, 8), 1, 100)
+    }
     const headEnd = kid(ln, 'headEnd') ?? kid(refLn, 'headEnd')
     const tailEnd = kid(ln, 'tailEnd') ?? kid(refLn, 'tailEnd')
     const size = (v: string | undefined): EndSize | undefined => (v === 'sm' || v === 'lg' ? v : undefined)
@@ -1763,6 +1868,21 @@ class SlideRenderer {
   placeOf(id: number): Box | undefined {
     const el = this.shapeOf(id)
     return el && this.boxOf(this.inheritChain(el, this.slide).chain, ['spPr', 'xfrm'], identity)
+  }
+
+  /** `placeOf` for every placeholder of the slide, in one pass */
+  placeholders(): Map<number, Box> {
+    const out = new Map<number, Box>()
+    const visit = (tree: XEl | undefined) => {
+      for (const c of tree?.c ?? []) {
+        const id = phOf(c) ? Number(kid(c.c[0], 'cNvPr')?.a.id) : NaN
+        const box = !Number.isNaN(id) && !out.has(id) && this.boxOf(this.inheritChain(c, this.slide).chain, ['spPr', 'xfrm'], identity)
+        if (box) out.set(id, box)
+        if (c.n === 'grpSp') visit(c)
+      }
+    }
+    visit(this.slide.spTree)
+    return out
   }
 
   /** the shape of the slide with the id `id`, one of a group too */
@@ -1923,7 +2043,7 @@ class SlideRenderer {
   private bulletPicture(blip: XEl | undefined, part: Part | undefined): string | undefined {
     if (!blip) return undefined
     const owner = [part ?? this.slide, this.layout, this.master].find((p) => p && bulletBlips(p.root).has(blip))
-    const rel = owner?.rels.get(blip.a['r:embed'] ?? '')
+    const rel = owner?.rels.get(embedOf(blip) ?? '')
     return rel && !rel.external ? rel.target : undefined
   }
 
@@ -2093,7 +2213,8 @@ class SlideRenderer {
     const chain: XEl[] = []
     const t = masterType(ph.type)
     if (part === this.slide) {
-      const lph = this.layout ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
+      // (one the layout has no place for takes its look from the master alone)
+      const lph = this.layout && ph.idx !== NO_PLACE ? (ph.idx !== undefined ? this.layout.byIdx.get(ph.idx) : undefined) ?? this.layout.byType.get(ph.type) : undefined
       const lt = lph ? phOf(lph)?.type ?? t : t
       const mph = this.master?.byType.get(masterType(lt)) ?? this.master?.byType.get(t)
       if (mph) chain.push(mph)
@@ -2194,6 +2315,11 @@ class SlideRenderer {
     if (!box) return
     const style = kid(el, 'style')
     let fill: Fill | undefined
+    // *Slide background fill*: the background of the slide shown, also on a shape of its layout or master
+    if (el.a.useBgFill === '1' || el.a.useBgFill === 'true') {
+      const bg = this.background()
+      if (bg) fill = { ...bg, under: true }
+    }
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
     for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
     if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
@@ -2239,7 +2365,7 @@ class SlideRenderer {
     const box = this.boxOf(chain, ['spPr', 'xfrm'], xf)
     if (!box) return
     const bf = kid(el, 'blipFill')
-    const id = kid(bf, 'blip')?.a['r:embed']
+    const id = embedOf(kid(bf, 'blip'))
     const rel = id ? part.rels.get(id) : undefined
     const link = !rel ? part.rels.get(kid(bf, 'blip')?.a['r:link'] ?? '') : undefined
     if (link?.external) return void out.push(linkedFrame(box, link.target, path(el, 'nvPicPr', 'cNvPr')?.a.descr))
@@ -2289,16 +2415,23 @@ class SlideRenderer {
     return Object.keys(fx).length ? fx : undefined
   }
 
+  /** how many groups with effects were read: what tells one from the next */
+  private effectGroups = 0
+
   private group(el: XEl, part: Part, xf: Xform, out: SlideEl[], skipPh: boolean, top: number | undefined, inAction: boolean, outer?: GroupFill) {
     // what `a:grpFill` means inside: the group's own fill, which may itself be that of the group around it
     const fills = kid(el, 'grpSpPr')
     const grp: GroupFill = (box) => this.fill(fills, part.rels, undefined, outer, box) ?? { t: 'none' }
     const x = path(el, 'grpSpPr', 'xfrm')
+    const start = out.length
     const off = kid(x, 'off')
     const ext = kid(x, 'ext')
     const chOff = kid(x, 'chOff')
     const chExt = kid(x, 'chExt')
-    if (!off || !ext) return this.walk(part, el, xf, out, skipPh, top, inAction, grp)
+    if (!off || !ext) {
+      this.walk(part, el, xf, out, skipPh, top, inAction, grp)
+      return this.groupEffects(el, part, undefined, out, start)
+    }
     const sx = chExt && num(chExt.a.cx) ? num(ext.a.cx, 0)! / num(chExt.a.cx, 1)! : 1
     const sy = chExt && num(chExt.a.cy) ? num(ext.a.cy, 0)! / num(chExt.a.cy, 1)! : 1
     const frame = readXfrm(x)!
@@ -2308,6 +2441,29 @@ class SlideRenderer {
     const id = Number(kid(el.c[0], 'cNvPr')?.a.id)
     if (part === this.slide && top !== undefined && id === top) this.groups[top] = xf(frame)
     this.walk(part, el, local, out, skipPh, top, inAction, grp)
+    this.groupEffects(el, part, xf(frame), out, start)
+  }
+
+  /** the group's own effects, on all it drew from `start`; `box`: where the group stands */
+  private groupEffects(el: XEl, part: Part, box: Box | undefined, out: SlideEl[], start: number) {
+    const list = path(el, 'grpSpPr', 'effectLst')
+    if (!list || out.length === start) return
+    // (read as a shape's own list is)
+    const chain = [styleEl('grpSp', [styleEl('spPr', [list])])]
+    const rot = box?.rot ?? 0
+    // worked out in the group's space, drawn in the slide's: a direction that turns with the group is turned here
+    const turned = <T extends { dx: number; dy: number }>(v: T): T => {
+      const [cos, sin] = [Math.cos((rot * Math.PI) / 180), Math.sin((rot * Math.PI) / 180)]
+      return rot ? { ...v, dx: +(v.dx * cos - v.dy * sin).toFixed(3), dy: +(v.dx * sin + v.dy * cos).toFixed(3) } : v
+    }
+    let shadow = this.shadow(chain, undefined, rot)
+    shadow &&= turned(shadow)
+    let effects = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start)))
+    if (effects?.inner) effects = { ...effects, inner: turned(effects.inner) }
+    if (!shadow && !effects) return
+    const fx: GroupFx = { key: `${part.path}#${this.effectGroups++}`, ...(shadow ? { shadow } : {}), ...(effects ? { effects } : {}) }
+    // (each level is a filter of all inside it: a file may nest hundreds)
+    for (let k = start; k < out.length; k++) if ((out[k].grpFx?.length ?? 0) < MAX_EFFECT_GROUPS) out[k].grpFx = [fx, ...(out[k].grpFx ?? [])]
   }
 
   private frame(el: XEl, part: Part, xf: Xform, out: SlideEl[]) {
@@ -2324,7 +2480,7 @@ class SlideRenderer {
     const ole = kid(gd, 'oleObj')
     const olePic = kid(ole, 'pic')
     if (olePic) {
-      const id = path(olePic, 'blipFill', 'blip')?.a['r:embed']
+      const id = embedOf(path(olePic, 'blipFill', 'blip'))
       const rel = id ? part.rels.get(id) : undefined
       return void out.push({ t: 'pic', box, target: rel?.target })
     }
@@ -2366,29 +2522,55 @@ class SlideRenderer {
     // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
     const rtl = flag('rtl')
 
-    const parts = (ri: number, ci: number): XEl[] => {
-      const out: XEl[] = []
-      const add = (n: string) => {
-        const p = kid(ts, n)
-        if (p) out.push(p)
+    // the parts of the style a cell belongs to, each with the rows and columns it covers
+    const parts = (ri: number, ci: number) => {
+      const out: { el: XEl; rank: number; rows: [number, number]; cols: [number, number] }[] = []
+      const [all, wide]: [[number, number], [number, number]] = [[0, nRows - 1], [0, nCols - 1]]
+      // (the rank is the part's place in the order Office gives them, whatever else the cell is in: an edge is settled
+      // between two cells by it)
+      const add = (rank: number, n: string, rows: [number, number], cols: [number, number]) => {
+        const el = kid(ts, n)
+        if (el) out.push({ el, rank, rows, cols })
       }
-      add('wholeTbl')
+      add(0, 'wholeTbl', all, wide)
       const bodyRi = ri - (flag('firstRow') ? 1 : 0)
-      if (flag('bandRow') && bodyRi >= 0) add(bodyRi % 2 === 0 ? 'band1H' : 'band2H')
+      if (flag('bandRow') && bodyRi >= 0) add(1, bodyRi % 2 === 0 ? 'band1H' : 'band2H', [ri, ri], wide)
       const bodyCi = ci - (flag('firstCol') ? 1 : 0)
-      if (flag('bandCol') && bodyCi >= 0) add(bodyCi % 2 === 0 ? 'band1V' : 'band2V')
-      if (flag('firstCol') && ci === 0) add('firstCol')
-      if (flag('lastCol') && ci === nCols - 1) add('lastCol')
-      if (flag('lastRow') && ri === nRows - 1) add('lastRow')
-      if (flag('firstRow') && ri === 0) add('firstRow')
+      if (flag('bandCol') && bodyCi >= 0) add(2, bodyCi % 2 === 0 ? 'band1V' : 'band2V', all, [ci, ci])
+      if (flag('firstCol') && ci === 0) add(3, 'firstCol', all, [ci, ci])
+      if (flag('lastCol') && ci === nCols - 1) add(4, 'lastCol', all, [ci, ci])
+      if (flag('lastRow') && ri === nRows - 1) add(5, 'lastRow', [ri, ri], wide)
+      if (flag('firstRow') && ri === 0) add(6, 'firstRow', [ri, ri], wide)
       // the corner cells, over the row and the column they are in
-      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(at)
+      const corner = (row: string, col: string, at: string) => flag(row) && flag(col) && ri === (row === 'firstRow' ? 0 : nRows - 1) && ci === (col === 'firstCol' ? 0 : nCols - 1) && add(7, at, [ri, ri], [ci, ci])
       corner('lastRow', 'lastCol', 'seCell')
       corner('lastRow', 'firstCol', 'swCell')
       corner('firstRow', 'lastCol', 'neCell')
       corner('firstRow', 'firstCol', 'nwCell')
       return out
     }
+
+    // the lines of all cells at once: an edge has one, whichever of its two cells names it
+    const merged = (v: string | undefined) => v === '1' || v === 'true'
+    const edges = tableEdges(
+      trs.map((tr, ri) =>
+        kids(tr, 'tc').map((tc, ci) => {
+          const own: Record<string, Stroke | undefined> = {}
+          for (const [tag, side] of [['lnL', 'left'], ['lnR', 'right'], ['lnT', 'top'], ['lnB', 'bottom']]) {
+            const el = kid(kid(tc, 'tcPr'), tag)
+            // (one that says no paint, a width alone, leaves it to the table style)
+            if (el?.c.some((c) => c.n.endsWith('Fill'))) own[side] = this.stroke(el, undefined)
+          }
+          return {
+            parts: parts(ri, ci).map(({ el, ...p }) => ({ ...p, sides: new Map((kid(kid(el, 'tcStyle'), 'tcBdr')?.c ?? []).map((s) => [s.n, this.stroke(kid(s, 'ln'), kid(s, 'lnRef'))])) })),
+            own,
+            colSpan: num(tc.a.gridSpan, 1)!,
+            rowSpan: num(tc.a.rowSpan, 1)!,
+            hidden: merged(tc.a.hMerge) || merged(tc.a.vMerge),
+          }
+        }),
+      ),
+    )
 
     const rows = trs.map((tr, ri) => {
       const cells: TCell[] = kids(tr, 'tc').map((tc, ci) => {
@@ -2397,14 +2579,13 @@ class SlideRenderer {
         // what the table style says of the cell's text
         const look: RunProps = {}
         const bord: Record<string, Stroke | undefined> = dict({})
-        for (const sp of parts(ri, ci)) {
+        for (const { el: sp } of parts(ri, ci)) {
           const tcStyle = kid(sp, 'tcStyle')
           const f = this.fill(kid(tcStyle, 'fill'), part.rels) ?? this.themeFill(kid(tcStyle, 'fillRef'))
           if (f) fill = f
-          const bdr = kid(tcStyle, 'tcBdr')
-          for (const side of bdr?.c ?? []) {
-            const s = this.stroke(kid(side, 'ln'), kid(side, 'lnRef'))
-            bord[side.n] = s
+          for (const d of ['tl2br', 'tr2bl']) {
+            const line = kid(kid(tcStyle, 'tcBdr'), d)
+            if (line) bord[d] = this.stroke(kid(line, 'ln'), kid(line, 'lnRef'))
           }
           const tx = kid(sp, 'tcTxStyle')
           if (tx) {
@@ -2416,11 +2597,6 @@ class SlideRenderer {
         }
         const own = this.fill(tcPr, part.rels)
         if (own) fill = own
-        const edge = (tag: string, side: 'left' | 'right' | 'top' | 'bottom', inner: 'insideV' | 'insideH', outer: boolean) => {
-          const el = kid(tcPr, tag)
-          if (el) return this.stroke(el, undefined)
-          return outer ? bord[side] : bord[inner] ?? bord[side]
-        }
         const textEl = kid(tc, 'txBody')
         // the text of a cell of the slide's own table is editable, so an empty one has a body too
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
@@ -2436,7 +2612,7 @@ class SlideRenderer {
         const [falls, rises] = rtl ? (['bltr', 'tlbr'] as const) : (['tlbr', 'bltr'] as const)
         const down = diagonal('lnTlToBr', 'tl2br')
         const up = diagonal('lnBlToTr', 'tr2bl')
-        const [start, end] = [edge('lnL', 'left', 'insideV', ci === 0), edge('lnR', 'right', 'insideV', ci === nCols - 1)]
+        const { left: start, right: end, top, bottom } = edges[ri][ci]
         return {
           text,
           fill: fill ?? tableFill,
@@ -2444,8 +2620,8 @@ class SlideRenderer {
           ...(up ? { [rises]: up } : {}),
           bl: rtl ? end : start,
           br: rtl ? start : end,
-          bt: edge('lnT', 'top', 'insideH', ri === 0),
-          bb: edge('lnB', 'bottom', 'insideH', ri === nRows - 1),
+          bt: top,
+          bb: bottom,
           colSpan: num(tc.a.gridSpan, 1)!,
           rowSpan: num(tc.a.rowSpan, 1)!,
           hidden: tc.a.hMerge === '1' || tc.a.vMerge === '1' || tc.a.hMerge === 'true' || tc.a.vMerge === 'true',

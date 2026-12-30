@@ -6,7 +6,7 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, TagNode } from '../../draw/types'
-import { headerRows, headingLevel, listItem } from '../structure'
+import { headerRows, headingLevel, ListLevels } from '../structure'
 import type { Paragraph, Table, TableCell } from '../types'
 
 /** a paragraph's nodes: its text's, its list marker's, and the link or language its last part drawn was in */
@@ -66,21 +66,23 @@ export class Tagger {
   private tables = new WeakSet<Table>()
   private notes = new Map<string, TagNode>()
   private lists = new WeakMap<TagNode, OpenList[]>()
+  private levels = new WeakMap<TagNode, ListLevels>()
 
   /** the nodes of `p`, a block of `scope` (the document, a cell, a note): made when it is first drawn */
   para(p: Paragraph, scope: TagNode): ParaTags {
     let tags = this.paras.get(p)
     if (tags) return tags
     const heading = headingLevel(p)
-    const item = heading ? null : listItem(p)
+    const levels = this.levels.get(scope) ?? new ListLevels()
+    this.levels.set(scope, levels)
+    const item = levels.item(p)
     let open = this.lists.get(scope)
     if (!item) {
       if (open) open.length = 0
       tags = { body: child(scope, heading ? `H${Math.min(6, heading)}` : 'P') }
     } else {
       if (!open) this.lists.set(scope, (open = []))
-      // (nine levels, as Word has: a file cannot nest the tree without end)
-      const level = Math.min(9, item.depth + 1)
+      const level = item.depth + 1
       const list = p.marker!.list ?? ''
       while (open.length && open[open.length - 1].level > level) open.pop()
       let top = open[open.length - 1]
@@ -104,6 +106,7 @@ export class Tagger {
       this.tables.add(t)
       const open = this.lists.get(scope)
       if (open) open.length = 0
+      this.levels.get(scope)?.apart()
       const table = child(scope, 'Table')
       const head = headerRows(t.rows)
       t.rows.forEach((row, ri) => {

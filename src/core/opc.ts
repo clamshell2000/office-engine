@@ -355,8 +355,19 @@ export class OpcPackage {
     return this.changes.get(normalize(path))?.data
   }
 
+  private writes = new Map<string, number>()
+
+  /**
+   * How often the part was written or taken out: what is kept of a part is kept under this with its name, as a name
+   * that was freed is given to another part.
+   */
+  writesOf(path: string): number {
+    return this.writes.get(normalize(path.replace(/^\/+/, ''))) ?? 0
+  }
+
   setPart(path: string, data: PartData | null): void {
     path = path.replace(/^\/+/, '')
+    this.writes.set(normalize(path), this.writesOf(path) + 1)
     this.changes.set(normalize(path), { path, data })
     this.xmlCache.delete(path)
     this.forgetRels(path)

@@ -187,6 +187,8 @@ export interface Pap {
   xAbs: number
   yAbs: number
   wAbs: number
+  /** drop cap (sprmPDcs): 1 dropped or 2 in the margin in the low 3 bits, its lines above them */
+  dcs: number
   hAbs: number
   wr: number
   fromX: number
@@ -198,7 +200,7 @@ export const DEFAULT_PAP: Pap = {
   left: 0, right: 0, first: 0, before: 0, after: 0, beforeAuto: false, afterAuto: false, line: 240, lineMult: true,
   inTable: false, ttp: false, itap: 0, innerCell: false, innerTtp: false, ilfo: 0, ilvl: 0, outLvl: 9, tabs: [],
   bTop: null, bLeft: null, bBottom: null, bRight: null, bBetween: null, bBar: null, shd: '',
-  pc: 0, xAbs: 0, yAbs: 0, wAbs: 0, hAbs: 0, wr: 0, fromX: 0, fromY: 0,
+  pc: 0, xAbs: 0, yAbs: 0, wAbs: 0, dcs: 0, hAbs: 0, wr: 0, fromX: 0, fromY: 0,
 }
 
 /** a table cell (TC) */
@@ -503,6 +505,7 @@ export function applyPap(a: Pap, g: Uint8Array): void {
       case 0xa414: a.after = b.u16(p); break
       case 0x2416: a.inTable = !!b.u8(p); break
       case 0x261b: a.pc = b.u8(p) | 0x100; break
+      case 0x442c: a.dcs = b.u16(p); break
       case 0x8418: a.xAbs = b.i16(p); break
       case 0x8419: a.yAbs = b.i16(p); break
       case 0x841a: a.wAbs = b.i16(p); break

@@ -4,9 +4,10 @@
  * text body properties; master text styles.
  */
 import { escAttr, escText } from '../../raw'
-import { changeCase, children, toHex, toPt, type ONode } from './common'
+import { changeCase, children, toHex, toPt, type ONode, tabStops } from './common'
 import { attr, emu, fontName, isDark, overlay, solid, type OdpStyles, type Props } from './odp-style'
 import { dict } from '../../dict'
+import { autoNumType } from './number-kinds'
 
 /** what text needs from the converter */
 export interface TextEnv {
@@ -51,27 +52,48 @@ interface Para {
   list?: ONode
   /** the first paragraph of a list item (it gets the label) */
   label: boolean
-  /** the item restarts the numbering */
+  /** the last number of each level, of the list and of those that go on from it */
+  counts?: Counts
+  /** the number the item sets */
   start?: number
 }
 
+type Counts = (number | undefined)[]
+
+/** which lists go on from which: by their ids, and the list before */
+interface Lists {
+  byId: Map<string, Counts>
+  before?: { style: string; counts: Counts }
+}
+
 /** the paragraphs of a text container in order, with their list nesting */
-function collect(container: ONode, out: Para[], depth: number, list: ONode | undefined, styles: OdpStyles, master: boolean, nest = 0): void {
+function collect(container: ONode, out: Para[], depth: number, list: ONode | undefined, styles: OdpStyles, master: boolean, lists: Lists, counts?: Counts, nest = 0): void {
   if (nest > 40) return
   for (const k of children(container)) {
     if (out.length >= MAX_PARAS) return
     switch (k.name) {
       case 'text:p':
       case 'text:h':
-        out.push({ el: k, depth, list, label: false })
+        out.push({ el: k, depth, list, counts, label: false })
         break
       case 'text:list': {
         const own = styles.list(k.attrs['text:style-name'], master)
         const ls = own ?? list
+        let mine = counts
+        if (!mine) {
+          // (`continue-numbering` says nothing after a list of another style, as in .odt)
+          const style = k.attrs['text:style-name'] ?? ''
+          const from = k.attrs['text:continue-list']
+          mine = from ? lists.byId.get(from) : k.attrs['text:continue-numbering'] === 'true' && lists.before?.style === style ? lists.before.counts : undefined
+          mine ??= []
+          const id = k.attrs['xml:id'] ?? k.attrs['text:id']
+          if (id) lists.byId.set(id, mine)
+          lists.before = { style, counts: mine }
+        }
         for (const item of children(k)) {
           if (item.name !== 'text:list-item' && item.name !== 'text:list-header') continue
           const start = out.length
-          collect(item, out, Math.min(MAX_DEPTH, depth + 1), ls, styles, master, nest + 1)
+          collect(item, out, Math.min(MAX_DEPTH, depth + 1), ls, styles, master, lists, mine, nest + 1)
           // the first paragraph directly in a list item carries its label
           const first = out[start]
           if (item.name === 'text:list-item' && first && first.depth === Math.min(MAX_DEPTH, depth + 1) && children(item)[0] === first.el) {
@@ -84,7 +106,7 @@ function collect(container: ONode, out: Para[], depth: number, list: ONode | und
       }
       case 'text:section':
       case 'text:soft-page-break':
-        collect(k, out, depth, list, styles, master, nest + 1)
+        collect(k, out, depth, list, styles, master, lists, counts, nest + 1)
         break
     }
   }
@@ -108,13 +130,22 @@ interface Label {
   align?: [number, number]
 }
 
-const NUM: Record<string, string> = dict({ '1': 'arabic', a: 'alphaLc', A: 'alphaUc', i: 'romanLc', I: 'romanUc' })
 const SYMBOL_FONTS = /^(open|star)symbol$/i
+
+/** the level styles of each list style, by level (asked for every paragraph: a style can say a great many) */
+const LEVELS = new WeakMap<ONode, Map<number, ONode>>()
 
 function levelStyle(list: ONode | undefined, depth: number): ONode | undefined {
   if (!list || depth < 1) return undefined
-  const levels = children(list).filter((l) => l.name.startsWith('text:list-level-style-'))
-  return levels.find((l) => Number(l.attrs['text:level'] ?? 1) === depth)
+  let levels = LEVELS.get(list)
+  if (!levels) {
+    LEVELS.set(list, (levels = new Map()))
+    for (const l of children(list)) {
+      const n = Number(l.attrs['text:level'] ?? 1)
+      if (l.name.startsWith('text:list-level-style-') && !levels.has(n)) levels.set(n, l)
+    }
+  }
+  return levels.get(depth)
 }
 
 function labelOf(ls: ONode | undefined, styles: OdpStyles): Label | undefined {
@@ -145,8 +176,8 @@ function labelOf(ls: ONode | undefined, styles: OdpStyles): Label | undefined {
       const fmt = ls.attrs['style:num-format'] ?? ''
       const prefix = ls.attrs['style:num-prefix'] ?? ''
       const suffix = ls.attrs['style:num-suffix'] ?? ''
-      const base = NUM[fmt]
-      if (!base) {
+      // (no numbers: what stands around them is shown)
+      if (!fmt) {
         if (prefix || suffix) {
           out.kind = 'bullet'
           out.char = [...(prefix + suffix).trim()][0] ?? '•'
@@ -155,7 +186,7 @@ function labelOf(ls: ONode | undefined, styles: OdpStyles): Label | undefined {
         return out
       }
       out.kind = 'number'
-      out.autoType = base + (suffix.startsWith(')') ? (prefix.endsWith('(') ? 'ParenBoth' : 'ParenR') : suffix.startsWith('.') || base !== 'arabic' ? 'Period' : 'Plain')
+      out.autoType = autoNumType(fmt, prefix, suffix)
       const start = Number(ls.attrs['text:start-value'] ?? 1)
       if (Number.isInteger(start) && start > 0 && start < 32768) out.start = start
       return out
@@ -366,13 +397,30 @@ const ALGN: Record<string, string> = dict({ start: 'l', left: 'l', center: 'ctr'
 
 /** paragraph properties: attributes and children (spacing, bullet) of a:pPr / a:lvlNpPr */
 /** paragraph properties; `color` is the color of the text a label without its own takes */
-function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: number, color: string): { attrs: string; kids: string } {
+const TAB_ALGN = { left: 'l', center: 'ctr', right: 'r', decimal: 'dec', clear: 'l' }
+
+/** (a style is read once: every paragraph of it asks, and it can say a great many stops) */
+const STOPS = new WeakMap<ONode, ReturnType<typeof tabStops>>()
+
+/** `a:tabLst`. DrawingML counts the stops from the text box's edge, Impress from the paragraph's indent. */
+function tabLstXml(tabs: ONode, indent: number): string {
+  let read = STOPS.get(tabs)
+  // (DrawingML holds 32)
+  if (!read) STOPS.set(tabs, (read = tabStops(tabs).sort((a, b) => a.pos - b.pos).slice(0, 32)))
+  const stops = read
+    .map((t) => ({ pos: Math.min(51206400, Math.max(0, emu(indent + t.pos))), algn: TAB_ALGN[t.val] }))
+  return `<a:tabLst>${stops.map((t) => `<a:tab pos="${t.pos}" algn="${t.algn}"/>`).join('')}</a:tabLst>`
+}
+
+function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: number, color: string, tabsRelative: boolean): { attrs: string; kids: string } {
   const [marL, indent] = indents(pp, label, labeled)
   let attrs = ` marL="${emu(marL)}" indent="${emu(indent)}"`
   // (ODF's default is `start`: of a right-to-left paragraph that is the right)
   const rtl = !!pp.p['style:writing-mode']?.startsWith('rl')
   attrs += ` algn="${ALGN[pp.p['fo:text-align'] ?? ''] ?? (rtl ? 'r' : 'l')}"`
   if (rtl) attrs += ' rtl="1"'
+  const every = toPt(pp.p['style:tab-stop-distance'])
+  if (every !== undefined && every > 0) attrs += ` defTabSz="${Math.min(51206400, emu(every))}"`
   let kids = ''
   const lh = pp.p['fo:line-height']
   if (lh?.endsWith('%')) {
@@ -395,6 +443,7 @@ function pPrParts(pp: Props, label: Label | undefined, labeled: boolean, sz: num
     if (label.kind === 'bullet') kids += `<a:buFont typeface="${escAttr(label.font ?? 'Arial')}"/><a:buChar char="${escAttr(label.char ?? '•')}"/>`
     else kids += `<a:buAutoNum type="${label.autoType}"${label.start && label.start !== 1 ? ` startAt="${label.start}"` : ''}/>`
   } else kids += '<a:buNone/>'
+  if (pp.tabs) kids += tabLstXml(pp.tabs, tabsRelative ? marL : 0)
   return { attrs, kids }
 }
 
@@ -427,7 +476,9 @@ function advance(ch: string): number {
 export function paragraphsXml(container: ONode, frame: TextFrame, env: TextEnv, metrics?: ParaMetric[]): string {
   const { styles, master } = env
   const paras: Para[] = []
-  collect(container, paras, 0, undefined, styles, master)
+  collect(container, paras, 0, undefined, styles, master, { byId: new Map() })
+  // the numbered run of each level as DrawingML counts it: its paragraphs share `startAt`
+  const runs: ({ type: string; startAt: number; n: number } | undefined)[] = []
   const cache = new Map<string, Props>()
   let out = ''
   for (const para of paras) {
@@ -445,13 +496,34 @@ export function paragraphsXml(container: ONode, frame: TextFrame, env: TextEnv, 
     if (para.depth > 0) {
       const list = para.list ?? styles.list(pp.listName, master) ?? pp.list
       label = labelOf(levelStyle(list, Math.min(MAX_DEPTH, para.depth)), styles)
-      if (label?.kind === 'number' && para.start) label = { ...label, start: para.start }
     }
     const segs = segments(para.el, pp.t, env)
+    const at = para.depth > 1 ? Math.min(8, para.depth - 1) : 0
+    const texted = segs.some((g) => g.text || g.field)
+    if (para.label && label?.kind === 'number') {
+      // (an empty line has no number and is not counted)
+      if (texted) {
+        const counts = para.counts!
+        const last = counts[at]
+        const n = para.start ?? (last === undefined ? (label.start ?? 1) : last + 1)
+        counts[at] = n
+        counts.length = at + 1
+        const run = runs[at]
+        const startAt = run && run.type === label.autoType && run.n + 1 === n ? run.startAt : Math.min(32767, n)
+        runs[at] = { type: label.autoType!, startAt, n }
+        runs.length = at + 1
+        label = { ...label, start: startAt }
+      } else if (runs[at]?.type === label.autoType) label = { ...label, start: runs[at]!.startAt }
+    } else {
+      const labeled = para.label && label && label.kind !== 'none'
+      // (another item starts the levels below it again; a paragraph without a label ends the run at its level)
+      if (labeled && texted) para.counts!.length = at + 1
+      if (!labeled || texted) runs.length = Math.min(runs.length, at)
+    }
     const sz = fontSize(pp.t)
     const first = segs.find((g) => g.text.trim())
-    const { attrs, kids } = pPrParts(pp, label, para.label, sz, textColor(first?.t ?? pp.t, env))
-    const lvl = para.depth > 1 ? ` lvl="${Math.min(8, para.depth - 1)}"` : ''
+    const { attrs, kids } = pPrParts(pp, label, para.label, sz, textColor(first?.t ?? pp.t, env), styles.tabsRelative)
+    const lvl = at ? ` lvl="${at}"` : ''
     if (metrics) {
       const widths = [0]
       let maxSz = 0
@@ -524,7 +596,7 @@ export function fitScale(metrics: ParaMetric[], w: number, h: number): [number, 
 /** a:lvlNpPr of a master text style: paragraph properties, label of the list level and default run properties */
 export function lvlXml(n: number, pp: Props, list: ONode | undefined, env: TextEnv, labeled = true): string {
   const label = labelOf(levelStyle(list, n), env.styles)
-  const { attrs, kids } = pPrParts(pp, label, labeled, fontSize(pp.t), textColor(pp.t, env))
+  const { attrs, kids } = pPrParts(pp, label, labeled, fontSize(pp.t), textColor(pp.t, env), env.styles.tabsRelative)
   return `<a:lvl${n}pPr${attrs}>${kids}${rPrXml('defRPr', pp.t, env)}</a:lvl${n}pPr>`
 }
 

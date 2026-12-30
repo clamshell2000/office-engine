@@ -36,7 +36,7 @@ describe('pasted into an empty paragraph', () => {
     ['a list in the item, and text after it', '<ol><li><p>one</p><ul><li><p>in</p><p>under in</p></li></ul><p>after</p></li><li>two</li></ol>', ['1.>36 one', '◦>72 in', '>72 under in', '>36 after', '2.>36 two']],
     ['what follows the list stands where it stood', '<ul><li><p>one</p><p>more</p></li></ul><p>c</p><p>d</p>', ['•>36 one', '>36 more', 'c', 'd']],
     ['an item after one of two paragraphs has the indent of its own level', '<ul><li><p>a</p><p>b</p><ul><li>c</li></ul></li></ul>', ['•>36 a', '>36 b', '◦>72 c']],
-    ['an item that is a heading, first: no list, no indent', '<ul><li><h2>Head</h2><p>text</p></li></ul>', ['Head', 'text']],
+    ['an item that begins with a heading: that is the item (#1318)', '<ul><li><h2>Head</h2><p>text</p></li></ul>', ['•>36 Head', '>36 text']],
     ['no item', '<div><p>a</p><p>b</p></div>', ['a', 'b']],
   ] as const)
     test(name, async () => {

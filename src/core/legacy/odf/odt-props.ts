@@ -4,7 +4,9 @@
  * shorthands (fo:margin, fo:border) and their specific forms resolve the way the element says.
  */
 import { escAttr } from '../../raw'
-import { child, children, type ONode, toHex, toPt } from './common'
+import { child, type ONode, type Tab, tabStops, toHex, toPt } from './common'
+
+export type { Tab }
 import { dict } from '../../dict'
 
 /** points → twentieths of a point */
@@ -316,13 +318,6 @@ export const bdrXml = (tag: string, b: Bdr) =>
 
 // ---------------------------------------------------------------- paragraph properties
 
-export interface Tab {
-  val: 'left' | 'center' | 'right' | 'decimal' | 'clear'
-  /** points from the paragraph's left indent */
-  pos: number
-  leader?: string
-}
-
 /** paragraph properties in WordprocessingML terms (lengths in points) */
 export interface PP {
   keepNext?: boolean
@@ -351,10 +346,6 @@ export interface PP {
   breakAfter?: 'page' | 'column'
   pageNumber?: number
 }
-
-const TAB_TYPE: Record<string, Tab['val']> = dict({ left: 'left', center: 'center', right: 'right', char: 'decimal' })
-
-const LEADER: Record<string, string> = dict({ '.': 'dot', '-': 'hyphen', _: 'underscore', '·': 'middleDot', '…': 'dot' })
 
 /** The paragraph properties a `style:paragraph-properties` element sets. */
 export function paraProps(el: ONode | undefined): PP {
@@ -423,18 +414,7 @@ export function paraProps(el: ONode | undefined): PP {
   const shd = bg === 'transparent' ? 'auto' : toHex(bg)
   if (shd) p.shd = shd
   const tabsEl = child(el, 'style:tab-stops')
-  if (tabsEl) {
-    p.tabs = children(tabsEl, 'style:tab-stop').flatMap((t): Tab[] => {
-      const pos = toPt(t.attrs['style:position'])
-      if (pos === undefined) return []
-      const tab: Tab = { val: TAB_TYPE[t.attrs['style:type'] ?? 'left'] ?? 'left', pos }
-      const lt = t.attrs['style:leader-text'] ?? t.attrs['style:leader-char']
-      const lstyle = t.attrs['style:leader-style']
-      if (lt && lt !== ' ') tab.leader = LEADER[lt] ?? 'dot'
-      else if (lstyle && lstyle !== 'none') tab.leader = lstyle === 'solid' ? 'underscore' : lstyle === 'dash' || lstyle === 'long-dash' ? 'hyphen' : 'dot'
-      return [tab]
-    })
-  }
+  if (tabsEl) p.tabs = tabStops(tabsEl)
   const ctx = a['style:contextual-spacing'] ?? a['loext:contextual-spacing']
   if (ctx !== undefined) p.contextual = ctx === 'true'
   const wm = a['style:writing-mode']

@@ -414,6 +414,9 @@
 @keyframes de-pulse { 50% { opacity: 0.45; } }
 /* the guide text of a ruby is no text of the page: who copies, searches or walks through it has the base */
 .de-doc rt[data-guide]::before { content: attr(data-guide); }
+/* (a guide found: it is no text a highlight could take in) */
+.de-doc rt[data-found]::before { background: var(--de-find); color: var(--de-find-ink); }
+.de-doc rt[data-found='current']::before { background: var(--de-find-on); }
 /* (the browser puts it down to the top of the letters, by its baseline: what hangs below that would be in them) */
 .de-doc rt[data-guide] { position: relative; inset-block-end: 0.2em; }
 /* raised or lowered text with guide text over it: a line of its own, or the browser puts all guide texts of the line at one height */
@@ -533,11 +536,17 @@
   border-collapse: collapse;
   table-layout: fixed;
 }
+/* border lines that CSS has no style for, in a table: the cell's own are transparent, these lie over them (a collapsed
+   table takes no `border-image`, and the background of a cell is painted under its neighbors') */
+.de-tbl td[data-lines] { position: relative; }
+.de-tbl td[data-lines]::after { content: ''; position: absolute; inset: var(--docx-lines-at); background: var(--docx-lines); pointer-events: none; }
 [data-obj][data-tc] { outline: 2px solid currentColor; outline-offset: 1px; }
 [data-obj][data-tc='del'] { opacity: 0.45; }
 .de-p[data-end]::after { content: '¶'; color: var(--docx-end); text-decoration: underline; }
 .de-p[data-end='del']::after { text-decoration: line-through; }
 .de-tbl-wrap { position: relative; }
+/* a table in a cell does not stand beside a drop cap above it: it begins below, as in the PDF */
+.de-doc td [data-cap] ~ div:has(> .de-tbl, > .de-tbl-wrap) { clear: both; }
 /* hidden text that is a whole paragraph or row takes no place; it keeps where it stands, for what goes there */
 .de-doc .de-p.de-gone, .de-doc div.de-gone { height: 0 !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; border: 0 !important; overflow: hidden !important; visibility: hidden; }
 .de-doc tr.de-gone { visibility: collapse; }
@@ -657,6 +666,21 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 /* the shapes under a text box's text, and a shape over or behind the text of a paragraph: neither takes room */
 .de-draw, .de-float { position: absolute; pointer-events: none; }
+/* a float is out of the text: nothing of its paragraph's lines goes into it */
+.de-float { display: flex; flex-direction: column; align-items: flex-start; margin: 0; padding: 0; text-indent: 0; text-align: left; white-space: normal; }
+.de-float-row { flex-direction: row; align-items: flex-end; }
+.de-float-pic, .de-float-row { line-height: 0; }
+.de-float-mark { width: 0; height: 0; }
+/* the room a float takes of a paragraph beside it (see docx/beside.tsx): its lines go round these, nothing else does */
+.de-wrap { display: block; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.de-wrap-indent { display: inline-block; width: 0; }
+/* (a float is not cut by the row of exact height its paragraph is in) */
+.de-tbl .de-cut:has(.de-float) { clip-path: none; }
+/* text boxes and links take the pointer (a box's text is selected, a link followed); where the text is edited, every float
+   over the text does. One behind it takes no press there: the press is the text's (see `floatPressed`) */
+.de-float > .de-tbox, .de-float a, .de-editing .de-page-body .de-float:not([data-behind]) { pointer-events: auto; }
+/* one in a selected range */
+.de-float[data-held]::after { content: ''; position: absolute; inset: 0; background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 28%, transparent); }
 .de-draw { left: 0; top: 0; }
 /* WordArt: its text is drawn from here, so that it is no text of the paragraph (not selected, not copied) */
 .de-art { position: absolute; inset: 0; pointer-events: none; -webkit-user-select: none; user-select: none; direction: ltr; }
@@ -698,7 +722,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   white-space: nowrap;
 }
 .de-fx-ref > input { position: absolute; inset: 0; width: 100%; box-sizing: border-box; margin: 0; padding: 0 10px; border: 0; outline: none; background: var(--de-input-bg); color: var(--de-text); font: inherit; opacity: 0; cursor: text; }
-.de-fx-ref > input:focus { opacity: 1; box-shadow: inset 0 -2px 0 var(--de-accent); }
+.de-fx-ref > input:is(:focus, [data-typed]) { opacity: 1; }
+.de-fx-ref > input:focus { box-shadow: inset 0 -2px 0 var(--de-accent); }
 .de-fx-ref:hover { color: var(--de-text); }
 /* the formula of another cell, which fills this one */
 .de-fx-val.de-fx-ghost { color: var(--de-muted); }
@@ -757,9 +782,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-grid[data-rtl] .de-note-line { left: auto; right: 0; transform: scaleX(-1); }
 .de-grid[data-rtl] .de-cm-mark { transform: scaleX(-1); }
 .de-grid[data-rtl] .de-peer-tag { left: auto; right: -2px; border-radius: 3px 3px 0 3px; }
-/* XLSX: pictures and charts over the cells; clicks go through to the cell below */
+/* XLSX: pictures and charts over the cells. The grid takes the click: it is the cell's where that is seen through them (see `hidesCells`) */
 .de-xl-spark { position: absolute; pointer-events: none; user-select: none; }
-.de-xl-spark ~ span { position: relative; }
+.de-cell > .de-xl-spark ~ span { position: relative; }
 /* a link in a shape's text is clicked as it is tabbed to; the rest of the shape lets the pointer through */
 .de-xl-shapes a { pointer-events: auto; cursor: pointer; }
 .de-xl-pic { position: absolute; z-index: 2; object-fit: fill; pointer-events: none; user-select: none; }
@@ -802,7 +827,11 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-cf-bar { position: absolute; top: 0; bottom: 0; box-sizing: border-box; }
 .de-cf-axis { position: absolute; top: -2px; bottom: -2px; border-left: 1px dashed; }
 .de-cf-icon { position: absolute; }
-.de-cf-bars ~ span, .de-cf-icon ~ span { position: relative; }
+/* (from the cell down: with no parent named, the browser looks through all the siblings before every span of the page,
+   and a paragraph of thousands of letters with marks takes a second to style) */
+.de-cell > .de-cf-bars ~ span, .de-cell > .de-cf-icon ~ span { position: relative; }
+.de-check { display: inline-block; flex: none; line-height: 0; vertical-align: middle; }
+.de-cell .de-check:not([aria-readonly]) { cursor: pointer; }
 .de-cf-said, .de-pdf-said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .de-head-c,
 .de-head-r {
@@ -982,6 +1011,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   position: absolute;
   box-shadow: var(--de-shadow);
 }
+/* a deck without slides: an empty frame where the first would be */
+.de-noslides { position: absolute; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; border: 1px dashed currentColor; border-radius: 2px; opacity: 0.75; }
+.de-noslides button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; font: inherit; color: inherit; background: transparent; border: 1px solid currentColor; border-radius: 4px; cursor: pointer; }
 .de-slide-inner {
   position: absolute;
   left: 0;
@@ -1013,9 +1045,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 }
 .de-bul { display: inline-block; text-indent: 0; white-space: pre; }
 /* the same mark of a paragraph that is being edited (see EditPara) */
-.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-width: var(--bul-w, 0); padding-inline-end: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); }
+.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-inline-size: var(--bul-w, 0); padding-inline-end: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
 /* (a picture as the mark: as large as `BulletPicture` shows it) */
-.de-txt-edit [data-bul-img]::before { height: 0.7em; min-width: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
+.de-txt-edit [data-bul-img]::before { height: 0.7em; min-inline-size: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {
   border-collapse: collapse;
   table-layout: fixed;

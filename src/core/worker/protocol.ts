@@ -7,7 +7,7 @@ import type { DocComment } from '../comments'
 import type { PlainFormat } from '../plain'
 import type { LegacyFormat } from '../legacy'
 import type { MailInfo, MailTexts } from '../mail'
-import type { XOp } from '../../collab/xlsx-ops'
+import type { Peer, XOp } from '../../collab/xlsx-ops'
 import type { XRec } from '../xlsx/editor'
 import type { POp } from '../../collab/pptx-ops'
 import type { PCarried, PptxCollabResult } from '../../collab/pptx-worker'
@@ -118,6 +118,12 @@ export interface OpenParams {
    */
   encoding?: string
   /**
+   * CSV / TSV: which comes first in dates such as `05/12/2026`, where the file does not say it itself (by a value with a
+   * number above 12, by points between the parts, or by semicolons and a decimal comma). Without it such a column stays
+   * text. In a room every copy reads the file for itself: give all of them, and the server that compacts it, the same.
+   */
+  dateOrder?: 'dmy' | 'mdy'
+  /**
    * The file is source code in this language ("typescript", "py", "c++"…): a text file opens in the code view,
    * colored in it, whatever its name and type say. Without it, the name (main.ts) or MIME type tells a source file.
    */
@@ -158,6 +164,11 @@ export interface OpenResult {
   imported?: PlainFormat
   /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
   readAnew?: true
+  /**
+   * A CSV / TSV file with columns read as dates: 'file' where the file itself says how, 'order' where
+   * `OpenParams.dateOrder` decided for one of them (see `DATES_REV`)
+   */
+  dateColumns?: 'file' | 'order'
   /** an SVG or diagram file whose picture could not be drawn: why (the document holds that line and the source) */
   undrawn?: string
   /** a Markdown file: the titles of its links and pictures, by the mark of each (see markdown/titles) */
@@ -213,7 +224,7 @@ export interface Methods {
   'docx.image'(bytes: ArrayBuffer, ext: string, svg?: ArrayBuffer): { rid: string; path: string }
   'docx.link'(url: string): string
   /** id of a built-in paragraph style, created in styles.xml when missing */
-  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[] }
+  'docx.style'(kind: CanonStyle): { id: string; styles: StyleInfo[]; marks?: Record<string, string> }
   /** gives paragraph style `id` a look ("update style to match"); only the document's own styles part is written */
   'docx.styleSet'(id: string, look: StyleLook): StyleSetResult
   /** changes the page setup of every section (size, orientation, margins, columns) */
@@ -235,7 +246,8 @@ export interface Methods {
   'comments.list'(): DocComment[]
   /**
    * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
-   * `kept`: the text and mentions of the comment stay as they are (`keptText`)
+   * `kept`: the text and mentions of the comment stay as they are (`keptText`). In a workbook a text longer than Excel
+   * reads (32,767 characters) is refused, here and by `xlsx.comment`, but where the comment has it already
    */
   'comments.set'(id: string, c: DocComment | null, kept?: boolean): DocComment | null
   /**
@@ -327,6 +339,8 @@ export interface Methods {
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult
   /** what the cells of a range have of their formats; what they differ in is left out (`CellFormat`) */
+  /** the checkboxes of `ranges` that can be turned, and whether each is ticked */
+  'xlsx.checks'(sheet: number, ranges: Range[]): { r: number; c: number; on: boolean }[]
   'xlsx.formatOf'(sheet: number, range: Range): CellFormat
   /** the formats of the cells of a range, to be given to others (`FmtPatch.block`) */
   'xlsx.formats'(sheet: number, range: Range): FmtBlock
@@ -353,7 +367,7 @@ export interface Methods {
    * a new sheet after `after` holding the rows of a delimited text file (CSV / TSV), streamed in when the sheet is
    * loaded; `sep` is detected from the first line when missing, `name` defaults to the file's
    */
-  'xlsx.import'(after: number, src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }): XlsxEditResult
+  'xlsx.import'(after: number, src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): XlsxEditResult
   /** `only`: that step (`XlsxEditResult.step`) or nothing */
   'xlsx.undo'(only?: number | string): XlsxEditResult | null
   'xlsx.redo'(): XlsxEditResult | null
@@ -362,7 +376,7 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize): SlideModel
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize, was?: PParaSpec[], back?: boolean): SlideModel
   'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
   /** the layouts a slide can have (those of its master), and the one it has */
   'pptx.layouts'(index: number): { layouts: LayoutInfo[]; current?: string }
@@ -424,11 +438,13 @@ export interface Methods {
   'collab.xlsx.apply'(op: XOp, kind?: ApplyKind, before?: boolean): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
   /** what `xlsx.import` would put in the new sheet, for the room; nothing is changed */
-  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string }): FileFields
+  'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): FileFields
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
+  /** whether a step of several operations can be taken whole (see `XlsxCollabWorker.whole`) */
+  'collab.xlsx.whole'(ops: string[], which: 'prev' | 'next', cut?: string, paste?: string): (Peer | null)[] | null
   /** what the operations changed, as one that takes them back says it (null: nothing is known of it here) */
   'collab.xlsx.records'(ops: string[]): (XRec | null)[]
   'collab.xlsx.revert'(rec: number): XlsxEditResult | null
@@ -456,6 +472,8 @@ export interface Events {
   'xlsx:progress': SheetProgress
   /** collaboration: remote (or rebased) XLSX changes applied on this client */
   'collab:xlsx': XlsxEditResult
+  /** a step of this person's in a room that Undo or Redo left as it is: others have changed its cells since */
+  'collab:left': 'undo' | 'redo'
   /** collaboration: a slide (or the slide list) changed remotely */
   'collab:pptx': PptxCollabResult
   /** the document opened, but not whole: what is missing from it (more columns in a CSV than a sheet holds…) */

@@ -112,14 +112,14 @@ describe('Markdown → the paragraphs of the document', () => {
     expect(read('It costs $5 and $10.')).toEqual(['p: It costs $5 and $10.'])
   })
 
-  test('MathML with a TeX annotation is a formula (the clipboard, KaTeX, Wikipedia), other MathML is its text', () => {
+  test('MathML with a TeX annotation is a formula (the clipboard, KaTeX, Wikipedia), other MathML one read from it', () => {
     const katex = '<p>Area <span class="katex"><math><semantics><mrow><mi>π</mi><msup><mi>r</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">\\pi r^2</annotation></semantics></math></span> m</p>'
     const [p] = htmlToParas(katex, false)
     expect(p.runs.map((r) => (r.t === 'ref' ? r.math : r.t === 'text' ? r.text : r.t))).toEqual(['Area ', { tex: '\\pi r^2', delim: '$' }, ' m'])
     const [d] = htmlToParas('<math display="block"><semantics><mi>x</mi><annotation encoding="TeX">x</annotation></semantics></math>', false)
     expect((d.runs[0] as Inline & { t: 'ref' }).math).toEqual({ tex: 'x', delim: '$$' })
     const [plain] = htmlToParas('<p><math><mi>y</mi></math></p>', false)
-    expect(plain.runs).toMatchObject([{ t: 'text', text: 'y' }])
+    expect(plain.runs).toMatchObject([{ t: 'ref', math: { tex: 'y', delim: '$' } }])
   })
 })
 

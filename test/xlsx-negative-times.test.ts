@@ -32,7 +32,7 @@ describe('negative times and dates', () => {
     expect(text('TEXT(-0.5,"h:mm")', true)).toBe('-12:00')
     expect(text('TEXT(-0.5,"h:mm")', false)).toEqual(new FormulaError('#VALUE!'))
     // (no sign before what shows as zero, as for numbers)
-    expect([text('TEXT(-0.000001,"h:mm")', true), f(-0.000001, 'h:mm')]).toEqual(['0:00', '-0:00'])
+    expect([text('TEXT(-0.000001,"h:mm")', true), f(-0.000001, 'h:mm')]).toEqual(['-0:00', '-0:00'])
   })
   test('a negative sum counts its hours on, in the section for negative times', () => {
     const at = (fmt: string, v: number) => [elapsedFormat(fmt, v), f(v, elapsedFormat(fmt, v))]

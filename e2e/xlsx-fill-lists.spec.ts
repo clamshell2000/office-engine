@@ -45,3 +45,16 @@ test('names of the language of `locale`, or of the browser', async () => {
     await v.ctx.close()
   }
 })
+
+test('a block with every other row empty goes on, and the empty rows stay (#1275)', async () => {
+  const grid = rows([[1, 'Jan', 'Q1'], [null, null, null], [2, 'Feb', 'Q2'], [null, null, null]])
+  const b64 = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: grid }] })).arrayBuffer()).toString('base64')
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${b64}`, name: 'b.xlsx', editable: true })
+  await v.selectRange('A1', 'C4')
+  await drag(v, 'C8')
+  await v.waitShown('C7', 'Q4')
+  for (const [ref, text] of [['A5', '3'], ['A6', ''], ['A7', '4'], ['A8', ''], ['B5', 'Mar'], ['B6', ''], ['B7', 'Apr'], ['C5', 'Q3']]) await v.waitShown(ref, text)
+  await v.page.keyboard.press('ControlOrMeta+z')
+  await v.waitShown('A5', '')
+  expect(v.errors).toEqual([])
+})

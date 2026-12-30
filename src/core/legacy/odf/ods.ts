@@ -628,7 +628,7 @@ class OdsConverter {
     if (!tab && g('TabColor') && Number.isFinite(tc) && tc >= 0 && tc < 0xffffff + 1) tab = tc.toString(16).padStart(6, '0').toUpperCase()
 
     // page setup
-    const page = pageSetup(this.pkg.styles, tableStyle?.attrs['style:master-page-name'])
+    const page = pageSetup(this.pkg.styles, tableStyle?.attrs['style:master-page-name'], this.pkg.heightsIncludeSpace)
 
     // defined names of the sheet: print area, print titles, autofilter
     const local = (n: string, v: string, hidden = false) => this.defined.push(`<definedName name="${n}" localSheetId="${index}"${hidden ? ' hidden="1"' : ''}>${escText(v)}</definedName>`)

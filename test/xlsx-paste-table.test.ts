@@ -367,3 +367,15 @@ test('a value with no format whose text is not that number is typed from the tex
   expect(await shown('46027', 46027, 'en-US')).toBe('46027')
   expect(await shown('1.500,50 Fr.', 1500.5, 'en-US')).toBe('1,500.50')
 })
+
+test('a day keeps its date in a workbook that counts from 1904, one before that its words, and a time of day or a duration its value', async () => {
+  const b = await openBook(await book({ pr: 'date1904="1"', sheets: [{ name: 'S', rows: rows([['a']]) }] }))
+  const table: PastedSheetCell[] = [
+    { text: '2026-02-02', v: 46055, numFmt: 'yyyy-mm-dd' },
+    { text: '1900-08-31', v: 244, numFmt: 'yyyy-mm-dd' },
+    { text: '48000:30', v: 2000 + 0.5 / 24, numFmt: '[h]:mm' },
+    { text: '6:00', v: 0.25, numFmt: 'h:mm' },
+  ]
+  await b.engine.call('xlsx.pasteTable', [0, { r: 1, c: 0 }, [table], { locale: 'en-US' }])
+  expect(await Promise.all(table.map((_, c) => b.shown(0, 1, c)))).toEqual(['2026-02-02', '1900-08-31', '48000:30', '6:00'])
+})

@@ -8,11 +8,12 @@
  * between them. What both left stays, what one of them took out is gone, what each put stands at its place: the same
  * whichever comes first.
  */
-import type { Block, Inline, Paragraph } from '../core/docx/types'
+import { carriedApart, carriedParts } from '../core/docx/carried'
+import type { Block, Carried, Inline, Paragraph } from '../core/docx/types'
 import type { Moved } from '../react/docx/DocxEditor'
 import { paraEdit, type ParaEdit } from '../react/docx/merge'
 import { normalize, plen, runsText, sliceRuns, type RRun } from '../react/edit/rich'
-import { movedIn, toldBy, type Span } from './docx-blocks'
+import { movedIn, tells, toldBy, type Span } from './docx-blocks'
 import type { DocxOp } from './docx'
 import { parts } from './docx-text'
 
@@ -431,16 +432,20 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
 
   // whose bookmarks and comments of the file each paragraph has: they are where the text of theirs went
   const carried = (p: Paragraph) => p.orig ?? (p.pid === (p.from ?? p.pid) ? [p.pid!] : [])
-  const orig = out.map((): number[] => [])
-  const placed = new Set<number>()
+  let orig = out.map((): Carried[] => [])
+  const placed = new Set<Carried>()
+  const said: [number, Carried][] = []
   for (const { of } of [...out.filter((m) => !m.start), ...out, ...last.starts, ...(last === A ? B : A).starts])
     if (isPara(of))
-      for (const id of carried(of)) {
-        const k = home.get(id) ?? home.get(of.pid!)
-        if (k === undefined || placed.has(id)) continue
+      for (const id of carriedParts(carried(of))) {
+        const k = home.get(id as number) ?? home.get(of.pid!)
+        if (k === undefined) continue
+        said.push([k, id])
+        if (placed.has(id)) continue
         placed.add(id)
         orig[k].push(id)
       }
+  orig = carriedApart(orig, said, (k) => out[k].runs)
 
   // what `prior` left, and which of it is as it left it
   const theirs = !('t' in prior) ? prior.next : prior.t === 'blocks' ? prior.next : []
@@ -481,13 +486,14 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     for (const r of m.runs) {
       const part = marks(r)?.of as Paragraph | undefined
       // (a part after a page break goes with the paragraph before it)
-      if (part) all.push([part.pid === pid ? part : { ...part, pid, from: of.from ?? pid }, []])
+      if (part) all.push([part.pid === pid && !part.orig && !all[0][0].orig ? part : { ...part, pid, ...(part.pid === pid ? {} : { from: of.from ?? pid }), orig: all[0][0].orig }, []])
       else all[all.length - 1][1].push(r)
     }
     return { blocks: all.map(([p, runs]): Block => ({ ...p, runs: normalize(runs) as Inline[], edited: true, ...(p.caret && runs.length ? { caret: undefined } : {}) })), as: false, start: m.start, from }
   })
+  const own = 't' in op && op.t === 'blocks' ? toldBy(op) : undefined
   // (not those around it that it leaves as they are)
-  const still = (k: Key, x: (typeof left)[number]) => x.as && same(k, keyOf(x.blocks[0])!)
+  const still = (k: Key, x: (typeof left)[number]) => x.as && same(k, keyOf(x.blocks[0])!) && !(own?.into.size && x.blocks[0].t === 'tbl')
   while (!all && left.length && before.length && still(before[0], left[0]) && (before.length > 1 || left.length === 1)) before.shift(), left.shift()
   while (!all && left.length && before.length > 1 && still(before[before.length - 1], left[left.length - 1])) before.pop(), left.pop()
   if (!before.length && !left.length) return null
@@ -496,9 +502,10 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     const e = asParas(op, before, left, theirs.filter((x) => !isPara(x) || !keptBy(x.pid!) || !op.before.includes(x.pid!)))
     if (e) return e
   }
-  const own = 't' in op && op.t === 'blocks' ? toldBy(op) : undefined
+  // (a table only `prior` changed is one of the blocks around for `op`: see `was` of `DocxOp`)
+  const was = own?.cells ? (op as BlocksOp).was : []
   for (const id of own?.set ?? []) if (placeOf({ p: id }) < 0) set.add(id)
-  return {
+  const changed: BlocksOp = {
     t: 'blocks',
     before,
     prev: own ? (op as BlocksOp).prev : null,
@@ -506,10 +513,14 @@ export function both(op: BlocksOp | TextOp | ParaEdit, prior: BlocksOp | TextOp 
     ...(set.size ? { set: [...set] } : {}),
     ...(own?.gone.size ? { gone: [...own.gone] } : {}),
     ...(moved.length ? { moved } : {}),
-    ...(next.some((x) => x.t === 'tbl' && found(keyOf(x)!) >= 0) ? { cells: true } : {}),
+    ...(next.some((x) => x.t === 'tbl' && found(keyOf(x)!) >= 0) ? { cells: true, ...(was ? { was } : {}) } : {}),
     ...(own?.into.size ? { into: [...own.into.values()] } : {}),
     ...(own?.put.size ? { put: [...own.put] } : {}),
   }
+  // (moved past a later change of its table it has that one's: where text put in what a merge of cells left out goes is as
+  // it said, though the one may be there and the other not)
+  if (own?.into.size) tells(changed, own.into)
+  return changed
 }
 
 /**

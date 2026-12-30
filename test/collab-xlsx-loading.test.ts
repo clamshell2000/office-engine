@@ -103,6 +103,8 @@ test('a whole column cleared, formatted and brought back, rows and columns put i
   await late.call('xlsx.load', 0)
   const joined = startCollab(late, { transport: new MemoryTransport(hub, () => 1), room: 'x', user: { name: 'Di' }, base: snap.seq })
   await settle([...all.map((x) => x.collab), joined])
+  // (`xlsx.load` gives the first rows: a slow machine is still reading the rest when the copy has joined)
+  await (late as any).engine.xlsx.loadSheet(0, () => {})
   for (const x of [a.client, c.client, late]) expect([await count(x, 0), await count(x, 2), await count(x, 3)]).toEqual([await count(b.client, 0), await count(b.client, 2), await count(b.client, 3)])
   // (and goes on alike)
   await late.call('xlsx.sheetOp', 0, { op: 'clear', range: column(0) })

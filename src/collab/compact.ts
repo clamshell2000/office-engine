@@ -85,7 +85,7 @@ export async function compact(client: DocumentClient, opts: CompactOptions): Pro
   for (const b of batches) if ((b.rev ?? 0) > rev) rev = b.rev!
   const needs = needsRev(client.info)
   if (needs && (batches.some((b) => (b.rev ?? 0) < needs) || (from.seq > 0 && (from.rev ?? 0) < needs))) {
-    throw new Error(`compact: the history of this ${client.info?.imported === 'markdown' ? 'Markdown' : client.info?.imported === 'html' ? 'HTML' : client.info?.readAnew ? 'delimited' : 'diagram'} file was made with an older version of the editor (before revision ${needs}), which read it as another document: compact it with that version`)
+    throw new Error(`compact: the history of this ${client.info?.imported === 'markdown' ? 'Markdown' : client.info?.imported === 'html' ? 'HTML' : client.info?.readAnew || client.info?.dateColumns ? 'delimited' : 'diagram'} file was made with an older version of the editor (before revision ${needs}), which read it as another document: compact it with that version`)
   }
   if (rev > OPS_REV) throw new Error(`compact: the room is edited with a newer version of the editor (revision ${rev}) than this one (${OPS_REV})`)
   // (the upload as read: what the new `init` changes, and the fingerprint a copy that joins checks its file against)

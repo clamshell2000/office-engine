@@ -145,7 +145,9 @@ describe('#243 a duplicated sheet has no id without its relationship', () => {
     expect(wb).toContain("<definedName name=\"_xlnm.Print_Area\" localSheetId=\"1\">'Data (2)'!$A$1:$B$2</definedName>")
     expect(wb).toContain("<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"1\">'Data (2)'!$1:$1</definedName>")
     expect(wb).toContain('<definedName name="Local" localSheetId="2">Other!$A$1</definedName>')
-    expect(wb.match(/name="Global"/g)).toHaveLength(1)
+    // (a name of the workbook that points at the sheet: the copy gets its own, #1225)
+    expect(wb).toContain('<definedName name="Global">Data!$A$1</definedName>')
+    expect(wb).toContain("<definedName name=\"Global\" localSheetId=\"1\">'Data (2)'!$A$1</definedName>")
     // the original is as it was
     expect(strFromU8(z['xl/worksheets/_rels/sheet1.xml.rels'])).toBe(strFromU8((await unzipBlob(blob))['xl/worksheets/_rels/sheet1.xml.rels']))
     // read again, and a copy of the copy

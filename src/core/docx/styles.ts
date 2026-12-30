@@ -1,9 +1,12 @@
 import { applyTint, BLACK_INK, hexToRgb, type RGB, rgbToHex, WHITE_INK } from '../color'
 import { cssFont } from '../fonts'
+import { lineCount, styleOf, thickness } from './border-lines'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, path, type XEl } from '../xml'
 import type { Border, CanonStyle, ParaStyle, RunStyle, StyleInfo, TableLook, TableRegion, TabLeader, TabStop } from './types'
 import { dict, own } from '../dict'
+import { marksSaid, marksStyled } from './marks'
+import { overStyles } from './toggle'
 
 export const HIGHLIGHT: Record<string, string> = dict({
   yellow: '#ffff00', green: '#00ff00', cyan: '#00ffff', magenta: '#ff00ff', blue: '#0000ff', red: '#ff0000',
@@ -44,19 +47,15 @@ export function shading(el: XEl | undefined): string | undefined {
   return rgbToHex(back.map((c, i) => c + (fore[i] - c) * share) as RGB)
 }
 
-const BORDER_STYLE: Record<string, string> = dict({
-  single: 'solid', thick: 'solid', double: 'double', dotted: 'dotted', dashed: 'dashed', dotDash: 'dashed',
-  dotDotDash: 'dotted', triple: 'double', thinThickSmallGap: 'double', thickThinSmallGap: 'double',
-  wave: 'solid', dashSmallGap: 'dashed', outset: 'outset', inset: 'inset',
-})
-
 export function border(el: XEl | undefined): Border | undefined | null {
   if (!el) return undefined
   const v = el.a.val
   if (!v || v === 'nil' || v === 'none') return null
-  const w = Math.max(0.5, (num(el.a.sz) ?? 4) / 8)
+  const style = styleOf(v)
+  // (a single line is no thinner than half a point, a line of one of several than Word's thinnest)
+  const sz = Math.max(lineCount(style) > 1 ? 0.25 : 0.5, (num(el.a.sz) ?? 4) / 8)
   const space = num(el.a.space)
-  return { w: v === 'double' ? Math.max(w, 2.25) : w, style: BORDER_STYLE[v] ?? 'solid', color: hexColor(el.a.color) ?? '#000000', ...(space ? { space: Math.max(0, Math.min(space, 31)) } : {}) }
+  return { w: thickness(style, sz), style, color: hexColor(el.a.color) ?? '#000000', ...(space ? { space: Math.max(0, Math.min(space, 31)) } : {}) }
 }
 
 export const borderCss = (b: Border | null | undefined): string | undefined =>
@@ -225,6 +224,8 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
         if (m !== undefined) ps.bBetween = m ?? undefined
         break
       }
+      // (of frames only drop caps are laid out)
+      case 'framePr': ps.cap = c.a.dropCap === 'drop' || c.a.dropCap === 'margin' ? { ...(c.a.dropCap === 'margin' ? { margin: true } : {}), space: (num(c.a.hSpace) ?? 0) / 20 } : undefined; break
       case 'keepNext': ps.keepNext = onOff(c); break
       case 'keepLines': ps.keepLines = onOff(c); break
       case 'widowControl': ps.widowControl = onOff(c); break
@@ -558,6 +559,14 @@ export class StyleSheet {
       })
   }
 
+  /** see `DocxMeta.marks` */
+  marks(): Record<string, string> {
+    const of = (id: string | undefined) => marksStyled(overStyles(this.docRs, this.para(id).rs, this.docRs))
+    const out: Record<string, string> = dict({ '': of(undefined) })
+    for (const d of this.defs.values()) if (d.type === 'paragraph') out[d.id] = of(d.id)
+    return out
+  }
+
   private chain(id: string | undefined): StyleDef[] {
     const out: StyleDef[] = []
     const seen = new Set<string>()
@@ -591,6 +600,8 @@ export class StyleSheet {
     if (r) return r
     r = {}
     for (const d of this.chain(id)) r = merge(r, readRPr(kid(d.el, 'rPr'), this.theme))
+    const cst = marksSaid(r)
+    if (cst) r = { ...r, cst }
     this.charCache.set(id, r)
     return r
   }
@@ -638,12 +649,14 @@ export class StyleSheet {
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
     const gap = cellGap(tblPr) ?? ts.gap
+    const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksSaid(rs).split(' ')))].filter(Boolean)
     return {
       style,
       band: [size('tblStyleRowBandSize', ts.band[0]), size('tblStyleColBandSize', ts.band[1])],
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
+      ...(marks.length ? { marks: marks.join(' ') } : {}),
     }
   }
 

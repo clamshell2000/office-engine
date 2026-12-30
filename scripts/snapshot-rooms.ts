@@ -43,6 +43,8 @@ const prefix = process.env.PREFIX ?? ''
 // (no `keep`: nothing is deleted here)
 const store = new RoomStore(blobs, { prefix })
 const worker = () => new Worker(`${release}/src/core/worker/worker.ts`, { type: 'module' })
+/** as the server and the clients of its rooms open a CSV file: see there */
+const dateOrder = (['dmy', 'mdy'] as const).find((o) => o === process.env.DATE_ORDER)
 const ownWorker = () => new Worker(join(import.meta.dir, '../src/core/worker/worker.ts'), { type: 'module' })
 const RUNNING = 'is a server still running'
 
@@ -62,7 +64,7 @@ async function take(room: string): Promise<boolean> {
   if (!base || !bytes) throw new Error(`snapshot ${head.seq} is missing`)
   const batches: Batch[] = r.log.filter((b) => b.seq > head.seq)
   // (the upload keeps its name and type, which say what it is)
-  const open = () => DocumentClient.open(base.init || head.seq === 0 ? new File([bytes as BlobPart], head.name, { type: head.type }) : new Blob([bytes as BlobPart]), { worker })
+  const open = () => DocumentClient.open(base.init || head.seq === 0 ? new File([bytes as BlobPart], head.name, { type: head.type }) : new Blob([bytes as BlobPart]), { worker, dateOrder })
   const client = await open()
   try {
     const snap = await compact(client, { from: base, batches, fresh: open })
@@ -99,7 +101,7 @@ async function refusal(room: string): Promise<string | null> {
   const base = snap && (await now.file(room, snap.init ? 0 : head.seq, head.epoch))
   if (!base) return `snapshot ${head.seq} is missing`
   try {
-    const client = await NewClient.open(new File([base as BlobPart], head.name, { type: head.type }), { worker: ownWorker })
+    const client = await NewClient.open(new File([base as BlobPart], head.name, { type: head.type }), { worker: ownWorker, dateOrder })
     try {
       const host = client.kind === 'docx' ? await docxHost(client) : undefined
       const hub = new NewHub({ loadLog: (id) => now.load(id) })
@@ -191,14 +193,14 @@ interface Rebuilt {
 }
 
 async function rebuild(head: { epoch: string; name: string; type: string }, upload: Uint8Array, batches: Batch[]): Promise<Rebuilt> {
-  const client = await DocumentClient.open(new File([upload as BlobPart], head.name, { type: head.type }), { worker })
+  const client = await DocumentClient.open(new File([upload as BlobPart], head.name, { type: head.type }), { worker, dateOrder })
   try {
     await compact(client, { batches })
     const saved = await client.call('save')
     const stem = basename(head.name).replace(/\.[^.]*$/, '') || 'document'
     const own = { name: `${stem}.${client.kind}`, data: saved }
     const opened = async (file: { name: string; data: Blob }) => {
-      const copy = await NewClient.open(new File([file.data], file.name), { worker: ownWorker })
+      const copy = await NewClient.open(new File([file.data], file.name), { worker: ownWorker, dateOrder })
       try {
         const host = copy.kind === 'docx' ? await docxHost(copy) : undefined
         if (host) await docxWritten(host)

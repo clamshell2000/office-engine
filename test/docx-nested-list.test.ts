@@ -550,9 +550,7 @@ describe('shared', () => {
   })
 
   test('random edits of two at once: the same document and numbers for both, and one who joins later', async () => {
-    // (40, by its timing: cells merged while another takes a column of theirs away, which leaves a cell without the
-    // paragraph after its last table, see #1146)
-    for (let seed = 1; seed <= (SEEDS || 39); seed++) {
+    for (let seed = 1; seed <= (SEEDS || 40); seed++) {
       const rnd = random(seed)
       const slow = random(seed + 99)
       const src = await doc(randomBody(rnd))

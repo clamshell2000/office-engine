@@ -51,7 +51,8 @@ describe('docx watermarks and WordArt', () => {
       })
       expect(got.text).toBe('DRAFT')
       expect(Math.abs(got.wide - 533.3)).toBeLessThan(1)
-      expect([got.turned, got.fill, got.opacity, got.layer]).toEqual([-45, 'rgb(192, 192, 192)', '0.5', '-1'])
+      // (as in the PDF, under all of the body: its shading, and its own pictures behind the text)
+      expect([got.turned, got.fill, got.opacity, got.layer]).toEqual([-45, 'rgb(192, 192, 192)', '0.5', '-3'])
     }
     expect(v.errors).toEqual([])
   })

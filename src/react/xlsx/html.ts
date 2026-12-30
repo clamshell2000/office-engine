@@ -2,6 +2,7 @@ import { hex } from '../../core/html'
 import { declaredBy, type Declared } from '../../core/htmlcss'
 import { safeHref } from '../../core/url'
 import { parseTsv, tsvCell } from '../../core/xlsx/clip'
+import { isDateFormat, numberShown, POINT, type ShownSigns } from '../../core/xlsx/numfmt'
 import type { CellCss, PastedSheetCell } from '../../core/xlsx/types'
 
 /** the attribute of the HTML a copy puts on the clipboard: which copy it is */
@@ -21,9 +22,14 @@ export interface CopiedCell {
   numFmt?: string
   /** its value is text: not to be read as a number where it is pasted */
   text?: boolean
+  /** its value, where it is a number (a date as its serial from 1900) or a truth value */
+  value?: number | boolean
   /** [rows, columns] of the copy it is merged over */
   span?: [number, number]
 }
+
+/** in place of a format's code: a date as the settings of whoever reads it have it (the built-in format 14) */
+export const SHORT_DATE = 'Short Date'
 
 const VALIGN: Record<string, string> = { 'flex-start': 'top', center: 'middle', 'flex-end': 'bottom' }
 
@@ -48,17 +54,25 @@ function dressed(cell: CopiedCell | undefined): { style: string; marks: string }
   say('border-bottom', css.borderBottom)
   say('border-left', css.borderLeft)
   if (css.whiteSpace) out.push('word-wrap:break-word')
-  // (every sign escaped, as Excel writes a format in its CSS)
-  if (cell?.numFmt && cell.numFmt !== 'General') out.push(`mso-number-format:"${cell.numFmt.replace(/[\r\n]+/g, ' ').replace(/[^A-Za-z0-9\u0080-\uffff]/g, '\\$&')}"`)
-  return { style: attr(out.join(';')), marks: cell?.text ? ' x:str' : '' }
+  // (every sign escaped, as Excel writes a format in its CSS; the date of whoever reads it has a name)
+  if (cell?.numFmt === SHORT_DATE) out.push(`mso-number-format:"${SHORT_DATE}"`)
+  else if (cell?.numFmt && cell.numFmt !== 'General') out.push(`mso-number-format:"${cell.numFmt.replace(/[\r\n]+/g, ' ').replace(/[^A-Za-z0-9\u0080-\uffff]/g, '\\$&')}"`)
+  const { value } = cell ?? {}
+  return { style: attr(out.join(';')), marks: cell?.text ? ' x:str' : typeof value === 'number' ? ` x:num="${value}"` : value === undefined ? '' : ` x:bool="${value ? 'TRUE' : 'FALSE'}"` }
+}
+
+/** the signs numbers are written with, as Excel says them: it reads the text by those of its own computer otherwise */
+const separators = (signs: Pick<ShownSigns, 'decimal' | 'group'>) => {
+  const css = (s: string) => `"${s.replace(/[^A-Za-z0-9]/g, (c) => (c > '\u007f' ? `\\${c.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}` : `\\${c}`))}"`
+  return `mso-displayed-decimal-separator:${css(signs.decimal)};mso-displayed-thousand-separator:${css(signs.group)}`
 }
 
 /**
  * The HTML that goes on the clipboard with the text of copied cells: the cells as a table (one cell as plain words),
  * with their formats where `look` tells them ('covered': a place a merged cell lies over), marked with the id of the
- * copy. Null: nothing to write, or too many cells for a table.
+ * copy. `signs`: those the numbers of the text are written with. Null: nothing to write, or too many cells for a table.
  */
-export function copyHtml(id: string, text: string, look?: (row: number, col: number) => CopiedCell | 'covered' | undefined): string | null {
+export function copyHtml(id: string, text: string, look?: (row: number, col: number) => CopiedCell | 'covered' | undefined, signs: Pick<ShownSigns, 'decimal' | 'group'> = POINT): string | null {
   if (!text) return null
   // (counted before the text is read cell by cell: a column of a million cells is not)
   for (let i = 0, n = 1; i < text.length; i++) if ((text[i] === '\t' || text[i] === '\n') && ++n > HTML_CELLS) return null
@@ -67,7 +81,7 @@ export function copyHtml(id: string, text: string, look?: (row: number, col: num
   if (rows.length === 1 && rows[0].length === 1) {
     const cell = look?.(0, 0)
     const { style, marks } = dressed(cell === 'covered' ? undefined : cell)
-    return `<meta charset="utf-8"><span ${COPY}="${id}"${marks} style="${style}">${esc(rows[0][0])}</span>`
+    return page(`<span ${COPY}="${id}"${marks} style="${style};${attr(separators(signs))}">${esc(rows[0][0])}</span>`)
   }
   const td = (v: string, r: number, c: number) => {
     const cell = look?.(r, c)
@@ -77,8 +91,11 @@ export function copyHtml(id: string, text: string, look?: (row: number, col: num
     return `<td${across > 1 ? ` colspan="${across}"` : ''}${down > 1 ? ` rowspan="${down}"` : ''}${marks} style="${style}">${esc(v)}</td>`
   }
   const body = rows.map((r, i) => `<tr>${r.map((v, c) => td(v, i, c)).join('')}</tr>`).join('')
-  return `<meta charset="utf-8"><table ${COPY}="${id}"><tbody>${body}</tbody></table>`
+  return page(`<table ${COPY}="${id}"><tbody>${body}</tbody></table>`, `<style>table{${separators(signs)}}</style>`)
 }
+
+/** a page of the clipboard: Excel reads `x:` where it knows the letter, and on a Mac merged cells and looks between the two marks alone */
+const page = (what: string, head = '') => `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="utf-8">${head}</head><body><!--StartFragment-->${what}<!--EndFragment--></body></html>`
 
 /** the copy the HTML of a clipboard is marked with */
 export const copyIdOf = (html: string) => new RegExp(`${COPY}="([a-z0-9-]+)"`).exec(html)?.[1]
@@ -109,8 +126,8 @@ export function holdsCopy(copy: CopyOnClipboard, text: string, html: string | un
  * Puts the text of a copy and its HTML on the clipboard, outside a copy event. A browser that takes no HTML from a
  * page gets the text alone.
  */
-export async function writeCopy(text: string, id: string, look?: Parameters<typeof copyHtml>[2]): Promise<void> {
-  const html = copyHtml(id, text, look)
+export async function writeCopy(text: string, id: string, look?: Parameters<typeof copyHtml>[2], signs?: ShownSigns): Promise<void> {
+  const html = copyHtml(id, text, look, signs)
   if (html && typeof ClipboardItem !== 'undefined' && navigator.clipboard.write) {
     try {
       return await navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })])
@@ -124,7 +141,7 @@ export async function writeCopy(text: string, id: string, look?: Parameters<type
 /** a copy whose cells are read after its event: `write` puts them on the clipboard, `drop` leaves the clipboard as it is */
 export interface LaterCopy {
   id: string
-  write(text: string, look?: Parameters<typeof copyHtml>[2]): Promise<void>
+  write(text: string, look?: Parameters<typeof copyHtml>[2], signs?: ShownSigns): Promise<void>
   drop(): void
 }
 
@@ -155,10 +172,10 @@ export function laterCopy(data: DataTransfer): LaterCopy {
   return {
     id,
     drop: () => give(null),
-    async write(text, look) {
-      const html = copyHtml(id, text, look)
+    async write(text, look, signs) {
+      const html = copyHtml(id, text, look, signs)
       give(html ? [text, html] : null)
-      if (!(html && early && (await early))) await writeCopy(text, id, look)
+      if (!(html && early && (await early))) await writeCopy(text, id, look, signs)
     },
   }
 }
@@ -168,7 +185,8 @@ export async function readClipboard(): Promise<{ text: string; html: string | un
   const clipboard = navigator.clipboard
   if (clipboard.read) {
     try {
-      const items = await clipboard.read()
+      // (a browser that cleans the HTML it gives takes Excel's rules out of it, and its signs with them)
+      const items = await (clipboard.read as (options?: { unsanitized: string[] }) => Promise<ClipboardItems>).call(clipboard, { unsanitized: ['text/html'] })
       const of = async (type: string) => {
         const item = items.find((x) => x.types.includes(type))
         return item ? (await item.getType(type)).text() : ''
@@ -296,9 +314,9 @@ const NAMED: Record<string, string> = {
   fuchsia: '#ff00ff', lime: '#00ff00', aqua: '#00ffff', orange: '#ffa500', windowtext: '#000000', window: '#ffffff',
 }
 
-/** the color a value names (`background` may say more beside it) */
+/** the color a value names (`background` may say more beside it: the name of a picture is no color) */
 function colorIn(value: string | undefined): string | undefined {
-  for (const [word] of value?.matchAll(/#[0-9a-f]+|rgba?\([^)]*\)|[a-z-]+/gi) ?? []) {
+  for (const [word] of value?.replace(/url\((?:"[^"]*"|'[^']*'|[^()]*)\)/gi, ' ').matchAll(/#[0-9a-f]+|rgba?\([^)]*\)|[a-z-]+/gi) ?? []) {
     const c = hex(word) ?? NAMED[word.toLowerCase()]
     if (c) return c
   }
@@ -326,13 +344,54 @@ function json(el: Element, name: string): Record<string, unknown> | undefined {
   }
 }
 
-/** what a cell holds and how it shows, where the clipboard says (Google Sheets, Excel); `css`: its declarations */
-function valueOf(td: Element, text: string, css: Map<string, Declared>): Pick<PastedSheetCell, 'v' | 'numFmt'> {
+/** the signs a table says its numbers are written with (Excel: those of the computer it was copied on) */
+function signsOf(css: Map<string, Declared>): ShownSigns | undefined {
+  const [decimal, group] = ['decimal', 'thousand'].map((x) => css.get(`mso-displayed-${x}-separator`)).map((x) => x && unescapeCss(x.value))
+  return decimal && /^[^\w\s]$/.test(decimal) && group !== undefined && /^\W?$/.test(group) && group !== decimal ? { decimal, group } : undefined
+}
+
+/** the number `text` is, written in `signs` and with no more than a sign around it */
+function plainNumber(text: string, { decimal, group }: ShownSigns): number | undefined {
+  let t = text.replace(/\s/g, ' ').trim()
+  const g = /\s/.test(group) ? ' ' : group
+  if (g && t.includes(g)) {
+    // (between thousands only, or lakhs: the point of `1.25` or `1.2.3` groups nothing where the decimal sign is a comma)
+    const at = g.replace(/[\\^$.*+?()[\]{}|/-]/g, '\\$&')
+    const [whole, ...rest] = t.split(decimal)
+    if (!new RegExp(`^[-+(]?\\d{1,3}(?:${at}\\d{2,3})*${at}\\d{3}[)%]*$`).test(whole) || rest.join('').includes(g)) return undefined
+    t = t.split(g).join('')
+  }
+  if (decimal !== '.') t = t.includes('.') ? '' : t.replace(decimal, '.')
+  const m = /^([-+(]?)(\d+(?:\.\d*)?|\.\d+)(e[-+]?\d+)?(%?)(\)?)$/i.exec(t)
+  if (!m || (m[1] === '(') !== !!m[5]) return undefined
+  const n = Number(m[2] + (m[3] ?? '')) * (m[1] === '-' || m[1] === '(' ? -1 : 1)
+  return m[4] ? Number((n / 100).toPrecision(15)) : n || 0
+}
+
+/**
+ * The value of a cell that shows `text` in the format `code` on a computer with `signs`. A number in no format of its own
+ * has no signs between its thousands: what looks like one there is text. Undefined: `text` is read as if it was typed.
+ */
+export function writtenIn(text: string, code: string | undefined, signs: ShownSigns): number | string | undefined {
+  if (!text || /^(?:true|false|#.*)$/i.test(text)) return undefined
+  const n = numberShown(text, code, signs)
+  if (n !== undefined) return n
+  if (!code) return /[%()]/.test(text) || (signs.group && text.includes(signs.group)) ? text : (plainNumber(text, { ...signs, group: '' }) ?? text)
+  // (a date is one that is read as a date or none: without its signs `01.02.` would be 102; `/` in a format is what
+  // parts a date on that computer)
+  if (isDateFormat(code)) return code.includes('/') && !text.includes('/') ? numberShown(text.replace(/[-.]/g, '/'), code, signs) : undefined
+  return plainNumber(text, signs)
+}
+
+/** what a cell holds and how it shows, where the clipboard says (Google Sheets, Excel); `css`: its declarations; `signs`: see `signsOf` */
+function valueOf(td: Element, text: string, css: Map<string, Declared>, signs?: ShownSigns): Pick<PastedSheetCell, 'v' | 'numFmt'> {
   const out: Pick<PastedSheetCell, 'v' | 'numFmt'> = {}
   const mso = css.get('mso-number-format')?.value
+  let ofReader = false
   if (mso) {
     const code = unescapeCss(mso)
     const named = MSO_FORMATS[code.toLowerCase()]
+    ofReader = !!named && /date/i.test(code)
     // (a name of Excel's that is not one of these says nothing a code could: "Currency")
     if (named || !/^[a-z ]+$/i.test(code) || /^[dmyhs]+$/i.test(code)) out.numFmt = named ?? code
   }
@@ -364,6 +423,11 @@ function valueOf(td: Element, text: string, css: Map<string, Declared>): Pick<Pa
   if (out.numFmt === 'General') delete out.numFmt
   // (Excel's Text cells)
   if (out.numFmt === '@' && out.v === undefined && text !== '') out.v = text
+  // (a date in the order of that computer, which it does not say, is read in the order of this one)
+  if (signs && out.v === undefined && !ofReader) {
+    const v = writtenIn(text, out.numFmt, signs)
+    if (v !== undefined) out.v = v
+  }
   return out
 }
 
@@ -380,19 +444,15 @@ function borderLine(value: string): NonNullable<PastedSheetCell['borders']>['top
   return [style, colorIn(value.replace(/\b(solid|dashed|dotted|double)\b/i, '')) ?? '#000000']
 }
 
-/** the elements from a cell down to where its text is: each the only thing that holds text in the one above */
+/** the elements from a cell down to where its text is: each the only one that holds text in the one above (Word ends each paragraph with an empty `<o:p>`) */
 function wrappers(td: Element): Element[] {
   const out = [td]
   for (let el = td; ; ) {
-    let only: Element | undefined
-    for (const n of Array.from(el.childNodes)) {
-      if (n.nodeType === 3 && !/\S/.test(n.nodeValue ?? '')) continue
-      if (n.nodeType === 8 || n.nodeName === 'BR') continue
-      if (n.nodeType !== 1 || only) return out
-      only = n as Element
-    }
-    if (!only) return out
-    out.push((el = only))
+    const parts = Array.from(el.childNodes).filter((n) => (n.nodeType === 3 ? /\S/.test(n.nodeValue ?? '') : n.nodeType === 1 && n.nodeName !== 'BR'))
+    // (one alone may be empty; of several, those with text count)
+    const [only, more] = parts.length > 1 ? parts.filter((n) => /[^\s\u00a0]/.test(n.textContent ?? '')) : parts
+    if (only?.nodeType !== 1 || more) return out
+    out.push((el = only as Element))
   }
 }
 
@@ -456,6 +516,7 @@ export function readTable(html: string, text: string): (PastedSheetCell | null)[
   if (!table || !doc.body) return null
   if (text && (doc.querySelectorAll('table').length !== 1 || wordsOutside(doc.body))) return null
   const declared = declaredBy(Array.from(doc.querySelectorAll('style'), (s) => s.textContent ?? ''))
+  const signs = signsOf(declared(table))
   const out: (PastedSheetCell | null)[][] = []
   /** the places cells above and to the left cover, by row */
   const covered: Set<number>[] = []
@@ -473,7 +534,7 @@ export function readTable(html: string, text: string): (PastedSheetCell | null)[
       if ((count += across * down) > TABLE_CELLS) return null
       const at = line.length
       const words = linesIn(td).join('\n')
-      line.push({ text: words, ...valueOf(td, words, declared(td)), ...lookOf(td, declared), ...(across > 1 || down > 1 ? { span: [down, across] as [number, number] } : {}) })
+      line.push({ text: words, ...valueOf(td, words, declared(td), signs), ...lookOf(td, declared), ...(across > 1 || down > 1 ? { span: [down, across] as [number, number] } : {}) })
       for (let k = 1; k < across; k++) line.push(null)
       for (let k = 1; k < down; k++) for (let x = 0; x < across; x++) (covered[r + k] ??= new Set()).add(at + x)
     }

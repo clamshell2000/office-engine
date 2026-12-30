@@ -3,7 +3,13 @@ import type { ChartModel } from '../xlsx/chart'
 import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
-export type Fill =
+/**
+ * `under`: the fill is the slide's background and spans the slide, not the shape: what of it lies under the shape shows
+ * (a shape of *Slide background fill*, `useBgFill`)
+ */
+export type Fill = FillPaint & { under?: true }
+
+type FillPaint =
   /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
   | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
   /**
@@ -50,7 +56,14 @@ export type EndSize = 'sm' | 'med' | 'lg'
 export interface Stroke {
   c: string
   w: number
+  /** dash and gap lengths, px, one after the other, as the file says them (with the caps in the dashes: `dashArray`) */
   dash?: string
+  /** how its ends and those of its dashes look; absent: flat */
+  cap?: 'round' | 'square'
+  /** its corners; absent: round */
+  join?: 'miter' | 'bevel'
+  /** how far a pointed corner reaches, in widths of the line */
+  miter?: number
   /** a compound line: dbl, thickThin, thinThick, tri (absent: one line) */
   cmpd?: string
   /** line ends: triangle, stealth, diamond, oval, arrow */
@@ -70,7 +83,15 @@ export interface Shadow {
   dy: number
   sx?: number
   sy?: number
-  /** the point the shadow is scaled about: tl, t, tr, l, ctr, r, bl, b (default), br */
+  /** slanted: how many degrees its upright lines lean (`kx`), and its level ones (`ky`) */
+  kx?: number
+  ky?: number
+  /**
+   * of a shadow scaled or slanted: it does not turn with its shape (`rotWithShape="0"`), and is laid out as the slide is,
+   * about the point `algn` names of the box around the turned shape
+   */
+  still?: true
+  /** the point the shadow is scaled and slanted about: tl, t, tr, l, ctr, r, bl, b (default), br */
   algn?: string
 }
 
@@ -238,6 +259,14 @@ export interface TextBody {
   lnReduce?: number
 }
 
+/** the effects of a group that holds an element (see group-fx.ts) */
+export interface GroupFx {
+  /** one group's, the same on all it holds */
+  key: string
+  shadow?: Shadow
+  effects?: Effects
+}
+
 /** `top`: id of the slide-level element (selection / move); `sid`: own id of a text shape (text editing); `action`: the shape's own, or its group's */
 export type SlideEl = (
   /**
@@ -264,6 +293,8 @@ export type SlideEl = (
 ) & {
   top?: number
   action?: ClickAction
+  /** the groups with effects of their own that hold it, the outermost first */
+  grpFx?: GroupFx[]
   /** the alternative text the file gives (`descr`) a picture, a chart, a table, a diagram or a group */
   alt?: string
   /** drawn for a graphic frame a group holds (an object's preview): it has no fill or outline of its own, as the frame has none */
@@ -294,6 +325,18 @@ export interface ShapeClip {
   /** by the relationship id the shapes name */
   rels: Record<string, ClipRel>
   parts: ClipPart[]
+  /** the animations of the shapes (a `p:timing` of theirs alone, see `timing.ts`) */
+  timing?: string
+  /** how many effects of theirs also need another shape, and are not in `timing` */
+  effectsLeft?: number
+  /** by id, a mark of each shape not copied a click on which starts some of `timing` */
+  triggers?: Record<string, string>
+  /** a mark of all the slide's animations said of the shapes: a cut pasted back on it takes them all up again */
+  said?: string
+  /** the definitions (`a:tblStyle`) of the styles the shapes' tables name */
+  styles?: string[]
+  /** the names of the custom shows the shapes open, by number */
+  shows?: Record<string, string>
   /** of the copying deck: the shapes (index in `shapes`, id on the slide) a paste could not bring back whole */
   stays?: [number, number][]
 }
@@ -389,6 +432,8 @@ export interface SlideModel {
   title?: string
   /** in the answer to a paste that could not bring all of what was copied */
   pasteLeft?: true
+  /** of the slide read after a text was written in a room: the text holds what others changed besides */
+  merged?: true
 }
 
 export interface PresentationMeta {

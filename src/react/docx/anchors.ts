@@ -11,7 +11,8 @@ export const shownText = (p: Paragraph) => runsText(p.runs.filter((r) => r.t !==
 const has = (b: Block, name: string): boolean =>
   b.t === 'p' ? !!b.bm?.some((x) => x.toLowerCase() === name) : b.t === 'tbl' && b.rows.some((r) => r.cells.some((c) => c.blocks.some((x) => has(x, name))))
 
-const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '').replace(/ /g, '-')
+/** the name GitHub and this viewer give a heading by its words */
+export const slug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_ -]/gu, '').replace(/ /g, '-')
 
 /** index of the block of `blocks` that `name` (without its `#`) is in, or -1 */
 export function anchorBlock(blocks: Block[], name: string): number {

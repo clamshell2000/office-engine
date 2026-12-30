@@ -48,7 +48,9 @@ function scan(src: string): Scan {
   } catch (e) {
     if (!(e instanceof FormulaSyntaxError)) return { toks: [], tail: 0, openString: false }
     const pos = Math.max(0, Math.min(e.pos, src.length))
-    const head = pos > 0 ? scan(src.slice(0, pos)) : { toks: [], tail: 0, openString: false }
+    // (a failure at the very end, `Sheet1!` with nothing behind it, is looked for one character short: asked of the
+    // same text again it would fail the same way for ever)
+    const head = pos > 0 ? scan(src.slice(0, Math.min(pos, src.length - 1))) : { toks: [], tail: 0, openString: false }
     if (head.tail < pos) return head
     return { toks: head.toks, tail: pos, openString: e.message === 'unterminated string' }
   }
@@ -118,6 +120,49 @@ export function formulaContext(text: string, caret: number): FormulaContext {
     out.pointable = okBefore && okAfter
   }
   return out
+}
+
+/**
+ * A formula being typed, or a reference in a box, after rows, columns or cells moved or something was renamed: what is
+ * finished of it is rewritten by `rewrite`, as a cell's formula is (unfinished brackets are no hindrance), and what
+ * cannot be read yet is left as typed. `body` is without the `=`. `at`: places in it (the caret, a selection), each
+ * returned where the same letters are now.
+ */
+export function followTyped(body: string, rewrite: (formula: string) => string, at: readonly number[] = []): { text: string; at: number[] } {
+  // (a sheet's name and `!` with no cell after them yet: kept apart, as nothing can be read with them at the end)
+  const sheet = /(?:'(?:[^']|'')*'|[\p{L}_][\p{L}\p{N}_.]*)!$/u.exec(body)?.[0] ?? ''
+  const { toks, tail } = scan(body.slice(0, body.length - sheet.length))
+  const head = body.slice(0, tail)
+  let rest = body.slice(tail)
+  let next = head && rewrite(head)
+  // (it follows a rename: asked about with a cell put behind it)
+  if (sheet && rest === sheet) {
+    const probed = rewrite(sheet + 'A1')
+    // (A1 itself may be gone: `#REF!` has a `!` of its own)
+    rest = probed.replace(/(?:#REF!|\$?[A-Z]+\$?\d+)$/, '')
+  }
+  const text = next + rest
+  if (text === body) return { text, at: [...at] }
+  const now = scan(next).toks
+  const old = head ? toks : []
+  const move = (p: number): number => {
+    // (past what was rewritten: as far from the end as before)
+    if (p >= tail) return next.length + Math.min(p - tail, rest.length)
+    if (old.length === now.length) {
+      for (let i = 0; i < old.length; i++) {
+        if (p > old[i].e) continue
+        const off = p - old[i].s
+        return p === old[i].e ? now[i].e : now[i].s + Math.min(off, now[i].e - now[i].s)
+      }
+      return next.length
+    }
+    let pre = 0
+    while (pre < head.length && head[pre] === next[pre]) pre++
+    let suf = 0
+    while (suf < head.length - pre && head[head.length - 1 - suf] === next[next.length - 1 - suf]) suf++
+    return p <= pre ? p : p >= head.length - suf ? p + next.length - head.length : next.length - suf
+  }
+  return { text, at: at.map(move) }
 }
 
 /** Names of the functions formula `text` calls: upper case, each once, in the order written (as far as the text can be read). */

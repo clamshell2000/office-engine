@@ -84,6 +84,12 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
   return lo
 }
 
+/**
+ * The space above paragraph `i` of a text (px): none above the first one, whatever it says. PowerPoint leaves that out
+ * (a box it made as high as its text is saved without it), in a shape and in a table cell.
+ */
+export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p

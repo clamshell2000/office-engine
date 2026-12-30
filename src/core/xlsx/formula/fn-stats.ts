@@ -163,6 +163,16 @@ function aggregate(c: Conditions, name: string, of: (vs: Value[]) => number): nu
   return result
 }
 
+/**
+ * Whole columns and rows are read down to the last used cell only: how many of the cells below it match, `read` being
+ * the size of the part that was read. All of them are empty, so they match when every condition holds for an empty cell.
+ */
+function emptyMatches(ranges: Val[], tests: Matcher[], read: number): number {
+  const first = ranges[0]
+  if (!(first instanceof RangeV) || !ranges.every((r) => r instanceof RangeV && r.h === first.h && r.w === first.w)) return 0
+  return tests.every((test) => test(null)) ? Math.max(0, first.h * first.w - read) : 0
+}
+
 /** how many cells match */
 function count(a: Val[], ev: Ev): number {
   // a running count (COUNTIF(A$1:A7,A7) filled down): the range first, as it is read, then what is looked for
@@ -170,15 +180,16 @@ function count(a: Val[], ev: Ev): number {
     const run = ev.running(a[0])
     if (run) {
       const c = ev.scalar(a[1])
-      const eq = criteria(c).equals
-      const at = eq && run.cells.where(eq)
-      if (!at) return matched(conditions(null, [a[0], c], ev)).length
-      return below(at, run.n)
+      const test = criteria(c)
+      const at = test.equals && run.cells.where(test.equals)
+      const found = at ? below(at, run.n) : matched(conditions(null, [a[0], c], ev)).length
+      return found + emptyMatches([a[0]], [test], run.n)
     }
   }
   const c = conditions(null, a, ev)
   const found = candidates(c)
-  return found && !found.rest.length ? found.at.length : matched(c, found).length
+  const read = c.ranges[0].length * c.ranges[0][0].length
+  return (found && !found.rest.length ? found.at.length : matched(c, found).length) + emptyMatches(a.filter((_, i) => i % 2 === 0), c.tests, read)
 }
 
 /** Numbers among matched values (errors propagate). */
@@ -289,18 +300,12 @@ export const STATS: Record<string, FnDef> = {
         )
     return t ? t.count : n
   }),
+  // (an empty cell of a range is not counted; one that SORT, FILTER… took over into an array is)
   COUNTA: A(1, INF, (a, ev) => {
     let n = 0
     const add = (v: Value) => v !== null && n++
     const t = tally(a, ev, add)
-    if (t === undefined)
-      for (const x of a)
-        visit(
-          x,
-          ev,
-          add,
-          () => n++,
-        )
+    if (t === undefined) for (const x of a) x instanceof ArrayV && !x.cells && !ev.blanks ? (n += x.h * x.w) : visit(x, ev, add, () => n++)
     return t ? t.filled : n
   }),
   COUNTBLANK: A(1, 1, ([x], ev) => {

@@ -1,6 +1,6 @@
 /** Cells as text on the clipboard: tab separated, a line per row, as spreadsheet programs write and read them. */
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, renameSheetInFormula, shiftFormula, shiftFormulaBy, translateFormula, type MoveOp, type ShiftOp } from './formula'
-import { MAX_COL } from './limits'
+import { MAX_COL, MAX_TEXT_ROWS } from './limits'
 import type { ClipCell, HeaderRename, Range, Relocation, XlsxClip, XlsxEditResult } from './types'
 
 /** the block of cells a cut is to move when it is pasted: its sheet (part path), top left cell and size */
@@ -67,6 +67,8 @@ export interface PendingCut {
   /** the sheet the formulas are read on: its path and name */
   sheet: string
   name: string
+  /** the sheet whose own names the formulas use, where that is another by now: the one the cells were on first (its path) */
+  names?: string
   cells: ClipCell[][]
   /**
    * The cut as it was before each of the last changes of this copy that moved cells, oldest first: an Undo of the last
@@ -153,17 +155,23 @@ export function copiedBlock({ sheet, range: g, cells, rows }: XlsxClip, name: st
  * Cells copied as a paste writes them: its formulas are moved from row `rows[i]` and column `c0 + j`. (Columns
  * inserted among those copied leave them further apart than the block is: the formulas make up for it.)
  */
-export function pasteCopy({ sheet, cells, lines }: PendingCut): { cells: ClipCell[][]; sheet: string; rows: number[]; c0: number } {
+export function pasteCopy({ sheet, names, cells, lines }: PendingCut): { cells: ClipCell[][]; sheet: string; names?: string; rows: number[]; c0: number } {
   const { rows, cols } = lines!
   const c0 = cols.reduce((m, c, j) => Math.max(m, c - j), 0)
-  return { cells: cols.every((c, j) => c - j === c0) ? cells : cells.map((row) => row.map((x, j) => shiftedClip(x, 0, c0 + j - cols[j]))), sheet, rows, c0 }
+  return { cells: cols.every((c, j) => c - j === c0) ? cells : cells.map((row) => row.map((x, j) => shiftedClip(x, 0, c0 + j - cols[j]))), sheet, ...(names !== undefined ? { names } : {}), rows, c0 }
 }
 
 /** what a change does to the formulas of cells copied: a shift (the lines gone by then), or else each in its own way */
 type Step = { shift: ShiftOp & { sheet: string }; lines: CopyLines } | { map: (f: string, keep: boolean | undefined, i: number, j: number) => string }
 
+/** `names` of cells that went from their sheet to sheet `to` */
+const namesOf = (at: Pick<PendingCut, 'sheet' | 'names'>, to: string) => (at.sheet === to ? {} : { names: at.names ?? at.sheet })
+
+/** `sheet` and `names` of cells when sheet `gone` is deleted: a path that no sheet has, as the next one added may get its path */
+const without = (at: Pick<PendingCut, 'sheet' | 'names'>, gone: string) => ({ sheet: at.sheet === gone ? '' : at.sheet, ...(at.names === gone ? { names: '' } : {}) })
+
 /** where cells copied are: their sheet and lines */
-type Copied = Pick<PendingCut, 'sheet' | 'name'> & { lines: CopyLines }
+type Copied = Pick<PendingCut, 'sheet' | 'name' | 'names'> & { lines: CopyLines }
 
 /**
  * What a change does to cells copied: where they are then, and what becomes of their formulas. The cells are not
@@ -183,7 +191,7 @@ function copyStep(copy: Copied, change: CutChange, nameOf: (path: string) => str
   if (change.kind === 'drop') {
     const gone = name(change.sheet)
     // (copied from the sheet deleted: the next one to have its file name is another)
-    return { copy: change.sheet === copy.sheet ? { ...copy, sheet: '' } : copy, ...(gone === undefined ? {} : { step: { map: (f: string) => dropSheetInFormula(f, gone, change.order) } }) }
+    return { copy: change.sheet === copy.sheet || change.sheet === copy.names ? { ...copy, ...without(copy, change.sheet) } : copy, ...(gone === undefined ? {} : { step: { map: (f: string) => dropSheetInFormula(f, gone, change.order) } }) }
   }
   // (a sort puts the cells of a copy elsewhere and moves their relative references with them: pasted, they are the same)
   if (change.kind === 'sort') return { copy }
@@ -217,7 +225,7 @@ function copyStep(copy: Copied, change: CutChange, nameOf: (path: string) => str
   const [rs, cs] = [live(rows, lines.lostRows), live(cols, lines.lostCols)]
   // all of them moved: the copy is of the cells where they are now
   if (change.from === copy.sheet && rs.length && cs.length && rs.every((r) => cs.every((c) => within(r, c)))) {
-    return { copy: { sheet: change.to, name: to, lines: { ...lines, rows: rows.map((r) => r + dr), cols: cols.map((c) => c + dc) } }, step: { map: (f, keep) => moveRefsInFormula(f, op, to, copy.name, keep) } }
+    return { copy: { sheet: change.to, name: to, ...namesOf(copy, change.to), lines: { ...lines, rows: rows.map((r) => r + dr), cols: cols.map((c) => c + dc) } }, step: { map: (f, keep) => moveRefsInFormula(f, op, to, copy.name, keep) } }
   }
   // else those that stayed read what they read now; those moved away or written over are pasted as they were
   const gone = (i: number, j: number) => !!lines.lostRows?.has(i) || !!lines.lostCols?.has(j) || (change.from === copy.sheet && within(rows[i], cols[j])) || (change.to === copy.sheet && within(rows[i], cols[j], dr, dc))
@@ -339,6 +347,13 @@ export function cutFrom({ from, cells }: { from: { r0: number; c0: number }; cel
   return { r0: from.r0, c0: from.c0, r1: from.r0 + cells.length - 1, c1: from.c0 + cells.reduce((m, row) => Math.max(m, row.length), 0) - 1 }
 }
 
+/** `cutFrom` with the empty rows and columns the selection ended in (`size`): a table with an empty last row lies whole in it */
+export function cutBlock(op: { from: { r0: number; c0: number }; cells: ClipCell[][]; size?: unknown }): Range {
+  const g = cutFrom(op)
+  const { h, w } = blockSize(op.cells, op.size, g.r0, g.c0, MAX_TEXT_ROWS)
+  return { r0: g.r0, c0: g.c0, r1: Math.max(g.r1, g.r0 + h - 1), c1: Math.max(g.c1, g.c0 + w - 1) }
+}
+
 /** cells cut from the sheet at path `sheet`, named `name`, once clearing them there renamed columns of a table (its header cells were among them) */
 export function clearedClip(cells: ClipCell[][], from: { sheet: string; r0: number; c0: number }, name: string, renames: HeaderRename[]): ClipCell[][] {
   return pasteCut(carryCut(pendingCut(cells, from.sheet, name, from.r0, from.c0), { kind: 'columns', renames }, () => undefined), from, name)
@@ -360,7 +375,7 @@ export type CutChange = Relocation | { kind: 'rename'; sheet: string; was: strin
 /** the pending cut after a change elsewhere, or after one that ends the move. `nameOf`: a sheet's name before it. */
 export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: string) => string | undefined): PendingCut {
   if (cut.lines) {
-    const was = { sheet: cut.sheet, name: cut.name, lines: cut.lines }
+    const was = { sheet: cut.sheet, name: cut.name, names: cut.names, lines: cut.lines }
     const { copy, step } = copyStep(was, change, nameOf)
     if (copy === was && !step) return cut
     return { ...cut, ...copy, cells: step ? mapClip(cut.cells, through([step])) : cut.cells }
@@ -383,14 +398,14 @@ export function carryCut(cut: PendingCut, change: CutChange, nameOf: (path: stri
   } else if (change.kind === 'drop') {
     const gone = name(change.sheet)
     // (cut from the sheet deleted: the next one to have its file name is another)
-    if (change.sheet === cut.sheet) next.sheet = ''
+    Object.assign(next, without(cut, change.sheet))
     // (of the sheet deleted, the references name it before it goes: written for another sheet, moving nothing)
     const named: MoveOp = { from: '?', to: '?', r0: 0, c0: 0, r1: 0, c1: 0, dr: 0, dc: 0 }
     if (gone !== undefined) next.cells = mapClip(cut.cells, (f, keep) => dropSheetInFormula(change.sheet === cut.sheet ? moveRefsInFormula(f, named, '?', cut.name, keep) : f, gone, change.order))
   } else if (change.kind === 'move') {
     const [from, to] = [name(change.from), name(change.to)]
     // (the emptied cells went along to another sheet: what they read is read from there)
-    if (next.at && cut.at && next.at.sheet !== cut.at.sheet) [next.sheet, next.name] = [change.to, to ?? cut.name]
+    if (next.at && cut.at && next.at.sheet !== cut.at.sheet) Object.assign(next, { sheet: change.to, name: to ?? cut.name, ...namesOf(cut, change.to) })
     const { range, dr, dc } = change
     if (from !== undefined && to !== undefined) next.cells = mapClip(cut.cells, (f, keep) => moveRefsInFormula(f, { from, to, ...range, dr, dc }, next.name, cut.name, keep))
   }

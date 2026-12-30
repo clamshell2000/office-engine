@@ -187,9 +187,9 @@ describe('Download as', () => {
     expect(txt.text).toContain('Slide 5')
   })
 
-  test('web page: pages, pictures embedded', async () => {
+  test('web page: a document flows, slides are pages, pictures embedded', async () => {
     for (const [src, pages, needle] of [
-      ['samples/sample.docx', 2, 'Quarterly Report'],
+      ['samples/sample.docx', 0, 'Quarterly Report'],
       ['samples/sample.pptx', 5, 'office-engine'],
       ['samples/sample.xlsx', 0, 'Sales by region'],
     ] as const) {
@@ -201,6 +201,10 @@ describe('Download as', () => {
       expect(html.text).not.toContain('blob:')
       const n = (html.text.match(/class="de-print-page"/g) ?? []).length
       if (pages) expect(n).toBeGreaterThanOrEqual(pages)
+      if (src.endsWith('docx')) {
+        expect(n).toBe(0)
+        expect(html.text).toContain('class="de-flow-section de-doc"')
+      }
       if (src.endsWith('pptx')) {
         expect(n).toBe(5)
         expect(html.text).toContain('data:image/')
@@ -240,7 +244,7 @@ describe('Download as', () => {
     expect(v.errors).toEqual([])
   })
 
-  test('web page of a document: a header row shown again, and a heading in a text box of a heading, repeat no id and no heading', async () => {
+  test('web page of a document: a header row of a long table is there once, and a heading in a text box of a heading, repeat no id and no heading', async () => {
     const h = (level: number) => `<w:pPr><w:outlineLvl w:val="${level}"/></w:pPr>`
     const mark = (name: string, id: number) => `<w:bookmarkStart w:id="${id}" w:name="${name}"/><w:bookmarkEnd w:id="${id}"/>`
     const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="9000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
@@ -265,8 +269,8 @@ describe('Download as', () => {
       nested: document.querySelectorAll(':is(h1,h2,h3,h4,h5,h6) :is(h1,h2,h3,h4,h5,h6)').length,
       h5: document.querySelector('h5')?.textContent?.includes('Around'),
     }))
-    // the table runs over several pages, its header row shown on each
-    expect(got.rows).toBeGreaterThan(1)
+    // the table is one, over several pages of the screen: its header row is there once (and repeats on paper)
+    expect(got.rows).toBe(1)
     expect(got).toMatchObject({ headRow: 1, h4: 1, inBox: 1, nested: 0, h5: true })
     await page.close()
     expect(v.errors).toEqual([])

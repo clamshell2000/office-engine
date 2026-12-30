@@ -108,7 +108,7 @@ export function textFor(n: RNode, deleted: boolean): RNode {
     const l = local(x.q)
     if (APART.has(l)) return x
     const name = (deleted ? DELETED_NAME : KEPT_NAME)[l]
-    const out = name ? { ...x, q: prefixOf(x.q) + name } : textFor(x, deleted || l === 'del' || l === 'moveFrom')
+    const out = name ? { ...x, q: prefixOf(x.q) + name } : textFor(x, deleted || l === 'del')
     changed ||= out !== x
     return out
   })

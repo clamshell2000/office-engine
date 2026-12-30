@@ -7,7 +7,7 @@ import { describe, expect, test } from 'bun:test'
 import { BlobSource } from '../src/core/source'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
-import { lineRoom } from '../src/core/docx/wrap'
+import { bandsOf, lineRoom } from '../src/core/docx/wrap'
 import type { DrawItem, Page } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
@@ -71,6 +71,85 @@ describe('the side text goes on (wp:wrapSquare wrapText)', () => {
     const fl = { hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap: 'square' as const, side: 'largest', dist: [0, 0, 0, 0] as [number, number, number, number] }
     expect(lineRoom([{ x: 100, y: 0, w: 100, h: 50, fl }], 0, 600, 0, 16)).toEqual({ x: 200, w: 400, top: 0 })
     expect(lineRoom([{ x: 400, y: 0, w: 100, h: 50, fl }], 0, 600, 0, 16)).toEqual({ x: 0, w: 400, top: 0 })
+  })
+})
+
+describe('the strips the screen keeps free beside floats', () => {
+  const fl = (side: string, wrap: 'square' | 'topAndBottom' = 'square') => ({ hRel: 'column', x: 0, vRel: 'paragraph', y: 0, wrap, side, dist: [0, 0, 0, 0] as [number, number, number, number] })
+
+  test('a line at a time, as a line of the PDF asks for its room', () => {
+    // (two on one line leave it the middle, then only the lower one is left)
+    const two = [
+      { x: 0, y: 0, w: 100, h: 20, fl: fl('bothSides') },
+      { x: 500, y: 0, w: 100, h: 40, fl: fl('bothSides') },
+    ]
+    expect(bandsOf(two, 0, 600, 0, 16)).toEqual([
+      { y: 0, h: 32, left: 100, right: 100 },
+      { y: 32, h: 16, left: 0, right: 100 },
+    ])
+  })
+
+  test('the whole width where no line stands, from the top of the block', () => {
+    expect(bandsOf([{ x: 100, y: 200, w: 100, h: 30, fl: fl('bothSides', 'topAndBottom') }], 96, 600, 184, 16)).toEqual([{ y: 16, h: 30, left: 600, right: 0 }])
+    expect(bandsOf([{ x: 0, y: 0, w: 100, h: 30, fl: fl('bothSides') }], 0, 600, 100, 16)).toEqual([])
+  })
+})
+
+describe('a drop cap (w:framePr w:dropCap)', () => {
+  // (a letter of 36 pt is 48 px wide, in a line 48 px high: three lines of the text; 144 twips between are 9.6 px)
+  const cap = (kind: 'drop' | 'margin', text = 'Q') => `<w:p><w:pPr><w:keepNext/><w:framePr w:dropCap="${kind}" w:lines="3" w:hSpace="144" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="72"/></w:rPr><w:t>${text}</w:t></w:r></w:p>`
+  const lines = (p: Page) => {
+    const at = new Map<number, number>()
+    for (const t of texts(p)) if (t.text.startsWith('aaa')) at.set(Math.round(t.y), Math.min(t.x, at.get(Math.round(t.y)) ?? Infinity))
+    return [...at].sort((a, b) => a[0] - b[0]).map(([, x]) => x)
+  }
+
+  test('dropped: the next paragraph goes round it for its height', async () => {
+    const [p] = await layout(cap('drop') + para(words(200)))
+    expect(word(p, 'Q').x).toBeCloseTo(96, 0)
+    const xs = lines(p)
+    for (const x of xs.slice(0, 3)) expect(x).toBeCloseTo(96 + 48 + 9.6, 0)
+    for (const x of xs.slice(3)) expect(x).toBeCloseTo(96, 0)
+    // (it takes no height of its own)
+    const [alone] = await layout(para(words(200)))
+    expect(texts(p).find((t) => t.text.startsWith('aaa'))!.y).toBeCloseTo(texts(alone)[0].y, 0)
+  })
+
+  test('in the margin: left of the column, the text as it was', async () => {
+    const [p] = await layout(cap('margin') + para(words(100)))
+    expect(word(p, 'Q').x).toBeCloseTo(96 - 48 - 9.6, 0)
+    for (const x of lines(p)) expect(x).toBeCloseTo(96, 0)
+  })
+
+  test('in a table cell', async () => {
+    const [p] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${cap('drop')}${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    const xs = lines(p)
+    expect(xs[0]).toBeCloseTo(word(p, 'Q').x + 48 + 9.6, 0)
+    expect(xs[3]).toBeCloseTo(word(p, 'Q').x, 0)
+    // (it takes no height of its own, in a cell either)
+    const [alone] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    expect(word(p, 'aaa').y).toBeCloseTo(word(alone, 'aaa').y, 0)
+  })
+
+  test('in the margin of a table cell: left of the text of the cell', async () => {
+    const [p] = await layout(`<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="4680"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4680" w:type="dxa"/></w:tcPr>${cap('margin')}${para(words(80))}</w:tc></w:tr></w:tbl>${para('after')}`)
+    expect(word(p, 'Q').x).toBeCloseTo(word(p, 'aaa').x - 48 - 9.6, 0)
+  })
+
+  test('a paragraph the body text was joined into is an ordinary one', async () => {
+    const [p] = await layout(cap('drop', words(20)) + para('after'))
+    expect(word(p, 'after').y).toBeGreaterThan(texts(p)[0].y + 40)
+    expect(word(p, 'after').x).toBeCloseTo(96, 0)
+  })
+})
+
+describe('the lines beside a float', () => {
+  test('keep their pitch, in a paragraph with space before it too', async () => {
+    const [p] = await layout(`${para('first')}<w:p><w:pPr><w:spacing w:before="480"/></w:pPr>${anchor({ w: 75, h: 90 })}${run(words(80))}</w:p>`)
+    const ys = [...new Set(texts(p).filter((t) => t.text.startsWith('aaa')).map((t) => Math.round(t.y * 10) / 10))]
+    expect(ys.length).toBeGreaterThan(3)
+    // (lines of this font are 16 px; the space before is above the first one only)
+    for (const [i, y] of ys.slice(1).entries()) expect(y - ys[i]).toBeCloseTo(16, 0)
   })
 })
 
@@ -174,5 +253,128 @@ describe('tables in tables, in rows of exact height', () => {
     await taken(8, own)
     const shallow = Math.max(await taken(6, own), 2)
     expect((await taken(12, own)) / shallow).toBeLessThan(16)
+  })
+})
+
+describe('a floating table (w:tblpPr)', () => {
+  // (a table 200 px wide: one column of 150 pt)
+  const table = (pos: string, rows = 3, text = 'cell') =>
+    `<w:tbl><w:tblPr>${pos}<w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${Array.from({ length: rows }, () => `<w:tr><w:tc><w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr>${run(text)}</w:p></w:tc></w:tr>`).join('')}</w:tbl>`
+  const at = (attrs: string, extra = '') => `<w:tblpPr ${attrs}/>${extra}`
+  const BESIDE = 'w:vertAnchor="text" w:horzAnchor="text" w:tblpY="1"'
+  const left = (pos = BESIDE) => table(at(`${pos} w:tblpXSpec="left"`))
+
+  test('stands where it says, the paragraph after it beside it', async () => {
+    const [p] = await layout(left() + `<w:p>${run(words(60))}</w:p>`)
+    const beside = texts(p).filter((t) => t.text.startsWith('aaa'))
+    expect(word(p, 'cell').y).toBeLessThan(96 + 20)
+    expect(beside[0].y).toBeLessThan(96 + 20)
+    expect(beside[0].x).toBeCloseTo(96 + 200, 0)
+    expect(beside.at(-1)!.x).toBeCloseTo(96, 0)
+  })
+
+  test('at the right, and at an offset', async () => {
+    const [p] = await layout(table(at(`${BESIDE} w:tblpXSpec="right"`)) + `<w:p>${run(words(40))}</w:p>`)
+    expect(word(p, 'aaa').x).toBeCloseTo(96, 0)
+    expect(word(p, 'cell').x).toBeGreaterThan(96 + 400)
+    const [q] = await layout(table(at('w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="4320"')) + `<w:p>${run('after')}</w:p>`)
+    expect(word(q, 'cell').x).toBeGreaterThan(95)
+    expect(word(q, 'cell').x).toBeLessThan(110)
+    expect(word(q, 'cell').y).toBeGreaterThan(288)
+    expect(word(q, 'after').y).toBeLessThan(96 + 20)
+  })
+
+  test('several stand beside one paragraph; one in the flow that would lie over them begins below', async () => {
+    const [p] = await layout(left() + table(at(`${BESIDE} w:tblpXSpec="right"`), 3, 'other') + `<w:p>${run('short')}</w:p>` + table('', 1, 'plain'))
+    expect(word(p, 'other').y).toBeCloseTo(word(p, 'cell').y, 0)
+    expect(word(p, 'short').x).toBeCloseTo(96 + 200, 0)
+    expect(word(p, 'plain').y).toBeGreaterThan(texts(p).filter((t) => t.text === 'cell').at(-1)!.y + 8)
+  })
+
+  test('one as wide as the column has the text below it', async () => {
+    const wide = `<w:tbl><w:tblPr>${at(BESIDE)}</w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:p>${run('wide')}</w:p></w:tc></w:tr></w:tbl>`
+    const [p] = await layout(wide + `<w:p>${run('after')}</w:p>`)
+    expect(word(p, 'after').x).toBeCloseTo(96, 0)
+    expect(word(p, 'after').y).toBeGreaterThan(word(p, 'wide').y + 8)
+  })
+
+  test('one that does not fit below its paragraph goes to the next page with it', async () => {
+    const fill = Array.from({ length: 50 }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const pages = await layout(fill + table(at(BESIDE + ' w:tblpXSpec="left"'), 12) + `<w:p>${run('after')}</w:p>`)
+    expect(pages.map((p) => !!word(p, 'cell'))).toEqual([false, true])
+    expect(!!word(pages[1], 'after')).toBe(true)
+  })
+
+  test('one that says a place off the paper is held on it', async () => {
+    for (const pos of ['w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1440" w:tblpY="15000"', 'w:vertAnchor="page" w:horzAnchor="page" w:tblpX="-99999" w:tblpY="-99999"', 'w:vertAnchor="margin" w:horzAnchor="margin" w:tblpX="99999" w:tblpY="99999"']) {
+      const [p] = await layout(table(at(pos), 12) + `<w:p>${run('after')}</w:p>`)
+      for (const t of texts(p).filter((t) => t.text === 'cell')) {
+        expect(t.x >= 0 && t.x < 816).toBe(true)
+        expect(t.y >= 0 && t.y < 1056).toBe(true)
+      }
+    }
+  })
+
+  test('a paragraph kept with the next one goes on with it, and a table before it', async () => {
+    const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const caption = '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>'
+    // (the table floats; one higher than a page is in the flow, and kept with as any table)
+    for (const [before, rows] of [[48, 8], [48, 70]] as const) {
+      const pages = await layout(fill(before) + caption + left().replace(/<w:tr>[\s\S]*<\/w:tr>/, (r) => r.slice(0, r.indexOf('</w:tr>') + 7).repeat(rows)) + `<w:p>${run(words(30))}</w:p>`)
+      const on = (w: string) => pages.findIndex((p) => !!word(p, w))
+      expect([on('Caption'), on('cell')]).toEqual(rows === 8 ? [1, 1] : [0, 0])
+    }
+  })
+
+  test('one Word takes for no floating table, and one higher than a page, are in the flow', async () => {
+    for (const t of [table('<w:tblpPr w:horzAnchor="text" w:vertAnchor="margin"/>'), table('<w:tblpPr/>'), left().replace(/(<w:tr>[\s\S]*<\/w:tr>)/, (r) => r.repeat(30))]) {
+      const [p] = await layout(t + `<w:p>${run('after')}</w:p>`)
+      expect(word(p, 'cell').x).toBeLessThan(110)
+      if (word(p, 'after')) expect(word(p, 'after').y).toBeGreaterThan(word(p, 'cell').y + 8)
+    }
+  })
+})
+
+describe('a paragraph kept with one below its own picture', () => {
+  test('goes to the next page with it, where picture and first line do not fit', async () => {
+    const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+    const caption = '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>'
+    const where = async (before: number, h: number) => {
+      const pages = await layout(fill(before) + caption + `<w:p>${anchor({ w: 75, h, wrap: 'wrapTopAndBottom' })}${run('under')}</w:p>`)
+      return [pages.findIndex((p) => !!word(p, 'Caption')), pages.findIndex((p) => images(p).length > 0), pages.findIndex((p) => !!word(p, 'under'))]
+    }
+    // (54 lines of 16 px on a page; the picture is 200 px, and higher than a page)
+    expect(await where(39, 150)).toEqual([0, 0, 0])
+    expect(await where(40, 150)).toEqual([1, 1, 1])
+    expect(await where(50, 150)).toEqual([1, 1, 1])
+    expect((await where(40, 900))[0]).toBe(0)
+  })
+})
+
+describe('a drop cap goes with its paragraph', () => {
+  const cap = '<w:p><w:pPr><w:framePr w:dropCap="drop" w:lines="3" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/><w:spacing w:line="720" w:lineRule="exact"/></w:pPr><w:r><w:rPr><w:sz w:val="96"/></w:rPr><w:t>Q</w:t></w:r></w:p>'
+  const fill = (n: number) => Array.from({ length: n }, () => '<w:p><w:r><w:t>fill</w:t></w:r></w:p>').join('')
+
+  test('to the next page, when that moves there whole', async () => {
+    // (the letter fits at the foot of the page, the paragraph, kept together, does not)
+    const pages = await layout(fill(48) + cap + `<w:p><w:pPr><w:keepLines/></w:pPr>${run(words(200))}</w:p>`)
+    expect(pages.map((p) => !!word(p, 'Q'))).toEqual([false, true])
+  })
+
+  test('and a paragraph kept with the next one with them', async () => {
+    // (heading and letter fit at the foot of the page by one line, the letter's three lines do not)
+    const pages = await layout(fill(51) + '<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>Caption</w:t></w:r></w:p>' + cap + `<w:p>${run('short')}</w:p>`)
+    expect(['Caption', 'Q'].map((w) => pages.findIndex((p) => !!word(p, w)))).toEqual([1, 1])
+  })
+
+  test('a table after a short paragraph beside it begins below it', async () => {
+    const [p] = await layout(cap + `<w:p>${run('short')}</w:p><w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p>${run('plain')}</w:p></w:tc></w:tr></w:tbl><w:p/>`)
+    expect(word(p, 'plain').y).toBeGreaterThan(96 + 48)
+  })
+
+  test('and so in a table cell', async () => {
+    const inner = cap + `<w:p>${run('short')}</w:p><w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:p>${run('plain')}</w:p></w:tc></w:tr></w:tbl><w:p/>`
+    const [p] = await layout(`<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>${inner}</w:tc></w:tr></w:tbl>`)
+    expect(word(p, 'plain').y).toBeGreaterThan(96 + 48)
   })
 })

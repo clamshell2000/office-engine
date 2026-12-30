@@ -21,6 +21,7 @@ test('the date and the time put in by a key are taken back by one Undo', async (
   for (const [key, form] of [['ControlOrMeta+;', /^\d{4}-\d\d-\d\d$/], ['ControlOrMeta+Shift+Semicolon', /^\d\d:\d\d$/]] as const) {
     await v.clickCell('A1')
     await v.page.keyboard.press(key)
+    await v.page.keyboard.press('Enter')
     await v.page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.de-ebar button[aria-label^="Undo"]')?.disabled)
     // (what is typed after it is written after it)
     await v.typeCell('C3', 'x')

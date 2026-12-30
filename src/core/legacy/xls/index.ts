@@ -10,8 +10,10 @@ import type { Cfb } from '../cfb'
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSheetName, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { addDocProps, type DocProps } from '../props'
 import { escAttr } from '../../raw'
-import { colName } from '../../xlsx/workbook'
+import { colName, XlsxWorkbook } from '../../xlsx/workbook'
+import { OpcPackage } from '../../opc'
 import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
+import { fontOfSet } from '../rtf/codepage'
 import { codepageDecoder, Parts, R, str8At } from './biff'
 import { chartSheetSize, chartXml, emptyChartXml, type ChartEnv } from './chart'
 import { chartSheetDrawingXml, drawingXml, type Anchor } from './drawing'
@@ -60,10 +62,23 @@ const uriText = (t: string) => t.replace(/[\s"<>{}|^`]/g, (ch) => '%' + ch.charC
 /** Excel sheet names: no []:*?/\, at most 31 characters, unique */
 const sheetName = (name: string, used: Set<string>) => smlSheetName(name, used, true)
 
+/**
+ * The calculation engine from which the results in a file are all taken as they are ([MS-XLS] 2.4.215: a program computes all formulas
+ * of a file whose engine is older than its own). 114210 is that of the specification's example, of an Excel that wrote
+ * .xls as its own format. Older Excel writes the results it computed, but other programs write an old number over
+ * results they did not compute (LibreOffice: 101716, and 0 for a text). Where a result cannot be computed here, the
+ * file's stays in any case.
+ */
+const KEPT_RECALC_ID = 114210
+
 class XlsBook {
   biff: 5 | 8 = 8
   text8: (b: Uint8Array) => string = codepageDecoder(1252)
   date1904 = false
+  /** by sheet name, the formula cells stored as the number 0 in a file whose engine is older than `KEPT_RECALC_ID` */
+  readonly zeros = new Map<string, Set<number>>()
+  /** the calculation engine that last computed the file (RECALCID): none in a file of Excel 97 or before */
+  private recalcId?: number
   fonts: Font[] = []
   xfs: Xf[] = []
   formats = new Map<number, string>()
@@ -92,6 +107,8 @@ class XlsBook {
   constructor(
     private data: Uint8Array,
     private props?: DocProps,
+    /** by sheet name, texts that take the place of stored zeros (`textsOfZeros`) */
+    private texts?: ReadonlyMap<string, ReadonlyMap<number, string>>,
   ) {
     this.dv = new DataView(data.buffer, data.byteOffset, data.byteLength)
   }
@@ -144,11 +161,14 @@ class XlsBook {
         case R.CODEPAGE:
           if (n >= 2) this.text8 = codepageDecoder(dv.getUint16(o, true))
           break
+        case R.RECALCID:
+          if (n >= 8) this.recalcId = dv.getUint32(o + 4, true)
+          break
         case R.DATEMODE:
           this.date1904 = n >= 2 && dv.getUint16(o, true) === 1
           break
         case R.FONT:
-          if (n >= 15) this.fonts.push(readFont(rec, this.str(rec, 15, rec[14])))
+          if (n >= 15) this.fonts.push(readFont(rec, fontOfSet(this.str(rec, 15, rec[14]), rec[12])))
           break
         case R.FORMAT: {
           let code: string | undefined
@@ -389,9 +409,9 @@ class XlsBook {
       // a chart sheet: a sheet with its chart alone, at its size
       if (s.type === 2 && at >= 0) {
         drawings.set(k, { xml: chartSheetDrawingXml(chartSheetSize(this.data, at)), charts: [chartOrBox(at, k)] })
-        return { xml: [XML_HEAD, `<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData/></worksheet>`], links: [], notes: [], selected: false }
+        return { xml: [XML_HEAD, `<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData/></worksheet>`], links: [], notes: [], selected: false, zeros: [] }
       }
-      if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/></worksheet>`], links: [], notes: [], selected: false }
+      if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/></worksheet>`], links: [], notes: [], selected: false, zeros: [] }
       const model = readSheet(env, this.data, at)
       const charts: string[] = []
       const anchors: Anchor[] = []
@@ -400,7 +420,7 @@ class XlsBook {
         anchors.push(c.anchor)
       }
       if (charts.length) drawings.set(k, { xml: drawingXml(model, anchors), charts })
-      return sheetXml(env, model, k, { autoFilter: model.autoFilter ? filters.get(k) : undefined })
+      return sheetXml(env, model, k, { autoFilter: model.autoFilter ? filters.get(k) : undefined, texts: this.texts?.get(this.sheetNames[k]) })
     })
 
     // a workbook shows at least one sheet, and its active tab is one of them
@@ -458,6 +478,8 @@ class XlsBook {
       }
     })
 
+    if ((this.recalcId ?? 0) < KEPT_RECALC_ID) outs.forEach((o, k) => o.zeros.length && this.zeros.set(this.sheetNames[k], new Set(o.zeros)))
+
     const first = Math.min(this.firstTab, active)
     return packXlsx({
       converted: true,
@@ -469,7 +491,7 @@ class XlsBook {
       firstSheet: first > 0 && !states[first] ? first : undefined,
       date1904: this.date1904,
       definedNames: this.definedNames(formulas),
-      // formulas the file has no results for: Excel computes them on load
+      // formulas the file has no results for: computed on load
       fullCalcOnLoad: outs.some((o) => o.uncached),
     })
   }
@@ -587,6 +609,23 @@ export function xlsStream(cfb: Cfb): Uint8Array {
  * Converts a BIFF5 / BIFF8 workbook stream (the records, as some programs write them without a compound file) to an
  * XLSX file. `props`: what the compound file says of the workbook.
  */
-export function biffToXlsx(stream: Uint8Array, props?: DocProps): Promise<Blob> {
-  return new XlsBook(stream, props).convert()
+export async function biffToXlsx(stream: Uint8Array, props?: DocProps): Promise<Blob> {
+  const book = new XlsBook(stream, props)
+  const file = await book.convert()
+  if (!book.zeros.size) return file
+  // a writer that computes nothing (LibreOffice) stores 0 for a formula whose result is a text: those that give a
+  // text are written again with it. Everything else in the file stays as it is stored.
+  try {
+    const texts = await textsOfZeros(file, book.zeros)
+    return texts.size ? new XlsBook(stream, props, texts).convert() : file
+  } catch (e) {
+    console.warn('[office-engine] formulas stored as 0 were not computed:', (e as Error).message)
+    return file
+  }
+}
+
+/** what the formulas at `zeros` of the converted `file` give, where that is a text */
+async function textsOfZeros(file: Blob, zeros: ReadonlyMap<string, ReadonlySet<number>>): Promise<Map<string, Map<number, string>>> {
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(file)))
+  return (await XlsxWorkbook.open(pkg, 'xl/workbook.xml')).textsAt(zeros)
 }

@@ -4,10 +4,26 @@
  * surface which types or moves with it, and whether the reader is at the keyboard.
  */
 import { focusWithSelection } from '../edit/input'
+import { isShadow } from './dom'
 import type { KeyPress } from './keys'
 
 /** the focused element of the tree `el` is in (a shadow root has its own) */
 export const activeIn = (el: Node) => (el.getRootNode() as Document | ShadowRoot).activeElement as HTMLElement | null
+
+/**
+ * Whether nothing has the focus, as `el` sees it. A shadow root says null also when a field of the page around it has the
+ * focus: then the tree its host is in is asked, and so on outwards. The host itself there means: nothing in it.
+ */
+export function nobodyFocused(el: Node | null): boolean {
+  let from: Element | undefined
+  for (let root = el?.getRootNode(); root; root = from.getRootNode()) {
+    const at = (root as Document | ShadowRoot).activeElement
+    if (at) return at === from || at === (root as Document).body
+    if (!isShadow(root)) return true
+    from = root.host
+  }
+  return true
+}
 
 /** the focused element, down through shadow roots */
 export function deepActive(doc: Document): HTMLElement | null {

@@ -21,7 +21,11 @@ export class RangeV {
 
 /** In-memory array (array constants and array-evaluated results). Always at least 1x1. */
 export class ArrayV {
-  constructor(readonly data: Value[][]) {}
+  /** `cells`: the values of cells as they are (those of a group of GROUPBY, of a QUERY): COUNTA leaves the empty ones out, as in a range */
+  constructor(
+    readonly data: Value[][],
+    readonly cells = false,
+  ) {}
   get h(): number {
     return this.data.length
   }

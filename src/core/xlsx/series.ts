@@ -147,6 +147,61 @@ export function textSeries(texts: string[], names: NameIndex): Next | null {
   return quarters(texts) ?? ordinals(texts)
 }
 
+/** what quarters have alike that are written in one form (`Q1 2026` and `Q3 2026`); undefined: no quarter */
+function quarterForm(text: string): string | undefined {
+  for (const [i, re] of QUARTERS.entries()) {
+    const g = re.exec(text)?.groups
+    if (g && !partNumber(g)) return JSON.stringify([i, g.a, g.b ?? '', g.c ?? '', g.y?.length ?? 0])
+  }
+}
+
+/** what comes before the number a text ends in (null: it ends in none) */
+const stemOf = (text: string): string | null => {
+  const m = /^(.*\D)?\d{1,15}$/s.exec(text)
+  return m && (m[1] ?? '')
+}
+
+/** the places of `texts` by what `keys` says of each */
+function placesBy<K>(texts: (string | null)[], from: Iterable<number>, keys: (text: string) => K[]): Map<K, number[]> {
+  const m = new Map<K, number[]>()
+  for (const i of from) for (const k of keys(texts[i]!)) m.has(k) ? m.get(k)!.push(i) : m.set(k, [i])
+  return m
+}
+
+/**
+ * The names, quarters and ordinals that go on together among other cells (`Jan`, nothing, `Feb`, nothing): two or more
+ * of a kind at an even step, by their places in `texts` (null: no text), and how they go on. One by itself is a word
+ * like any other, unless the cells beside it are empty (`lone`); so are those at uneven steps.
+ */
+export function seriesAmong(texts: (string | null)[], names: NameIndex, lone: boolean): { at: number[]; next: (k: number) => string }[] {
+  const out: { at: number[]; next: (k: number) => string }[] = []
+  const left = new Set(texts.flatMap((t, i) => (t === null ? [] : [i])))
+  const take = (at: number[]) => {
+    const next = at.length > (lone ? 0 : 1) ? textSeries(at.map((i) => texts[i]!), names) : null
+    if (!next || next === 'repeat') return
+    out.push({ at, next })
+    for (const i of at) left.delete(i)
+  }
+  // (`May` is of two lists: the one that has most of the names is theirs)
+  const lists = placesBy(texts, left, (t) => (t.length <= 40 ? (names.get(t.toLowerCase()) ?? []).map((x) => x.list) : []))
+  const seen = new Set<number>()
+  for (const at of [...lists.values()].sort((a, b) => b.length - a.length)) {
+    const own = at.filter((i) => !seen.has(i))
+    if (own.length < 2 && !lone) continue
+    take(own)
+    for (const i of own) seen.add(i)
+  }
+  // (`Q4 2026`, `Q1 2027` differ in what comes before the year; `Q1, Q2, Q5` are numbered questions, all of them)
+  const stems = placesBy(texts, left, (t) => [stemOf(t)])
+  for (const [form, at] of placesBy(texts, left, (t) => [quarterForm(t)])) {
+    if (form === undefined) continue
+    const mine = placesBy(texts, at, (t) => [stemOf(t)])
+    if ([...mine].every(([stem, l]) => stem === null || l.length === stems.get(stem)!.length)) take(at)
+  }
+  take([...left].filter((i) => ordinals([texts[i]!])))
+  return out
+}
+
 /** the last day a sheet can show, 31 December 9999 (1900 or 1904 days) */
 const lastDay = () => ymdToSerial(9999, 12, 31)
 

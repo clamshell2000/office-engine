@@ -14,6 +14,8 @@ export interface SheetOut {
   selected: boolean
   /** formulas without a computed value were written */
   uncached?: boolean
+  /** the cells whose formula is stored as the number 0 (row × MAX_COL + column) */
+  zeros: number[]
 }
 
 /** XLSX string escaping: control characters as _xHHHH_ (and a literal "_xHHHH_" kept as text) */
@@ -30,6 +32,8 @@ const pt = (v: number) => String(+v.toFixed(2))
 export interface SheetExtra {
   /** the range of the sheet's AutoFilter (its _FilterDatabase name) */
   autoFilter?: string
+  /** texts that take the place of the 0 a formula is stored as, by cell (row × MAX_COL + column) */
+  texts?: ReadonlyMap<number, string>
 }
 
 /** Writes the worksheet part of a sheet (`index`: its position, for formulas naming sheet-level names). */
@@ -40,8 +44,9 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
   const b8 = env.biff === 8
   const maxCol = MAX_COL - 1
   let uncached = false
+  const zeros: number[] = []
   const xml = writeSheet()
-  return { xml, links, notes: m.notes, selected: window2 !== undefined && !!(window2 & 0x200), uncached }
+  return { xml, links, notes: m.notes, selected: window2 !== undefined && !!(window2 & 0x200), uncached, zeros }
 
   /** the AutoFilter over `ref`, with what its columns ask */
   function filterXml(ref: string): string {
@@ -123,9 +128,16 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
         const { text, array } = formulaOf(f, r, c)
         const fx = text === undefined ? '' : array ? `<f t="array" ref="${array}">${escText(text)}</f>` : `<f>${escText(text)}</f>`
         switch (f.kind) {
-          case 0:
+          case 0: {
+            if (f.value === 0) {
+              const key = r * MAX_COL + c
+              zeros.push(key)
+              const said = extra.texts?.get(key)
+              if (said !== undefined) return `<c r="${ref}"${sAttr} t="str">${fx}<v>${xstr(said)}</v></c>`
+            }
             if (!Number.isFinite(f.value)) return `<c r="${ref}"${sAttr} t="e">${fx}<v>#NUM!</v></c>`
             return `<c r="${ref}"${sAttr}>${fx}<v>${String(f.value as number)}</v></c>`
+          }
           case 1:
           case 4:
             if (!fx) return f.value ? `<c r="${ref}"${sAttr} t="s"><v>${env.string(f.value as string)}</v></c>` : s ? `<c r="${ref}"${sAttr}/>` : ''

@@ -279,29 +279,31 @@ describe('what goes with what is deleted', () => {
     }
   })
 
-  test('no end of a range stands alone: the other goes with the one that was deleted', async () => {
+  test('no end of a range stands alone: with none of its text left it goes, else a bookmark is around what is left (#1261)', async () => {
     const start = '<w:bookmarkStart w:id="1" w:name="m"/>'
     const end = '<w:bookmarkEnd w:id="1"/>'
     const inPara = (before: string, after = '') => `<w:p>${before}<w:r><w:t>x</w:t></w:r>${after}</w:p>`
-    const cases: [string, Parameters<DocxEditor['tableOp']>[0], number, number][] = [
+    const around = /<w:bookmarkStart w:id="1" w:name="m"\/><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t[^>]*>x<\/w:t><\/w:r><w:bookmarkEnd w:id="1"\/>/
+    const cases: [string, Parameters<DocxEditor['tableOp']>[0], number, number, boolean?][] = [
       // starts between cells, ends in a paragraph of the column that goes
       [tbl(tr(tc(para('a')) + start + tc(inPara('', end))) + tr(tc(para('c')) + tc(para('d')))), 'delCol', 0, 1],
       // starts in a paragraph of the row that goes, ends between rows
       [tbl(tr(tc(inPara(start))) + end + tr(tc(para('c'))), 1), 'delRow', 0, 0],
       // starts in a paragraph of the row that goes, ends in one that stays
-      [tbl(tr(tc(inPara(start))) + tr(tc(inPara('', end))), 1), 'delRow', 0, 0],
-      [tbl(tr(tc(inPara(start))) + tr(tc(inPara('', end))), 1), 'delRow', 1, 0],
+      [tbl(tr(tc(inPara(start))) + tr(tc(inPara('', end))), 1), 'delRow', 0, 0, true],
+      [tbl(tr(tc(inPara(start))) + tr(tc(inPara('', end))), 1), 'delRow', 1, 0, true],
     ]
-    for (const [table, kind, ri, ci] of cases) {
+    for (const [table, kind, ri, ci, left] of cases) {
       const x = await open(table)
       op(x, kind, ri, ci)
-      expect(await saved(x)).not.toContain('bookmark')
+      if (left) expect(await saved(x)).toMatch(around)
+      else expect(await saved(x)).not.toContain('bookmark')
     }
     // a table deleted, the other end after it
     const x = await editor(await bareDocx(para('before') + tbl(tr(tc(inPara(start))), 1) + inPara('', end)))
     op(x, 'delTable')
     await settle(x.ed)
-    expect(await xmlOf(await x.client.call('save'))).not.toContain('bookmark')
+    expect(await xmlOf(await x.client.call('save'))).toMatch(around)
   })
 
   test('a range a merge turns round, its end now before its start, keeps its name, empty, where it starts', async () => {

@@ -3,6 +3,7 @@
  * them, for HTML and Markdown files and mail bodies; each caller says what it can keep (`Keep`).
  */
 import { awayWords, cleanAlt } from './docx/away'
+import type { RunSet } from './docx/types'
 import type { ImportPara, ImportPicture, ImportRun } from './convert'
 import type { PastedPara } from './html'
 import { base64 } from './mail/mime'
@@ -47,14 +48,18 @@ export function sizedPicture({ data, ext, own }: PictureBytes, wPt: number, hPt:
  * and pictures are kept when the reader was asked for them (`htmlToParas`).
  */
 export interface Keep {
-  /** how deep a list item is nested: else every list is flat (a file that is saved again writes no levels) */
+  /** how deep a list item is nested, and the kind of number it says: else every list is flat */
   levels?: boolean
   /** the picture of an address, where more than data: URLs are known (`Read.picture`); null: it cannot be drawn */
   picture?: typeof dataPicture
+  /** the look all text has that says nothing of its own (the *Normal* style): not said at a paragraph again */
+  look?: RunSet
 }
 
 /** an indent in a file in the steps a document is indented by here, half an inch */
 export const indentSteps = (place: PastedPara['place']) => (place ? Math.min(12, Math.round(place.indent / 36)) : 0)
+
+const sameLook = (a: RunSet, b: RunSet) => [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => a[k as keyof RunSet] === b[k as keyof RunSet])
 
 export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] {
   return paras.map((p): ImportPara => {
@@ -84,14 +89,15 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
     })
     return {
       runs,
-      ...(p.blank && Object.keys(p.blank).length ? { mark: p.blank } : {}),
+      ...(p.blank && Object.keys(p.blank).length && !(keep.look && sameLook(p.blank, keep.look)) ? { mark: p.blank } : {}),
       heading: p.heading,
       list: p.list,
       ...(keep.levels && p.level ? { level: p.level } : {}),
+      ...(keep.levels && p.fmt && p.list === 'number' ? { fmt: p.fmt } : {}),
       ...(p.start !== undefined ? { start: p.start } : {}),
       ...(p.listId ? { listId: p.listId } : {}),
       // (a file's paragraphs; an item's indent is its list's)
-      ...(p.place?.align ? { align: p.place.align } : {}),
+      ...(p.place?.align || p.align ? { align: p.place?.align || p.align } : {}),
       ...(!p.list && indentSteps(p.place) ? { indent: indentSteps(p.place) } : {}),
     }
   })

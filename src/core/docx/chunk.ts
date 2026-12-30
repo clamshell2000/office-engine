@@ -126,7 +126,7 @@ const walk = (list: RChild[], visit: (n: RNode) => void) => {
 
 /** a page of HTML as a document; `area`: the room there is for its tables and pictures, px */
 function pageDocx(html: string, area: { w: number; h: number }): Promise<Blob> {
-  return parasToDocx(importParas(htmlToParas(html, false, { tables: true }), { levels: true }), { area })
+  return parasToDocx(importParas(htmlToParas(html, false, { tables: true }), { levels: true }), { area, page: {} })
 }
 
 class Taker {

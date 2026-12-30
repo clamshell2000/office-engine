@@ -58,6 +58,11 @@ export function toldBy(op: BlocksOp): Told {
   return told
 }
 
+/** `op`, made here of another op, says what that one did of the paragraphs a merge of cells left out */
+export function tells(op: BlocksOp, into: Told['into']) {
+  toldBy(op).into = new Map(into)
+}
+
 function movedOf(op: BlocksOp): Span[] {
   const spans = list(op.moved)
   if (!spans.length) return []

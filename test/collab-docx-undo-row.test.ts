@@ -62,14 +62,14 @@ const tableOp = (ed: DocxEditor, pa: string, kind: Parameters<DocxEditor['tableO
 const cases: [string, (ann: DocxEditor) => void, (bob: DocxEditor) => void, string, string][] = [
   ['a row someone typed in stays', (ed) => tableOp(ed, '1.0.0.0', 'rowBelow'), (ed) => type(ed, '1.1.0.0', 'Y'), 't,u / Y,', 't,u / Y,'],
   [
-    'a row stays with the one someone added below it',
+    'a row goes, the one someone added below it stays',
     (ed) => tableOp(ed, '1.0.0.0', 'rowBelow'),
     (ed) => {
       tableOp(ed, '1.1.0.0', 'rowBelow')
       type(ed, '1.2.0.0', 'Y')
     },
     't,u / , / Y,',
-    't,u / , / Y,',
+    't,u / Y,',
   ],
   ['a column someone typed in stays', (ed) => tableOp(ed, '1.0.0.0', 'colRight'), (ed) => type(ed, '1.0.1.0', 'Y'), 't,Y,u', 't,Y,u'],
   ['a row goes, what someone typed in another one stays', (ed) => tableOp(ed, '1.0.0.0', 'rowBelow'), (ed) => type(ed, '1.0.0.0', 'Y'), 'Yt,u / ,', 'Yt,u'],

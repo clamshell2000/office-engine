@@ -228,9 +228,10 @@ const FAR_APART = 2000
 /**
  * The places where the text `a` became `b`, in order, as `textDiff` says each. Word by word (the fewest of them put in and
  * taken out), then by characters inside the words that differ; one span of it all where they differ in very many.
+ * `unit`: what is kept or replaced whole, words here.
  */
-export function textDiffs(a: string, b: string): { at: number; del: number; ins: number }[] {
-  const words = (s: string) => s.match(/[\p{L}\p{M}\p{N}]+|[^]/gu) ?? []
+export function textDiffs(a: string, b: string, unit = /[\p{L}\p{M}\p{N}]+|[^]/gu): { at: number; del: number; ins: number }[] {
+  const words = (s: string) => s.match(unit) ?? []
   const x = words(a)
   const y = words(b)
   let head = 0

@@ -125,8 +125,8 @@ function sortBy(a: Val[], ev: Ev): Val {
 const sameRow = (x: Value[], y: Value[]) => x.every((v, i) => same(v, y[i]))
 const same = (a: Value, b: Value) => (a instanceof FormulaError || b instanceof FormulaError ? a instanceof FormulaError && b instanceof FormulaError && a.code === b.code : blank(a) && blank(b) ? true : valueEq(a, b))
 
-const rowKey = (row: Value[]) =>
-  row.map((v) => (v === null ? 's' : v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v.toLowerCase()}` : typeof v === 'number' ? `n${v}` : `b${v}`)).join('\u0001')
+const rowKey = (row: Value[], empty = '') =>
+  row.map((v) => (v === null ? empty : v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v.toLowerCase()}` : typeof v === 'number' ? `n${v}` : `b${v}`)).join('\u0001')
 
 /** the distinct rows, in the order they first come, with how many times each is there */
 function distinct(d: Grid): { row: Value[]; n: number; first: number }[] {
@@ -447,7 +447,7 @@ function headerMode(a: Val[], i: number, ev: Ev, values: Grid): { has: boolean; 
 
 /** the aggregate a function value gives of the values of a group (and of all the values, for one that takes both: PERCENTOF) */
 function aggregate(f: LambdaV, ev: Ev, vals: Value[], all: Value[]): Value {
-  const col = (xs: Value[]) => new ArrayV(xs.length ? xs.map((v) => [v]) : [[null]])
+  const col = (xs: Value[]) => new ArrayV(xs.length ? xs.map((v) => [v]) : [[null]], true)
   const args: Val[] = f.min === 2 ? [col(vals), col(all)] : [col(vals)]
   return cellOf(ev.invoke(f, args), ev)
 }
@@ -460,7 +460,8 @@ interface Group {
 function groups(fields: Grid, rows: number[]): Group[] {
   const seen = new Map<string, Group>()
   for (const i of rows) {
-    const k = rowKey(fields[i])
+    // (an empty cell and an empty text are one group)
+    const k = rowKey(fields[i], 's')
     const g = seen.get(k)
     if (g) g.rows.push(i)
     else seen.set(k, { key: fields[i], rows: [i] })

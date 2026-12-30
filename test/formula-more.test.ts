@@ -570,6 +570,33 @@ describe('Google Sheets functions', () => {
     expect(ev('QUERY(A1:C5,"select A, sum(C)")')).toEqual(E('#VALUE!'))
   })
 
+  test('QUERY: a column is of the kind most of its cells are, the others count as empty (#1358)', () => {
+    const cells = (...rows: Value[][]) => makeProvider({ Sheet1: Object.fromEntries(rows.flatMap((row, i) => row.map((v, j) => ['ABC'[j] + (i + 1), v]))) })
+    const pay = cells(['Name', 'Team', 'Pay'], ['Ann', 'KT', 1000], ['Bob', 'NS', 900], ['Cid', 'KT', 'n/a'], ['Dee', 'NS', 850])
+    const q = (text: string, p: CellProvider, range = 'A1:C5', headers = 1) => arr(`QUERY(${range},"${text}",${headers})`, p)
+    expect(q('select B, sum(C) where B is not null group by B', pay)).toEqual([['Team', 'sum Pay'], ['KT', 1000], ['NS', 1750]])
+    expect(q('select count(C), avg(C), min(C), max(C)', pay)[1]).toEqual([3, 2750 / 3, 850, 1000])
+    expect(q('select A where C is null', pay)).toEqual([['Name'], ['Cid']])
+    expect(q("select A where C contains 'n'", pay)).toEqual([['Name']])
+    // a row of headers that is not said to be one is a text in a column of numbers
+    expect(q('select sum(C)', pay, 'A1:C5', 0)).toEqual([['sum'], [2750]])
+    // most of it text: the numbers are the ones left out, and there is nothing to add up
+    const codes = cells(['x', 'a'], ['y', 'b'], ['z', 7], ['w', true])
+    expect(q('select A where B is null', codes, 'A1:B4', 0)).toEqual([['z'], ['w']])
+    expect(q('select count(B), max(B)', codes, 'A1:B4', 0)[1]).toEqual([2, 'b'])
+    expect(q('select sum(B)', codes, 'A1:B4', 0)).toEqual([[E('#VALUE!')]])
+    // TRUE and FALSE are a kind of their own
+    const done = cells(['x', true], ['y', false], ['z', 1])
+    expect(q('select A where B is null', done, 'A1:B3', 0)).toEqual([['z']])
+    // empty texts do not make a column of numbers one of texts, however many; as many texts as numbers: numbers
+    const blanks = cells(['x', ''], ['y', ''], ['z', 5])
+    expect(q('select sum(B), count(B)', blanks, 'A1:B3', 0)[1]).toEqual([5, 1])
+    expect(q('select sum(B)', cells(['x', 'n/a'], ['y', 5]), 'A1:B2', 0)[1]).toEqual([5])
+    // an error is of no kind and stays one, and the values of the range are not changed
+    expect(q('select sum(B)', cells(['x', E('#DIV/0!')], ['y', 5]), 'A1:B2', 0)).toEqual([[E('#VALUE!')]])
+    expect(ev('C4', 9, 9, pay)).toBe('n/a')
+  })
+
   test('FLATTEN, ARRAY_CONSTRAIN, SORTN, ARRAYFORMULA', () => {
     expect(arr('FLATTEN({1,2;3,4},5)')).toEqual([[1], [2], [3], [4], [5]])
     expect(arr('ARRAY_CONSTRAIN({1,2,3;4,5,6;7,8,9},2,2)')).toEqual([

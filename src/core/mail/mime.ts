@@ -658,6 +658,6 @@ export function looksLikeEml(head: Uint8Array): boolean {
   if (!lines) return false
   const names = new Set([...lines[0].matchAll(/^([!-9;-~]+):/gm)].map((x) => x[1].toLowerCase()))
   // a web page saved by a browser (MHTML) has From / Subject / Date too, but neither recipients nor relays
-  if (names.has('snapshot-content-location') || /^From: <Saved by /im.test(lines[0])) return false
+  if (names.has('snapshot-content-location') || /^From: ["<]Saved by /im.test(lines[0])) return false
   return (names.has('from') || names.has('received') || names.has('return-path')) && (names.has('to') || names.has('received') || names.has('message-id') || names.has('subject'))
 }

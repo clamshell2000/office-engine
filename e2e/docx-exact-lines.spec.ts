@@ -75,3 +75,51 @@ test('in a cell, and while typing: the height stays, the caret goes on (#769)', 
   expect(await v.page.evaluate(() => [...document.querySelectorAll('.de-page .de-p')].map((p) => p.textContent))).toEqual(['in a cell', 'Typed more', 'new', 'Other'])
   expect(v.errors).toEqual([])
 })
+
+// An exact line with emphasis marks has one element a letter. A style rule of the grid (`a ~ span`, with no parent
+// named) had the browser look through all the letters before each of them: four times the letters took sixteen times
+// as long to style, over 100 ms at every key in a paragraph of 4,000 (#1165)
+test('styling a paragraph of letters with marks takes time as its letters are many, not as their square (#1165)', async () => {
+  const v = await open(exact(15, run('abcdefghij '.repeat(360), '<w:em w:val="dot"/>')))
+  expect(await v.page.locator('.de-page .de-em').count()).toBe(3600)
+  const [few, all] = await v.page.evaluate(() => {
+    const p = document.querySelector<HTMLElement>('.de-page .de-p')!
+    const time = (letters: number) => {
+      const copy = p.cloneNode(true) as HTMLElement
+      ;[...copy.querySelectorAll('.de-em')].slice(letters).forEach((e) => e.remove())
+      let best = Infinity
+      for (let k = 0; k < 5; k++) {
+        const t = performance.now()
+        p.parentElement!.append(copy)
+        void getComputedStyle(copy.querySelector('.de-em')!).color
+        best = Math.min(best, performance.now() - t)
+        copy.remove()
+        void p.offsetHeight
+      }
+      return best
+    }
+    return [time(900), time(3600)]
+  })
+  expect(all / few).toBeLessThan(7)
+  // what the rule is for still holds: the text of a cell is over its sparkline, data bar and icon
+  expect(
+    await v.page.evaluate(() =>
+      ['de-xl-spark', 'de-cf-bars', 'de-cf-icon'].map((name) => {
+        const cell = document.createElement('div')
+        cell.className = 'de-cell'
+        cell.innerHTML = `<i class="${name}"></i><span>1</span>`
+        document.querySelector('.de-page')!.append(cell)
+        const position = getComputedStyle(cell.lastElementChild!).position
+        cell.remove()
+        return position
+      }),
+    ),
+  ).toEqual(['relative', 'relative', 'relative'])
+  expect(v.errors).toEqual([])
+})
+
+test('letters a virama joins are one element with one mark, so that they stay joined (#1165)', async () => {
+  const v = await open(exact(20, run('क्षत्रिय ក្ខ', '<w:em w:val="dot"/>')))
+  expect(await v.page.locator('.de-page .de-em').allTextContents()).toEqual(['क्ष', 'त्रि', 'य', 'ក្ខ'])
+  expect(v.errors).toEqual([])
+})

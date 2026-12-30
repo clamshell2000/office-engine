@@ -19,12 +19,18 @@ export interface Section {
 /**
  * The sections of a document: one for each break, then the body's own (`meta`), which has no blocks when the document
  * ends with a break and is left out then. A break's setup is its block's, unless a change made here has it otherwise
- * (`meta.sects`, by the paragraph of the file the break is from).
+ * (`meta.sects`, by the paragraph of the file the break is from). Headers and footers that the first section had from
+ * breaks deleted before it stay its (`meta.sectHf`; a save writes them to it).
  */
-export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' | 'sectKind' | 'sects'>): Section[] {
+export function sectionsOf(blocks: Block[], meta: Pick<DocxMeta, 'page' | 'sx' | 'sectKind' | 'sects' | 'sectHf'>): Section[] {
   const out: Section[] = []
   let start = 0
   let hf: SectExtra['hf'] = {}
+  if (meta.sectHf) {
+    const first = blocks.find((b) => b.t === 'sect')?.from
+    const gone = first === undefined ? meta.sectHf.length : meta.sectHf.findIndex((s) => s.from === first)
+    for (let i = 0; i < gone; i++) hf = { ...hf, ...meta.sectHf[i].hf }
+  }
   const push = (end: number, page: PageSetup, sx: SectExtra | undefined, kind: string) => {
     hf = { ...hf, ...sx?.hf }
     out.push({ end, page, sx, kind, hf })

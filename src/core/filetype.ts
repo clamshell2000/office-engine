@@ -74,18 +74,57 @@ export function describeBinary(b: Uint8Array): string | null {
   return null
 }
 
-/** the text formats of Office files that are not read: [pattern in the file's start, what it is, what to do] */
-const UNREAD_TEXT: [RegExp, string, string][] = [
-  [/<Workbook[\s>][^>]*urn:schemas-microsoft-com:office:spreadsheet|progid="Excel\.Sheet"/i, 'an Excel 2003 XML spreadsheet (SpreadsheetML)', 'open it in Excel and save it as .xlsx'],
-  [/<w:wordDocument[\s>]|progid="Word\.Document"/i, 'a Word 2003 XML document', 'open it in Word and save it as .docx'],
-  [/<pkg:package[\s>]/i, 'a flat OPC (Office XML) file', 'open it in Office and save it as .docx, .xlsx or .pptx'],
+/** what a text is by its own bytes, where they say: asked in one place, so that every name is judged alike */
+export type TextKind = 'mhtml' | 'page' | 'word-xml' | 'excel-xml' | 'flat-opc'
+
+/** a web page saved as one file (MHTML): a MIME message whose own headers name a page, or parts with one */
+export function isMhtml(text: string): boolean {
+  const start = text.slice(0, 8192).replace(/^\s+/, '')
+  if (!/^(?:From|Subject|Date|MIME-Version|Content-Type):[^\r\n]*\r?\n/i.test(start)) return false
+  // (the headers end at the first empty line: a text that writes about these headers further down is not one)
+  const headers = start.split(/\r?\n[ \t]*\r?\n/, 1)[0]
+  const type = /^[ \t]*Content-Type:\s*(multipart\/related|text\/html)/im.exec(headers)
+  if (!type) return false
+  // (nothing but headers and their continuations up to it: an export written with little care may run on into its parts)
+  if (!headers.slice(0, type.index).split(/\r?\n/).every((line) => !line || /^(?:[\w-]+:|[ \t])/.test(line))) return false
+  // (two lines of notes look like headers: a message says it is MIME, or names the parts of a page)
+  return /^MIME-Version:[ \t]*1\.0[ \t]*$/im.test(headers) || (type[1].toLowerCase() === 'multipart/related' && /boundary=/i.test(headers))
+}
+
+/** what may stand before the first element: blank space, comments, the XML declaration and other instructions, a document type */
+const PROLOG = /^(?:\s|<!--[\s\S]*?(?:-->|$)|<\?[^>]*>|<!doctype[^>]*>)*/i
+/** an element a web page begins with, and no Office XML file */
+const PAGE_ROOT = /^<(?:html|head|body|table|meta|style|link)[\s>/]/i
+
+/** the XML formats of Office, by their root element, then by the instruction that names the program */
+const OFFICE_XML: [RegExp, TextKind][] = [
+  [/<pkg:package[\s>]/, 'flat-opc'],
+  [/<Workbook[\s>][^>]*urn:schemas-microsoft-com:office:spreadsheet/i, 'excel-xml'],
+  // (by its case: `<w:WordDocument>` is a block of settings that web pages write for Word)
+  [/<w:wordDocument[\s>]/, 'word-xml'],
+  [/progid="Excel\.Sheet"/i, 'excel-xml'],
+  [/progid="Word\.Document"/i, 'word-xml'],
 ]
+
+export function textKind(text: string): TextKind | null {
+  if (isMhtml(text)) return 'mhtml'
+  const start = text.slice(0, 4096)
+  if (PAGE_ROOT.test(start.replace(PROLOG, ''))) return 'page'
+  return OFFICE_XML.find(([re]) => re.test(start))?.[1] ?? null
+}
+
+/** the text formats of Office files that are not read: [what it is, what to do] */
+const UNREAD_TEXT: Partial<Record<TextKind, [string, string]>> = {
+  'excel-xml': ['an Excel 2003 XML spreadsheet (SpreadsheetML)', 'open it in Excel and save it as .xlsx'],
+  'word-xml': ['a Word 2003 XML document', 'open it in Word and save it as .docx'],
+  'flat-opc': ['a flat OPC (Office XML) file', 'open it in Office and save it as .docx, .xlsx or .pptx'],
+}
 
 /** the error for a text file the engine cannot read as the Office file it is named, or null when it is not one of those */
 export function unreadText(text: string): string | null {
-  const start = text.slice(0, 4096)
-  for (const [re, what, todo] of UNREAD_TEXT) if (re.test(start)) return `This is ${what}, which cannot be opened here: ${todo}`
-  return null
+  const kind = textKind(text)
+  const unread = kind && UNREAD_TEXT[kind]
+  return unread ? `This is ${unread[0]}, which cannot be opened here: ${unread[1]}` : null
 }
 
 /** what begins as a web page or an XML text does (`b`: the start of the file) */

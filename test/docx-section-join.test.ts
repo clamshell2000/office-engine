@@ -97,13 +97,13 @@ const CASES: Case[] = [
   { name: 'split and joined again', steps: [(x) => opBackspace(x.ed, at(1, 0)), (x) => opEnter(x.ed, at(0, 4)), (x) => opBackspace(x.ed, at(1, 0))], done: ['OneTwo', '§10000', ...TAIL] },
   { name: 'the first half of a split joined to the paragraph before', steps: [(x) => opEnter(x.ed, at(1, 1)), (x) => opBackspace(x.ed, at(1, 0))], done: ['OneT', 'wo', '§10000', ...TAIL] },
   { name: 'lines pasted over the join', steps: [(x) => opInsert(x.ed, at(0, 1, 1, 1), 'x\ny\nz')], done: ['Ox', 'y', 'zwo', '§10000', ...TAIL] },
-  { name: 'a paragraph taking the text of the next section', steps: [(x) => opDelete(x.ed, at(1, 1, 3, 2))], done: ['One', 'Tree', '§10000', 'Four', '§11000', 'Five'] },
-  { name: 'a deletion over a break, up to a paragraph that ends a section too', steps: [(x) => opDelete(x.ed, at(1, 1, 4, 1))], done: ['One', 'Tour', '§10000', '', '§11000', 'Five'] },
-  { name: 'a deletion over two breaks', steps: [(x) => opDelete(x.ed, at(0, 1, 6, 1))], done: ['Oive', '§10000', '', '§11000'] },
+  { name: 'a paragraph taking the text of the next section', steps: [(x) => opDelete(x.ed, at(1, 1, 3, 2))], done: ['One', 'Tree', 'Four', '§11000', 'Five'] },
+  { name: 'a deletion over a break, up to a paragraph that ends a section too', steps: [(x) => opDelete(x.ed, at(1, 1, 4, 1))], done: ['One', 'Tour', '§11000', 'Five'] },
+  { name: 'a deletion over two breaks', steps: [(x) => opDelete(x.ed, at(0, 1, 6, 1))], done: ['Oive'] },
   {
-    name: 'typing in the paragraph a deletion left for the second break, and splitting it',
-    steps: [(x) => opDelete(x.ed, at(0, 1, 6, 1)), (x) => opInsert(x.ed, at(2, 0), 'new'), (x) => opEnter(x.ed, at(2, 1))],
-    done: ['Oive', '§10000', 'n', 'ew', '§11000'],
+    name: 'typing in the paragraph a deletion over two breaks made, and splitting it',
+    steps: [(x) => opDelete(x.ed, at(0, 1, 6, 1)), (x) => opInsert(x.ed, at(0, 1), 'new'), (x) => opEnter(x.ed, at(0, 2))],
+    done: ['On', 'ewive'],
   },
   {
     name: 'a paragraph with a page break in it that ends a section, split after the page break',
@@ -124,34 +124,34 @@ const CASES: Case[] = [
     done: ['Owo', '§10000', 'Three'],
   },
   {
-    name: 'paragraphs with a page break in the middle, one of them left for its section break',
+    name: 'paragraphs with a page break in the middle, deleted over two breaks',
     src: () => bareDocx(para('One') + para('Two', A) + cut('Three', 'Tee') + cut('Four', 'Too', B) + para('Five'), HEADERS),
     steps: [(x) => opDelete(x.ed, at(0, 1, 8, 1))],
-    done: ['Oive', '§10000', '', '§11000'],
+    done: ['Oive'],
   },
   {
     name: 'a paragraph with a page break in the middle joined to the one after the break',
     src: () => bareDocx(cut('One', 'Oo', A) + para('Two', B) + para('Three'), HEADERS),
     steps: [(x) => opDelete(x.ed, at(0, 1, 3, 1))],
-    done: ['Owo', '§10000', '', '§11000', 'Three'],
+    done: ['Owo', '§11000', 'Three'],
   },
   {
-    name: 'what follows a page break joined with its paragraph to the one before, then left for its section break',
+    name: 'what follows a page break joined with its paragraph to the one before, then deleted over its section break',
     src: () => bareDocx(para('One') + para('Two', A) + para('Three') + cut('Four', 'Too', B) + para('Five'), HEADERS),
     steps: [(x) => opBackspace(x.ed, at(4, 0)), (x) => opDelete(x.ed, at(0, 1, 6, 1))],
-    done: ['Oive', '§10000', '', '§11000'],
+    done: ['Oive'],
   },
   {
-    name: 'a paragraph in a content control left for its section break, others around it gone',
+    name: 'a deletion over two breaks into a content control, others around it gone',
     src: () => bareDocx(para('One') + para('Two', A) + para('Three') + control(para('Four', B)) + para('Five'), HEADERS),
     steps: [(x) => opDelete(x.ed, at(0, 1, 6, 1))],
-    done: ['Oive', '§10000', '', '§11000'],
+    done: ['Oive'],
   },
   {
     name: 'a paragraph split in a content control, the first half gone with what is before the control',
     src: () => bareDocx(para('One') + para('Two', A) + control(para('Four', B)) + para('Five'), HEADERS),
     steps: [(x) => opEnter(x.ed, at(3, 2)), (x) => opDelete(x.ed, at(0, 1, 3, 1))],
-    done: ['Oo', '§10000', 'ur', '§11000', 'Five'],
+    done: ['Oo', 'ur', '§11000', 'Five'],
   },
   {
     name: 'a content control and a bookmark between the joined paragraphs',
@@ -170,8 +170,8 @@ const CASES: Case[] = [
     done: ['One', 'Two', '[]', '', '§10000', ...TAIL],
   },
   {
-    name: 'the first paragraph in a content control',
-    src: () => bareDocx(`<w:sdt><w:sdtPr><w:tag w:val="c"/></w:sdtPr><w:sdtContent>${para('In') + para('One')}</w:sdtContent></w:sdt>` + para('Two', A) + para('Three')),
+    name: 'the paragraph of a content control of its own',
+    src: () => bareDocx(para('In') + `<w:sdt><w:sdtPr><w:tag w:val="c"/></w:sdtPr><w:sdtContent>${para('One')}</w:sdtContent></w:sdt>` + para('Two', A) + para('Three')),
     steps: [(x) => opBackspace(x.ed, at(2, 0))],
     done: ['In', 'OneTwo', '§10000', 'Three'],
   },
@@ -281,15 +281,16 @@ describe('section breaks of joined paragraphs', () => {
     }
   })
 
-  test('a paragraph left for a break stays in its content control, or out of the one before', async () => {
-    const inside = (xml: string) => sects(/<w:sdtContent>([\s\S]*)<\/w:sdtContent>/.exec(xml)![1])
+  test('a paragraph joined over a break stays in its content control, or out of the one before', async () => {
+    // (a control all of which the selection takes goes with it)
+    const inside = (xml: string) => sects(/<w:sdtContent>([\s\S]*)<\/w:sdtContent>/.exec(xml)?.[1] ?? '')
     for (const [src, held] of [
-      [control(para('In') + para('One')) + para('Two', A) + para('Three') + para('Four', B) + para('Five'), [A]],
-      [para('In') + para('One') + para('Two', A) + control(para('Three') + para('Four', B)) + para('Five'), [B]],
+      [control(para('In') + para('One')) + para('Two', A) + para('Three') + para('Four', B) + para('Five'), [B]],
+      [para('In') + para('One') + para('Two', A) + control(para('Three') + para('Four', B)) + para('Five'), []],
     ] as const) {
       const x = await load(await bareDocx(src, HEADERS))
       opDelete(x.ed, at(1, 1, 5, 1))
-      expect(shows(x)).toEqual(['In', 'Oour', '§10000', '', '§11000', 'Five'])
+      expect(shows(x)).toEqual(['In', 'Oour', '§11000', 'Five'])
       expect(inside(await same(x))).toEqual([...held])
       x.client.destroy()
     }
@@ -547,11 +548,11 @@ describe('section breaks of joined paragraphs, several editors', () => {
       }
     })
 
-  test('a deletion over a break leaves the same breaks at every copy, taken back and made again too', async () => {
+  test('a deletion over a break takes it at every copy, taken back and made again too', async () => {
     const r = await room(await bareDocx(para('ab', A) + para('cd') + para('ef'), HEADERS))
     const [a] = r.all
     opDelete(a.ed, at(0, 1, 2, 1))
-    for (const [k, want] of [['undo', ['ad', '§10000', 'ef']], ['redo', ['ab', '§10000', 'cd', 'ef']], ['undo', ['ad', '§10000', 'ef']]] as const) {
+    for (const [k, want] of [['undo', ['ad', 'ef']], ['redo', ['ab', '§10000', 'cd', 'ef']], ['undo', ['ad', 'ef']]] as const) {
       await r.agree()
       for (const x of r.all) expect(shows(x)).toEqual([...want])
       a.ed[k]()

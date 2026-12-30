@@ -98,10 +98,16 @@ export function onLocal(client: object, fn: (data: unknown) => void): () => void
 
 // Local XLSX undo/redo belongs to the session, rather than the worker's standalone history.
 export interface LocalHistory { undo: number; redo: number }
+/** whether the next step to take back, or to make again, moves rows or columns: the hub has to order it first */
+export type LocalWaits = { undo: boolean; redo: boolean }
+const waiting = new WeakMap<object, LocalWaits>()
+export const getLocalWaits = (client: object): LocalWaits | undefined => waiting.get(client)
 const histories = new WeakMap<object, LocalHistory>()
 const historyListeners = new WeakMap<object, Set<() => void>>()
 export const getLocalHistory = (client: object): LocalHistory | undefined => histories.get(client)
-export function setLocalHistory(client: object, history?: LocalHistory) {
+export function setLocalHistory(client: object, history?: LocalHistory, waits?: LocalWaits) {
+  if (waits) waiting.set(client, waits)
+  else waiting.delete(client)
   if (history) histories.set(client, history)
   else histories.delete(client)
   for (const fn of historyListeners.get(client) ?? []) fn()

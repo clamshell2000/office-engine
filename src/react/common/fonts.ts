@@ -5,6 +5,7 @@
  */
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { cssUrl, faceDescriptors, faceFamily, familyKey, fontFamilies, fontsFor, type FontSource } from '../../core/fonts'
+import { sizeObserver } from './dom'
 import { useForceUpdate, useLatest } from './hooks'
 
 /** `timeout`: how long a view waits for a font before it lays the text out without it (a browser's own block period) */
@@ -212,6 +213,56 @@ export function onFonts(fn: (f: HostFace, removed: boolean) => void) {
   return () => void listeners.delete(fn)
 }
 
+/** told when a face that was loaded already comes into the page's font set, or leaves it (see `watchSet`) */
+const arrivals = new Set<() => void>()
+export function onArrivals(fn: () => void) {
+  arrivals.add(fn)
+  return () => void arrivals.delete(fn)
+}
+
+/** of the scripts a document may be set in: a face of any of them changes how wide this is */
+const PROBE_TEXT = 'mmmmmmmmlli WQ0 АБ Ωα مرحبا שלום ไทย हिन्दी 中あ한'
+
+/**
+ * `document.fonts.add` of a face that is loaded already says nothing: no `loadingdone`, and `fonts.ready` is not
+ * renewed. The browser lays its text out in the face all the same, so a hidden line in each family changes its size:
+ * that is what tells us to look at the set, with no polling and nothing wrapped.
+ */
+function watchSet(changed: () => void) {
+  const box = document.createElement('de-probe')
+  box.setAttribute('aria-hidden', 'true')
+  box.style.cssText = 'display:block;position:absolute;left:-99999px;top:0;width:0;height:0;overflow:hidden;visibility:hidden;margin:0;padding:0;border:0'
+  // (in a tree of its own, closed: the lines are no part of the page's `textContent`, and nothing that looks for a text in
+  // the page, a host's own tests say, finds them)
+  const tree = box.attachShadow({ mode: 'closed' })
+  const probed = new Set<string>()
+  const sized = sizeObserver(document.body, () => changed())
+  return {
+    /** probes the families of `names` that have no probe yet */
+    add(names: Iterable<string>) {
+      for (const family of names) {
+        if (probed.has(family)) continue
+        probed.add(family)
+        for (const [weight, style] of [['400', 'normal'], ['700', 'normal'], ['400', 'italic'], ['700', 'italic']]) {
+          const line = document.createElement('de-probe')
+          line.style.cssText = 'display:block;width:max-content;white-space:pre;font-size:100px;line-height:normal'
+          line.style.fontFamily = `"${faceFamily(family)}", monospace`
+          line.style.fontWeight = weight
+          line.style.fontStyle = style
+          line.textContent = PROBE_TEXT
+          tree.append(line)
+          sized.observe(line)
+        }
+      }
+      if (tree.firstChild && !box.isConnected) document.body.append(box)
+    },
+    stop() {
+      sized.disconnect()
+      box.remove()
+    },
+  }
+}
+
 export interface DocFonts {
   /**
    * Whether text in these CSS font stacks can be measured: the host's fonts they name have loaded, failed or timed
@@ -234,8 +285,9 @@ export function useDocFonts(): DocFonts {
    * `watch`: the families its text is set in; `late`: faces it declared and measured text without; `seen`: faces it
    * did not declare (the page's own @font-face, another viewer's) that arrived; `mine`: what it declared
    */
-  const ref = useRef<{ watch: Set<string>; late: WeakSet<FontFace>; seen: WeakSet<FontFace>; mine: Set<string> } | null>(null)
-  const st = (ref.current ??= { watch: new Set(), late: new WeakSet(), seen: new WeakSet(), mine: new Set() })
+  const ref = useRef<{ watch: Set<string>; late: WeakSet<FontFace>; seen: WeakSet<FontFace>; mine: Set<string>; probes?: ReturnType<typeof watchSet>; known: Set<string>; loaded: Set<FontFace> } | null>(null)
+  // (`known`: the families whose faces in the set have been looked at; `loaded`: the faces of those, loaded)
+  const st = (ref.current ??= { watch: new Set(), late: new WeakSet(), seen: new WeakSet(), mine: new Set(), known: new Set(), loaded: new Set() })
   st.mine = useMemo(() => new Set(declared.map(fontKey)), [declared])
   useEffect(() => {
     const set = fontSet()
@@ -254,6 +306,29 @@ export function useDocFonts(): DocFonts {
       if (hit) again()
     }
     set?.addEventListener('loadingdone', done)
+    // a face put into the set already loaded, or taken out of it: nothing is said of either
+    const look = () => {
+      if (!set) return
+      let hit = false
+      for (const face of st.loaded) {
+        if (set.has(face)) continue
+        st.loaded.delete(face)
+        hit = true
+      }
+      set.forEach((face) => {
+        if (face.status !== 'loaded' || st.loaded.has(face) || !watch.has(familyKey(face.family))) return
+        st.loaded.add(face)
+        const key = hostFaces.get(face)
+        // (a host's own is told of by `onFonts`, one that loaded by `loadingdone`)
+        if ((key && st.mine.has(key)) || seen.has(face)) return
+        seen.add(face)
+        hit = true
+      })
+      if (!hit) return
+      arrivals.forEach((f) => f())
+      again()
+    }
+    if (set && document.body) st.probes = watchSet(look)
     const off = onFonts((f, removed) => {
       // a host font that arrived after text was measured without it, or one taken away from text laid out with it
       if (f.face && !removed && f.state === 'loaded' && late.has(f.face)) {
@@ -264,9 +339,29 @@ export function useDocFonts(): DocFonts {
     })
     return () => {
       set?.removeEventListener('loadingdone', done)
+      st.probes?.stop()
+      st.probes = undefined
+      st.known.clear()
       off()
     }
   }, [st, rerender])
+  // the families the text turned out to be in: what is in the set of them by now is what it was measured with
+  useEffect(() => {
+    const set = fontSet()
+    if (!set || !st.probes || st.watch.size === st.known.size) return
+    const fresh = [...st.watch].filter((f) => !st.known.has(f))
+    for (const f of fresh) st.known.add(f)
+    // (a probe is text in its family: it would fetch every face of it that waits for text to need it, in weights and
+    // scripts the document does not have. Such a family is told of by `loadingdone`)
+    const waiting = new Set<string>()
+    set.forEach((face) => {
+      const family = familyKey(face.family)
+      if (!fresh.includes(family)) return
+      if (face.status === 'loaded') st.loaded.add(face)
+      else waiting.add(family)
+    })
+    st.probes.add(fresh.filter((f) => !waiting.has(f)))
+  })
   return {
     gen,
     ready(stacks) {

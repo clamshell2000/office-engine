@@ -8,7 +8,7 @@ import { parseDot } from './dot'
 import { GraphBuilder, type GEdge, type Head, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
-import { color, DiagramError, labelText, withoutTags } from './svg'
+import { color, DiagramError, guillemets, labelText, withoutTags } from './svg'
 import { Undrawn } from './undrawn'
 import { dict } from '../dict'
 
@@ -256,10 +256,12 @@ const CREOLE_TAG = /^<\/?(?:b|i|u|s|font|color|size|back|code|plain|strike|w|sub
 /** creole / HTML markup out of a label */
 export function pText(s: string): string {
   const text = withoutTags(
-    s
-      .trim()
-      .replace(/^"(.*)"$/s, '$1')
-      .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
+    guillemets(
+      s
+        .trim()
+        .replace(/^"(.*)"$/s, '$1')
+        .replace(/\*\*(.+?)\*\*|\/\/(.+?)\/\/|""(.+?)""|__(.+?)__|~~(.+?)~~|--(.+?)--/g, (...m) => m.slice(1, 7).find((x) => x !== undefined) ?? ''),
+    ),
     CREOLE_TAG,
   )
   return labelText(text.replace(/<&[\w-]+>/g, '').replace(/\\t/g, '  '))
@@ -529,6 +531,8 @@ function sequence({ lines, nums, left }: Read) {
   const b = new SequenceBuilder()
   /** the frames that are open, and the line that began the note being read */
   const frames: { line: number; l: string }[] = []
+  /** the boxes around participants that are open */
+  const grouped: { line: number; l: string; drawn: boolean }[] = []
   let noteAt = { line: 0, l: '' }
   const calls: { from: string; to: string }[] = []
   let noteLines: string[] | null = null
@@ -556,12 +560,14 @@ function sequence({ lines, nums, left }: Read) {
       continue
     }
     if ((m = /^(?:create\s+)?(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$/.exec(l))) {
-      let rest = m[2].replace(/\s+order\s+-?\d+/, '').trim()
+      const order = /\s+order\s+(-?\d+)/.exec(m[2])
+      let rest = (order ? m[2].replace(order[0], '') : m[2]).trim()
       const col = /\s+(#\w+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
+      const kinds = (rest.match(/<<[^>]*>>/g) ?? []).map(stereotype).filter(Boolean)
       rest = rest.replace(/<<[^>]*>>/g, '').trim()
       const { id: pid, label } = nameAlias(rest)
-      b.participant(pid, { kind: KIND[m[1].toLowerCase()], label: pText(label), fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      b.participant(pid, { kind: KIND[m[1].toLowerCase()], label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
       continue
     }
     if (/^hide\s+footbox$/i.test(l)) {
@@ -618,7 +624,23 @@ function sequence({ lines, nums, left }: Read) {
       else left.add(nums[k], l)
       continue
     }
-    if (/^(box\b|end\s*box)/i.test(l)) continue
+    if (/^end\s*box$/i.test(l)) {
+      const open = grouped.pop()
+      if (!open) left.add(nums[k], l)
+      else if (open.drawn) b.endBox()
+      continue
+    }
+    if ((m = /^box(?![\w.-])(?!\s*(?:-|<-|:))\s*(.*)$/i.exec(l))) {
+      const col = /(?:^|\s)#([\w/|\\-]+)$/.exec(m[1])
+      const name = (col ? m[1].slice(0, col.index) : m[1]).trim()
+      const kinds = (name.match(/<<[^>]*>>/g) ?? []).map(stereotype).filter(Boolean)
+      // (a box in a box is not drawn: what is in it is in the one around it)
+      const drawn = !grouped.length
+      if (drawn) b.beginBox([...kinds, pText(name.replace(/<<[^>]*>>/g, ''))].join(' ').replace(/\s+/g, ' ').trim(), col ? ground('#' + col[1]) : undefined)
+      else left.add(nums[k], l)
+      grouped.push({ line: nums[k], l, drawn })
+      continue
+    }
     if ((m = /^==\s*(.*?)\s*==$/.exec(l))) {
       b.push({ t: 'divider', text: pText(m[1]) })
       continue
@@ -650,7 +672,9 @@ function sequence({ lines, nums, left }: Read) {
     left.add(nums[k], l)
   }
   // (the lines of a note that nothing closes are in no drawing)
-  for (const x of noteLines ? [...frames, noteAt] : frames) left.unclosed(x.line, x.l)
+  for (const x of [...frames, ...grouped, ...(noteLines ? [noteAt] : [])]) left.unclosed(x.line, x.l)
+  // (sorting leaves those of one place as they were declared)
+  b.s.participants.sort((p, q) => (p.order ?? 0) - (q.order ?? 0))
   return b.s
 }
 
@@ -754,7 +778,19 @@ const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/
 interface ClassInfo {
   kind: string
   stereo?: string
-  sections: string[][]
+  sections: { title?: string; rows: string[] }[]
+}
+
+/** the stereotypes of a container that only say how it is drawn, `package A <<Cloud>> {` */
+const SHAPE_NAME = /^<<\s*(?:node|rectangle|folder|frame|cloud|database|card|component|storage|artifact|file|stack|queue|agent|hexagon)\s*>>$/i
+
+/** a line between the members of a class, with a title or without: `--`, `.. Getters ..` (`__init__()` is a member) */
+const SEPARATOR = /^(--|==|\.\.|__)(?:(.*)\1)?$/
+
+/** `<<(S,#FF7700) Service>>` as it is drawn, `«Service»`; the letter in its circle is not */
+function stereotype(s: string): string {
+  const name = s.replace(/^<<|>>$/g, '').replace(/^\s*\([^()]*\)/, '').trim()
+  return name && `«${name}»`
 }
 
 /** `A::x --> B::y`: the ends are the classes, and the members are named at them */
@@ -829,8 +865,14 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         continue
       }
       if (body.c.kind === 'json' || body.c.kind === 'map') depth += (/[{\[]$/.test(l) ? 1 : 0) - (/^[}\]],?$/.test(l) ? 1 : 0)
-      if (/^(--|==|\.\.|__)(.*?)(--|==|\.\.|__)?$/.test(l)) body.c.sections.push([])
-      else body.c.sections[body.c.sections.length - 1].push(pText(l.replace(/\{(static|abstract|classifier|field|method)\}\s*/g, '')))
+      const part = SEPARATOR.exec(l)
+      if (part) {
+        const title = /[^-=._\s]/.test(part[2] ?? '') ? pText(part[2]).replace(/\s*\n\s*/g, ' ') : undefined
+        const [first, ...more] = body.c.sections
+        // (a title before the first member stands on the line under the name)
+        if (title && !more.length && !first.rows.length && !first.title) first.title = title
+        else body.c.sections.push({ title, rows: [] })
+      } else body.c.sections[body.c.sections.length - 1].rows.push(pText(l.replace(/\{(static|abstract|classifier|field|method)\}\s*/g, '')))
       continue
     }
     let m: RegExpExecArray | null
@@ -899,7 +941,9 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       const kind = m[1].toLowerCase()
       const label = m[2] ?? m[3] ?? ''
       const cid = m[4] ?? (m[3] || m[2] || `__group${anon++}`)
-      const c = b.cluster(cid, kind === 'together' ? '' : pText(label), cur())
+      const kinds = m[5] && !SHAPE_NAME.test(m[5]) ? stereotype(m[5]) : ''
+      const name = kind === 'together' ? '' : (label === cid && b.named(cid)) || pText(label)
+      const c = b.cluster(cid, kinds ? `${kinds}\n${name}` : name, cur())
       const fill = m[6] ? color(m[6].slice(1)) ?? color(m[6]) : undefined
       if (fill) c.style = { fill }
       if (kind === 'together') c.style = { fill: 'none', stroke: 'none' }
@@ -930,9 +974,9 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       const { id: cid, label } = nameAlias(m[3] ? `${m[2]} as ${m[3]}` : m[2])
       const generic = m[4] ? `<${m[4]}>` : ''
       b.node(cid, { label: pText(label) + generic, shape: 'rect' }, cur())
-      const c: ClassInfo = info.get(cid) ?? { kind, sections: [[], []] }
+      const c: ClassInfo = info.get(cid) ?? { kind, sections: [{ rows: [] }, { rows: [] }] }
       c.kind = kind
-      if (m[5]) c.stereo = m[5].replace(/^<<|>>$/g, '').trim()
+      if (m[5]) c.stereo = stereotype(m[5]).slice(1, -1) || c.stereo
       const fill = m[6] ? color(m[6].slice(1)) ?? color(m[6]) : undefined
       if (fill) b.node(cid).style = { fill }
       info.set(cid, c)
@@ -943,12 +987,12 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         const pid = name.slice(0, name.length - generic.length)
         if (!b.has(pid) && !b.isCluster(pid)) {
           b.node(pid, { label: pText(pid) + generic, shape: 'rect' }, cur())
-          info.set(pid, { kind: dashed ? 'interface' : kind === 'interface' ? 'interface' : 'class', sections: [[], []] })
+          info.set(pid, { kind: dashed ? 'interface' : kind === 'interface' ? 'interface' : 'class', sections: [{ rows: [] }, { rows: [] }] })
         }
         b.edge({ from: pid, to: cid, tail: 'triangle', head: 'none', line: dashed ? 'dashed' : 'solid' })
       }
       if (m[7] && !m[8]) {
-        c.sections = [[]]
+        c.sections = [{ rows: [] }]
         body = { id: cid, c }
         bodyAt = asWritten
       }
@@ -1018,7 +1062,8 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         ;[tl, hl] = [hl, tl]
       }
       const e: GEdge = { from: a, to: z, head, tail, line: line.includes('.') ? 'dashed' : line.includes('=') ? 'thick' : line.includes('~') ? 'dotted' : 'solid' }
-      if (label) e.label = pText(label.replace(/\s*[<>]\s*$|^\s*[<>]\s*/g, ''))
+      // (a lone `<` or `>` at an end of the label says which way it is read: not drawn)
+      if (label) e.label = pText(guillemets(label).replace(/(?:^|\s)[<>]\s*$|^\s*[<>](?=\s|$)\s*/g, ''))
       if (tl) e.tailLabel = pText(tl)
       if (hl) e.headLabel = pText(hl)
       b.edge(e)
@@ -1037,11 +1082,11 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     // Class : member
     if ((m = /^([\w.$\u00C0-\uFFFF]+)\s*:(?!:)\s*(.+)$/.exec(l))) {
       if (!b.has(m[1]) && !b.isCluster(m[1])) b.node(m[1], { label: pText(m[1]) }, cur())
-      const c = info.get(m[1]) ?? { kind: 'class', sections: [[], []] }
+      const c = info.get(m[1]) ?? { kind: 'class', sections: [{ rows: [] }, { rows: [] }] }
       info.set(m[1], c)
       const mem = pText(m[2])
-      if (mem.includes('(') && c.sections.length > 1) c.sections[1].push(mem)
-      else c.sections[0].push(mem)
+      if (mem.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
+      else c.sections[0].rows.push(mem)
       continue
     }
     left.add(asWritten.line, asWritten.l)
@@ -1069,7 +1114,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (stereo) header.push([`«${stereo}»`])
     header.push([n.label])
     const sections: Section[] = [{ rows: header, bold: true, center: true, italic: c.kind.startsWith('abstract') }]
-    for (const s of c.sections) sections.push({ rows: s.map((x) => [x]) })
+    for (const s of c.sections) sections.push({ title: s.title, rows: s.rows.map((x) => [x]) })
     n.sections = sections
   }
   return b.g
@@ -1180,7 +1225,7 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
       const { id, label } = nameAlias(m[2] ? `${m[1]} as ${m[2]}` : m[1])
       const kind = m[4]?.toLowerCase()
       if (m[6]) {
-        const c = b.cluster(id, pText(label), cur())
+        const c = b.cluster(id, (label === id && b.named(id)) || pText(label), cur())
         const ground = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
         if (ground) c.style = { fill: ground }
         if (!m[7]) {
@@ -1192,6 +1237,13 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
       const history = kind?.startsWith('history')
       const shape: Shape | undefined =
         kind === 'fork' || kind === 'join' ? 'bar' : kind === 'choice' ? 'diamond' : kind === 'start' || kind === 'entrypoint' ? 'start' : kind === 'end' || kind === 'exitpoint' ? 'end' : history ? 'circle' : undefined
+      if (b.isCluster(id)) {
+        // (named or coloured after what is in it was told)
+        const c = b.cluster(id, label === id ? '' : pText(label))
+        const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
+        if (fill) c.style = { fill }
+        continue
+      }
       b.node(id, { label: history ? (kind!.endsWith('*') ? 'H*' : 'H') : shape ? '' : pText(label), shape }, cur())
       const fill = m[5] ? color(m[5].slice(1)) ?? color(m[5]) : undefined
       if (fill) b.node(id).style = { fill }
@@ -1249,6 +1301,8 @@ function state({ lines, nums, left }: Read, dir?: 'LR' | 'TB') {
     const d = desc.get(n.id)
     if (d && n.shape === 'round') n.sections = [{ rows: [[n.label]], bold: true, center: true }, { rows: d.map((x) => [x]) }]
   }
+  // (what is said of a composite state stands under its name)
+  for (const c of b.g.clusters) c.label = [c.label, ...(desc.get(c.id) ?? [])].join('\n')
   return b.g
 }
 

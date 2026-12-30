@@ -87,6 +87,17 @@ describe('a change in the header / footer dialog leaves what was not changed (#1
     expect((await s.apply(lines, { sz: 0 })).xml).toBe(ACME.replace('<w:sz w:val="22"/>', '') + INTERNAL)
   })
 
+  test('bold of a header the document did not have is bold in Hebrew and Arabic too (#1165)', async () => {
+    const d = await open(p(run('body')))
+    const res = (await d.client.call('docx.hf', { parts: { header: [{ text: '\u05E9\u05DC\u05D5\u05DD {PAGE}', b: true }], footer: [{ text: 'Plain' }] } })) as HFSetResult
+    expect(partOf(res.headers.header)).toMatchObject({ b: true })
+    const zip = await ZipArchive.open(new BlobSource((await d.client.call('save')) as Blob))
+    const xml = async (kind: string) => (await Promise.all(zip.list().map((e) => e.name).filter((n) => n.startsWith(`word/${kind}`)).map((n) => zip.text(n)))).join('')
+    // (the text and the page number)
+    expect((await xml('header')).match(/<w:rPr>.*?<\/w:rPr>/g)).toEqual(['<w:rPr><w:b/><w:bCs/></w:rPr>', '<w:rPr><w:b/><w:bCs/></w:rPr>'])
+    expect(await xml('footer')).not.toContain('<w:rPr>')
+  })
+
   test('what is typed in a line of several looks has the look of its place', async () => {
     const line = styled('<w:tabs><w:tab w:val="right" w:pos="9000"/></w:tabs>', run('Acme ', '<w:b/>'), run('Ltd', RED), '<w:r><w:tab/></w:r>', run('page '), field('PAGE \\* roman', run('i', '<w:u w:val="single"/>')))
     const now = async (t: string) => (await (await header(line)).apply([t])).xml

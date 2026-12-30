@@ -3,7 +3,9 @@
  * aligned in that frame. One rule for the pages of a PDF and for the pages on screen. All lengths are px. `even`: an even
  * one of facing pages, whose inside is on its right.
  */
-import type { Float, PageSetup } from '../types'
+import { turnedSize } from '../shapes'
+import type { Float, Inline, PageSetup, Paragraph } from '../types'
+import { belowSolid, lineRoom, type Placed } from '../wrap'
 
 const PX = 96 / 72
 
@@ -20,10 +22,115 @@ export function placeFloat(fl: Float, w: number, h: number, colX: number, colW: 
   const [vy, vh] = down[fl.vRel] ?? down.paragraph
   const al = (a: string | undefined, start: number, size: number, own: number, off: number) =>
     a === 'center' ? start + (size - own) / 2 : a === 'right' || a === 'bottom' || a === 'outside' ? start + size - own : a === 'left' || a === 'top' || a === 'inside' ? start : start + off
-  let x = al(even && fl.hAlign === 'inside' ? 'right' : even && fl.hAlign === 'outside' ? 'left' : fl.hAlign, hx, hw, w, fl.x * PX)
-  let y = al(fl.vAlign, vy, vh, h, fl.y * PX)
+  let x = al(even && fl.hAlign === 'inside' ? 'right' : even && fl.hAlign === 'outside' ? 'left' : fl.hAlign, hx, hw, w, fl.xPct === undefined ? fl.x * PX : fl.xPct * hw)
+  let y = al(fl.vAlign, vy, vh, h, fl.yPct === undefined ? fl.y * PX : fl.yPct * vh)
   // (a float of a paragraph stays on its page)
   if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && y + h > H) y = Math.max(0, H - h)
   if (x + w > W && fl.hRel !== 'page') x = Math.max(0, W - w)
   return { x, y }
+}
+
+/** where a float stands and the size it is drawn in: what a line of a page, its foot or a cell gives it */
+type Box = { x: number; y: number; w: number; h: number }
+
+/**
+ * `placeFloat`, with what a turned picture adds: an offset says where its unturned frame is, the picture keeps its
+ * centre (`lean`: how far the turned frame reaches past the unturned one, left and above)
+ */
+export function placeObject(fl: Float, w: number, h: number, colX: number, colW: number, paraTop: number, s: Parameters<typeof placeFloat>[6], even = false, lean?: readonly [number, number]): { x: number; y: number } {
+  const at = placeFloat(fl, w, h, colX, colW, paraTop, s, even)
+  if (!fl.hAlign) at.x -= lean?.[0] ?? 0
+  if (!fl.vAlign) at.y -= lean?.[1] ?? 0
+  return at
+}
+
+/**
+ * Where a floating table stands: as a drawing of its size does, and below the floating tables before it that it may not
+ * overlap (w:tblOverlap). Unlike a drawing it is held on the paper: what hangs off it could be neither read nor edited.
+ */
+export function placeTableFloat(fl: Float, w: number, h: number, colX: number, colW: number, paraTop: number, s: Parameters<typeof placeFloat>[6], even: boolean, floats: readonly Placed[]): { x: number; y: number } {
+  const at = placeFloat(fl, w, h, colX, colW, paraTop, s, even)
+  const hold = (v: number, size: number, own: number) => Math.max(0, Math.min(v, size * PX - own))
+  at.x = hold(at.x, s.w, w)
+  at.y = hold(at.y, s.h, h)
+  if (fl.noOverlap) at.y = hold(belowSolid(floats, at.x, w, at.y, h), s.h, h)
+  return at
+}
+
+/** what of the page's height a floating table may take, and still leave a line: a higher one is laid out in the flow */
+export const floatsTable = (h: number, body: number): boolean => h <= body - 48
+
+/** what a float of a cell is placed by: what is from the column, the text or the margin is from the cell */
+const BY_CELL = { across: new Set(['column', 'character', 'char', 'text', 'margin']), down: new Set(['paragraph', 'line', 'text']) }
+/** (a frame no float is held inside: a cell has no page of its own) */
+const NO_PAGE = { w: 1e7, h: 1e7, ml: 0, mr: 0, mt: 0, mb: 0 }
+
+/** whether a float anchored in a table cell is placed by the cell, not by the page */
+export const byCell = (fl: Float): boolean => !fl.outOfCell && BY_CELL.across.has(fl.hRel) && BY_CELL.down.has(fl.vRel)
+
+/** where a float placed by its cell stands: the cell's text is `width` px wide from `colX` */
+export function placeInCell(fl: Float, w: number, h: number, colX: number, width: number, paraTop: number, lean?: readonly [number, number]): { x: number; y: number } {
+  return placeObject({ ...fl, hRel: 'column' }, w, h, colX, width, paraTop, NO_PAGE, false, lean)
+}
+
+/** a float of a cell stays on its page as well (see `placeFloat`): `box` is moved there */
+export function holdOnPage(box: Box, fl: Float, s: Pick<PageSetup, 'w' | 'h'>): void {
+  const [W, H] = [s.w * PX, s.h * PX]
+  if ((fl.vRel === 'paragraph' || fl.vRel === 'line' || fl.vRel === 'text') && box.y + box.h > H) box.y = Math.max(0, H - box.h)
+  if (box.x + box.w > W && fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
+}
+
+type Floating = Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }
+
+/**
+ * Whether a floating object takes no room in the line of its character on the page on screen, and is drawn where the
+ * file puts it: every one in the body, its cells, a header or a footer. What the PDF draws in the line or not at all
+ * stays as it is: a picture that is not in the file, hidden text, a rule.
+ */
+export function takesNoRoom(x: Inline): x is Floating {
+  if ((x.t !== 'img' && x.t !== 'box' && x.t !== 'shape') || !x.fl) return false
+  if (x.t === 'img') return x.away === undefined && (!x.hidden || !!x.beside)
+  if (x.t === 'box') return !x.hidden
+  return !x.rule && !!(x.w || x.h) && !!(x.diagram || x.wm || x.chart || x.label)
+}
+
+/** whether text goes round one that takes no room (not in a header or footer, where the PDF has it over the text) */
+export const wrapsText = (x: Inline): x is Floating => takesNoRoom(x) && x.fl.wrap !== 'none'
+
+/**
+ * Whether a shape wider than the text of its table cell is cut there, as the PDF cuts it (`paraSegs`): one with text
+ * round it that is placed across by the text
+ */
+export const cutByCell = (x: Floating): boolean => x.t === 'shape' && !x.label && x.fl.wrap !== 'none' && ['column', 'character', 'text', 'char'].includes(x.fl.hRel)
+
+/**
+ * The size a float is drawn in (px), as the PDF has it: of a turned picture its turned frame, with `lean` past it.
+ * `cell`: how wide the text of the table cell is that it is in.
+ */
+export function floatSize(x: Floating, cell?: number): { w: number; h: number; lean?: [number, number] } {
+  const w = x.w * PX
+  const h = x.h * PX
+  if (x.t !== 'img') return { w: cell !== undefined && cutByCell(x) ? Math.min(w, Math.max(1, cell)) : w, h }
+  const room = turnedSize(w, h, x.group ? undefined : x.look?.rot)
+  const lean: [number, number] | undefined = room.w !== w || room.h !== h ? [(room.w - w) / 2, (room.h - h) / 2] : undefined
+  if (!x.beside) return { ...room, lean }
+  const all = [x.beside.before?.box, x.hidden ? undefined : room, x.beside.after?.box].filter((b) => !!b)
+  return { w: all.reduce((n, b) => n + b.w, 0), h: Math.max(0, ...all.map((b) => b.h)), lean }
+}
+
+/** what a float's height on the page is counted from when it goes with its paragraph */
+export const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
+
+/**
+ * How far (px) the first line of a paragraph, `lh` high, is taken down by the paragraph's own floats that no text stands
+ * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit.
+ */
+export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6]): number {
+  const floats: Placed[] = []
+  for (const x of p.runs) {
+    if (!wrapsText(x) || !BY_PARAGRAPH.has(x.fl.vRel)) continue
+    const { w, h, lean } = floatSize(x)
+    floats.push({ ...placeObject(x.fl, w, h, colX, colW, 0, s, false, lean), w, h, fl: x.fl })
+  }
+  return floats.length ? lineRoom(floats, colX, colW, 0, lh).top : 0
 }

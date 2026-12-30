@@ -88,3 +88,26 @@ test('select all: every paragraph, an empty last one too, for one command after 
   expect(await saved(v)).toEqual(['center none 0', 'right none 0', 'center none 0'])
   expect(v.errors).toEqual([])
 })
+
+test('a triple click selects past a line break and a field, and the paragraph is replaced (#1316)', async () => {
+  const run = (t: string) => `<a:r><a:rPr lang="en-US" sz="1800"/><a:t>${t}</a:t></a:r>`
+  const v = await open(`<a:p>${run('Line one')}<a:br><a:rPr lang="en-US" sz="1800"/></a:br>${run('line two')}</a:p>` + `<a:p>${run('Slide ')}<a:fld id="{1}" type="slidenum"><a:rPr lang="en-US" sz="1800"/><a:t>1</a:t></a:fld>${run(' of it')}</a:p>` + p('Last paragraph'))
+  for (const [k, text] of [
+    [0, 'Line one line two'],
+    [1, 'Slide 1 of it'],
+  ] as const) {
+    await line(v, k).click({ clickCount: 3, position: { x: 12, y: 8 } })
+    await v.page.waitForFunction((t) => getSelection()!.toString().replace(/\s+/g, ' ').trim() === t, text)
+    await v.page.waitForTimeout(600)
+  }
+  // (Shift and a click go on by whole paragraphs)
+  await line(v, 2).click({ modifiers: ['Shift'], position: { x: 30, y: 8 } })
+  await v.page.waitForFunction(() => /^Slide 1 of it\s+Last paragraph\s*$/.test(getSelection()!.toString()))
+  await v.page.waitForTimeout(600)
+  await line(v, 0).click({ clickCount: 3, position: { x: 12, y: 8 } })
+  await v.page.waitForFunction(() => getSelection()!.toString().includes('two'))
+  await v.page.keyboard.type('New')
+  await v.page.waitForFunction(() => document.querySelector('.de-txt-edit [data-pa="0"]')?.textContent === 'New')
+  expect(await line(v, 1).innerText()).toContain('of it')
+  expect(v.errors).toEqual([])
+})

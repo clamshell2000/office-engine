@@ -42,6 +42,8 @@ export interface WorkbookMeta {
   styles: CellCss[]
   /** number format code per style */
   formats: string[]
+  /** the styles whose format is the built-in 14 or 22, the short date of whoever reads the file (`XfInfo.local`) */
+  local?: Record<number, 14 | 22>
   /** CSS for font 0 (grid default) */
   baseFont: CellCss
   date1904: boolean
@@ -588,6 +590,14 @@ export type Relocation =
 /** a column of a table renamed with its header cell; `area`: the cells of the table, on the sheet at `sheet` */
 export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 
+/** how what is typed and not entered follows an operation of somebody else in a room (`collab/xlsx-typed.ts`) */
+export interface TextFollows {
+  /** `f`, a formula or a reference without its `=`, of a cell or a box of the sheet at `home`; `at`: that cell */
+  text: (f: string, home: string, at?: { r: number; c: number }) => string
+  /** where a cell of the sheet at `path` is now; null: it is gone */
+  cell: (path: string, r: number, c: number) => { path: string; r: number; c: number } | null
+}
+
 /** what a copy of a sheet is made without */
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
@@ -598,6 +608,8 @@ export interface XlsxEditResult {
   chartSheets?: ChartSheetInfo[]
   /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
   replaced?: { cells: number; left: number; long?: string[] }
+  /** cells were merged: how many values went, as a merged cell keeps one */
+  dropped?: number
   /** a row was asked for with an entry (`SetOptions.addRow`) and refused: the entry is made, the row is not */
   rowRefused?: boolean
   /** the row a table got from `xlsx.addRow` or `SetOptions.addRow` */
@@ -614,18 +626,24 @@ export interface XlsxEditResult {
   rebased?: boolean
   /** in a room: someone else's edit */
   remote?: boolean
+  /** with `remote`: how what is being typed here follows it */
+  follows?: TextFollows
   /** in a room: a part of a file imported here. It fills a sheet of its own: a pending cut stays, but for cells it writes */
   imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
   /** in a room: an Undo or Redo of a comment with nothing left to take back (others deleted or answered it) */
   stale?: boolean
+  /** with `stale`: the step is of cells cut and pasted, which have been changed since: none of it was taken back */
+  left?: true
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
-  styles?: { index: number; css: CellCss; format: string }[]
+  styles?: { index: number; css: CellCss; format: string; local?: 14 | 22 }[]
   /** full layout after structural edits (sizes, merges, frozen panes…) */
   layout?: SheetProgress
+  /** another sheet a table left, or came to: its filter buttons and the ends Tab adds a row at, as they are now */
+  tablesAlso?: Pick<SheetProgress, 'sheet' | 'tableFilters' | 'tableEnds'>[]
   /** a sheet was duplicated (`bookOp`): what of the original the copy does not have */
   notCopied?: NotCopied[]
   /** sheet list changed */
@@ -665,6 +683,8 @@ export interface XlsxEditResult {
   filled?: 'copy' | 'series'
   /** a sort: the rows of `range` in their new order (as `order` of the sort operation); left out past 20,000 rows */
   sorted?: number[]
+  /** a format: the first and last row it changed, where they are not in `range` (borders are set on the cells beside it too) */
+  rows?: [number, number]
   /** a filter operation: the rows the filter hides after it (as `hidden` of the operation) */
   filtered?: [number, number][]
   /** of a group opened: the runs of rows that came back */
@@ -823,7 +843,13 @@ export type SheetOp =
   | { op: 'fill'; range: Range; dir: 'down' | 'right'; mode?: 'series' | 'auto'; src?: Range; names?: string[][]; skip?: SkipRows }
   /** clears the contents of every cell of the range (the rows not shown yet included); formats stay */
   /** `hidden`: the rows the sheet's filter hides are cleared too (the cells were cut) */
-  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows }
+  /**
+   * `cut`: of cells cut, the block selected, empty cells at its end too. The header cells of a table that lies whole in
+   * it are left as they are: the paste that moves the table empties them (a table is never over a blank header).
+   * `keeps`: those tables (their parts) as the one who cut had them, whose headers are left wherever a change made
+   * meanwhile has put them: what a header cell says must not turn on the order two copies apply operations in.
+   */
+  | { op: 'clear'; range: Range; hidden?: boolean; skip?: SkipRows; cut?: Range; keeps?: string[]; checks?: boolean }
   /**
    * Writes copied cells (`xlsx.copy`) with their top left at that of `range`: values, formats, formulas. `from`: where
    * they were copied; `moved`: they were cut (and are cleared there): references to them follow them here.
@@ -838,9 +864,10 @@ export type SheetOp =
    * indexes are this workbook's
    * `kept`: the formulas are written for where they go, and are not moved (cells cut and then changed, see `PendingCut`).
    * The rows of `cells` go to the rows from that of `range` on that are not in `skip`; `from.rows`: the row each was
-   * copied from, where that is not `from.r0` and the rows after it.
+   * copied from, where that is not `from.r0` and the rows after it. `from.names`: the sheet whose own names the formulas
+   * use, where that is not `from.sheet` (cells that somebody moved to another sheet after they were cut or copied).
    */
-  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
+  | { op: 'paste'; range: Range; cells: ClipCell[][]; from: { sheet: string; r0: number; c0: number; name?: string; names?: string; rows?: number[] }; moved?: boolean; clears?: boolean; kept?: boolean; styles?: Record<number, XfSpec>; skip?: SkipRows; size?: [number, number]; grow?: boolean }
   /**
    * `order`: the rows of the range in their new order (index i: the row, counted from the first, that goes to row i).
    * Given, the rows are moved so, not sorted again: in a room the same rows move for everyone, also where someone
@@ -984,6 +1011,7 @@ export const ARRAY_PART = 'This would change part of an array formula, which is 
 export const ARRAY_SORT = 'This range has an array formula, whose cells cannot be moved one by one: it cannot be sorted.'
 export const ARRAY_MERGE = 'These cells hold an array formula: they cannot be merged.'
 export const TABLE_MERGE = 'These cells are part of a table: cells of a table cannot be merged.'
+export const TABLE_OVERLAP = 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.'
 export const TABLE_HEADER = 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.'
 export const PIVOT_WHOLE = 'The selection holds a PivotTable, which cannot be changed or removed here.'
 export const PIVOT_PART = 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.'

@@ -350,8 +350,8 @@ function evalExpr(e: Expr, row: Value[], rows: Value[][] | undefined, ev: Ev): V
         case 'like':
           return typeof l === 'string' && likeRe(str(r)).test(l)
       }
-      // a comparison with nothing holds for <> only; text is compared as written (case matters)
-      if (l === null || r === null) return e.op === '<>' ? l !== r : e.op === '=' ? l === r : false
+      // a comparison with nothing never holds, `<>` neither: only `is null` finds it; text is compared as written (case matters)
+      if (l === null || r === null) return false
       if (typeof l !== typeof r) return e.op === '<>'
       const c = typeof l === 'string' ? (l < (r as string) ? -1 : l > (r as string) ? 1 : 0) : compare(l, r)
       return e.op === '=' ? c === 0 : e.op === '<>' ? c !== 0 : e.op === '<' ? c < 0 : e.op === '<=' ? c <= 0 : e.op === '>' ? c > 0 : c >= 0
@@ -359,7 +359,31 @@ function evalExpr(e: Expr, row: Value[], rows: Value[][] | undefined, ev: Ev): V
   }
 }
 
+/**
+ * The rows of a query with every column of one kind, as Google Sheets reads them: numbers (dates and times too), texts or
+ * TRUE / FALSE, whatever most of its cells are. A cell of another kind counts as empty. Google does not say what an empty
+ * text (`IF(…,"")`) is, or which of two kinds goes first that are there as often: here it is no vote for text, and the
+ * numbers go first. Errors stay what they are.
+ */
+function ofOneKind(rows: Value[][], w: number): Value[][] {
+  const kinds = Array.from({ length: w }, (_, j) => {
+    let [number, string, boolean, empty] = [0, 0, 0, 0]
+    for (const row of rows) {
+      const v = row[j]
+      if (typeof v === 'number') number++
+      else if (v === '') empty++
+      else if (typeof v === 'string') string++
+      else if (typeof v === 'boolean') boolean++
+    }
+    if ([number, string + empty, boolean].filter(Boolean).length < 2) return undefined
+    return number && number >= string && number >= boolean ? 'number' : string >= boolean ? 'string' : 'boolean'
+  })
+  if (!kinds.some(Boolean)) return rows
+  return rows.map((row) => row.map((v, j) => (kinds[j] && v !== null && typeof v !== kinds[j] && !(v instanceof FormulaError) ? null : v)))
+}
+
 function query(a: Val[], ev: Ev): Val {
+  ev.blanks = true
   const src = a[0]
   if (src instanceof UnionV) throw ERR.VALUE
   const data = ev.toArray(src)
@@ -389,7 +413,7 @@ function query(a: Val[], ev: Ev): Val {
     return i
   }
   const q = new QueryParser(lexQuery(text), column).parse()
-  let rows = data.slice(headers)
+  let rows = ofOneKind(data.slice(headers), w)
   if (q.where) rows = rows.filter((row) => evalExpr(q.where!, row, undefined, ev) === true)
   const select: Expr[] = q.select ?? Array.from({ length: w }, (_, i): Expr => ({ t: 'col', i }))
   const grouped = q.group.length > 0 || select.some(hasAgg)
@@ -434,7 +458,7 @@ function query(a: Val[], ev: Ev): Val {
   const out: Value[][] = result.map((r) => r.out)
   if (head.some(Boolean)) out.unshift(head)
   if (!out.length) throw ERR.NA
-  return new ArrayV(out)
+  return new ArrayV(out, true)
 }
 
 /** order of two values in a query: nothing first, then by kind and value */

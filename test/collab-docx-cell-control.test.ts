@@ -27,9 +27,9 @@ type Act = (c: Copy, cell: string) => void
 
 describe('two people at once', () => {
   test.each<[string, Act, Act, string]>([
-    ['both of its edges joined', back(1), back(2), 'GammaDeltaEps|'],
-    ['its paragraph split, and joined to the one before', enter(1, 2), back(1), 'GammaDe| { lta| } Eps|'],
-    ['the one after it split, and joined to it', enter(2, 1), back(2), 'Gamma| { DeltaE| } ps|'],
+    ['both of its edges joined', back(1), back(2), 'Gamma{ Delta} Eps|'],
+    ['its paragraph split, and joined to the one before', enter(1, 2), back(1), 'Gamma{ De} | { lta| } Eps|'],
+    ['the one after it split, and joined to it', enter(2, 1), back(2), 'Gamma| { Delta} E| ps|'],
   ])('%s', async (_, a, b, want) => {
     for (const [body, cell] of [[inside(), ''], [table(inside()) + para(''), '0.0.0.']])
       for (const swap of [false, true]) {
@@ -60,7 +60,8 @@ test('a row added afterwards leaves each paragraph on its side', async () => {
   await idle()
   opEnter(x.ed, at('0.0.0.1', 5))
   await idle()
-  expect(await saved(x)).toBe('Gamma| { Delta| Eps| }')
+  // (joined over the edge of the control, which stays around its own text, #1333)
+  expect(await saved(x)).toBe('Gamma| { Delta} | Eps|')
   x.ed.undo()
   x.ed.undo()
   await idle()
@@ -68,11 +69,11 @@ test('a row added afterwards leaves each paragraph on its side', async () => {
   opEnter(x.ed, at('0.0.0.2', 1))
   opBackspace(x.ed, at('0.0.0.2', 0))
   await idle()
-  expect(await saved(x)).toBe('Gamma| { DeltaE| } ps|')
+  expect(await saved(x)).toBe('Gamma| { Delta} E| ps|')
   x.ed.input.sel = () => at('0.0.0.0', 0)
   x.ed.tableOp('rowBelow')
   await idle()
-  expect(await saved(x)).toBe('Gamma| { DeltaE| } ps| |')
+  expect(await saved(x)).toBe('Gamma| { Delta} E| ps| |')
 })
 
 test('a table inside the cell stays between the paragraphs around it', async () => {
@@ -80,12 +81,14 @@ test('a table inside the cell stays between the paragraphs around it', async () 
   const idle = async () => {
     while (x.ed.busy) await Bun.sleep(1)
   }
-  const last = (x.ed as unknown as { allParas(): { pa: string }[] }).allParas().filter((p) => p.pa.startsWith('0.')).pop()!.pa
   opEnter(x.ed, at('0.0.0.1', 1))
+  // (before a control of two paragraphs nothing happens)
   opBackspace(x.ed, at('0.0.0.1', 0))
+  await idle()
+  const last = (x.ed as unknown as { allParas(): { pa: string }[] }).allParas().filter((p) => p.pa.startsWith('0.')).pop()!.pa
   opBackspace(x.ed, at(last, 0))
   await idle()
-  expect(await saved(x)).toBe('OneT| { wo| } [ n| ] ThreeFour|')
+  expect(await saved(x)).toBe('One| { T| wo| } [ n| ] Three{ Four} |')
 })
 
 test('random edits by two people', async () => {

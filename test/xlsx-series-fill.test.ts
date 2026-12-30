@@ -264,14 +264,14 @@ describe('an automatic fill decides as Excel does, column by column', () => {
     expect(t.value(1)).toBe('2024-01-16T10:30:00')
   })
 
-  test('mixed cells, booleans and blanks repeat the source block', async () => {
+  test('mixed cells and booleans repeat the source block; numbers with a blank between them go on (#1275)', async () => {
     const m = await setup(col([num('A1', 1), str('A2', 'a')]))
     const res = await m.ed.sheetOp(0, down(range(0, 4), src(0, 1), 'auto'))
     expect([m.value(2), m.value(3), m.value(4)]).toEqual([1, 'a', 1])
     expect(res.filled).toBe('copy')
     const b = await setup(col([num('A1', 1), '', num('A3', 3)]))
     await b.ed.sheetOp(0, down(range(0, 5), src(0, 2), 'auto'))
-    expect([b.value(3), b.value(4), b.value(5)]).toEqual([1, undefined, 3])
+    expect([b.value(3), b.value(4), b.value(5)]).toEqual([5, undefined, 7])
   })
 
   test('formulas are repeated with their relative references, in every mode', async () => {

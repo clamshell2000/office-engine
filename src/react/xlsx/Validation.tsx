@@ -49,13 +49,16 @@ export function ListCard(props: { id: string; style: CSSProperties; data?: ListV
  * The list the selected cells take: its values typed here, or the cells that hold them; whether another value is
  * refused. `had`: the validation of the first of the cells, to start from (one of another kind is replaced).
  */
-export function ValidationDialog(props: { cells: string; had?: CellValidation; onApply: (rule: ListRule | null) => void | Promise<string | undefined>; onClose: () => void }) {
+export function ValidationDialog(props: { cells: string; had?: CellValidation; onApply: (rule: ListRule | null) => void | Promise<string | undefined>; onClose: () => void; follow?: (apply: (change: (body: string) => string) => void) => () => void }) {
   const str = useStrings()
   const Dialog = useHostUI().Dialog ?? DefaultDialog
   const list = props.had?.type === 'list' ? props.had : undefined
   const [kind, setKind] = useState<'values' | 'range'>(list?.source !== undefined ? 'range' : 'values')
   const [values, setValues] = useState((list?.values ?? []).join('\n'))
   const [source, setSource] = useState(list?.source ?? '')
+  // (the range typed or shown goes with the cells it names)
+  const { follow } = props
+  useEffect(() => follow?.((change) => setSource((v) => (v.startsWith('=') ? '=' + change(v.slice(1)) : change(v)))), [follow])
   const [strict, setStrict] = useState(list ? !!list.strict : true)
   const field = useRef<HTMLTextAreaElement & HTMLInputElement>(null)
   useEffect(() => {

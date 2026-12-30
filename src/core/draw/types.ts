@@ -38,6 +38,8 @@ export interface StrokeStyle {
   dash?: number[]
   cap?: 'butt' | 'round' | 'square'
   join?: 'miter' | 'round' | 'bevel'
+  /** how far a `miter` corner reaches, in widths of the line, before it is cut (none: the backend's own) */
+  miter?: number
 }
 
 /** the fonts a PDF has without a file: text no declared file serves is set in these (characters of Windows-1252 only) */

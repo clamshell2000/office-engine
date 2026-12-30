@@ -4,8 +4,23 @@
  * whatever selects a cell or a range ends the others; whatever changes the current one (`{ ...sel, fr, fc }`) keeps them.
  */
 import { joinRuns, overlaps, within, without } from '../../core/xlsx/areas'
+import { parseRefText } from '../../core/xlsx/formula/lexer'
 import { MAX_COL, MAX_ROWS } from '../../core/xlsx/limits'
 import type { Range, XlsxEditResult } from '../../core/xlsx/types'
+
+/**
+ * The cells an address typed in the Name box names (`B7`, `$A$1:C9`, `'Sheet 2'!A:A`), found without the worker, which
+ * may be reading a large sheet or computing for seconds. Undefined: it is no plain address (a name, a table, a list),
+ * or one only the worker knows (rows past Excel's last). `xlsx.placeOf` answers the same for those that are.
+ */
+export function addressed(text: string, sheets: readonly { name: string }[], sheet: number): (Range & { sheet: number }) | undefined {
+  const t = text.trim().replace(/^=/, '')
+  // (one reference: not `A1:B2:C3` nor `A1 : B2`, which are worked out)
+  const a = /\s|:.*:/.test(t.slice(t.lastIndexOf('!') + 1)) ? null : parseRefText(t)
+  const name = a?.sheet?.toLowerCase()
+  const at = name === undefined ? sheet : sheets.findIndex((s) => s.name.toLowerCase() === name)
+  return a && at >= 0 && a.r1 < MAX_ROWS ? { sheet: at, r0: a.r0, c0: a.c0, r1: a.r1, c1: a.c1 } : undefined
+}
 
 export interface Area {
   /** the active cell: the corner the range was begun at, or where Enter and Tab went within it since (`from`) */

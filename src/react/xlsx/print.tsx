@@ -1,4 +1,5 @@
 import { Fragment, type CSSProperties, type ReactNode } from 'react'
+import { boxSize, CellBox } from './checkbox'
 import { byCell, sparklineEl } from './sparklines'
 import { drawingBox, PrintedDrawing, readDrawings, type ShownDrawing } from './drawings'
 import { rotated, tilted } from './turned'
@@ -13,7 +14,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
-import { acrossEnd, cellAlign, fills, fillTimes, mayRunOver, readsRtl, spreadPitch } from '../../core/xlsx/textrun'
+import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, boxState } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { findLinks, openHref } from '../../core/url'
@@ -121,6 +122,8 @@ export async function sheetPaper(client: DocumentClient, sheet: number, pdf: boo
   }
 }
 
+/** how much wider a text may be in the font of who reads the web page */
+const WIDER = 1.4
 const MAX_ROW = 1_048_575
 const MAX_COL = 16_383
 const SIDES: Side[] = ['borderTop', 'borderBottom', 'borderLeft', 'borderRight']
@@ -330,6 +333,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       across[r1 + 1]--
     }
   }
+  /** the merged cells of each row, as `textRoom` takes them */
+  const mergedIn = new Map<number, Merge[]>()
+  for (const m of merges) for (let r = m.r0; r <= Math.min(m.r1, lastR); r++) mergedIn.set(r, [...(mergedIn.get(r) ?? []), m])
   const visibleIn = (axis: Axis, a: number, b: number) => {
     let n = 0
     for (let i = a; i <= b; i++) if (axis.size(i) > 0) n++
@@ -396,27 +402,40 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     const h = l.rowAxis.size(r)
     if (!h) continue
     const cells = new Map((data.get(r) ?? []).map((c) => [c[0], c]))
+    // (what stops a text of the row, found once: as in the grid and the PDF, `textrun.ts`)
+    const stops = stopsOf(data.get(r) ?? [])
+    const spans = mergedSpans(mergedIn.get(r) ?? [])
     const tds: ReactNode[] = []
-    cols.forEach((c, k) => {
+    cols.forEach((c) => {
       if (covered.has(key(r, c))) return
       const m = anchors.get(key(r, c))
       const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
-      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, , filled] = cell ?? []
+      const [, value = '', si = placeStyle(m?.r0 ?? r, m?.c0 ?? c), kind = 0, format, parts, held, filled] = cell ?? []
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, checkbox: _check, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const rot = Number(textRotate ?? 0)
       const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
       const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
-      const text = look?.hide ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
+      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      // (a place without a cell draws no box, as in the grid)
+      const box = !cell || look?.hide || look?.text !== undefined ? undefined : boxState(own, kind, value, held)
+      const text = look?.hide || box !== undefined ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
+      const rtl = readsRtl(own, kind, raw)
+      const align = cellAlign(own, kind, raw)
+      // the columns the text may be seen over, by the rule of the grid and the PDF
+      const place = textPlace(c, own, kind, m || taken ? undefined : textRoom(c, stops, spans), (cc) => meta.styles[cells.get(cc)?.[2] ?? placeStyle(r, cc)])
+      /** the px the cell's padding and borders leave its text */
+      const pads = cellPads(own)
+      const inner = w - taken - pads.left - pads.right
       // like the grid: a number format that fills the width has its parts at the two edges, the character it repeats
       // between: as often as there is room for, once the page is laid out (`fitText`)
       const fill = look?.text === undefined ? filled : look.fill
-      let content: ReactNode = text
+      let content: ReactNode = box === undefined ? text : <CellBox on={box} size={boxSize(fontPx(own.fontSize, basePx))} label={t.xlsx.checkbox} />
       // (each run of a rich text with its own font)
       const inRuns = !!parts && look?.text === undefined && !!text
       if (inRuns) content = parts.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>)
@@ -429,34 +448,24 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
             <span>{text.slice(fill[0])}</span>
           </span>
         )
-      const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
-      const rtl = readsRtl(own, kind, raw)
-      const align = cellAlign(own, kind, raw)
-      // like the grid: left-aligned text runs over empty neighbours (and past the last column)
-      /** nothing is in the way of a text there */
-      const free = (at: number) => !cells.get(at)?.[1] && !covered.has(key(r, at)) && !anchors.has(key(r, at))
-      // (the columns it runs towards as the sheet counts them: the other way about in a sheet from the right)
-      const step = (rtl ? -1 : 1) * (l.rtl ? -1 : 1)
-      const beside = cols[k + step]
-      // (a right-to-left one at the right runs to the left, but not past where the table begins)
-      const spills = !!text && !rot && !m && !whiteSpace && align === (rtl ? 'right' : 'left')
-      let spill = spills && (beside === undefined ? step > 0 : free(beside))
-      // (as far as they are empty: what it is cut at, `fitText`, to the left under 0; past the first or last column it runs on)
+      // (what a text that stays where it begins runs past its cell, as far as the cells are empty: it is cut at that,
+      // `fitText`, to the left under 0; past the first or last column it runs on)
+      const started = !whiteSpace && !rot && place.end === c && align === (rtl ? 'right' : 'left')
+      /** px of the columns it may be seen over before and after its own, as the sheet counts them */
+      const before = l.colAxis.pos(c) - l.colAxis.pos(place.left)
+      const after = l.colAxis.pos(Math.min(place.right, MAX_COL) + 1) - l.colAxis.pos(c + 1)
+      let spill = false
       let past: number | undefined
-      if (spill) {
-        let j = k + step
-        while (j >= 0 && j < cols.length && free(cols[j])) j += step
-        // (under 0: to the left, as it is seen)
-        if (cols[j] !== undefined) past = (rtl ? -1 : 1) * (step > 0 ? l.colAxis.pos(cols[j]) - l.colAxis.pos(c + 1) : l.colAxis.pos(c) - l.colAxis.pos(cols[j] + 1))
+      if (text && started) {
+        // (the columns it runs towards as the sheet counts them: the other way about in a sheet from the right)
+        const on = rtl === !!l.rtl
+        spill = on ? place.right > c : place.left < c
+        // (nothing stops it: no cut)
+        if (spill && (on ? place.right < MAX_COL : place.left > 0)) past = (rtl ? -1 : 1) * (on ? after : before)
       }
       // "Fill": the text again and again, over its cell or the empty ones after it set the same way
       if (text && !rot && !look?.hide && fills(own) && !fitted?.squeeze && !(fill && text === raw)) {
-        let end = c
-        if (!m && !taken && mayRunOver(own, kind)) {
-          let last = c
-          while (last < lastC && !cells.get(last + 1)?.[1] && !cells.get(last + 1)?.[6] && !covered.has(key(r, last + 1)) && !anchors.has(key(r, last + 1))) last++
-          end = acrossEnd(c, last, (cc) => meta.styles[cells.get(cc)?.[2] ?? placeStyle(r, cc)], 'fillText')
-        }
+        const end = Math.max(c, Math.min(place.end, lastC))
         const room = (end > c ? l.colAxis.pos(end + 1) - l.colAxis.pos(c) : w) - taken - indentOf(rest) - 6
         const times = fillTimes(lineWidth(text, own, base, basePx), room)
         spill = end > c
@@ -474,9 +483,33 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // vertical Justify and Distributed: wrapped lines over the whole height, as in the grid
       if (text && !rot && valignSpread && whiteSpace) {
         const line = fontPx(own.fontSize, basePx) * 1.2
-        const [high] = wrapHeights([{ text, css: own, width: w - taken - indentOf(rest) - 6 }], base, basePx)
+        const [high] = wrapHeights([{ text, css: own, width: inner }], base, basePx)
         const pitch = spreadPitch(tall - 1, line, Math.round((high - 1) / line))
         if (pitch !== undefined) content = <span style={{ display: 'block', lineHeight: `${pitch}px`, margin: `${(line - pitch) / 2}px 0` }}>{content}</span>
+      }
+      /** how far the text may be seen past its cell, to each side as it is seen; set where it is not where it begins */
+      let clip: CSSProperties | undefined
+      if (text && !rot && !whiteSpace && !fitted && !fills(own) && !distributed) {
+        const width = () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined)
+        const wide = shrinkToFit ? width() : undefined
+        const by = shrinkToFit ? shrinkBy(wide!, inner) : 1
+        if (by < 1) content = <span style={{ display: 'inline-block', zoom: by }}>{content}</span>
+        // text that is centred, or at the side it does not begin at, keeps that side when it is wider than its cell:
+        // in a `<td>` it would begin at the cell's start and be cut at its end
+        else if (!started && kind !== 1 && align !== 'justify' && (place.end > c || width() * WIDER > inner)) {
+          const across = place.end > c ? l.colAxis.pos(Math.min(place.end, lastC) + 1) - l.colAxis.pos(c) : w
+          const justify = place.end > c || align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
+          // (centred across a selection: about the middle of all of it, which is to the left in a sheet from the right)
+          const shift = ((l.rtl ? -1 : 1) * (across - w)) / 2
+          content = (
+            <span style={{ display: 'flex', justifyContent: justify, ...(shift ? { position: 'relative', left: shift } : {}) }}>
+              <span style={{ flex: 'none' }}>{content}</span>
+            </span>
+          )
+          const [left, right] = l.rtl ? [after, before] : [before, after]
+          clip = left || right ? { clipPath: `inset(0 ${-right}px 0 ${-left}px)` } : { overflow: 'hidden' }
+          spill = true
+        }
       }
       // turned and stacked text: a box as high as the cell, set as the grid sets it
       if (text && rot) {
@@ -484,7 +517,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         const tilt = Math.abs(rot) < 90 && !whiteSpace && align === 'left'
         const turned = tilt ? tilted(rot, line) : rotated(rot, () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined), line)
         // (a row of no height of its own grows for it, as the grid's does once it is seen)
-        const high = !m && h === l.rowAxis.def ? Math.max(h, rotatedHeight(text, own, base, basePx, rot)) : tall
+        const high = !m && h === l.rowAxis.def ? Math.max(h, boxedHeight(rotatedHeight(text, own, base, basePx, rot), pads)) : tall
         const side = align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
         content = (
           <div style={{ display: 'flex', height: high - 1, alignItems: (alignItems as string) ?? 'flex-end', justifyContent: side, overflow: tilt ? 'visible' : 'hidden' }}>
@@ -495,7 +528,8 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // only what differs from the `.de-print-table td` defaults (bottom, pre, left): keeps a big sheet's DOM small
       const style = { ...rest } as CSSProperties
       if (style.background !== undefined) style.background = cssPaint(style.background)
-      if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
+      if (box !== undefined && !own.textAlign) style.textAlign = 'center'
+      else if (align !== 'left' || rtl) style.textAlign = align as CSSProperties['textAlign']
       const valign = VALIGN[alignItems as string]
       if (valign && valign !== 'bottom') style.verticalAlign = valign
       if (whiteSpace) style.whiteSpace = whiteSpace as CSSProperties['whiteSpace']
@@ -535,8 +569,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
         </>
       )
-      let cut: Record<string, unknown> = text && !rot && (!spill || past !== undefined) ? { 'data-de-fit': kind === 1 ? '#' : inRuns ? 'runs' : '', 'data-de-over': past || undefined } : {}
+      let cut: Record<string, unknown> = text && !rot && !clip && (!spill || past !== undefined) ? { 'data-de-fit': kind === 1 ? '#' : inRuns ? 'runs' : '', 'data-de-over': past || undefined } : {}
       const on = over.get(key(r, c))
+      if (clip && !on) Object.assign(style, clip)
       if (on) {
         // (a clip or a direction of the `<td>` would cut or mirror what stands over it: the text takes them)
         const { direction: reads, paddingLeft = 3, paddingRight = 3 } = style
@@ -551,7 +586,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         body = (
           <>
             {text ? (
-              <span className="de-print-text" style={{ paddingLeft, paddingRight, direction: reads }} {...cut}>
+              <span className="de-print-text" style={{ paddingLeft, paddingRight, direction: reads, ...clip }} {...cut}>
                 {body}
               </span>
             ) : (

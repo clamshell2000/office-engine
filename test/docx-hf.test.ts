@@ -93,3 +93,12 @@ describe('docx headers / footers', () => {
     await expect(engine.call('docx.hf', [{ parts: { header: [{ text: 'a', sz: 500 }] } }])).rejects.toThrow('Invalid header / footer')
   })
 })
+
+test('bold of a new header is that of complex scripts too, as the toolbar writes it (#1165)', async () => {
+  const { engine } = await open(await blank())
+  await engine.call('docx.hf', [{ parts: { header: [{ text: 'שלום {PAGE}', b: true, sz: 9 }] } }])
+  const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+  const headers = await Promise.all(zip.list().filter((e) => /^word\/header\d*\.xml$/.test(e.name)).map((e) => zip.text(e.name)))
+  const xml = headers.find((h) => h.includes('שלום'))!
+  expect(xml.match(/<w:rPr><w:b\/><w:bCs\/><w:sz w:val="18"\/><w:szCs w:val="18"\/><\/w:rPr>/g)?.length).toBe(2)
+})

@@ -56,6 +56,9 @@ export interface WrittenOut {
 
 const refLike = (a: Ast) => a.type === 'ref' || a.type === 'range' || a.type === 'name' || a.type === 'union' || (a.type === 'call' && REF_FUNCTIONS.has(a.name))
 
+/** whether a name of a sheet can be called, being a LAMBDA: `North!Twice(4)` */
+export type Callable = (sheet: string, name: string) => boolean
+
 class Parser {
   i = 0
   constructor(
@@ -63,6 +66,7 @@ class Parser {
     /** whether white space came before each token */
     private readonly spaced: boolean[] = [],
     private readonly written?: WrittenOut[],
+    private readonly callable?: Callable,
   ) {}
 
   /** expressions open inside one another */
@@ -220,7 +224,8 @@ class Parser {
       case 'ref':
         return { type: 'ref', ref: t.ref }
       case 'name':
-        return t.sheet === undefined ? { type: 'name', name: t.v } : { type: 'name', name: t.v, sheet: t.sheet }
+        if (t.sheet === undefined) return { type: 'name', name: t.v }
+        return this.callable?.(t.sheet, t.v) ? this.called({ type: 'name', name: t.v, sheet: t.sheet }) : { type: 'name', name: t.v, sheet: t.sheet }
       case 'func': {
         this.expectPunc('(')
         return this.called({ type: 'call', name: t.v, args: this.args() })
@@ -303,9 +308,10 @@ class Parser {
 
 /**
  * Parse formula text (OOXML stored form, without '='; a leading '=' is tolerated). Throws FormulaSyntaxError.
- * `written`: gets the operators a file writes as functions, their places counted without the '='.
+ * `written`: gets the operators a file writes as functions, their places counted without the '='. `callable`: the names
+ * that may be called with their sheet before them; no other can, as `North!B2(3)` and `North!SUM(1)` are no formulas.
  */
-export function parseFormula(text: string, written?: WrittenOut[]): Ast {
+export function parseFormula(text: string, written?: WrittenOut[], callable?: Callable): Ast {
   const src = text.startsWith('=') ? text.slice(1) : text
   const toks: Token[] = []
   const spaced: boolean[] = []
@@ -319,7 +325,7 @@ export function parseFormula(text: string, written?: WrittenOut[]): Ast {
     }
   }
   if (!toks.length) throw new FormulaSyntaxError('empty formula', 0)
-  const p = new Parser(toks, spaced, written)
+  const p = new Parser(toks, spaced, written, callable)
   const ast = p.expr()
   if (p.i < toks.length) throw new FormulaSyntaxError('unexpected token', toks[p.i].s)
   return ast

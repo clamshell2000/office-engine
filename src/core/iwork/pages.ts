@@ -58,8 +58,8 @@ function rPrXml(c: CharProps, rStyle?: string, inherited?: number): string {
     const f = escAttr(c.font)
     x += `<w:rFonts w:ascii="${f}" w:hAnsi="${f}" w:eastAsia="${f}" w:cs="${f}"/>`
   }
-  if (c.b !== undefined) x += c.b ? '<w:b/>' : '<w:b w:val="0"/>'
-  if (c.i !== undefined) x += c.i ? '<w:i/>' : '<w:i w:val="0"/>'
+  if (c.b !== undefined) x += c.b ? '<w:b/><w:bCs/>' : '<w:b w:val="0"/><w:bCs w:val="0"/>'
+  if (c.i !== undefined) x += c.i ? '<w:i/><w:iCs/>' : '<w:i w:val="0"/><w:iCs w:val="0"/>'
   if (c.caps === 'caps') x += '<w:caps/>'
   else if (c.caps === 'smallCaps') x += '<w:smallCaps/>'
   else if (c.caps === 'none') x += '<w:caps w:val="0"/><w:smallCaps w:val="0"/>'

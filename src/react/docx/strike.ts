@@ -81,12 +81,13 @@ export function grownBy(t: Table, next: Table, mark: TrackMark): Table {
 
 /**
  * Whether the mark of the paragraph that ends at `blocks[i]` can go with what follows it up to `hi`: a paragraph that
- * takes text comes next, maybe after tables, which go too. (Not one a section ends with, nor a part before a page break.)
+ * takes text comes next, maybe after tables, which go too, and section breaks, which go with the mark before them. (Not
+ * a part before a page break.)
  */
 export function markGoes(blocks: readonly Block[], i: number, hi: number): boolean {
   const p = blocks[i] as Paragraph
   let j = i + 1
-  while (blocks[j]?.t === 'tbl') j++
+  while (blocks[j]?.t === 'tbl' || blocks[j]?.t === 'sect') j++
   const next = blocks[j]
   return j <= hi && !!next && editable(next) && next.pid !== p.pid
 }

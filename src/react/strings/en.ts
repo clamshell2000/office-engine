@@ -360,7 +360,7 @@ export const en = {
     footnote: (mark: string) => `Footnote ${mark}`,
     endnote: (mark: string) => `Endnote ${mark}`,
     backToMark: (mark: string) => `Back to mark ${mark}`,
-    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, footnote, text box, field or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, footnotes, text boxes, fields or tables inside tables.`),
+    notReplaced: (n: number) => (n === 1 ? '1 match was not replaced: it is in a header, footer, footnote, text box, field, text with a phonetic guide or table inside a table.' : `${n} matches were not replaced: they are in headers, footers, footnotes, text boxes, fields, text with phonetic guides or tables inside tables.`),
     markdownLost: (what: string) => `The Markdown file could not keep all of it as it was: ${what}.`,
     htmlLost: (what: string) => `The HTML file could not keep all of it as shown: ${what}.`,
     picturesLeft: (n: number) => (n === 1 ? 'A picture was left out: the clipboard has only its address' : `${n} pictures were left out: the clipboard has only their addresses`),
@@ -390,6 +390,7 @@ export const en = {
     originalSize: 'Original size',
     replaceImage: 'Replace image',
     replaceImageMenu: 'Replace image…',
+    selectBehind: 'Select object behind the text',
     downloadImage: 'Download image',
     deleteImage: 'Delete image',
     imageHead: 'Image',
@@ -625,7 +626,7 @@ export const en = {
     /** what a screen reader says of several selected ranges: `list` the first of them, `more` when that is not all */
     rangesSelected: (n: number, list: string, more: boolean, active: string) => `${n} ranges selected: ${list}${more ? ' and more' : ''}; active cell ${active}`,
     /** after a merge that dropped `n` values; `undo` is the Undo shortcut */
-    mergeDropped: (n: number, undo: string) => `Merging keeps only the upper-left value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
+    mergeDropped: (n: number, undo: string) => `Merging keeps only the first value of each merged cell: ${n} other value${n > 1 ? 's were' : ' was'} removed. Undo (${undo}) brings ${n > 1 ? 'them' : 'it'} back.`,
     replacedCells: (n: number) => (n ? `${n} cell${n > 1 ? 's' : ''} changed.` : 'No cell was changed.'),
     replaceLeft: (n: number) => `${n} with this text ${n > 1 ? 'were' : 'was'} left as ${n > 1 ? 'they are' : 'it is'}: the result of a formula, a date or time that would be none, part of a number format, a number that reads the same, or in a row the filter hides.`,
     /** the cell's input field */
@@ -707,6 +708,7 @@ export const en = {
     sortHeadKeep: 'Keep it on top',
     sortHeadSort: 'Sort it too',
     filterOn: 'Create a filter',
+    checkbox: 'Checkbox',
     filterOff: 'Remove filter',
     filterTable: 'These cells are part of a table, which has a filter of its own.',
     arrayPart: 'This would change part of an array formula, which is one formula for all of its cells. Change, clear or delete all of them together, and insert rows or columns outside it.',
@@ -714,6 +716,7 @@ export const en = {
     arrayMerge: 'These cells hold an array formula: they cannot be merged.',
     tableMerge: 'These cells are part of a table: cells of a table cannot be merged.',
     tableHeader: 'The header row of a table stays with its table: delete the whole table, or leave the header row out of what you delete or sort.',
+    tableOverlap: 'A table cannot be moved onto another table, the filter of the sheet or merged cells: choose another place.',
     pivotPart: 'These cells are part of a PivotTable, which is made from its source data: it cannot be typed over, merged, sorted, split or removed here.',
     insertKept: 'The rows or columns you inserted hold data entered since then, so they stay. Delete them if you do not need them.',
     linkPart: 'A link covers more cells than can be split apart: change all of the cells it is on, or none of them.',
@@ -844,6 +847,7 @@ export const en = {
     printOnlyFirst: (n: number, locale: string | undefined = undefined) => `Only the first ${n.toLocaleString(locale)} rows are included`,
     printOnlyFirstPages: (n: number, total: number, locale: string | undefined = undefined) =>
       `Only the first ${n.toLocaleString(locale)} of ${total.toLocaleString(locale)} pages are printed. For the others, set a print area or hide the rows already printed; where the app provides the fonts, “PDF document” makes a file with more pages.`,
+    overCells: 'What you clicked lies over the cells. Click a cell to type in it.',
     cellLocked: 'This cell is locked and the sheet is protected. Unprotect the sheet (in Excel) to change it.',
     sheetLoading: 'The sheet is still loading — try again in a moment',
     fitGivenUp: 'Fitting was not finished: rows or columns moved while they were measured. Try again.',
@@ -852,6 +856,10 @@ export const en = {
     cellGone: 'The cell you were typing in was deleted by someone else',
     cellsGone: 'Nothing was changed: the cells that were selected are no longer there',
     notUndone: 'Undo was not done',
+    offlineStructure: 'Rows, columns and sheets can be changed only while connected. Nothing was done.',
+    lostBehind: 'The connection was lost: what you typed after the change to rows or columns was not entered.',
+    stepLeftUndo: 'A cut was not undone: others have changed its cells since.',
+    stepLeftRedo: 'A cut was not redone: others have changed its cells since.',
     notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,
     drawings: {
@@ -971,6 +979,7 @@ export const en = {
   },
 
   pptx: {
+    noSlides: 'No slides',
     show: 'Slide show',
     status: (slide: number, count: number, locale: string | undefined = undefined) => `Slide ${locale ? slide.toLocaleString(locale) : slide} of ${locale ? count.toLocaleString(locale) : count}`,
     slides: 'Slides',
@@ -1116,6 +1125,7 @@ export const en = {
     deleteThreadTitle: 'Delete this thread?',
     deleteCommentText: 'The reply is removed for everyone.',
     deleteThreadText: 'The comment and its replies are removed for everyone.',
+    tooLong: (most: number, now: number) => `A comment holds at most ${most.toLocaleString('en-US')} characters, and this one has ${now.toLocaleString('en-US')}: it was not saved.`,
     saveFailed: (message: string) => `Couldn't save the comment: ${message}`,
     textGone: 'The commented text is no longer there',
     openDraft: 'Open draft',

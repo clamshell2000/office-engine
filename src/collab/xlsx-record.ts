@@ -5,7 +5,7 @@
  * sheet's formulas are. So a shared undo still finds what it takes back. (A sheet added, moved or duplicated changes
  * nothing in a record: sheets are named by their parts.)
  */
-import { MAX_RESTYLED, packRuns, unpackRuns, type Grown, type XEntry, type XRec } from '../core/xlsx/editor'
+import { MAX_RESTYLED, packRuns, unpackRuns, type Grown, type Spans, type TableMove, type XEntry, type XRec } from '../core/xlsx/editor'
 import { columnRenamer, dropSheetInFormula, followFormulas, followsOneByOne, renameSheetInFormula, shiftFormula, wholeColumns, type ColumnRename } from '../core/xlsx/formula'
 import { samePanes, shiftPanes } from '../core/xlsx/panes'
 import { shiftCols, shiftedFilter, shiftMerges } from '../core/xlsx/structure'
@@ -140,14 +140,21 @@ export function readableRecord(x: unknown): x is XRec {
   if (!obj(x) || !str(x.sheet) || !range(x.range) || !obj(x.styles) || !list(Object.values(x.styles), spec)) return false
   const cell = (c: unknown) => obj(c) && cellKey(c.key) && entry(c.prev) && entry(c.next) && opt(c.prevF, str) && opt(c.nextF, str) && opt(c.prevA, range) && opt(c.nextA, range) && opt(c.x, obj)
   const rename = (r: unknown) => obj(r) && str(r.table) && str(r.from) && str(r.to) && str(r.sheet) && range(r.area)
-  const spans = (l: unknown, max: number) => list(l, (e) => Array.isArray(e) && int(e[0], max) && int(e[1], max) && e[0] <= e[1])
+  const grownSpans = (l: unknown, max: number) => list(l, (e) => Array.isArray(e) && int(e[0], max) && int(e[1], max) && e[0] <= e[1])
+  // (runs of a table's own rows or columns: which they are, and where)
+  const own = (v: unknown, max: number) => list(v, (e) => Array.isArray(e) && int(e[0], max) && int(e[1], max) && e[0] <= e[1] && int(e[2], max))
+  const spans = (v: unknown) => obj(v) && own(v.rows, MAX_TEXT_ROWS) && own(v.cols, MAX_COL)
+  const move = (m: unknown) => obj(m) && str(m.part) && str(m.from) && str(m.to) && (m.was === undefined || (range(m.was) && range(m.is) && obj(m.own) && spans(m.own.was) && spans(m.own.is)))
+  const columns = (e: unknown) => obj(e) && str(e.part) && list(e.names, str) && list(e.ids, Number.isInteger) && range(e.area)
   return (
+    opt(x.tables, (l) => list(l, move)) &&
+    opt(x.columns, (l) => list(l, columns)) &&
     list(x.cells, cell) &&
     opt(x.links, (l) => list(l, (v) => obj(v) && cellKey(v.key))) &&
     opt(x.lay, layout) &&
     opt(x.rules, (l) => list(l, (v) => obj(v) && str(v.sheet) && opt(v.range, range) && list(v.before, rule) && list(v.after, rule))) &&
     opt(x.parts, Array.isArray) &&
-    opt(x.grown, (g) => obj(g) && str(g.table) && spans(g.rows, MAX_TEXT_ROWS) && spans(g.cols, MAX_COL) && list(g.names, (e) => Array.isArray(e) && int(e[0], MAX_COL) && str(e[1])) && list(g.calc, (e) => Array.isArray(e) && int(e[0], MAX_COL) && orNull(str)(e[1]) && orNull(str)(e[2]))) &&
+    opt(x.grown, (g) => obj(g) && str(g.table) && grownSpans(g.rows, MAX_TEXT_ROWS) && grownSpans(g.cols, MAX_COL) && list(g.names, (e) => Array.isArray(e) && int(e[0], MAX_COL) && str(e[1])) && list(g.calc, (e) => Array.isArray(e) && int(e[0], MAX_COL) && orNull(str)(e[1]) && orNull(str)(e[2]))) &&
     opt(x.tails, Array.isArray) &&
     opt(x.renamed, (l) => list(l, rename)) &&
     opt(x.moved, (m) => obj(m) && (m.kind !== 'move' || (str(m.from) && str(m.to) && Number.isInteger(m.dr) && Number.isInteger(m.dc) && range(m.range)))) &&
@@ -170,7 +177,7 @@ function movedKey(key: number, c: Extract<SheetChange, { kind: 'shift' }>): numb
 }
 
 /** the formulas of cells of sheet `home` as `c` rewrites them */
-function rewriter(c: SheetChange): (f: string, home: string, key?: number) => string {
+export function rewriter(c: SheetChange): (f: string, home: string, key?: number) => string {
   if (c.kind === 'rename') return (f) => renameSheetInFormula(f, c.name, c.to)
   if (c.kind === 'drop') {
     const lost = columnRenamer(c.tables.map((table): ColumnRename => ({ table, from: null, to: null })))
@@ -197,18 +204,148 @@ function shiftOwn(spans: [number, number][], at: number, n: number): [number, nu
   })
 }
 
+// ---------------------------------------------------------------- tables a cut took
+
+/** which of the table's own rows or columns are left, as runs */
+const left1 = (spans: Spans['rows']) => {
+  const out: [number, number][] = []
+  for (const [a, b, at] of spans) {
+    const last = out[out.length - 1]
+    if (last && last[1] + 1 === at) last[1] = at + b - a
+    else out.push([at, at + b - a])
+  }
+  return JSON.stringify(out)
+}
+
+/** `shiftOwn` of runs that say which of the table's own they are */
+function shiftTable(spans: Spans['rows'], at: number, n: number): Spans['rows'] {
+  return spans.flatMap(([a, b, i]): Spans['rows'] => {
+    if (n > 0) return b < at ? [[a, b, i]] : a >= at ? [[a + n, b + n, i]] : [[a, at - 1, i], [at + n, b + n, i + at - a]]
+    const s = shiftSpan(a, b, at, n)
+    if (!s) return []
+    // (what is left of a run is what was before the deleted and what was after them: two, where it was in their midst)
+    const before: Spans['rows'] = a < at ? [[a, Math.min(b, at - 1), i]] : []
+    const from = Math.max(a, at - n)
+    return b >= from ? [...before, [from + n, b + n, i + from - a]] : before
+  })
+}
+
+/**
+ * A table move after a change of rows, columns or sheets (none: the change deleted the table, on both sides). Null: the
+ * sheet it would go back to is gone.
+ */
+function followMove(m: TableMove, c: SheetChange): TableMove[] | null {
+  if (!m.was || !m.is || !m.own) return [m]
+  if (c.kind === 'drop') return c.path === m.from ? null : [m]
+  if (c.kind !== 'shift' || (c.path !== m.from && c.path !== m.to)) return [m]
+  const axis = c.axis === 'row' ? 'rows' : 'cols'
+  const side = (g: Range, own: Spans, path: string): [Range, Spans] => (path !== c.path ? [g, own] : [shiftRange(g, c.axis, c.at, c.n) ?? g, { ...own, [axis]: shiftTable(own[axis], c.at, c.n) }])
+  const [was, ownWas] = side(m.was, m.own.was, m.from)
+  const [is, ownIs] = side(m.is, m.own.is, m.to)
+  if (![ownWas, ownIs].some((o) => o.rows.length && o.cols.length)) return []
+  return [{ ...m, was, is, own: { was: ownWas, is: ownIs } }]
+}
+
+/**
+ * Whether the tables a record took can still be given back, and taken again: the two places have the same ones of the
+ * rows and columns they had (a row deleted on one side only would be lost, or come back), and are as wide as each other
+ * (the table's part has one list of columns).
+ */
+function holds(x: XRec): boolean {
+  return !x.tables?.some((m) => {
+    if (!m.was || !m.is || !m.own) return false
+    return left1(m.own.was.rows) !== left1(m.own.is.rows) || left1(m.own.was.cols) !== left1(m.own.is.cols) || m.was.c1 - m.was.c0 !== m.is.c1 - m.is.c0
+  })
+}
+
+// ---------------------------------------------------------------- which changes are a record's business
+
+/** every name the sheets of `changes` have had, by their part */
+function namesOf(changes: readonly SheetChange[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const c of changes) {
+    const had = out.get(c.path) ?? new Set<string>()
+    out.set(c.path, had.add(c.name))
+    if (c.kind === 'rename') had.add(c.to)
+  }
+  return out
+}
+
+/**
+ * Whether `c` has anything to do with `x`: `x` holds something of its sheet, or names it (or a table or column that
+ * went with it). A change of a sheet that a record does not touch leaves it as it is, whatever it holds: also what is
+ * kept as text of the file, which cannot follow.
+ */
+function touches(x: XRec, c: SheetChange, names: Map<string, Set<string>>, said: () => string): boolean {
+  const on = (sheet: string) => sheet === c.path
+  if (
+    on(x.sheet) ||
+    x.others?.some((o) => on(o.sheet)) ||
+    x.rules?.some((v) => on(v.sheet)) ||
+    x.tables?.some((m) => on(m.from) || on(m.to)) ||
+    x.tails?.some((e) => on(e.path)) ||
+    x.parts?.some((p) => on(p.path)) ||
+    x.renamed?.some((r) => on(r.sheet)) ||
+    (x.moved?.kind === 'move' && (on(x.moved.from) || on(x.moved.to))) ||
+    [...(x.cm?.before ?? []), ...(x.cm?.after ?? [])].some(([, t]) => !!t?.at && 'sheet' in t.at && on(t.at.sheet))
+  )
+    return true
+  const text = said()
+  const tables = c.kind === 'drop' ? c.tables : c.kind === 'shift' ? (c.renames ?? []).map((r) => r.table) : []
+  if (tables.some((t) => text.includes(t.toLowerCase()))) return true
+  // (a formula names a sheet before `!`, `:` or a closing quote; a part may in an attribute)
+  return [...names.get(c.path)!].some((name) => {
+    const n = name.toLowerCase()
+    return [n, n.replace(/'/g, "''"), n.replace(/&/g, '&amp;').replace(/'/g, '&apos;')].some((v) => [`${v}!`, `${v}'`, `${v}:`, `sheet=\\"${v}\\"`].some((w) => text.includes(w)))
+  })
+}
+
+/** `changes` without those that are none of `x`'s business */
+function relevant(x: XRec, changes: readonly SheetChange[]): readonly SheetChange[] {
+  const names = namesOf(changes)
+  let text: string | undefined
+  const said = () => (text ??= JSON.stringify([x.cells.map((c) => [c.prevF, c.nextF]), x.others, x.parts, x.tails, x.rules, x.sort, x.grown, x.renamed]).toLowerCase())
+  const out = changes.filter((c) => touches(x, c, names, said))
+  // (a range of sheets, `'A:C'!x`, names others once one of its ends goes: every change is looked at then)
+  return out.length && /(?:'[^'"\[\]]*:[^'"\[\]]*'|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+)!/u.test(said()) ? changes : out
+}
+
+/** why a record could not be followed: `stuck`, it cannot be moved (else nothing of it is left) */
+export interface Why {
+  stuck?: boolean
+}
+
+/**
+ * What a record says of the tables it took and of what cannot follow, followed by `c` (for the other operations of the
+ * same step, which are taken back or not as this one is). 'stuck': it cannot be; 'gone': its sheet is.
+ */
+export function followPeer(x: XRec, c: SheetChange): XRec | 'stuck' | 'gone' {
+  if (!relevant(x, [c]).length) return x
+  if (c.kind === 'drop' && c.path === x.sheet) return 'gone'
+  const out = step(x, c)
+  return out && holds(out) ? out : 'stuck'
+}
+
 /**
  * The record `x` after `c`. Null: nothing of it is left, or part of it cannot be moved as it is (an array or a sorted
  * block cut through; what a change wrote into other parts of the file), and nothing of it is taken back: better that
  * than something wrong. `x` itself is not changed.
  */
-export function followRecord(x: XRec, c: SheetChange): XRec | null {
+export function followRecord(x: XRec, c: SheetChange, why?: Why): XRec | null {
+  if (!relevant(x, [c]).length) return x
   const out = step(x, c)
-  return out && left(out) ? out : null
+  if (!out || !holds(out)) return cannot(x, [c], why)
+  return left(out) ? out : null
+}
+
+/** a record that could not be followed: stuck, unless its sheet went, and all of it with it */
+function cannot(x: XRec, changes: readonly SheetChange[], why: Why | undefined): null {
+  if (why && !changes.some((c) => c.kind === 'drop' && c.path === x.sheet)) why.stuck = true
+  return null
 }
 
 /** whether anything of a record is there to be taken back */
-const left = (x: XRec) => !!(x.cells.length || x.links?.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm || x.grown)
+const left = (x: XRec) => !!(x.cells.length || x.links?.length || x.others?.length || x.sort || x.restyle || x.lay || x.rules || x.cm || x.grown || x.tables?.length)
 
 /** `followRecord`, whether or not anything is left */
 function step(x: XRec, c: SheetChange): XRec | null {
@@ -285,6 +422,17 @@ function step(x: XRec, c: SheetChange): XRec | null {
     const of = (f: string | null) => (f === null ? null : rewrite(f, x.sheet))
     out.grown = { ...out.grown, calc: out.grown.calc.map(([col, prev, next]) => [col, of(prev), of(next)]) }
   }
+  // ---- tables a cut took, and the columns they had
+  if (x.tables) {
+    const moves: TableMove[] = []
+    for (const m of x.tables) {
+      const next = followMove(m, c)
+      if (!next) return null
+      moves.push(...next)
+    }
+    out.tables = moves
+  }
+  if (x.columns && here) out.columns = x.columns.map((e) => ({ ...e, area: shiftRange(e.area, here.axis, here.at, here.n) ?? e.area }))
   // ---- formulas the change rewrote elsewhere
   if (x.others) {
     out.others = []
@@ -452,8 +600,9 @@ function oneByOne(h: Held, changes: readonly SheetChange[], rewriters: ReturnTyp
  * other: rows, columns and references go through the changes as numbers, a formula is read and written once. What a
  * record holds little of (rules, merges, comments) goes change by change.
  */
-export function followAll(x: XRec, changes: readonly SheetChange[]): XRec | null {
-  if (changes.length < 2) return changes.length ? followRecord(x, changes[0]) : x
+export function followAll(x: XRec, all: readonly SheetChange[], why?: Why): XRec | null {
+  const changes = relevant(x, all)
+  if (changes.length < 2) return changes.length ? followRecord(x, changes[0], why) : x
   // ---- what goes change by change: the record without its cells
   const rows = x.lay?.rows
   let rest: XRec = { ...x, cells: [] }
@@ -467,10 +616,12 @@ export function followAll(x: XRec, changes: readonly SheetChange[]): XRec | null
   }
   for (const c of changes) {
     const next = step(rest, c)
-    if (!next) return null
+    if (!next) return cannot(x, changes, why)
     rest = next
   }
   const out = rest
+  // (looked at when all are made: a column inserted into a table and taken out again leaves it as it was)
+  if (!holds(out)) return cannot(x, changes, why)
   const here = changes.filter((c): c is Extract<SheetChange, { kind: 'shift' }> => c.kind === 'shift' && c.path === x.sheet)
   const gone = new Set(changes.flatMap((c) => (c.kind === 'drop' ? [c.path] : [])))
   const move = mover(x.cells.map((c) => c.key), here, x.sheet)

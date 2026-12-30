@@ -9,13 +9,14 @@
  * bytes; typed, deleted and reformatted characters change the leaves, and with them the source at that place only.
  * (A Markdown file has a save of its own: see markdown/save.ts.)
  */
-import type { Block, Inline, Paragraph, Table, TexMath } from './docx/types'
+import type { Block, Inline, Paragraph, RunSet, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { element, isBlock, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { backOf, element, isBlock, lookIn, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
-import { readPage } from './plain'
+import { nestLists, olSays, type WantedItem } from './htmllists'
+import { pageLook, readPage } from './plain'
 import { cssFont } from './fonts'
 import { texMathml } from './math/tex'
 import { matchItems } from './textfile'
@@ -54,6 +55,8 @@ interface Unit {
   h: number
   /** 0: no list, 1: bulleted, 2: numbered */
   list: number
+  /** of an item, how deep it stands (0: the first level) */
+  lv: number
   /** how its lines are aligned ('': as they come), and the half inches it stands in by */
   al: string
   ind: number
@@ -82,7 +85,7 @@ function lookSet(d: Ctx | NonNullable<ImportPara['runs'][number]['set']>, href: 
     va: d.va ?? '',
     href: to,
     color: to ? '' : color(d.color ?? base?.color),
-    hl: color(d.hl ?? undefined),
+    hl: color(('box' in d ? backOf(d) : d.hl) ?? undefined),
     sz: d.sz ?? base?.sz ?? 11,
     font: familyOf(font || 'Calibri'),
   }
@@ -140,7 +143,7 @@ function keyed(): (c: Ch) => string {
   }
 }
 
-const unitKey = (u: Unit) => `${u.h}${u.list}${u.al}${u.ind}\u0001${u.chars.map(keyed()).join('')}`
+const unitKey = (u: Unit) => `${u.h}${u.list}${u.lv}${u.al}${u.ind}\u0001${u.chars.map(keyed()).join('')}`
 
 /** one object for each character and look: a large file has millions of characters */
 const looks = new Map<string, { look: Look; chars: Map<string, Ch> }>()
@@ -159,13 +162,13 @@ function charOf(look: Look): (t: string) => Ch {
 /** left is where text comes anyway */
 const alignment = (a: string | undefined) => (a === 'center' || a === 'right' ? a : a === 'justify' || a === 'distribute' ? 'justify' : '')
 
-/** a paragraph of the file as the document it opens as has it */
-function fileUnit(p: ImportPara): Unit {
+/** a paragraph of the file as the document it opens as has it; `page`: the look the page gives all its text, those of a drawing's words too */
+function fileUnit(p: ImportPara, page: RunSet): Unit {
   const h = p.heading && p.heading <= 6 ? p.heading : 0
   const chars: Ch[] = []
   if (p.image) chars.push({ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: '', alt: p.image.alt ?? '', w: 0, h: 0 } })
   for (const r of p.runs) {
-    const look = lookSet(r.set ?? {}, r.href ?? undefined, h)
+    const look = lookSet({ ...page, ...r.set }, r.href ?? undefined, h)
     if (r.math) chars.push({ t: '\uFFFC', look: NO_LOOK, math: r.math })
     else if (r.picture) chars.push({ t: '\uFFFC', look: picLook(r.href), img: { url: '', key: pictureKey(bytesBase64(r.picture.data)), alt: r.picture.alt ?? '', w: 0, h: 0 } })
     else {
@@ -173,7 +176,7 @@ function fileUnit(p: ImportPara): Unit {
       for (const t of r.text) if (!CONTROL.test(t)) chars.push(ch(t))
     }
   }
-  return { h, list: p.list === 'number' ? 2 : p.list ? 1 : 0, al: alignment(p.align), ind: p.indent ?? 0, chars }
+  return { h, list: p.list === 'number' ? 2 : p.list ? 1 : 0, lv: (p.list && p.level) || 0, al: alignment(p.align), ind: p.indent ?? 0, chars }
 }
 
 interface DocPara {
@@ -190,15 +193,18 @@ interface DocPara {
   p?: Paragraph
 }
 
+/** how deep an item of a list stands */
+const levelOf = (p: Paragraph) => p.pd?.ilvl ?? p.ilvl ?? 0
+
 /** a table as the comparison takes it: one thing among the paragraphs around it */
-const tableUnit = (n: number): Unit => ({ h: 0, list: 0, al: '', ind: 0, chars: [{ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: `table${n}`, alt: '', w: 0, h: 0 } }] })
+const tableUnit = (n: number): Unit => ({ h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [{ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: `table${n}`, alt: '', w: 0, h: 0 } }] })
 
 /** the paragraphs of the edited document; `table` puts a table among them (without it: written whole). `ids`: see `owners` */
 function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Table, out: DocPara[]) => void, out: DocPara[] = [], ids?: Map<Inline, string>): DocPara[] {
   for (const b of blocks) {
     if (b.t === 'tbl') {
       if (table) table(b, out)
-      else out.push({ unit: { h: 0, list: 0, al: '', ind: 0, chars: [] }, pid: 0, table: b })
+      else out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [] }, pid: 0, table: b })
     }
     if (b.t !== 'p') continue
     const h = b.ps.outline !== undefined && b.ps.outline < 6 ? b.ps.outline + 1 : 0
@@ -213,7 +219,8 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       if (r.s.vanish) continue
       const href = r.t === 'text' ? r.href : undefined
       const s = r.s
-      const look = lookSet({ b: !!s.b, i: !!s.i, u: s.u, strike: s.strike || s.dstrike, va: s.va, color: color(s.color), hl: s.hl, sz: s.sz ?? 11, font: s.font ? family(s.font) : undefined }, href, h)
+      // (a background that is none of the colors a document can highlight with is shading there)
+      const look = lookSet({ b: !!s.b, i: !!s.i, u: s.u, strike: s.strike || s.dstrike, va: s.va, color: color(s.color), hl: s.hl ?? s.shd, sz: s.sz ?? 11, font: s.font ? family(s.font) : undefined }, href, h)
       if (r.t === 'ref' && r.math) chars.push({ t: '\uFFFC', look: NO_LOOK, math: r.math })
       else {
         const ch = charOf(look)
@@ -226,8 +233,9 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       for (const c of chars) last.unit.chars.push(c)
       continue
     }
+    const list = h ? 0 : b.lst === 'number' ? 2 : b.lst === 'bullet' ? 1 : 0
     out.push({
-      unit: { h, list: h ? 0 : b.lst === 'number' ? 2 : b.lst === 'bullet' ? 1 : 0, al: alignment(b.ps.align), ind: b.lst ? 0 : Math.round((b.ps.indL ?? 0) / 36), chars },
+      unit: { h, list, lv: list ? levelOf(b) : 0, al: alignment(b.ps.align), ind: b.lst ? 0 : Math.round((b.ps.indL ?? 0) / 36), chars },
       pid: b.pid ?? 0,
       from: b.from,
       num: b.marker?.num?.n,
@@ -398,7 +406,8 @@ const OWNS = /^(?:P|H[1-6]|PRE|DIV|LI|DT|DD)$/
 function readFile(src: string): File {
   const from = new Map<Inline, LNode>()
   const { root, paras } = readPage(src, from)
-  const imported = importParas(paras)
+  const imported = importParas(paras, { levels: true })
+  const page = pageLook(root)
   const layout = new Set<number>()
   const pids = new Map<ImportPara, number>()
   paragraphOrder(imported).forEach((p, k) => (p ? pids.set(p, k + 1) : layout.add(k + 1)))
@@ -445,7 +454,7 @@ function readFile(src: string): File {
       } else if (p.atom) el = p.el!
       // (a line made by a `<br>` alone, in an element that holds no block: the box around it)
       else if (p.br) while (el.parent && el !== box.el && el !== body && !isBlock(el) && !blocky.has(el)) el = el.parent
-      const unit = fileUnit(units[i])
+      const unit = fileUnit(units[i], page)
       let item: LElement | undefined
       if (unit.list) for (item = p.el ?? el; item && item.tagName !== 'LI'; item = item.parent);
       count.set(el, (count.get(el) ?? 0) + 1)
@@ -605,7 +614,7 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
 
 // ---------------------------------------------------------------- writing
 
-const FORMATS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'CODE', 'KBD', 'SPAN', 'FONT', 'A'])
+const FORMATS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'CODE', 'KBD', 'MARK', 'SPAN', 'FONT', 'A'])
 const ATTR_NAME = /([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g
 /** an attribute with the white space before it, which goes with it */
 const SPACED_ATTR = new RegExp(`(\\s*)${ATTR_NAME.source}`, 'g')
@@ -744,6 +753,12 @@ class Writer {
     // an element that gives a look the text is not to have is left
     for (let k = chain.length - 1; k >= 0; k--) {
       const el = chain[k]
+      // (nothing in a `<mark>` can take its background away)
+      if (el.tagName === 'MARK' && !want.hl && this.look(base, chain, h).hl) {
+        const without = chain.filter((x) => x !== el)
+        if (!this.look(base, without, h).hl) chain = without
+        continue
+      }
       if (!(this.pure(el) || (el.tagName === 'A' && !want.href))) continue
       const without = chain.filter((x) => x !== el)
       if (differ(this.look(base, without, h), want) < differ(this.look(base, chain, h), want)) chain = without
@@ -1027,7 +1042,27 @@ function plan(file: File, doc: DocPara[]): Plan {
 function ctxOf(el: LElement): Ctx {
   const up: LElement[] = []
   for (let a: LElement | undefined = el; a?.parent; a = a.parent) up.push(a)
-  return up.reduceRight<Ctx>((c, a) => styleOf(a, c), {})
+  let c: Ctx = {}
+  let inCell = false
+  for (const a of up.reverse()) {
+    // (a table inside a cell is read as lines of text)
+    c = inCell ? styleOf(a, c) : lookIn(a, c)
+    inCell ||= a.tagName === 'TD' || a.tagName === 'TH'
+  }
+  return c
+}
+
+/** a table to be written where text looks as `has` says: what its text has of that is not said again */
+function without(t: Table, has: Ctx): Table {
+  const [ink, back] = [color(has.color), color(has.hl ?? undefined)]
+  if (!ink && !back) return t
+  const bare = (r: Inline): Inline => {
+    if (!('s' in r) || !r.s || !((ink && color(r.s.color) === ink) || (back && color(r.s.hl ?? r.s.shd) === back))) return r
+    const { color: c, hl, shd, ...rest } = r.s
+    return { ...r, s: { ...rest, ...(color(c) !== ink && c ? { color: c } : {}), ...(color(hl ?? shd) !== back ? { ...(hl ? { hl } : {}), ...(shd ? { shd } : {}) } : {}) } } as Inline
+  }
+  const block = (b: Block): Block => (b.t === 'p' ? { ...b, runs: b.runs.map(bare) } : b.t === 'tbl' ? without(b, has) : b)
+  return { ...t, rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(block) })) })) }
 }
 
 /** where the elements around `el` stand what it holds */
@@ -1221,8 +1256,9 @@ interface Splice {
 interface Written {
   list: number
   html: string
-  /** the number a numbered item has, and its level */
+  /** the number a numbered item has and its kind, and its level */
   num?: number
+  fmt?: string
   level?: number
 }
 
@@ -1247,6 +1283,8 @@ class Edits {
   readonly splices: Splice[] = []
   private leaves = new Map<number, Leaf[]>()
   private removed = new Set<LElement>()
+  /** the items of lists that are new, or were made such (see `levelled`) */
+  readonly anew: number[] = []
   /** ranges removed, to tell what of an element is left */
   private cut: [number, number][] = []
 
@@ -1386,7 +1424,7 @@ class Edits {
   written(j: number, near?: FilePara): Written {
     const d = this.doc[j]
     const { w } = this
-    if (d.table) return { list: 0, html: this.table(d.table) }
+    if (d.table) return { list: 0, html: this.table(without(d.table, ctxOf((near?.item ?? near?.el)?.parent ?? w.file.body ?? w.file.root))) }
     if (d.source !== undefined) return { list: 0, html: d.source }
     const model = this.model(j)
     const { h, list } = d.unit
@@ -1405,7 +1443,7 @@ class Edits {
       if (box) inner = element_(tagOf(box), start(box), inner)
       // (a paragraph that becomes an item: what its element says, the item says)
       const was = !item && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit) : undefined
-      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, level: d.p?.pd?.ilvl ?? d.p?.ilvl ?? 0 }
+      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, fmt: d.p?.marker?.num?.fmt, level: d.unit.lv }
     }
     const el = model && !model.item && model.own && !model.atom ? model.el : undefined
     const like = h ? el && el.tagName === `H${h}` : el && /^(?:P|DIV|PRE)$/.test(el.tagName)
@@ -1420,14 +1458,14 @@ class Edits {
 
   /** whether `b` is the next item of the list of `a`: a numbered one without the number after is of another list (two were pasted, one after the other) */
   private goesOn(a: Written, b: Written): boolean {
-    return a.list === b.list && (b.list !== 2 || a.level !== b.level || a.num === undefined || b.num === a.num + 1)
+    return a.list === b.list && (a.level !== b.level || a.fmt === b.fmt) && (b.list !== 2 || a.level !== b.level || a.num === undefined || b.num === a.num + 1)
   }
 
   /** elements one after another, items of a kind that follow each other in one list */
   private wrap(items: Written[], sep: string): string[] {
     const out: string[] = []
     for (let n = 0; n < items.length; ) {
-      const { list, num } = items[n]
+      const { list, num, fmt } = items[n]
       if (!list) {
         out.push(items[n++].html)
         continue
@@ -1436,7 +1474,7 @@ class Edits {
       let body = ''
       do body += sep + items[n++].html
       while (n < items.length && this.goesOn(items[n - 1], items[n]))
-      out.push(`<${tag}${list === 2 && num !== undefined && num !== 1 ? ` start="${num}"` : ''}>${body}${sep}</${tag}>`)
+      out.push(`<${tag}${list === 2 ? olSays(num, fmt) : ''}>${body}${sep}</${tag}>`)
     }
     return out
   }
@@ -1448,7 +1486,7 @@ class Edits {
   private split(item: LElement, num: number | undefined): [string, string] {
     const list = item.parent!
     let open = this.w.without(list, 'start')
-    if (list.tagName === 'OL' && num !== undefined) open = open.replace(/>$/, ` start="${num}">`)
+    if (list.tagName === 'OL' && num !== undefined && num !== 1) open = open.replace(/>$/, ` start="${num}">`)
     return [`</${this.w.name(list.tagName.toLowerCase())}>`, open]
   }
 
@@ -1465,8 +1503,8 @@ class Edits {
     const all = list.childNodes.filter((c): c is LElement => c.nodeType === 1 && (c as LElement).tagName === 'LI')
     const { list: kind, h } = this.doc[group[0][0]].unit
     const to = h ? 0 : kind
-    const num = this.doc[group[0][0]].num
-    const open = to ? `<${w.name(to === 2 ? 'ol' : 'ul')}${to === 2 && num !== undefined && num !== 1 ? ` start="${num}"` : ''}>` : ''
+    const { num, p } = this.doc[group[0][0]]
+    const open = to ? `<${w.name(to === 2 ? 'ol' : 'ul')}${to === 2 ? olSays(num, p?.marker?.num?.fmt) : ''}>` : ''
     const close = to ? `</${w.name(to === 2 ? 'ol' : 'ul')}>` : ''
     const sep = this.between(list.from >= 0 ? list.from : first.from)
     const [up, down] = this.split(first, next)
@@ -1484,7 +1522,7 @@ class Edits {
     } else {
       // (the list's own tag, where it left the items before: with what names it)
       const again = head ? w.tag(list).replace(ATTR_NAME, (m, n: string) => (n.toLowerCase() === 'start' ? '' : m)).replace(/\s+(?=>$)/, '') : ''
-      this.put(end, end, (close && sep) + close + sep + (head ? (list.tagName === 'OL' && next !== undefined ? again.replace(/>$/, ` start="${next}">`) : again) : down), 1)
+      this.put(end, end, (close && sep) + close + sep + (head ? (list.tagName === 'OL' && next !== undefined && next !== 1 ? again.replace(/>$/, ` start="${next}">`) : again) : down), 1)
     }
     if (to) return
     for (const [j, f] of group) {
@@ -1620,10 +1658,19 @@ class Edits {
     const after = last.own ? (siblings[siblings.indexOf(last.el) + 1] as LElement | undefined) : undefined
     const same = (el: LElement | undefined) => kind && el?.nodeType === 1 && LISTS.has(el.tagName) && listKind(el) === kind && el.to > el.innerEnd
     const html = items.map((x) => x.html)
-    if (same(before)) {
+    // (a numbered list the page begins again, or whose number is not the next one, is a list of its own)
+    const { doc } = this
+    const [top, end] = [group[0][0], group[group.length - 1][0]]
+    const beside = (j: number, step: number) => {
+      while (doc[j]?.unit.list && (doc[j].unit.list !== kind || doc[j].unit.lv !== doc[top].unit.lv)) j += step
+      return doc[j]?.num
+    }
+    const goesOn = kind !== 2 || beside(top - 1, -1) === items[0].num! - 1
+    const comesTo = kind !== 2 || (beside(end + 1, 1) === items[items.length - 1].num! + 1 && (numberIn(after?.getAttribute?.('start') ?? null) ?? 1) === items[0].num)
+    if (same(before) && goesOn) {
       this.after(this.trimmed(before!.innerEnd), lis(before!)[0]?.from, html)
       for (const [, f] of group) this.removeElement(f.el)
-    } else if (same(after)) {
+    } else if (same(after) && comesTo) {
       this.before(lis(after!)[0]?.from ?? after!.inner, lis(after!)[0]?.from, html)
       for (const [, f] of group) this.removeElement(f.el)
     } else this.put(from, to, this.wrap(items, sep).join(sep))
@@ -1699,10 +1746,13 @@ class Edits {
       const to = f.item?.parent && renamed.get(f.item.parent)
       if (f.atom || (to ? list !== to : list !== f.unit.list) || (h && f.item)) relisted.add(j)
     })
+    home.forEach((i, j) => {
+      if (doc[j].unit.list && (i < 0 || relisted.has(j))) this.anew.push(j)
+    })
     for (const [list, kind] of renamed) {
       const tag = w.name(kind === 2 ? 'ol' : 'ul')
-      const num = kind === 2 ? doc[of[members.get(list)![0]]]?.num : undefined
-      this.put(list.from, list.from + list.tagName.length + 1, `<${tag}${num !== undefined && num !== 1 ? ` start="${num}"` : ''}`)
+      const first = kind === 2 ? doc[of[members.get(list)![0]]] : undefined
+      this.put(list.from, list.from + list.tagName.length + 1, `<${tag}${olSays(first?.num, first?.p?.marker?.num?.fmt)}`)
       if (list.to > list.innerEnd) this.put(list.innerEnd, list.to, `</${tag}>`)
     }
     // what stays in its place
@@ -1746,7 +1796,10 @@ class Edits {
     // what is written anew where it stands: those side by side together
     let group: [number, FilePara][] = []
     const relist = (next: number | undefined) => {
-      if (group.length) this.relist(group, next)
+      // (the number the list goes on at is its next item's: a further paragraph of the item before may stand between)
+      const list = group[0]?.[1].item?.parent
+      const rest = list && members.get(list)!.find((i) => i > home[group[group.length - 1][0]] && of[i] >= 0)
+      if (group.length) this.relist(group, rest === undefined ? next : doc[of[rest]].num)
       group = []
     }
     for (let j = 0; j <= doc.length; j++) {
@@ -1852,7 +1905,7 @@ function reading(u: Unit): string {
     broke = c.t === '\n' && !c.math
     out += broke ? '\n' : key(c)
   }
-  return out ? `${u.h}${u.list}${u.al}${u.ind}\u0001${out}` : ''
+  return out ? `${u.h}${u.list}${u.lv}${u.al}${u.ind}\u0001${out}` : ''
 }
 
 /** the paragraphs of a file, those of its tables where the tables stand */
@@ -1877,6 +1930,29 @@ function wrong(text: string, doc: DocPara[]): { bad: DocPara[]; extra: Unit[]; r
   // (a table made here is written whole: what it reads as is its own)
   const extra = doc.some((d) => d.table) ? [] : got.filter((_, i) => !found[i]).map(([, u]) => u)
   return { bad: want.filter((_, k) => m[k] < 0).map(([, d]) => d), extra, root: read.root }
+}
+
+/** what an item of a list is known by among the others, however deep it stands and whatever its number */
+const itemKey = (u: Unit) => `${u.h}${u.list}\u0001${u.chars.map(content).join('\u0003')}`
+
+/**
+ * `text`, the lists around its items as deep as in the document `doc` (see htmllists.ts): the merge writes an item that
+ * is new, or was set in or out, into the list beside it. `touched`: the items it did that with.
+ */
+function levelled(text: string, doc: DocPara[], touched: Set<DocPara>): string {
+  const read = readFile(text)
+  const paras = inOrder(read.paras)
+  if (!touched.size && !paras.some((f) => f.unit.lv) && !doc.some((d) => d.unit.lv)) return text
+  const m = matchItems(paras.map((f) => itemKey(f.unit)), doc.map((d) => (d.table ? '' : itemKey(d.unit))))
+  const wanted = new Map<LElement, WantedItem>()
+  doc.forEach((d, k) => {
+    const li = m[k] >= 0 ? paras[m[k]].item : undefined
+    if (li && !wanted.has(li)) wanted.set(li, { level: d.unit.lv, kind: d.unit.list, ...(d.unit.list === 2 ? { num: d.num, fmt: d.p?.marker?.num?.fmt } : {}), touched: touched.has(d) })
+  })
+  const shown = new Set<LElement>()
+  for (const box of read.boxes) for (const f of box.paras) for (let el: LElement | undefined = f.el; el && !shown.has(el); el = el.parent) shown.add(el)
+  const splices = nestLists(text, read.root, wanted, shown, new Writer(read), read.eol)
+  return splices.length ? spliced(text, splices.map((x) => ({ ...x, rank: 0 }))) : text
 }
 
 /** the first words of a paragraph, to say which one */
@@ -2013,8 +2089,8 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   const newCell = (cell: DocCell, like: LElement | undefined) => {
     const paras = docParas(cell.blocks, images, undefined, [], ids)
     const inner = paras.map((d) => {
-      if (d.table) return table(d.table)
       const base = like ? ctxOf(like) : {}
+      if (d.table) return table(without(d.table, base))
       const leaves: Leaf[] = d.unit.chars.map((c) => ({ t: c.t, s: -1, e: -1, raw: w.char(c, false), chain: c.math ? [] : c.img ? w.linkChain([], c.look.href) : w.chain(base, [[]], c.look, 0) }))
       const html = w.write(leaves, -1) || (paras.length > 1 ? `<${w.name('br')}>` : '')
       return paras.length > 1 ? `<${w.name('p')}>${html}</${w.name('p')}>` : html
@@ -2099,7 +2175,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
     }
     const ft = [...n].filter(([x]) => !taken.has(x)).sort((a, b) => b[1] - a[1])[0]?.[0]
     if (!ft) made.add(t)
-    if (!ft) return void out.push({ unit: { h: 0, list: 0, al: '', ind: 0, chars: [] }, pid: 0, table: t })
+    if (!ft) return void out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [] }, pid: 0, table: t })
     taken.add(ft)
     out.push({ unit: tableUnit(-ft.pid - 1), pid: ft.pid, moves: ft.el, source: '' })
     merge(t, ft)
@@ -2138,14 +2214,15 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
 }
 
 /** says of a text written what of the file's it does not have that it should (see htmlkept.ts) */
-function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out: Set<number>): (text: string, written: LElement) => string[] {
+function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out: Set<number>, moved: Set<DocPara>): (text: string, written: LElement) => string[] {
   const alive = new Set<number>()
   const items = new Set<number>()
   const links = new Set<string>()
   const pictures = new Set<number>()
   for (const d of doc) {
     alive.add(d.pid)
-    if (d.unit.list) items.add(d.pid)
+    // (a list all of whose items were set in or out of it goes, as one none of whose items is one any more)
+    if (d.unit.list && !moved.has(d)) items.add(d.pid)
     for (const c of d.unit.chars) {
       if (c.look.href) links.add(c.look.href)
       if (c.img?.id) pictures.add(file.pictures.get(c.img.id)!.el.from)
@@ -2178,9 +2255,14 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
   file.pictures = filePictures(file.boxes, file.from, opened)
   const { boxes, whole, structure, dropped, out } = align(file, blocks, images, table)
   const all = new Set<DocPara>()
+  // (the items that were set in or out: nothing else may be changed)
+  const levels = new Set<DocPara>()
+  const deep = new Map(file.boxes.flatMap((box) => box.paras.map((f) => [f.pid, f.unit.lv])))
+  for (const d of whole) if (d.unit.list && (deep.get(d.pid) ?? 0) !== d.unit.lv) levels.add(d)
   let asItStands = false
   const save = () => {
     let splices: Splice[] = [...structure]
+    const touched = new Set<DocPara>()
     const edit = (box: Box, doc: DocPara[], placed?: (p: Plan) => void) => {
       const w = new Writer({ ...file, paras: box.paras, body: box.el ?? file.body })
       const p = plan(w.file, doc)
@@ -2188,6 +2270,7 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
       const edits = new Edits(w, doc, p, all, table, asItStands)
       edits.run()
       for (const x of edits.splices) splices.push(x)
+      for (const j of edits.anew) touched.add(doc[j])
     }
     const [page, ...cells] = file.boxes
     // the cells first: what was changed in a table that stands elsewhere now goes with it
@@ -2197,11 +2280,12 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
         if (d.moves && !p.kept[j]) [d.source, splices] = moved(source, d.moves, splices)
       }),
     )
-    return spliced(source, splices)
+    const text = spliced(source, splices)
+    return text === source && !levels.size ? text : levelled(text, whole, new Set([...touched, ...levels]))
   }
   let text = save()
   if (text === source) return { text, lost: [] }
-  const gone = keptCheck(file, whole, dropped, out)
+  const gone = keptCheck(file, whole, dropped, out, levels)
   let { bad, extra, root } = wrong(text, whole)
   let lost = gone(text, root)
   if (bad.length) {

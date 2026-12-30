@@ -38,6 +38,18 @@ export async function odfFormatOf(src: ZipArchive | string): Promise<OdfFormat |
   return null
 }
 
+/**
+ * A package encrypted as a whole (LibreOffice 24 and later): it holds `encrypted-package` instead of its parts, and
+ * says what it is in `mimetype` or the manifest. Any kind of OpenDocument: templates and drawings too.
+ */
+export async function odfEncryptedWhole(src: ZipArchive): Promise<boolean> {
+  if (!src.has('encrypted-package')) return false
+  const kind = /^\s*application\/vnd\.oasis\.opendocument\./
+  if (src.has('mimetype') && kind.test(await src.text('mimetype'))) return true
+  if (!src.has('META-INF/manifest.xml')) return false
+  return /manifest:media-type\s*=\s*["']application\/vnd\.oasis\.opendocument\./.test(await src.text('META-INF/manifest.xml'))
+}
+
 /** a text document in a package, not a template (.ott) or a master document (.odm): what `docxToOdt` writes back */
 const NATIVE = 'application/vnd.oasis.opendocument.text'
 
@@ -45,18 +57,25 @@ const NATIVE = 'application/vnd.oasis.opendocument.text'
  * A text document (.odt) as the DOCX it is edited as when it is saved as .odt again (see `docxToOdt`), null for a file
  * that is not: a template, a master document. `odd`: why the file is one that changes cannot be put into.
  */
-export async function odtToEdit(src: ZipArchive): Promise<{ file: Blob } | { odd: string } | null> {
+export async function odtToEdit(src: ZipArchive): Promise<{ file: Blob; lost?: string } | { odd: string } | null> {
   if (!src.has('mimetype') || (await src.text('mimetype')).trim() !== NATIVE) return null
   const pkg = await OdfPackage.open(src, true)
   const odd = pkg.source!.content.odd ?? pkg.source!.styles?.odd
   if (odd) return { odd }
   const rec = new OdtRecord()
   const file = await odtToDocx(pkg, rec)
-  return rec.deep ? { odd: 'its text is nested too deep' } : { file }
+  return rec.deep ? { odd: 'its text is nested too deep' } : { file, ...(pkg.lostObjects ? { lost: LOST_OBJECTS } : {}) }
 }
 
-/** Converts an OpenDocument package (ZIP) or flat XML document to the Office Open XML file it opens as. */
-export async function odfToOoxml(src: ZipArchive | string, format: OdfFormat): Promise<Blob> {
+/** what is said on saving a converted file whose charts or other embedded objects did not come with it */
+const LOST_OBJECTS = 'Charts and other objects embedded in the OpenDocument file are not in the saved file: their pictures or boxes stand in their place'
+
+/**
+ * Converts an OpenDocument package (ZIP) or flat XML document to the Office Open XML file it opens as. `lost`: what of
+ * it is not in that file.
+ */
+export async function odfToOoxml(src: ZipArchive | string, format: OdfFormat): Promise<{ file: Blob; lost?: string }> {
   const pkg = await OdfPackage.open(src)
-  return format === 'odt' ? odtToDocx(pkg) : format === 'ods' ? odsToXlsx(pkg) : odpToPptx(pkg)
+  const file = await (format === 'odt' ? odtToDocx(pkg) : format === 'ods' ? odsToXlsx(pkg) : odpToPptx(pkg))
+  return { file, ...(pkg.lostObjects ? { lost: LOST_OBJECTS } : {}) }
 }

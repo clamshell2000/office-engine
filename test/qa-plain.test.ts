@@ -187,7 +187,7 @@ describe('an HTML file with lists, saved after an edit', () => {
   })
 
   test('the numbers of a list go on after a list inside it', async () => {
-    expect(marked(await blocksOf('<ol start="5"><li>five<ul><li>x</li></ul></li><li>six</li></ol>', 'a.html'))).toEqual(['5. five', '• x', '6. six'])
+    expect(marked(await blocksOf('<ol start="5"><li>five<ul><li>x</li></ul></li><li>six</li></ol>', 'a.html'))).toEqual(['5. five', '◦ x', '6. six'])
     expect(marked(await blocksOf('<ol><li><p>a</p><p>more</p></li><li><p>b</p></li></ol>', 'a.html'))).toEqual(['1. a', '2. b'])
   })
 

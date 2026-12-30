@@ -4,8 +4,39 @@
  * would show behind its transparent parts). What PowerPoint and the viewer's CSS `drop-shadow` draw.
  */
 import { decodeGif, decodePng, sniffImage, type Pixels } from '../draw/image'
-import type { ImageData, Rgba } from '../draw/types'
+import { multiply } from '../draw/path'
+import type { ImageData, Matrix, Rgba } from '../draw/types'
 import { crc32 } from '../zipwrite'
+import { ALIGN } from './picfill'
+import type { Box, Shadow } from './types'
+
+/** whether a shadow is its shape scaled or slanted, not only moved */
+export const slanted = (sh: Shadow): boolean => (sh.sx ?? 1) !== 1 || (sh.sy ?? 1) !== 1 || !!sh.kx || !!sh.ky
+
+/**
+ * Where an outer shadow is, for a point of its shape, both in the box's own space (before the box's turn): scaled and
+ * slanted about the point `algn` names, then moved
+ */
+export function shadowMatrix(sh: Shadow, box: Box): Matrix {
+  const [ax, ay] = ALIGN[sh.algn ?? 'b'] ?? [0.5, 1]
+  const tan = (deg = 0) => Math.tan((deg * Math.PI) / 180)
+  let [a, b, c, d] = [sh.sx ?? 1, tan(sh.ky), tan(sh.kx), sh.sy ?? 1]
+  let px = ax * box.w
+  let py = ay * box.h
+  if (sh.still && box.rot) {
+    const r = (box.rot * Math.PI) / 180
+    const [cos, sin] = [Math.cos(r), Math.sin(r)]
+    // the point of the box around the turned shape, from the centre, turned back into the shape's space
+    const x = (ax - 0.5) * (Math.abs(box.w * cos) + Math.abs(box.h * sin))
+    const y = (ay - 0.5) * (Math.abs(box.w * sin) + Math.abs(box.h * cos))
+    px = box.w / 2 + x * cos + y * sin
+    py = box.h / 2 - x * sin + y * cos
+    // the same change in the slide's directions, as seen from the shape: turned, changed, turned back
+    const turned = multiply(multiply([cos, sin, -sin, cos, 0, 0], [a, b, c, d, 0, 0]), [cos, -sin, sin, cos, 0, 0])
+    ;[a, b, c, d] = turned
+  }
+  return [a, b, c, d, px - a * px - c * py + sh.dx, py - b * px - d * py + sh.dy]
+}
 
 /** the shadow's longer side, in pixels: a blurred shadow needs no more */
 const MAX_SIDE = 256

@@ -144,7 +144,7 @@ export function shiftValidations(list: DataValidation[], sheetName: string, s: S
   const gone = deletedBy(s)
   const out: DataValidation[] = []
   for (const v of list) {
-    const sqref = shiftSqref(sqrefOf(v.ranges), [s])
+    const sqref = shiftSqref(sqrefOf(v.ranges), [s], true)
     const ranges = sqref ? parseSqref(sqref, s.rows) : []
     if (!ranges.length) continue
     // (its first cell deleted, its formulas are those of the first one left)

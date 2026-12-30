@@ -29,6 +29,7 @@ export const P = {
   geoTop: 0x0141,
   geoRight: 0x0142,
   geoBottom: 0x0143,
+  shapePath: 0x0144,
   pVertices: 0x0145,
   pSegmentInfo: 0x0146,
   adjustValue: 0x0147,

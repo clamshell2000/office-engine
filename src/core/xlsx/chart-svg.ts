@@ -332,17 +332,17 @@ function legendEntries(m: ChartModel): LegendEntry[] {
   if (g0.type === 'surface') return surfaceBands(g0, m).map((b) => ({ label: b.label, fill: b.fill, look: b.look }))
   const deleted = new Set(m.legend?.deleted)
   const out: LegendEntry[] = []
-  // a pie (or one series of varied colors): the points of its first series are the entries
-  const pie = g0.type === 'pie' || g0.type === 'doughnut'
-  if (m.groups.length === 1 && g0.varyColors && (pie || g0.series.length === 1)) {
-    const s = g0.series[0]
-    for (let k = 0; k < s.cats.length && out.length < MAX_LEGEND; k++)
-      if (!deleted.has(k)) out.push({ label: s.cats[k], ...pointFill(s, k), edge: s.points[k]?.line })
-    return out
-  }
   let k = 0
+  // a pie (or one series of varied colors): the points of its first series are the entries
+  const byPoint = m.groups.length === 1 && g0.varyColors
+  if (byPoint) {
+    const s = g0.series[0]
+    for (; k < s.cats.length && out.length < MAX_LEGEND; k++)
+      if (!deleted.has(k)) out.push({ label: s.cats[k], ...pointFill(s, k), edge: s.points[k]?.line })
+    k = s.cats.length
+  }
   const side = m.legend?.pos === 'r' || m.legend?.pos === 'l' || m.legend?.pos === 'tr'
-  for (const g of m.groups) {
+  for (const g of byPoint ? [] : m.groups) {
     const from = out.length
     for (const s of g.series) {
       if (deleted.has(k++) || out.length >= MAX_LEGEND) continue
@@ -352,7 +352,7 @@ function legendEntries(m: ChartModel): LegendEntry[] {
     const upward = !m.axes.find((a) => a.id === g.axIds[1])?.reverse
     if (side && upward && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))) out.push(...out.splice(from).reverse())
   }
-  // the trend lines' entries come after the series'
+  // the trend lines' entries come after the series' (or the points')
   for (const g of m.groups)
     for (const s of g.series)
       for (const t of s.trends ?? []) if (!deleted.has(k++) && out.length < MAX_LEGEND && t.line) out.push({ label: t.name ?? trendName(t, s.name), line: t.line })
@@ -1241,7 +1241,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const p = plans.get(g.axIds[1]) ?? plans.get(primary)
     if (!p) continue
     if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks })
-    else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq })
+    else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq, plot: inner })
     else if (g.type === 'line' || g.type === 'stock') drawStock(svg, m, g, p, { valPos, catMid, band, size, seq, base: crossOf(p) })
     else if (xValued(g) && xPlans.has(g.axIds[0])) {
       const xp = xPlans.get(g.axIds[0])!
@@ -1273,6 +1273,19 @@ const CLIP_MARGIN = 6
 
 /** the most days a unit has */
 const DAYS = { days: 1, months: 31, years: 366 }
+
+/** which end of an axis `v` is past: -1 its start, 1 its end, 0 none (nor by what rounding leaves) */
+const past = (s: Scale, v: number): -1 | 0 | 1 => {
+  const f = frac(s, v)
+  return f < -1e-9 ? -1 : f > 1 + 1e-9 ? 1 : 0
+}
+
+/** the part of a bar from `from` to `to` that is within the axis; undefined where it is all past one end of it */
+function within(s: Scale, from: number, to: number): [number, number] | undefined {
+  if (!past(s, from) && !past(s, to)) return [from, to]
+  const [a, b] = [from, to].map((v) => Math.min(Math.max(v, s.min), s.max))
+  return a === b ? undefined : [a, b]
+}
 
 /** the base unit Excel picks for dates left to it: years where they all fall on one day of the year, months where they
  *  all fall on one day of the month, else days */
@@ -1383,15 +1396,17 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       // bar chart's bottom)
       const c0 = geo.flip ? catMid(k) + total / 2 - off - w : catMid(k) - total / 2 + off
       if (s.errors) (geo.marks.get(s) ?? geo.marks.set(s, []).get(s)!)[k] = { mid: c0 + w / 2, v: to }
-      const a = valPos(p, from)
-      const b = valPos(p, to)
+      // (a value past the axis' end has no bar, or one that stops there: its label goes with it)
+      const seen = within(p.scale, from, to)
+      if (!seen) return
+      const [a, b] = seen.map((v) => valPos(p, v))
       const pt = s.points[k]
       const own = pointFill(s, k)
       // (no fill is none for a negative value too)
       const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
       const fill = inverted ? '#ffffff' : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
       const edge = pointLine(s, k)
-      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.fill ?? undefined } : {}) }
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
@@ -1412,15 +1427,32 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   }
 }
 
-function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { base: number }) {
-  const { valPos, catMid, base } = geo
+function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { base: number; plot: Box }) {
+  const { valPos, catMid, base, plot } = geo
   let below: number[] | null = null
+  // An area past an end of the axis stops there, not at the margin for markers: that would look like values below the
+  // axis. Its outline has the margin on the other sides.
+  const ends = new Set(g.series.flatMap((s) => (isStacked(g) ? cumulative(g, s) : s.values).map((v) => past(p.scale, v ?? 0))))
+  const cut = ends.has(-1) || ends.has(1)
+  // (the areas of a second axis end where that one does)
+  const clip = `de-area${m.groups.indexOf(g)}`
+  if (cut) {
+    const [from, to] = [valPos(p, p.scale.min), valPos(p, p.scale.max)]
+    const down = from < to
+    const y0 = ends.has(down ? -1 : 1) ? plot.y : plot.y - CLIP_MARGIN
+    const y1 = ends.has(down ? 1 : -1) ? plot.y + plot.h : plot.y + plot.h + CLIP_MARGIN
+    const [x, y, w, h] = [plot.x - CLIP_MARGIN, y0, plot.w + 2 * CLIP_MARGIN, y1 - y0].map((v) => v.toFixed(2))
+    svg.raw(`<defs><clipPath id="${clip}"><rect x="${x}" y="${y}" width="${w}" height="${h}"/></clipPath></defs>`)
+  }
   for (const s of g.series) {
     const vals = isStacked(g) ? cumulative(g, s).map((v) => v ?? 0) : s.values.map((v) => v ?? 0)
     const at = ([v, k]: [number, number]) => [catMid(k), valPos(p, v)] as [number, number]
     const top = joined(vals, geo.seq).map(at)
     const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq).map(at).reverse()
-    svg.poly([...top, ...floor], { fill: fillPaint(svg, s.fill, s.look), ...(s.line ? linePaint(s.line) : {}) })
+    const fill = fillPaint(svg, s.fill, s.look)
+    if (cut) svg.raw(`<g clip-path="url(#${clip})">`)
+    svg.poly([...top, ...floor], { fill, ...(s.line ? linePaint(s.line) : {}) })
+    if (cut) svg.raw('</g>')
     below = vals
     // a label at the top of each point's value
     if (s.labels) s.values.forEach((v, k) => v !== null && label(svg, m, s, k, catMid(k), valPos(p, vals[k]) - lineHeight((s.labels!.text?.size ?? m.fontSize) * PX) * 0.6))
@@ -1474,10 +1506,11 @@ function drawStock(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo
     const open = g.series[0]?.values[k]
     const close = g.series.at(-1)?.values[k]
     if (g.upDown && g.series.length > 1 && open !== null && open !== undefined && close !== null && close !== undefined) {
+      const seen = within(p.scale, open, close)
+      if (!seen) continue
       const bar = close >= open ? g.upDown.up : g.upDown.down
       const w = band / (1 + g.upDown.gapWidth / 100)
-      const a = valPos(p, open)
-      const b = valPos(p, close)
+      const [a, b] = seen.map((v) => valPos(p, v))
       svg.rect(x - w / 2, Math.min(a, b), w, Math.max(1, Math.abs(b - a)), { fill: fillPaint(svg, bar.fill, bar.look), ...(bar.line ? linePaint(bar.line) : {}) })
     }
   }
@@ -1648,7 +1681,11 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
       const v = mark?.v ?? (stacked ? stacked[k] : s.values[k])
       if (x === null || x === undefined || v === null || v === undefined) return
       const centre = e.dir === 'x' ? x : (b.at ?? v)
-      const ends = [centre - b.minus, centre + b.plus].map((end) => {
+      const to = [centre - b.minus, centre + b.plus]
+      // (a bar's stops with it at the axis' end, and has no cap there)
+      const seen = mark ? within(p.scale, to[0], to[1]) : to
+      if (!seen) return
+      const ends = seen.map((end) => {
         const pt = e.dir === 'x' ? at(end, v) : at(x, end)
         // a bar's error bar stands on the bar, not on its category's middle
         if (mark) horizontal ? (pt.y = mark.mid) : (pt.x = mark.mid)
@@ -1660,7 +1697,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
       if (!e.cap) return
       const upright = (e.dir === 'y') !== horizontal
       for (const [side, end] of ends.entries()) {
-        if (e.side === (side ? 'minus' : 'plus')) continue
+        if (e.side === (side ? 'minus' : 'plus') || (mark && past(p.scale, to[side]))) continue
         svg.line(end.x - (upright ? 4 : 0), end.y - (upright ? 0 : 4), end.x + (upright ? 4 : 0), end.y + (upright ? 0 : 4), paint)
       }
     })

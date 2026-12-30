@@ -19,7 +19,7 @@ import { lookOf } from '../pptx/look'
 import { PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
 import { plainFrame } from './shapes'
 import { artPath, vmlArt, vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
-import { desc, descAll, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
+import { desc, descAll, embedOf, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
@@ -31,11 +31,11 @@ import {
   mirrored,
 } from './styles'
 import type {
-  Block, CellBorders, DocxMeta, Float, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
+  Block, CellBorders, DocxMeta, Float, Share, HeaderFooters, HFKind, Inline, ListMarker, NotePr, NoteRef, PageBorders, PageSet, PageSetup, Paragraph, ParaStyle, Protection, PTab, RunSet, RunStyle, SectExtra, SrcRef, SymChar, Table, TextFrame, TrackMark, TableCell, TableRow, WordArt, PageBreak, CellOwn, Stands, PicLook,
 } from './types'
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
-import { spoken } from './structure'
+import { headerRows, spoken } from './structure'
 import { dressTable, partsAt } from './table-look'
 import { dict } from '../dict'
 import { noGrid, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
@@ -465,10 +465,18 @@ function anchorFloat(a: XEl): Float {
     const e = kid(a, tag)
     const off = kid(e, 'posOffset')
     const al = kid(e, 'align')
-    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined }
+    const pct = kid(e, tag === 'positionH' ? 'pctPosHOffset' : 'pctPosVOffset')
+    return { rel: e?.a.relativeFrom ?? (tag === 'positionH' ? 'column' : 'paragraph'), off: off ? emuToPt(Number(off.t.trim()) || 0) : 0, al: al ? al.t.trim() : undefined, pct: pct ? (Number(pct.t.trim()) || 0) / 100000 : undefined }
   }
   const h = pos('positionH')
   const v = pos('positionV')
+  // (in thousandths of a percent; 0: none is said, and `wp:extent` is the size)
+  const share = (tag: string, of: string, from: string): Share | undefined => {
+    const e = kid(a, tag)
+    const n = Number(kid(e, of)?.t.trim()) / 100000
+    return n > 0 ? [Math.min(n, 100), e!.a.relativeFrom ?? from] : undefined
+  }
+  const [sw, sh] = [share('sizeRelH', 'pctWidth', 'margin'), share('sizeRelV', 'pctHeight', 'margin')]
   const simple = a.a.simplePos === '1' ? kid(a, 'simplePos') : undefined
   let wrap: Float['wrap'] = 'none'
   let side: string | undefined
@@ -482,6 +490,8 @@ function anchorFloat(a: XEl): Float {
     hRel: simple ? 'page' : h.rel, x: simple ? emu(simple.a.x) : h.off, ...(h.al && !simple ? { hAlign: h.al } : {}),
     vRel: simple ? 'page' : v.rel, y: simple ? emu(simple.a.y) : v.off, ...(v.al && !simple ? { vAlign: v.al } : {}),
     wrap, ...(side ? { side } : {}),
+    ...(h.pct !== undefined && !simple ? { xPct: h.pct } : {}), ...(v.pct !== undefined && !simple ? { yPct: v.pct } : {}),
+    ...(sw || sh ? { size: { ...(sw ? { w: sw } : {}), ...(sh ? { h: sh } : {}) } } : {}),
     ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
     ...(a.a.layoutInCell === '0' || a.a.layoutInCell === 'false' ? { outOfCell: true } : {}),
     dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],
@@ -1534,7 +1544,7 @@ export class Converter {
     // (a shape filled with a picture is that picture, in the shape's outline; a group or a canvas with a picture is its
     // first picture's run, and is drawn whole)
     const blip = node?.n === 'wsp' ? desc(kid(node, 'spPr'), 'blip') : desc(gd, 'blip')
-    const target = this.target(blip?.a['r:embed'])
+    const target = this.target(embedOf(blip))
     if (target) {
       const click = this.rels.get(kid(docPr, 'hlinkClick')?.a['r:id'] ?? '')?.target
       const sr = desc(gd, 'srcRect')
@@ -1544,7 +1554,7 @@ export class Converter {
       const drawn = pic && this.drawnPicture(read(pic), target)
       const several = node && node.n !== 'wsp' && shapeCount(node) > 1
       const held = several ? (node.n === 'wpc' ? 'canvas' : 'group') : undefined
-      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: blip?.a['r:embed'], ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
+      sink.push({ t: 'img', target, w, h, alt, href: click ?? href, src, rid: embedOf(blip), ...(cm ? { cm } : {}), ...(fl ? { fl } : {}), ...(crop ? { crop } : {}), ...drawn, ...(held ? { held } : {}), ...(hidden ? { hidden } : {}) })
       return
     }
     if (hidden) return void sink.push({ t: 'shape', w: 0, h: 0, hidden, src })
@@ -1761,6 +1771,7 @@ export class Converter {
     /** the columns the rows leave out before and after their cells */
     const blanks: { g: number; span: number; w: SaidWidth; blank: true }[] = []
     const hasGrid = !noGrid(cols, this.room)
+    const heads = headerRows(rowEls.map((tr) => ({ header: onOff(kid(kid(tr, 'trPr'), 'tblHeader')) })))
     rowEls.forEach((tr, ri) => {
       const trPr = kid(tr, 'trPr')
       const th = kid(trPr, 'trHeight')
@@ -1785,7 +1796,7 @@ export class Converter {
         const span = Math.max(1, num(kid(tcPr, 'gridSpan')?.a.val, 1)!)
         const vmEl = kid(tcPr, 'vMerge')
         const prev = this.tableLayer
-        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide).map((p) => p[0]))
+        this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide, heads).map((p) => p[0]))
         const blocks: Block[] = []
         const { room } = this
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
@@ -1866,7 +1877,42 @@ export class Converter {
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
       indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
       ...(onOff(kid(tblPr, 'bidiVisual')) ? { bidi: true } : {}),
+      ...tablePlace(tblPr),
     })
+  }
+}
+
+/**
+ * Where a floating table stands (w:tblpPr). Omitted attributes are as Word takes them ([MS-OI29500] 17.4.57, which
+ * differs from the standard's `page`): from the margin down, from the column across. It writes a distance of 0 as 1, and
+ * reads 1 as 0, because one with all of this at 0 across the column is no floating table to it.
+ */
+function tablePlace(tblPr: XEl | undefined): { fl: Float } | undefined {
+  const el = kid(tblPr, 'tblpPr')
+  const a = el?.a
+  if (!a || !Object.keys(a).length) return undefined
+  const hRel = a.horzAnchor === 'page' || a.horzAnchor === 'margin' ? a.horzAnchor : 'column'
+  const vRel = a.vertAnchor === 'page' ? 'page' : a.vertAnchor === 'text' ? 'paragraph' : 'margin'
+  const x = num(a.tblpX) ?? 0
+  const y = num(a.tblpY) ?? 0
+  // (a side or place said by name says where it stands)
+  if (!a.tblpXSpec && !a.tblpYSpec && !x && !y && hRel === 'column' && vRel !== 'paragraph') return undefined
+  const pt = (v: number) => (Math.abs(v) === 1 ? 0 : v / 20)
+  const gap = (v: string | undefined) => Math.max(0, num(v) ?? 0) / 20
+  return {
+    fl: {
+      hRel,
+      x: pt(x),
+      ...(a.tblpXSpec ? { hAlign: a.tblpXSpec } : {}),
+      vRel,
+      y: pt(y),
+      // (from the paragraph it is a distance only: a place by name is ignored, as is 'inline')
+      ...(a.tblpYSpec && a.tblpYSpec !== 'inline' && vRel !== 'paragraph' ? { vAlign: a.tblpYSpec } : {}),
+      wrap: 'square',
+      dist: [gap(a.topFromText), gap(a.rightFromText), gap(a.bottomFromText), gap(a.leftFromText)],
+      solid: true,
+      ...(kid(tblPr, 'tblOverlap')?.a.val === 'never' ? { noOverlap: true } : {}),
+    },
   }
 }
 
@@ -2026,6 +2072,8 @@ export class DocxDocument {
   readonly pointed = new Set<number>()
   /** the paragraphs written as read but for the section break they end with → the paragraph of the file that has it there (undefined: none) */
   sectFrom = new Map<number, number | undefined>()
+  /** the paragraphs written otherwise than as read that end with a section break → the paragraph of the file it is from */
+  genSect = new Map<number, number>()
   /** the comment threads of each paragraph of the file, as read (those that have to do with none are left out) */
   cmFile = new Map<number, ParaCm>()
   /** the paragraphs of the file each thread has to do with (text or marks), in the file's order */
@@ -2172,6 +2220,7 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
+      doc.tighten = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2225,6 +2274,8 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
+  tighten = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2427,6 +2478,7 @@ export class DocxDocument {
     // the section before it ("link to previous": Word writes the reference once, in the first section).
     const carried = new Map<string, string>()
     let lastTitlePg = false
+    const sectHf: NonNullable<DocxMeta['sectHf']> = []
     /** nothing comes after the last section break: the body's own section has no page */
     let endsWithBreak = false
     const hooks: ConvHooks = {
@@ -2443,6 +2495,7 @@ export class DocxDocument {
       },
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
+        if (pid !== undefined) sectHf.push({ from: pid, hf: sectExtra(sectPr).hf })
         lastTitlePg = !!onOff(kid(sectPr, 'titlePg'))
         for (const tag of ['headerReference', 'footerReference'])
           for (const r of kids(sectPr, tag))
@@ -2496,12 +2549,14 @@ export class DocxDocument {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
       styles: this.styles.quickStyles(),
+      marks: this.styles.marks(),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
       ...(this.decimal !== undefined ? { decimal: this.decimal } : {}),
       ...(this.ulTrail ? { ulTrail: true } : {}),
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
+      ...(this.tighten ? { tighten: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []
@@ -2530,6 +2585,7 @@ export class DocxDocument {
         if (el.n === 'sectPr') finalSect = el
         else conv.blocks(el, pending)
       }
+      if (capture!.items[index].includes('sdtContent')) this.stampControls(index, els, ords, pending.slice(before))
       // (all an item gives at once: an mc:AlternateContent is read as the elements of its branch)
       const made = pending.slice(before)
       if (made.length === 1 && made[0].t === 'tbl') this.tableItems.add(index)
@@ -2589,7 +2645,8 @@ export class DocxDocument {
     this.captured = true
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, final: true }
+    // (a style may have been changed since the first part was shown)
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
     if (sect) {
@@ -2607,6 +2664,7 @@ export class DocxDocument {
       Object.assign(meta, await this.headers())
       meta.sx = sectExtra(sect)
     }
+    if (sectHf.some((s) => Object.keys(s.hf).length)) meta.sectHf = sectHf
     cb.onMeta(meta)
     flush()
   }
@@ -2675,8 +2733,35 @@ export class DocxDocument {
     const lists = this.numbering.counted()
     const out: Block[] = []
     for (const el of root.c) conv.blocks(el, out)
+    this.stampControls(i, root.c, ords, out)
     this.numbering.recount(lists)
     return out
+  }
+
+  /** says on each paragraph of body item `i` which content controls stand around it (see `Paragraph.cc`) */
+  private stampControls(i: number, els: XEl[], ords: Map<XEl, number>, blocks: Block[]): void {
+    const chains = new Map<number, string>()
+    let nth = 0
+    const walk = (el: XEl, chain: string) => {
+      if (el.n === 'p') {
+        const pid = this.ordPid.get(`${i}:${ords.get(el)}`)
+        if (pid !== undefined && chain) chains.set(pid, chain)
+        return
+      }
+      const pr = el.n === 'sdt' ? kid(el, 'sdtPr') : undefined
+      // (one that shows its prompt is not marked: Enter beside the prompt puts an empty line there, as anywhere)
+      const inside = el.n === 'sdt' ? `${chain}${chain ? ' ' : ''}${i}.${nth++}${kid(pr, 'text') && !kid(pr, 'showingPlcHdr') ? '!' : ''}` : chain
+      for (const c of el.c) if (typeof c !== 'string') walk(c, inside)
+    }
+    for (const el of els) walk(el, '')
+    if (!chains.size) return
+    const stamp = (list: Block[]) => {
+      for (const b of list) {
+        if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) stamp(c.blocks)
+        else if (b.t === 'p' && b.pid !== undefined && chains.has(b.pid)) b.cc = chains.get(b.pid)
+      }
+    }
+    stamp(blocks)
   }
 
   /**
@@ -2684,6 +2769,28 @@ export class DocxDocument {
    * Those of the file that no edit reached included. (What a save writes them in: the order the editor's model must have.)
    */
   order(): number[] {
+    const { out, block, paras } = this.standing()
+    for (let i = 0; i < this.items.length; i++) {
+      let ord = 0
+      this.tables.get(i)?.forEach((t, nth) => {
+        paras(i, ord, t.from)
+        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
+        ord = t.to
+      })
+      paras(i, ord)
+    }
+    return out
+  }
+
+  /** the paragraphs in the table of the file that `item` names, as they stand: those put in since and what is in its new tables included */
+  tableHolds(item: number): number[] {
+    const { out, block } = this.standing()
+    block(fileTable(item))
+    return out
+  }
+
+  /** for `order`: puts the paragraphs of a block, and those that stand where `from` up to `to` of item `item` stood, in `out` */
+  private standing() {
     const out: number[] = []
     /** the tables of the file named so far: each stands in one place */
     const named = new Set<number>()
@@ -2704,16 +2811,7 @@ export class DocxDocument {
         for (const id of this.groups.get(`${item}:${ord}`) ?? (own !== undefined ? [own] : [])) block(id)
       }
     }
-    for (let i = 0; i < this.items.length; i++) {
-      let ord = 0
-      this.tables.get(i)?.forEach((t, nth) => {
-        paras(i, ord, t.from)
-        for (const id of this.groups.get(`${i}:${-1 - nth}`) ?? [fileTable(t.id)]) block(id)
-        ord = t.to
-      })
-      paras(i, ord)
-    }
-    return out
+    return { out, block, paras }
   }
 
   /** Recomputes list markers in document order; returns changed ones. */

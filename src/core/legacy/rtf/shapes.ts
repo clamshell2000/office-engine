@@ -17,12 +17,12 @@ const EMU = 635
 /** properties that are numbers; of these, the signed ones */
 const NUMBERS = [
   'rotation', 'dxTextLeft', 'dyTextTop', 'dxTextRight', 'dyTextBottom', 'anchorText', 'txflTextFlow', 'cropFromTop', 'cropFromBottom', 'cropFromLeft',
-  'cropFromRight', 'pictureContrast', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'adjustValue', 'fillType', 'fillColor',
+  'cropFromRight', 'pictureContrast', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'shapePath', 'adjustValue', 'fillType', 'fillColor',
   'fillOpacity', 'fillBackColor', 'fillBackOpacity', 'fillAngle', 'fillFocus', 'fillToLeft', 'fillToTop', 'fillToRight', 'fillToBottom', 'lineColor', 'lineOpacity', 'lineBackColor', 'shadowColor', 'lineWidth', 'lineStyle',
   'lineDashing', 'lineStartArrowhead', 'lineEndArrowhead', 'lineStartArrowWidth', 'lineStartArrowLength', 'lineEndArrowWidth', 'lineEndArrowLength',
   'posh', 'posrelh', 'posv', 'posrelv', 'pctHR', 'alignHR', 'dxHeightHR', 'dxWidthHR',
 ] as const
-const SIGNED = new Set(['rotation', 'cropFromTop', 'cropFromBottom', 'cropFromLeft', 'cropFromRight', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'adjustValue', 'fillAngle', 'fillFocus'])
+const SIGNED = new Set(['rotation', 'cropFromTop', 'cropFromBottom', 'cropFromLeft', 'cropFromRight', 'pictureBrightness', 'geoLeft', 'geoTop', 'geoRight', 'geoBottom', 'shapePath', 'adjustValue', 'fillAngle', 'fillFocus'])
 const IDS: [string, number][] = NUMBERS.map((n) => [n, P[n]])
 IDS.push(['WrapText', P.wrapText])
 // (the further adjust values: adjust2Value … adjust8Value)

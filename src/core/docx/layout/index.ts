@@ -3,6 +3,8 @@
  * host's font files (`FontBook`), its lines and pages broken by the library itself (`para.ts`, `flow.ts`), so page
  * numbers do not depend on the browser that shows it.
  */
+import { fitBlocks, fitBody } from '../rel-size'
+import { sectionsOf } from '../sections'
 import type { FontBook } from '../../font/book'
 import { imageLoader } from '../../draw/image'
 import { IDENTITY, multiply, parseColor, rectPath, rotate, translate } from '../../draw/path'
@@ -59,7 +61,15 @@ export async function readDocx(doc: DocxDocument): Promise<FlowInput> {
   // (a field the file never ends: its text goes as written)
   doc.unfield(blocks)
   const notes = { foot: await doc.notes('foot'), end: await doc.notes('end') }
-  return { blocks, meta: meta!, hf: (id) => doc.headerFooter(id), notes }
+  // (sizes said as a share of the page are made of the page of their section)
+  const sections = sectionsOf(blocks, meta!)
+  fitBody(blocks, sections)
+  const hf = async (id: string) => {
+    const part = await doc.headerFooter(id)
+    const sec = sections.find((s) => Object.values(s.hf).includes(id))
+    return part && sec ? fitBlocks(part, sec.page) : part
+  }
+  return { blocks, meta: meta!, hf, notes }
 }
 
 /** Lays a document out as pages. */
@@ -79,6 +89,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     decimal: input.meta.decimal,
     addSpace: input.meta.addSpace,
     breakShort: input.meta.breakShort,
+    tighten: input.meta.tighten,
     behind: input.meta.back,
     tall: Math.min(...[input.meta.page, ...input.blocks.flatMap((b) => (b.t === 'sect' ? [b.page] : []))].map((s) => (s.h - s.mt - s.mb) * PX)),
     missing: (font) => warn(`No font file serves the text set in ${font}: it is set in Helvetica`),
@@ -89,7 +100,10 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
       if (i === undefined) authors.set(k, (i = authors.size))
       return TRACK_COLORS[i % TRACK_COLORS.length]
     },
-    object: (x, f, behind, room) => drawObject(over(env, behind), x, image, diagram, f, room),
+    object: async (x, f, behind, room) => {
+      const obj = await drawObject(over(env, behind), x, image, diagram, f, room)
+      return obj && x.tc?.k === 'del' ? struckThrough(obj, parseColor(env.authorColor(x.tc.author))) : obj
+    },
   }
   // a diagram is drawn as a slide draws it
   const share = slideShare()
@@ -101,6 +115,18 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
 }
 
 type Obj = { w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void }
+
+/** an object that a tracked change deletes: a line across it in the author's color, as through deleted text */
+function struckThrough(obj: Obj, color: Rgba | null): Obj {
+  if (!color) return obj
+  return {
+    ...obj,
+    draw: (x, y, out) => {
+      obj.draw(x, y, out)
+      out.push({ t: 'path', d: [{ k: 'M', x, y: y + obj.h }, { k: 'L', x: x + obj.w, y }], stroke: { paint: { t: 'color', color }, width: 1.5 } })
+    },
+  }
+}
 
 /** a picture, chart, text box or WordArt as something drawn at a place */
 async function drawObject(env: Env, x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, image: (target: string) => Promise<ImageData | null>, diagram: (el: DiagramModel) => Promise<DrawItem[]>, f: FieldValues, room = 0): Promise<Obj | null> {

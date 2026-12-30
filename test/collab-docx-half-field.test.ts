@@ -14,12 +14,19 @@ import { load } from './docx-table-harness'
 
 const run = (x: string) => `<w:r><w:t>${x}</w:t></w:r>`
 const char = (type: string) => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`
-/** a cross-reference that shows `x`: four characters more than it (its start, its instruction, what parts the two, its end) */
-const ref = (x: string) => `${char('begin')}<w:r><w:instrText xml:space="preserve"> REF x </w:instrText></w:r>${char('separate')}${run(x)}${char('end')}`
+
+const anns = (x: string) => `<w:ins w:id="1" w:author="Ann" w:date="2026-01-01T00:00:00Z">${x}</w:ins>`
+/**
+ * A cross-reference that shows `x` (four characters more than it: its start, its instruction, what parts the two, its
+ * end), with the marks of the field Ann's own insertion: what she deletes of her own goes for good, while the text
+ * of the field is struck out. So her Enter over it can leave half a field in a paragraph.
+ */
+const own = (x: string) => `${anns(`${char('begin')}<w:r><w:instrText xml:space="preserve"> REF x </w:instrText></w:r>${char('separate')}`)}${run(x)}${anns(char('end'))}`
+const FIELDS = para('') + `<w:p>${own('cc')}${own('aa')}${own('pp')}</w:p>`
 
 type Peer = Awaited<ReturnType<typeof load>> & { wire: Wire; collab: ReturnType<typeof startCollab> }
 
-async function room(body: string) {
+async function room(body: string, tracking = ['Ann', 'Bob']) {
   const file = await bareDocx(body)
   const hub = new CollabHub()
   const peers: Peer[] = []
@@ -51,7 +58,7 @@ async function room(body: string) {
     peers.push({ ...x, wire, collab: startCollab(x.client, { transport: wire, room: 'd', user: { name } }) })
     await drain()
   }
-  for (const p of peers) p.ed.setTracking(true)
+  for (const p of peers) if (tracking.includes(p.ed.author())) p.ed.setTracking(true)
   const at = (a: [string, number], f = a) => ({ a: { pa: a[0], o: a[1] }, f: { pa: f[0], o: f[1] } })
   const page = (p: Peer, pa: string, o: number) => {
     p.ed.input.lastSel = at([pa, o])
@@ -60,16 +67,16 @@ async function room(body: string) {
   const close = () => peers.forEach((p) => (p.collab.close(), p.client.destroy()))
   return { ann: peers[0], bob: peers[1], quiet, drain, at, page, close }
 }
-/** each paragraph: its text with who changed it, its mark, a page break before it; `*` for each part of a field that is no text */
+/** each paragraph: its text with who changed it, its mark, a page break before it; `*` for each part of a field that is no text (of those, not who put it in) */
 const shown = (p: Peer) =>
   p.st.blocks.flatMap((b: Block) =>
-    b.t === 'p' ? [(b.pb ? '--- ' : '') + b.runs.map((r: Inline) => (r.t === 'text' ? r.text : '*') + (r.tc ? `{${r.tc.k} ${r.tc.author}}` : '')).join('') + (b.end ? ` ¶{${b.end.k} ${b.end.author}}` : '')] : [],
+    b.t === 'p' ? [(b.pb ? '--- ' : '') + b.runs.map((r: Inline) => (r.t === 'text' ? r.text : '*') + (r.tc && !(r.t !== 'text' && r.tc.k === 'ins') ? `{${r.tc.k} ${r.tc.author}}` : '')).join('') + (b.end ? ` ¶{${b.end.k} ${b.end.author}}` : '')] : [],
   )
 const cut = (p: Peer) => p.st.blocks.some((b: Block) => b.t === 'p' && b.ro)
 
 /** Ann's Enter over three fields, undone, while Bob's page breaks go in between them; what Bob did is in the room first */
 async function undone() {
-  const r = await room(para('') + `<w:p>${ref('cc')}${ref('aa')}${ref('pp')}</w:p>`)
+  const r = await room(FIELDS)
   const { ann, bob, quiet, at, page } = r
   opInsert(ann.ed, at(['1', 4]), 'x')
   await quiet()
@@ -93,7 +100,8 @@ const same = async (a: Peer, b: Peer) => {
 }
 
 test('a change taken back and put again, whose paragraph was cut so: both show the same', async () => {
-  const { ann, bob, quiet, drain, at, page, close } = await room(para('') + `<w:p>${ref('cc')}${ref('aa')}${ref('pp')}</w:p>`)
+  // (Bob does not suggest: what he deletes of the fields goes for good too)
+  const { ann, bob, quiet, drain, at, page, close } = await room(FIELDS, ['Ann'])
   // Ann puts a paragraph mark in the last field, and another over the fields before it, which she takes back; Bob's
   // stands between the two
   opEnter(ann.ed, at(['1', 11], ['1', 13]))
@@ -109,7 +117,7 @@ test('a change taken back and put again, whose paragraph was cut so: both show t
   ann.ed.undo()
   await drain()
   await same(ann, bob)
-  expect(shown(ann)).toEqual(['', '---  ¶{ins Bob}', '', '***cc****aa{del Bob} ¶{ins Ann}', '*', '***pp*'])
+  expect(shown(ann)).toEqual(['', '', '***cc**** ¶{ins Ann}', '****', '*'])
   close()
 })
 

@@ -9,6 +9,7 @@ import type { Part } from '../../ooxml'
 import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
+import { transformedBox } from './transform'
 
 // ---------------------------------------------------------------- media
 
@@ -86,7 +87,37 @@ export interface DrawHost {
   link(href: string): { rid?: string; anchor?: string }
   /** the equation a frame's formula object is (or its text); undefined for a frame that is no formula */
   formula(frame: ONode, rPr: string): string | undefined
+  /** what a frame that holds an object rather than a picture or text is called: Chart, Object, Media */
+  objectLabel(frame: ONode): string | undefined
+  /** an object's content is not in the converted file */
+  lost(): void
 }
+
+/** a frame on the page: its size, offsets (none: aligned by the style), turn and mirroring */
+interface Placed {
+  w: number
+  h: number
+  x?: number
+  y?: number
+  /** clockwise, degrees */
+  rot: number
+  flipV: boolean
+}
+
+function place(el: ONode, w: number, h: number): Placed {
+  const t = transformedBox(el, w, h)
+  if (!t) return { w, h, x: toPt(el.attrs['svg:x']), y: toPt(el.attrs['svg:y']), rot: 0, flipV: false }
+  return { w: Math.min(Math.abs(t.w), 22 * 72), h: Math.min(Math.abs(t.h), 22 * 72), x: t.x, y: t.y, rot: t.rot, flipV: t.flipV }
+}
+
+/** the attributes of a:xfrm that turn and mirror */
+function turn(p: Placed): string {
+  const rot = Math.round(p.rot * 60000) % 21600000
+  return (rot ? ` rot="${rot}"` : '') + (p.flipV ? ' flipV="1"' : '')
+}
+
+/** an offset in EMU, within what wp:posOffset holds */
+const offset = (pt: number) => Math.max(-2147483647, Math.min(2147483647, emu(pt)))
 
 const SHAPES = new Set(['draw:custom-shape', 'draw:rect', 'draw:ellipse', 'draw:circle', 'draw:polygon', 'draw:regular-polygon'])
 
@@ -145,6 +176,8 @@ export class OdtDraw {
   mark = ''
   /** the elements that became the runs of the object converted last, one each (kept with `mark` only) */
   leaves: ONode[] = []
+  /** the anchored group being converted: its shapes stand where it is anchored */
+  private group?: ONode
 
   constructor(private host: DrawHost) {}
 
@@ -164,8 +197,17 @@ export class OdtDraw {
         const link = el.attrs['xlink:href']
         return children(el).map((c) => this.convert(c, rPr, link ?? href)).join('')
       }
-      case 'draw:g':
-        return children(el).map((c) => this.convert(c, rPr, href)).join('')
+      case 'draw:g': {
+        // (a group inside another, anchored as that one is)
+        const outer = this.group
+        const anchor = el.attrs['text:anchor-type']
+        if (!outer && anchor && anchor !== 'as-char') this.group = el
+        try {
+          return children(el).map((c) => this.convert(c, rPr, href)).join('')
+        } finally {
+          this.group = outer
+        }
+      }
       default: {
         const x = el.name === 'draw:frame' ? this.frame(el, rPr, href) : SHAPES.has(el.name) ? this.shape(el, rPr) : ''
         if (x && this.mark && !this.boxDepth) this.leaves.push(el)
@@ -204,7 +246,13 @@ export class OdtDraw {
       if (m.ext === 'svg') svg ??= m
       if (!pick || (pick.ext === 'svg' && m.ext !== 'svg') || (!RASTER.has(pick.ext) && RASTER.has(m.ext))) pick = { bytes, ...m }
     }
-    if (!pick) return ''
+    const object = !!(child(fr, 'draw:object') ?? child(fr, 'draw:object-ole'))
+    // (a chart or other object is not converted: its picture stands for it, else a box with its name)
+    if (object) this.host.lost()
+    if (!pick) {
+      const label = this.host.objectLabel(fr)
+      return label ? this.objectBox(fr, label, rPr) : ''
+    }
     let { w, h } = this.size(fr)
     if (!w || !h) {
       const px = pixelSize(pick.bytes, pick.ext)
@@ -216,6 +264,7 @@ export class OdtDraw {
       w ||= 72
       h ||= 72
     }
+    const at = place(fr, w, h)
     const part = this.host.part
     const rid = part.rel('image', 'media/' + pick.name)
     const svgExt =
@@ -231,10 +280,25 @@ export class OdtDraw {
       '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
       `<pic:nvPicPr><pic:cNvPr id="${n}" name="Image ${n}"${desc ? ` descr="${escAttr(desc)}"` : ''}/><pic:cNvPicPr/></pic:nvPicPr>` +
       `<pic:blipFill><a:blip r:embed="${rid}">${svgExt}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-      `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? ''}</pic:spPr>` +
+      `<pic:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? ''}</pic:spPr>` +
       '</pic:pic></a:graphicData></a:graphic>'
     const name = fr.attrs['draw:name'] || `Image ${n}`
-    return this.drawing(fr, g, { w, h, n, name, descr: desc, graphic, href })
+    return this.drawing(fr, g, { at, n, name, descr: desc, graphic, href })
+  }
+
+  /** a box with a label, where a chart or an embedded object was */
+  private objectBox(fr: ONode, label: string, rPr: string): string {
+    const size = this.size(fr)
+    const at = place(fr, size.w || 216, size.h || 144)
+    if (this.boxDepth > 0) return `<w:r>${rPr}<w:t>${label}</w:t></w:r>`
+    const n = ++this.id
+    // (the label fits small frames; w:sz is in half points)
+    const sz = Math.round(Math.max(4, Math.min(14, at.h * 0.4, at.w / (label.length * 0.7))) * 2)
+    const text = `<w:p><w:pPr><w:spacing w:before="0" w:after="0"/><w:jc w:val="center"/></w:pPr><w:r><w:rPr><w:color w:val="6B7280"/><w:sz w:val="${sz}"/></w:rPr><w:t>${label}</w:t></w:r></w:p>`
+    const line = '<a:ln w="9525"><a:solidFill><a:srgbClr val="9CA3AF"/></a:solidFill><a:prstDash val="dash"/></a:ln>'
+    const graphic = this.wsp(at, 'rect', '<a:solidFill><a:srgbClr val="F3F4F6"/></a:solidFill>', line, text, 'lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr"', false)
+    const descr = textContent(child(fr, 'svg:desc') ?? child(fr, 'svg:title') ?? '').trim()
+    return this.drawing(fr, this.host.graphicProps(fr.attrs['draw:style-name']), { at, n, name: fr.attrs['draw:name'] || `${label} ${n}`, descr, graphic })
   }
 
   /** a:ln of a frame's border (undefined: none said) */
@@ -281,12 +345,13 @@ export class OdtDraw {
       this.boxDepth--
     }
     const n = ++this.id
+    const at = place(fr, w, h)
     const auto = !toPt(fr.attrs['svg:height']) || g['draw:auto-grow-height'] === 'true'
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const ins = (s: 'left' | 'top' | 'right' | 'bottom') => emu(pad[s] ?? 0)
-    const graphic = this.wsp(w, h, 'rect', this.fill(g) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto)
-    return this.drawing(fr, g, { w, h, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
+    const graphic = this.wsp(at, 'rect', this.fill(g) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto)
+    return this.drawing(fr, g, { at, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
   }
 
   /** a text box inside a text box: its text as line-broken runs */
@@ -329,22 +394,30 @@ export class OdtDraw {
     const n = ++this.id
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' || !va ? 'ctr' : va === 'bottom' ? 'b' : 't'
-    const graphic = this.wsp(w, h, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? '<a:ln><a:noFill/></a:ln>' : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false)
-    return this.drawing(el, g, { w, h, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
+    const at = place(el, w, h)
+    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? '<a:ln><a:noFill/></a:ln>' : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false)
+    return this.drawing(el, g, { at, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
   }
 
-  private wsp(w: number, h: number, prst: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean): string {
+  private wsp(at: Placed, prst: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean): string {
     return (
       `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr${body !== undefined ? ' txBox="1"' : ''}/>` +
-      `<wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fill}${ln}</wps:spPr>` +
+      `<wps:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fill}${ln}</wps:spPr>` +
       (body !== undefined ? `<wps:txbx><w:txbxContent>${body}</w:txbxContent></wps:txbx>` : '') +
       `<wps:bodyPr rot="0" vert="horz" wrap="square" ${bodyAttrs}>${auto ? '<a:spAutoFit/>' : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
     )
   }
 
   /** the w:drawing run: inline for objects anchored as characters, floating otherwise */
-  private drawing(el: ONode, g: Record<string, string>, o: { w: number; h: number; n: number; name: string; descr?: string; graphic: string; href?: string }): string {
-    const ext = `<wp:extent cx="${emu(o.w)}" cy="${emu(o.h)}"/>`
+  private drawing(el: ONode, own: Record<string, string>, o: { at: Placed; n: number; name: string; descr?: string; graphic: string; href?: string }): string {
+    const { at } = o
+    const ext = `<wp:extent cx="${emu(at.w)}" cy="${emu(at.h)}"/>`
+    // (what a turned frame takes beyond its own size)
+    const r = (at.rot * Math.PI) / 180
+    const [c, s] = [Math.abs(Math.cos(r)), Math.abs(Math.sin(r))]
+    const dx = emu(Math.max(0, (at.w * c + at.h * s - at.w) / 2))
+    const dy = emu(Math.max(0, (at.w * s + at.h * c - at.h) / 2))
+    const effect = `<wp:effectExtent l="${dx}" t="${dy}" r="${dx}" b="${dy}"/>`
     let click = ''
     if (o.href) {
       const l = this.host.link(o.href)
@@ -352,22 +425,25 @@ export class OdtDraw {
     }
     const docPr = `<wp:docPr id="${o.n}" name="${escAttr(o.name)}"${o.descr ? ` descr="${escAttr(o.descr)}"` : ''}${click ? `>${click}</wp:docPr>` : '/>'}`
     const frameNs = `<wp:cNvGraphicFramePr><a:graphicFrameLocks ${A_NS}${o.graphic.includes('/picture"') ? ' noChangeAspect="1"' : ''}/></wp:cNvGraphicFramePr>`
-    const anchorType = el.attrs['text:anchor-type']
+    // a shape of an anchored group: where the group is anchored and wraps as it says, at its own offsets in it
+    const { group } = this
+    const anchored = group ?? el
+    const g = group ? { ...this.host.graphicProps(group.attrs['draw:style-name']), 'style:horizontal-pos': 'from-left', 'style:vertical-pos': 'from-top' } : own
+    const anchorType = anchored.attrs['text:anchor-type']
     const mark = this.boxDepth ? '' : this.mark
     if (anchorType === 'as-char' || this.boxDepth > 0 || anchorType === undefined) {
-      return `<w:r${mark}><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">${ext}<wp:effectExtent l="0" t="0" r="0" b="0"/>${docPr}${frameNs}${o.graphic}</wp:inline></w:drawing></w:r>`
+      return `<w:r${mark}><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0">${ext}${effect}${docPr}${frameNs}${o.graphic}</wp:inline></w:drawing></w:r>`
     }
-    const a = el.attrs
     const page = anchorType === 'page'
-    const hPos = g['style:horizontal-pos'] ?? (a['svg:x'] !== undefined ? 'from-left' : 'center')
+    const hPos = g['style:horizontal-pos'] ?? (at.x !== undefined ? 'from-left' : 'center')
     const hRel = H_REL[g['style:horizontal-rel'] ?? (page ? 'page' : 'paragraph')] ?? 'column'
-    const vPos = g['style:vertical-pos'] ?? (a['svg:y'] !== undefined ? 'from-top' : 'top')
+    const vPos = g['style:vertical-pos'] ?? (at.y !== undefined ? 'from-top' : 'top')
     const vRel = V_REL[g['style:vertical-rel'] ?? (page ? 'page' : 'paragraph')] ?? 'paragraph'
     const hAlign: Record<string, string> = { left: 'left', center: 'center', right: 'right', inside: 'inside', outside: 'outside' }
     const vAlign: Record<string, string> = { top: 'top', middle: 'center', center: 'center', bottom: 'bottom', below: 'bottom' }
-    const posH = hAlign[hPos] ? `<wp:align>${hAlign[hPos]}</wp:align>` : `<wp:posOffset>${emu(toPt(a['svg:x']) ?? 0)}</wp:posOffset>`
+    const posH = hAlign[hPos] ? `<wp:align>${hAlign[hPos]}</wp:align>` : `<wp:posOffset>${offset(at.x ?? 0)}</wp:posOffset>`
     // Word aligns nothing to a paragraph vertically: there the frame goes to the paragraph's top
-    const posV = vAlign[vPos] && vRel !== 'paragraph' ? `<wp:align>${vAlign[vPos]}</wp:align>` : `<wp:posOffset>${vAlign[vPos] ? 0 : emu(toPt(a['svg:y']) ?? 0)}</wp:posOffset>`
+    const posV = vAlign[vPos] && vRel !== 'paragraph' ? `<wp:align>${vAlign[vPos]}</wp:align>` : `<wp:posOffset>${vAlign[vPos] ? 0 : offset(at.y ?? 0)}</wp:posOffset>`
     const wrapMode = g['style:wrap'] ?? 'none'
     const behind = wrapMode === 'run-through' && g['style:run-through'] === 'background'
     let wrap: string
@@ -390,12 +466,12 @@ export class OdtDraw {
         wrap = '<wp:wrapTopAndBottom/>'
     }
     const m = (k: string) => emu(Math.max(0, toPt(g[`fo:margin-${k}`] ?? g['fo:margin']) ?? 0))
-    const z = Math.max(0, Math.min(1e6, Number(a['draw:z-index']) || 0))
+    const z = Math.max(0, Math.min(1e6, Number(anchored.attrs['draw:z-index']) || 0))
     return (
       `<w:r${mark}><w:drawing><wp:anchor distT="${m('top')}" distB="${m('bottom')}" distL="${m('left')}" distR="${m('right')}" simplePos="0" relativeHeight="${251658240 + z * 1024}" ` +
       `behindDoc="${behind ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>` +
       `<wp:positionH relativeFrom="${hRel}">${posH}</wp:positionH><wp:positionV relativeFrom="${vRel}">${posV}</wp:positionV>` +
-      `${ext}<wp:effectExtent l="0" t="0" r="0" b="0"/>${wrap}${docPr}${frameNs}${o.graphic}</wp:anchor></w:drawing></w:r>`
+      `${ext}${effect}${wrap}${docPr}${frameNs}${o.graphic}</wp:anchor></w:drawing></w:r>`
     )
   }
 }

@@ -62,6 +62,23 @@ interface Opts {
   latency?: number
 }
 
+/** the connections their session has opened */
+const opened = new WeakSet<MemoryTransport>()
+class Line extends MemoryTransport {
+  override connect() {
+    opened.add(this)
+    super.connect()
+  }
+}
+
+/**
+ * The server is there again. Not for a session that has not opened its connection yet: it takes over from the one before
+ * first (a web socket is opened by nobody else), and would say hello as a page that joins for the first time.
+ */
+function again(c: Copy) {
+  if (opened.has(c.transport)) c.transport.connect()
+}
+
 async function open(kind: Kind, hub: CollabHub, name: string, o: Opts = {}): Promise<Copy> {
   const client = await DocumentClient.open(o.file ?? sample(kind), { worker: false })
   let st: DocState | undefined
@@ -76,7 +93,7 @@ async function open(kind: Kind, hub: CollabHub, name: string, o: Opts = {}): Pro
     registerHost(client, 'docx', { editor, st: state })
   } else if (kind === 'xlsx') await client.call('xlsx.load', 0)
   const page = o.page ?? o.disk?.page()
-  const transport = new MemoryTransport(hub, o.latency ?? 0)
+  const transport = new Line(hub, o.latency ?? 0)
   const collab = startCollab(client, { transport, room: o.room ?? 'r', user: o.user ?? { name }, base: o.base, keepUnsent: o.keepUnsent ?? page ?? false })
   const c: Copy = { kind, client, collab, transport, page, base: o.base, st, editor }
   if (o.offline) transport.drop()
@@ -838,7 +855,7 @@ describe('whose they are, and where nothing is kept', () => {
 /** the next session on the same open document, as a host that changes the user or the address has it */
 function restart(c: Copy, hub: CollabHub, user: UserInfo, o: { keepUnsent?: CollabOptions['keepUnsent']; latency?: number; writable?: boolean } = {}): Copy {
   c.collab.close()
-  const transport = new MemoryTransport(hub, o.latency ?? 0)
+  const transport = new Line(hub, o.latency ?? 0)
   const collab = startCollab(c.client, { transport, room: 'r', user, base: c.base, keepUnsent: o.keepUnsent ?? c.page ?? false })
   if (o.writable === false) collab.session.setWritable(false)
   return { ...c, collab, transport }
@@ -2481,7 +2498,7 @@ describe('random: pages that die at any point and come back', () => {
             const open = copies.flatMap((c) => (c ? [c] : []))
             for (const c of open) c.transport.drop()
             start()
-            for (const c of open) if (rand() < 0.8) c.transport.connect()
+            for (const c of open) if (rand() < 0.8) again(c)
           } else if (x < 0.535) {
             // half open: the hub still has the old connection
             halfOpen(c.transport)
@@ -2518,7 +2535,7 @@ describe('random: pages that die at any point and come back', () => {
         for (const [i, c] of copies.entries()) {
           // (one that hears nothing is a page that goes)
           // (a server that was down, or a hub started again, is reached in the end)
-          c?.transport.connect()
+          if (c) again(c)
           // (one that just took over has not done so yet)
           if (c) await until(() => usable(c) || c.collab.status === 'error', 'taken over')
           if (c && c.collab.status !== 'error') {

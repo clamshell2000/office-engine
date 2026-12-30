@@ -8,10 +8,11 @@
  */
 import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { changeCase, child, children, descendants, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
+import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
+import { numFmt } from './number-kinds'
 import { casePieces, markRPr, mark, OEO_NS, type OdtRecord, SYNTH, SYNTH_PPR, TARGET_BOOKMARK } from './odt-record'
 import { formulaXml, readFormula } from './odt-math'
 import { internalLinks, linkTargets, namesPlace } from './odt-targets'
@@ -89,7 +90,8 @@ const SKIP_INLINE = new Set([
 
 const DRAW = new Set(['draw:frame', 'draw:a', 'draw:g', 'draw:custom-shape', 'draw:rect', 'draw:ellipse', 'draw:circle', 'draw:polygon', 'draw:regular-polygon'])
 
-const PAGE_FMT: Record<string, string> = dict({ '1': 'decimal', i: 'lowerRoman', I: 'upperRoman', a: 'lowerLetter', A: 'upperLetter' })
+/** the w:numFmt of page and note numbers; none said, or none shown: '' */
+const pageFmt = (f: string | undefined) => (f ? numFmt(f) : '')
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"'
 const FIELD_SWITCH: Record<string, string> = dict({ i: ' \\* roman', I: ' \\* ROMAN', a: ' \\* alphabetic', A: ' \\* ALPHABETIC' })
 
@@ -144,6 +146,8 @@ export class OdtConverter implements DrawHost, TableHost {
   private images = new Map<ONode, Uint8Array | undefined>()
   /** the MathML of the objects that are formulas (by their draw:object) */
   private formulas = new Map<ONode, ONode>()
+  /** the objects that are charts */
+  private charts = new Set<ONode>()
   /** the frame being drawn that a mark can name, and the frame that is all its paragraph holds */
   private markedFrame?: ONode
   private loneFrame?: ONode
@@ -741,6 +745,17 @@ export class OdtConverter implements DrawHost, TableHost {
     runs.raw('</w:hyperlink>')
   }
 
+  objectLabel(frame: ONode): string | undefined {
+    if (child(frame, 'draw:plugin')) return 'Media'
+    const object = child(frame, 'draw:object')
+    if (object && this.charts.has(object)) return 'Chart'
+    return (object ?? child(frame, 'draw:object-ole') ?? child(frame, 'draw:applet') ?? child(frame, 'draw:floating-frame')) && 'Object' || undefined
+  }
+
+  lost() {
+    this.pkg.lostObjects = true
+  }
+
   formula(frame: ONode, rPr: string): string | undefined {
     const object = child(frame, 'draw:object')
     const math = object && this.formulas.get(object)
@@ -971,7 +986,7 @@ export class OdtConverter implements DrawHost, TableHost {
       header: hfp('header'),
       footer: hfp('footer'),
       cols: count > 1 ? { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } : undefined,
-      numFmt: PAGE_FMT[a['style:num-format'] ?? ''],
+      numFmt: pageFmt(a['style:num-format']),
       bg: toHex(a['fo:background-color']),
     }
   }
@@ -1056,8 +1071,8 @@ export class OdtConverter implements DrawHost, TableHost {
     // ODF margins reach the header / footer; Word's reach the body
     const hp = l.header
     const fp = l.footer
-    const hh = hasH ? (toPt(hp['svg:height']) ?? toPt(hp['fo:min-height']) ?? 0) + (toPt(hp['fo:margin-bottom']) ?? 0) : 0
-    const fh = hasF ? (toPt(fp['svg:height']) ?? toPt(fp['fo:min-height']) ?? 0) + (toPt(fp['fo:margin-top']) ?? 0) : 0
+    const hh = hasH ? headerDepth(hp, 'fo:margin-bottom', this.pkg.heightsIncludeSpace) : 0
+    const fh = hasF ? headerDepth(fp, 'fo:margin-top', this.pkg.heightsIncludeSpace) : 0
     const top = l.mt + hh
     const bottom = l.mb + fh
     const header = hasH ? l.mt : Math.min(36, l.mt / 2)
@@ -1104,9 +1119,19 @@ export class OdtConverter implements DrawHost, TableHost {
         }
       }
     }
+    // (one object may stand in many frames: looked at once)
+    const charts = new Map<string, boolean>()
     for (const object of objects) {
       const math = await readFormula(this.pkg, object)
-      if (math) this.formulas.set(object, math)
+      if (math) {
+        this.formulas.set(object, math)
+        continue
+      }
+      const href = object.attrs['xlink:href']
+      let chart = href === undefined ? undefined : charts.get(href)
+      if (chart === undefined) chart = await this.pkg.isChart(object)
+      if (href !== undefined) charts.set(href, chart)
+      if (chart) this.charts.add(object)
     }
     for (const m of this.st.masterPages.values()) {
       for (const k of ['header', 'footer', 'header-left', 'footer-left', 'header-first', 'footer-first']) if (this.hfEl(m, k)) this.anyHeaders = true
@@ -1144,8 +1169,8 @@ export class OdtConverter implements DrawHost, TableHost {
           evenOdd: this.evenOdd,
           // (LibreOffice adds the spaces up unless the document says not to)
           addSpace: this.pkg.setting('AddParaTableSpacing') !== 'false',
-          footnotes: this.footnotes.length ? (PAGE_FMT[this.noteConf.footnote['style:num-format'] ?? ''] ?? '') : undefined,
-          endnotes: this.endnotes.length ? (PAGE_FMT[this.noteConf.endnote['style:num-format'] ?? ''] ?? '') : undefined,
+          footnotes: this.footnotes.length ? pageFmt(this.noteConf.footnote['style:num-format']) : undefined,
+          endnotes: this.endnotes.length ? pageFmt(this.noteConf.endnote['style:num-format']) : undefined,
         }),
         type: `${WML}.settings+xml`,
         rel: 'settings',

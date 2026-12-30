@@ -5,6 +5,7 @@
  * series, which the views show as a box that says it is a chart.
  */
 import { escAttr, escText } from '../../raw'
+import { variesColors } from '../../xlsx/chart'
 import { R, str8At } from './biff'
 import { formulaText, type FormulaEnv } from './formula'
 import type { Font, Palette } from './styles'
@@ -450,7 +451,9 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
   const plots = groups.map(({ g, set, rec, kind, three }, k) => {
     const mine = byGroup[k]
     if (!mine.length || !rec || !kind) return ''
-    const varied = !!(u16(g.b, 16) & 1)
+    const vary = flag('varyColors', !!(u16(g.b, 16) & 1))
+    // (where it has no effect the series have the colors of any other)
+    const varied = !!(u16(g.b, 16) & 1) && variesColors(kind, series.length)
     // the XLSX side draws series in the order of the elements
     mine.sort((a, b) => orderOf(a.ser, a.index) - orderOf(b.ser, b.index))
     const round = kind === 'pie' || kind === 'doughnut' || kind === 'ofPie'
@@ -465,7 +468,6 @@ export function chartXml(env: ChartEnv, data: Uint8Array, pos: number, sheet: nu
     const grouping = solid3d && kind === 'line' ? 'standard' : percent ? 'percentStacked' : stacked ? 'stacked' : kind === 'bar' && !deep ? 'clustered' : 'standard'
     const filled = rec.type === C.RadarArea
     const sers = mine.map((s) => seriesXml(s.ser, s.index, { kind, varied, filled, stacked: !!(stacked || percent), three: solid3d })).join('')
-    const vary = flag('varyColors', varied)
     if (solid3d && view === undefined) {
       const i = (o: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, i16(three!.b, o)))
       // (a pie's rotation is the angle of its first slice, its elevation its tilt)

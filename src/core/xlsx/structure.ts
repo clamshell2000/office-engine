@@ -220,7 +220,7 @@ function shiftedLast(last: number, at: number, delta: number, limit: number): nu
  * past the last row / column is dropped (the caller checks `overflows` first). Returns the formulas of the other
  * sheets it rewrote: undoing puts them back.
  */
-export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col', at: number, delta: number, others: { name: string; d: SheetData }[]): FormulaEdit[] {
+export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col', at: number, delta: number, others: { name: string; d: SheetData }[], heads?: [number, number][]): FormulaEdit[] {
   materializeShared(d)
   wrote(d)
   d.shifts.push({ axis, at, delta })
@@ -357,7 +357,7 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
   d.merges = shiftMerges(d.merges, axis, at, delta).filter((m) => m.r0 < maxRows && m.c0 < MAX_COL).map((m) => ({ ...m, r1: Math.min(m.r1, maxRows - 1), c1: Math.min(m.c1, MAX_COL - 1) })).filter((m) => m.r0 !== m.r1 || m.c0 !== m.c1)
   d.frozen = shiftPanes(d.frozen, axis, at, delta)
   if (d.validations.length) {
-    d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta, ...(overLimit ? { rows: MAX_TEXT_ROWS } : {}) })
+    d.validations = shiftValidations(d.validations, sheetName, { axis, at, delta, ...(overLimit ? { rows: MAX_TEXT_ROWS } : {}), ...(heads?.length ? { heads } : {}) })
     d.dirtyValidations = true
   }
   if (d.filter) shiftFilter(d, axis, at, delta, maxRows)

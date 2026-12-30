@@ -39,7 +39,7 @@ export function pathFill(fill: Fill, mode: PathFill | undefined): Fill {
   if (!mode || mode === 'none' || !Object.hasOwn(SHADES, mode)) return fill
   const [to, k] = SHADES[mode]
   const shade = (c: string) => recolored(c, (rgb) => rgb.map((v) => v + (to - v) * k))
-  if (fill.t === 'solid') return { t: 'solid', c: shade(fill.c), ...(fill.patt ? { patt: { prst: fill.patt.prst, bg: shade(fill.patt.bg) } } : {}) }
+  if (fill.t === 'solid') return { ...fill, c: shade(fill.c), ...(fill.patt ? { patt: { prst: fill.patt.prst, bg: shade(fill.patt.bg) } } : {}) }
   if (fill.t === 'grad') return { ...fill, css: fill.css.replace(/#[0-9a-f]{6}\b|rgba\([\d.,]+\)/gi, shade) }
   return fill
 }

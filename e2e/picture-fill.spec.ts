@@ -26,7 +26,7 @@ async function open(bg: string, more?: (z: Record<string, Uint8Array>) => void) 
   const style = () =>
     slide.evaluate((el) => {
       const s = getComputedStyle(el)
-      return { image: s.backgroundImage.startsWith('url("blob:'), size: s.backgroundSize, at: s.backgroundPosition }
+      return { image: s.backgroundImage.startsWith('url("blob:'), size: s.backgroundSize, at: s.backgroundPosition, slide: [(el as HTMLElement).clientWidth, (el as HTMLElement).clientHeight] }
     })
   return { v, style }
 }
@@ -36,7 +36,11 @@ const own = (fill: string) => `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:b
 test('insets keep the picture’s proportions, a tile has its scale', async () => {
   const stretched = await open(own(`<a:blipFill>${blip}<a:stretch><a:fillRect t="-25000" b="-25000"/></a:stretch></a:blipFill>`))
   await stretched.v.page.waitForFunction(() => getComputedStyle(document.querySelector('.de-slide-inner')!).backgroundImage.startsWith('url("blob:'))
-  expect(await stretched.style()).toMatchObject({ size: '100% 150%', at: '0% 50%' })
+  // as wide as the slide and half as high again, a quarter of the slide's height over its top and under its foot
+  const { size, at, slide } = await stretched.style()
+  const px = (s: string) => s.split(' ').map((v) => Number.parseFloat(v))
+  px(size).forEach((v, i) => expect(Math.abs(v - slide[i] * [1, 1.5][i])).toBeLessThan(1))
+  px(at).forEach((v, i) => expect(Math.abs(v - slide[i] * [0, -0.25][i])).toBeLessThan(1))
   const tiled = await open(own(`<a:blipFill>${blip}<a:tile tx="0" ty="0" sx="50000" sy="50000" algn="ctr"/></a:blipFill>`))
   await tiled.v.page.waitForFunction(() => getComputedStyle(document.querySelector('.de-slide-inner')!).backgroundSize === '20px 10px')
   expect((await tiled.style()).at).toBe('50% 50%')

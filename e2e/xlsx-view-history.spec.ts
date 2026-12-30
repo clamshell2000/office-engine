@@ -318,7 +318,9 @@ test('"Copy cells" of the fill tag never takes back a step made after the fill',
   await v.page.keyboard.press(`${MODK}+Enter`)
   const cards = v.page.locator('.de-cm-card[data-thread]')
   await cards.first().waitFor()
-  // (the comment is on A1, where the fill left the selection; the tag could only take it back)
+  // (the comment is on A1, where the fill left the selection; the tag could only take it back. It goes once the comment
+  // is written, which can be a moment after its card is there)
+  await tag.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {})
   if (await tag.count()) {
     await tag.focus()
     await v.page.keyboard.press('Enter')

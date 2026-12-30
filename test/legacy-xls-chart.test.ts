@@ -251,6 +251,18 @@ describe('xls: charts', () => {
     expect(await chartOf(chart([series(EAST), axes(0, catAxis(1, flat), valAxis(), group(bar()))]))).toContain('<a:bodyPr rot="0" vert="horz"/>')
   })
 
+  test('colors varied by point: with a second series, and in a line, the colors are those of any other chart (#1379)', async () => {
+    const flagged = (vary: number, ...inner: Bytes[]) => nest(rec(0x1014, new Array(16).fill(0), u16(vary), u16(0)), ...inner)
+    const xml = (vary: number, ...more: Bytes[]) => chartOf(chart([series(EAST), ...more, axes(0, catAxis(), valAxis(), flagged(vary, bar()))]))
+    const lined = (vary: number) => chartOf(chart([series(EAST), axes(0, catAxis(), valAxis(), flagged(vary, rec(0x1018, u16(0))))]))
+    const said = (x: string) => x.replace('<c:varyColors val="1"/>', '<c:varyColors val="0"/>')
+    expect(await xml(1, series(WEST))).toContain('<c:varyColors val="1"/>')
+    expect(said(await xml(1, series(WEST)))).toBe(await xml(0, series(WEST)))
+    expect(said(await lined(1))).toBe(await lined(0))
+    // (one series of columns: no color is written, each has its own)
+    expect(said(await xml(1))).not.toBe(await xml(0))
+  })
+
   test('trend lines are not series; hidden cells, blanks, varied colors and label place are read', async () => {
     const trend = nest(rec(0x1003, u16(3), u16(1), u16(3), u16(3), u16(1), u16(0)), brai(1), rec(0x104a, u16(1)), rec(0x1045, u16(0)))
     const varied = nest(rec(0x1014, new Array(16).fill(0), u16(1), u16(0)), bar())

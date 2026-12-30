@@ -6,6 +6,7 @@
 import { PASSWORD_MESSAGE } from '../../filetype'
 import type { Cfb } from '../cfb'
 import { savedDate } from '../props'
+import { fontOfSet } from '../rtf/codepage'
 import { Rec, RT } from './records'
 import { ppt9 } from './text'
 
@@ -92,7 +93,7 @@ export class PptDocument {
     this.firstSlideNumber = atom?.u16(32) || 1
     this.omitTitlePlace = !!atom?.u8(37)
 
-    for (const f of doc.kid(RT.Environment)?.kid(RT.FontCollection)?.all(RT.FontEntityAtom) ?? []) this.fonts.push(f.utf16(0, 64))
+    for (const f of doc.kid(RT.Environment)?.kid(RT.FontCollection)?.all(RT.FontEntityAtom) ?? []) this.fonts.push(fontOfSet(f.utf16(0, 64), f.u8(64)))
     for (const h of doc.kid(RT.ExObjList)?.all(RT.ExHyperlink) ?? []) {
       const id = h.kid(RT.ExHyperlinkAtom)?.u32(0)
       if (id === undefined) continue

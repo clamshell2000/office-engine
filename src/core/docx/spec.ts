@@ -174,6 +174,7 @@ export function tableSpec(t: Table): TableSpec {
       ...(r.before !== undefined ? { before: r.before } : {}),
       ...(r.tc !== undefined ? { tc: r.tc } : {}),
       ...(r.hidden === false ? { hidden: false as const } : {}),
+      ...(r.header === false ? { header: false as const } : {}),
       cells: r.cells.map((c) => ({
         src: c.src,
         colSpan: c.colSpan,

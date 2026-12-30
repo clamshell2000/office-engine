@@ -345,7 +345,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const bulletW = bullet ? Math.max(hang, (picture ? pictureW : markWidth) + (hang ? 0 : 0.4 * bullet.size)) : 0
     const firstX = p.marL + p.indent + bulletW
     const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
-    const lines = breakLines(runs, avail, opts.wrap !== false, p)
+    const lines = breakLines(runs, avail, opts.wrap !== false, p, width, firstX)
     const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
     if (empty) {
       // an empty paragraph is one line of its end size
@@ -480,10 +480,12 @@ function following(runs: Measured[], k: number, i: number, decimal: boolean): nu
  * The width of the tab at (`k`, `i`), the pen at `x` px from the box's left: to the next stop set, past the last one to
  * the next default stop, and on a first line that hangs, to the margin the other lines start at.
  */
-function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number, first: boolean): number {
+function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number, first: boolean, edge: number): number {
   const every = p.tabDef ?? DEFAULT_TAB
   let stop: { pos: number; a: string } | undefined = p.tabs?.find((t) => t.pos > x + 0.5)
   if (first && x < p.marL - 0.5 && !(stop && stop.pos <= p.marL + 0.5)) stop = { pos: p.marL, a: 'left' }
+  // (PowerPoint: the text at a right, centre or decimal stop past the box ends at its edge, on its line)
+  if (stop && stop.a !== 'left' && stop.pos > edge + 0.5) stop = { pos: edge, a: 'right' }
   stop ??= { pos: every > 0 ? (Math.floor((x + 0.5) / every) + 1) * every : x, a: 'left' }
   const w = stop.pos - x
   if (stop.a === 'left') return Math.max(0, w)
@@ -492,7 +494,7 @@ function tabWidth(p: ParaSpec, runs: Measured[], k: number, i: number, x: number
 }
 
 /** greedy line breaking: a line ends at the last break opportunity that fits, or inside a word longer than the line */
-function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean, para: ParaSpec): Line[] {
+function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: boolean, para: ParaSpec, edge: number, firstX: number): Line[] {
   const lines: Line[] = []
   let start: Pos = { run: 0, at: 0 }
   let width = 0
@@ -531,7 +533,7 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
         if (para.tabs || para.tabDef !== undefined) {
           const first = lines.length === 0
           // (from the box's left: where the line starts, and what is on it)
-          w = tabWidth(para, runs, k, i, width + (first ? para.marL + para.indent : para.marL), first)
+          w = tabWidth(para, runs, k, i, width + (first ? firstX : para.marL), first, wrap ? edge : Infinity)
         } else w = (Math.floor(width / DEFAULT_TAB) + 1) * DEFAULT_TAB - width
         r.adv[i] = w
       }

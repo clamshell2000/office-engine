@@ -115,11 +115,12 @@ const Y_ALIGN: Record<number, string> = { [-4]: 'top', [-8]: 'center', [-12]: 'b
 
 /** w:framePr of a positioned paragraph (a frame), '' for others */
 function framePr(a: Pap): string {
-  if (!a.pc && !a.xAbs && !a.yAbs && !a.wAbs) return ''
+  const drop = ['', 'drop', 'margin'][a.dcs & 7]
+  if (!a.pc && !a.xAbs && !a.yAbs && !a.wAbs && !drop) return ''
   const pc = a.pc & 0xff
   const v = ['margin', 'page', 'text'][(pc >> 4) & 3] ?? 'text'
   const h = ['text', 'margin', 'page'][(pc >> 6) & 3] ?? 'text'
-  let x = ''
+  let x = drop ? ` w:dropCap="${drop}" w:lines="${(a.dcs >> 3) & 31}"` : ''
   if (a.wAbs > 0) x += ` w:w="${a.wAbs}"`
   if (a.hAbs & 0x7fff) x += ` w:h="${a.hAbs & 0x7fff}" w:hRule="${a.hAbs & 0x8000 ? 'atLeast' : 'exact'}"`
   if (a.fromX) x += ` w:hSpace="${a.fromX}"`

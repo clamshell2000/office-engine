@@ -100,6 +100,9 @@ export interface Pn {
 
 /** a frame: a paragraph positioned on the page (\absw, \posx, \pvpg…) */
 export interface Frame {
+  dropCap?: 'drop' | 'margin'
+  /** how many lines a drop cap is high */
+  lines?: number
   w?: number
   /** > 0 at least, < 0 exactly */
   h?: number
@@ -335,8 +338,9 @@ function indXml(p: Pap): string {
 /** w:framePr of a frame ('' when the paragraph is not positioned: wrapping alone does not make a frame) */
 function framePr(f: Frame | undefined): string {
   if (!f) return ''
-  if (!f.w && f.x === undefined && f.y === undefined && !f.xAlign && !f.yAlign && !f.hAnchor && !f.vAnchor) return ''
+  if (!f.dropCap && !f.w && f.x === undefined && f.y === undefined && !f.xAlign && !f.yAlign && !f.hAnchor && !f.vAnchor) return ''
   let x = '<w:framePr'
+  if (f.dropCap) x += ` w:dropCap="${f.dropCap}"${f.lines ? ` w:lines="${f.lines}"` : ''}`
   if (f.w) x += ` w:w="${Math.abs(f.w)}"`
   if (f.h) x += ` w:h="${Math.abs(f.h)}" w:hRule="${f.h < 0 ? 'exact' : 'atLeast'}"`
   if (f.hSpace) x += ` w:hSpace="${Math.abs(f.hSpace)}"`

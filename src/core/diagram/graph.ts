@@ -53,6 +53,8 @@ export interface NodeStyle {
 /** A compartment of a class / entity / record box: rows of cells (cells line up in columns) */
 export interface Section {
   rows: string[][]
+  /** written on the line above it (PlantUML `.. Getters ..`) */
+  title?: string
   bold?: boolean
   italic?: boolean
   center?: boolean
@@ -178,6 +180,7 @@ export class GraphBuilder {
     if (n) {
       this.byId.delete(id)
       this.g.nodes.splice(this.g.nodes.indexOf(n), 1)
+      c.style ??= n.style
     }
     return c
   }
@@ -220,12 +223,21 @@ export class GraphBuilder {
   isCluster(id: string) {
     return this.clusterIds.has(id)
   }
+
+  /** the name `id` was given, where it was given one (`state "Long name" as W`, and `state W {` after it) */
+  named(id: string): string | undefined {
+    const label = (this.clusterIds.get(id) ?? this.byId.get(id))?.label
+    return label === id ? undefined : label || undefined
+  }
 }
 
 // ---------------------------------------------------------------- sizes
 
 const SIZE = 14
 const SMALL = 13
+/** the title of a section, and what it adds to the height */
+const TINY = 12
+const TITLE = 12
 const PX = 14
 const PY = 9
 const LH = lineHeight(SIZE)
@@ -243,7 +255,8 @@ function sectionSize(s: Section): { w: number; h: number; cols: number[] } {
   const cols: number[] = []
   for (const row of s.rows) row.forEach((c, k) => (cols[k] = Math.max(cols[k] ?? 0, textWidth(c, SMALL, s.bold))))
   const w = cols.reduce((a, b) => a + b, 0) + Math.max(0, cols.length - 1) * 12
-  return { w, h: s.rows.length ? s.rows.length * lineHeight(SMALL) + 10 : 8, cols }
+  const h = s.rows.length ? s.rows.length * lineHeight(SMALL) + 10 : 8
+  return s.title ? { w: Math.max(w, textWidth(s.title, TINY) + 16), h: h + TITLE, cols } : { w, h, cols }
 }
 
 function nodeBox(n: GNode, dir: Dir): Box {
@@ -527,7 +540,12 @@ function drawSections(svg: Svg, n: GNode, x: number, y: number, w: number) {
   svg.rect(x, y, w, total, p, n.shape === 'round' ? 6 : 0)
   let top = y
   n.sections!.forEach((s, k) => {
-    if (k) svg.line(x, top, x + w, top, { stroke: p.stroke, sw: 1 })
+    if (k && s.title) {
+      const [y0, half] = [top + 8, textWidth(s.title, TINY) / 2 + 5]
+      svg.line(x, y0, x + w / 2 - half, y0, { stroke: p.stroke, sw: 1 }).line(x + w / 2 + half, y0, x + w, y0, { stroke: p.stroke, sw: 1 })
+      svg.text(x + w / 2, y0, s.title, { anchor: 'middle', size: TINY, color: n.style?.color })
+      top += TITLE
+    } else if (k) svg.line(x, top, x + w, top, { stroke: p.stroke, sw: 1 })
     const lh = lineHeight(SMALL)
     s.rows.forEach((row, r) => {
       const ty = top + 5 + r * lh + lh / 2
@@ -545,7 +563,7 @@ function drawSections(svg: Svg, n: GNode, x: number, y: number, w: number) {
         cx += ss[k].cols[j] + 12
       })
     })
-    top += ss[k].h
+    top += ss[k].h - (k && s.title ? TITLE : 0)
   })
 }
 

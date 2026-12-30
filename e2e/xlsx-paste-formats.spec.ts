@@ -96,6 +96,17 @@ test('a pasted table keeps its look, its merged cells and its links, as one step
   expect(v.errors).toEqual([])
 })
 
+test('a color of a pasted cell is read by its name, not from the name of a picture behind it (#1364)', async () => {
+  const v = await open()
+  await v.clickCell('A1')
+  await paste(v, '<table><tr><td style="background:tomato;color:rebeccapurple">a</td><td style="background:url(tan.png)">b</td><td style="background:url(&quot;red.png&quot;) #ffff00">c</td></tr></table>', 'a\tb\tc')
+  await v.waitShown('C1', 'c')
+  const sheet = await reread(await v.save())
+  expect(sheet.css('A1')).toMatchObject({ color: '#663399', background: '#ff6347' })
+  expect(sheet.css('B1').background).toBeUndefined()
+  expect(sheet.css('C1')).toMatchObject({ background: '#ffff00' })
+})
+
 test('a paste from Excel reads its number formats, its values and its rules', async () => {
   const v = await open('de-DE')
   await v.clickCell('A3')
@@ -110,6 +121,65 @@ test('a paste from Excel reads its number formats, its values and its rules', as
   expect(sheet.css('B3')).toMatchObject({ fontStyle: 'italic', color: '#ff0000', background: '#fff2cc' })
   expect(sheet.css('B3').borderLeft).toContain('solid')
   expect(v.errors).toEqual([])
+})
+
+// as an Excel whose decimal sign is a comma writes it: the text in its signs, which the rule for the table says (#1232)
+const COMMA = String.raw`<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>
+table {mso-displayed-decimal-separator:"\,"; mso-displayed-thousand-separator:"\.";}
+td {mso-number-format:General;}
+.xl65 {mso-number-format:"\#\,\#\#0";} .xl66 {mso-number-format:"dd\/mm\/yyyy";} .xl67 {mso-number-format:"0\.0%";}
+</style></head><body><table border=0><!--StartFragment-->
+<tr><td>Lamp</td><td class=xl65>1.250.000</td><td class=xl66>12.02.2026</td></tr>
+<tr><td>Desk</td><td class=xl65>890.001</td><td class=xl67>12,5%</td></tr>
+<tr><td>150.000</td><td class=xl65>150.000</td><td>0,5</td></tr>
+<!--EndFragment--></table></body></html>`
+for (const locale of [undefined, 'en-US', 'de-DE'])
+  test(`numbers pasted from an Excel with a decimal comma are its numbers (${locale ?? 'the locale of the browser'})`, async () => {
+    const v = await open(locale)
+    await v.clickCell('A3')
+    await paste(v, COMMA, 'Lamp\t1.250.000\t12.02.2026\nDesk\t890.001\t12,5%\n150.000\t150.000\t0,5')
+    await v.waitShown('A4', 'Desk')
+    const sheet = await reread(await v.save())
+    expect(['B3', 'B4', 'B5', 'C3', 'C4', 'C5'].map(sheet.v)).toEqual([1250000, 890001, 150000, 46065, 0.125, 0.5])
+    // (without a format of its own, what looks like thousands is text there)
+    expect([sheet.v('A5'), sheet.type('A5')]).toEqual(['150.000', 2])
+    expect([sheet.format('B3'), sheet.format('C3')]).toEqual(['#,##0', 'dd/mm/yyyy'])
+    expect(v.errors).toEqual([])
+  })
+
+test('a table of Word keeps the bold and the color of its text (#1287)', async () => {
+  const v = await open()
+  await v.clickCell('A1')
+  const cell = (text: string) => `<td style='background:#1F3864'><p class=MsoNormal><b><span\nstyle='color:white'>${text}</span></b><b><span style='color:white'><o:p></o:p></span></b></p></td>`
+  await paste(v, `<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><!--StartFragment--><table class=MsoTableGrid><tr>${cell('Task')}<td><p class=MsoNormal><b>part</b> of it<o:p></o:p></p></td><td><p class=MsoNormal><i>one</i><o:p>&nbsp;</o:p></p></td></tr></table><!--EndFragment--></body></html>`, 'Task\tpart of it\tone')
+  await v.waitShown('B1', 'part of it')
+  const sheet = await reread(await v.save())
+  expect(sheet.css('A1')).toMatchObject({ fontWeight: 700, color: '#ffffff', background: '#1f3864' })
+  expect(sheet.css('B1').fontWeight).toBeUndefined()
+  expect(sheet.css('C1').fontStyle).toBe('italic')
+})
+
+test('Copy says its numbers, dates and signs, between the marks Excel for Mac looks for (#1223, #1226)', async () => {
+  for (const [locale, shown] of [['en-US', '150,000'], ['de-DE', '150.000']] as const) {
+    const v = await open(locale)
+    await v.clickCell('A3')
+    await paste(v, `<table xmlns:x="urn:schemas-microsoft-com:office:excel"><tr><td style='mso-number-format:"\\#\\,\\#\\#0"' x:num="150000">1</td><td style='mso-number-format:"Short Date"' x:num="46065">1</td><td x:bool="TRUE">1</td><td x:str>007</td></tr></table>`, '')
+    await v.waitShown('A3', shown)
+    await v.selectRange('A3', 'D3')
+    const { html } = await copied(v)
+    expect(html).toMatch(/<body><!--StartFragment--><table [\s\S]*<\/table><!--EndFragment--><\/body>/)
+    expect(html).toContain(locale === 'de-DE' ? 'mso-displayed-decimal-separator:"\\,";mso-displayed-thousand-separator:"\\."' : 'mso-displayed-decimal-separator:"\\.";mso-displayed-thousand-separator:"\\,"')
+    expect([...html.matchAll(/ x:(\w+(?:="[^"]*")?)/g)].map((m) => m[1])).toEqual(['num="150000"', 'num="46065"', 'bool="TRUE"', 'str'])
+    expect(html).toContain('mso-number-format:&quot;Short Date&quot;')
+    // (another of these documents, with other signs, takes the numbers too)
+    const w = await open(locale === 'de-DE' ? 'en-US' : 'de-DE')
+    await w.clickCell('B2')
+    await paste(w, html, '')
+    await w.waitShown('E2', '007')
+    const sheet = await reread(await w.save())
+    expect(['B2', 'C2', 'D2', 'E2'].map(sheet.v)).toEqual([150000, 46065, 1, '007'])
+    expect(v.errors).toEqual([])
+  }
 })
 
 test('Copy gives a table with the formats, and a paste of it in another viewer has them', async () => {
@@ -192,4 +262,16 @@ test('a paste from LibreOffice takes its values and the formats it writes in en-
   const got = await reread(await v.save())
   expect([got.v('A3'), got.v('B3'), got.v('C3'), got.v('D3')]).toEqual([1500.5, 1, 12.5, '007'])
   expect([got.format('A3'), got.type('B3'), got.type('D3')]).toEqual(['#,##0.00', 3, 2])
+})
+
+test('Paste of the menu reads an Excel table by the signs it says, as Ctrl+V does', async () => {
+  const v = await open()
+  await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const html = `<style>table{mso-displayed-decimal-separator:"\\,";mso-displayed-thousand-separator:"\\.";}.xl65{mso-number-format:"\\#\\,\\#\\#0";}</style><table><tr><td>Lamp</td><td class=xl65>150.000</td></tr></table>`
+  await v.page.evaluate((h) => navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob(['Lamp\t150.000'], { type: 'text/plain' }), 'text/html': new Blob([h], { type: 'text/html' }) })]), html)
+  const p = await v.cellPoint('A3')
+  await v.page.mouse.click(p.x, p.y, { button: 'right' })
+  await v.page.locator('[role=menuitem]', { hasText: /^Paste/ }).first().click()
+  await v.waitShown('A3', 'Lamp')
+  expect((await reread(await v.save())).v('B3')).toBe(150000)
 })

@@ -60,6 +60,9 @@ export class Evaluator implements Ev {
   readonly sheet: string | undefined
   readonly r: number
   readonly c: number
+  blanks = false
+  /** the cells a formula names are asked for (see `evaluateRange`), not what it gives: IFERROR keeps a range */
+  naming = false
   private readonly strict: boolean
   private legacy: boolean
   /** arguments that take arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
@@ -250,7 +253,8 @@ export class Evaluator implements Ev {
     if (!ref || !this.provider.table) return this.unknown(false)
     const tb = this.provider.table(ref.table, this.sheet, this.r, this.c)
     if (!tb) return ref.table === undefined ? ERR.REF : this.unknown(false)
-    const rg = resolveStructured(ref, tb, sameSheet(tb.sheet, this.sheet) ? this.r : -1)
+    // (`@` is the row of the formula's cell, also where the table is on another sheet, as in Excel)
+    const rg = resolveStructured(ref, tb, this.r)
     if (rg === 'row') return ERR.VALUE
     if (!rg) return ERR.REF
     return new RangeV(tb.sheet, rg.r0, rg.c0, rg.r1, rg.c1)
@@ -321,7 +325,10 @@ export class Evaluator implements Ev {
       const def = FUNCTIONS[name]
       if (args.length < def.min || args.length > def.max) return ERR.VALUE
       if (def.kind === 'lazy') return def.fn(args.map((v): Ast => (v === undefined ? { type: 'missing' } : { type: 'value', value: v })), this, false)
-      return def.fn(args.map((v) => (v === undefined ? null : v)), this, false)
+      return def.fn(args.map((v, i) => {
+        if (v !== undefined) return v
+        return def.omittedAsNA?.includes(i) ? ERR.NA : null
+      }), this, false)
     }, FUNCTIONS[name].min, FUNCTIONS[name].max)
   }
 
@@ -473,6 +480,7 @@ export class Evaluator implements Ev {
     }
     let refs = false
     const vals = args.map((a, i) => {
+      if (a.type === 'missing' && def.omittedAsNA?.includes(i)) return ERR.NA
       const arrays = takesArrays(name, i, args) ? 1 : 0
       this.arrays += arrays
       try {
@@ -666,9 +674,9 @@ function failed(v: Val): boolean {
   return v instanceof FormulaError || (v instanceof ArrayV && v.data.some((row) => row.some((x) => x instanceof FormulaError)))
 }
 
-/** a value as a cell holds it: an empty one is 0, a number that is not one is #NUM! */
-function settle(x: Value): Value {
-  if (x === null) return 0
+/** a value as a cell holds it: an empty one is 0 (or stays empty, see `Ev.blanks`), a number that is not one is #NUM! */
+function settle(x: Value, blanks = false): Value {
+  if (x === null) return blanks ? null : 0
   if (typeof x === 'number') return Number.isFinite(x) ? x + 0 : ERR.NUM
   return x
 }
@@ -823,7 +831,7 @@ export function dateOrderOpen(formula: string, from1904: boolean, named = false)
       const texts = (formula.match(/"(?:[^"]|"")*"/g) ?? []).map((t) => t.slice(1, -1))
       if (!texts.some(hasOrder) || texts.some(writtenOrder)) return false
     }
-    const w = ownTexts(parseFormula(formula))
+    const w = ownTexts(parseFormula(formula, undefined, () => true))
     return !w.day && !w.month && (w.open || (named && w.given))
   } catch {
     return false
@@ -873,7 +881,7 @@ export function evaluate(ast: Ast, ctx: EvalContext): Value {
     leave = datesBefore()
     const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, true)
-    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v))
+    return settle(v instanceof RangeV ? ev.intersect(v) : v instanceof ArrayV ? v.data[0][0] : ev.scalar(v), ev.blanks)
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return e instanceof FormulaError ? e : ERR.VALUE
@@ -894,7 +902,7 @@ export function evaluateArray(ast: Ast, ctx: EvalContext, h: number, w: number):
     const ev = reader(ast, ctx)
     const v = ev.evaluate(ast, false)
     const data = v instanceof UnionV || v instanceof RefsV ? [[ERR.VALUE as Value]] : ev.toArray(v)
-    return fill((i, j) => settle(pick(data, i, j)))
+    return fill((i, j) => settle(pick(data, i, j), ev.blanks))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     const err = e instanceof FormulaError ? e : ERR.VALUE
@@ -917,7 +925,7 @@ export function evaluateDynamic(ast: Ast, ctx: EvalContext): Value[][] {
     if (v instanceof UnionV || v instanceof RefsV) return [[ERR.VALUE]]
     const data = ev.toArray(v)
     if (!data.length || !data[0].length) return [[ERR.CALC]]
-    return data.map((row) => row.map(settle))
+    return data.map((row) => row.map((x) => settle(x, ev.blanks)))
   } catch (e) {
     if (e instanceof EvalSignal) throw e
     return [[e instanceof FormulaError ? e : ERR.VALUE]]
@@ -934,7 +942,9 @@ export function evaluateRange(ast: Ast, ctx: EvalContext): { sheet: string | und
   let leave: (() => void) | undefined
   try {
     leave = datesBefore()
-    const v = reader(ast, ctx).evaluate(ast, false)
+    const ev = reader(ast, ctx)
+    ev.naming = true
+    const v = ev.evaluate(ast, false)
     return v instanceof RangeV ? { sheet: v.sheet, r0: v.r0, c0: v.c0, r1: v.r1, c1: v.c1 } : undefined
   } catch (e) {
     if (e instanceof EvalSignal) throw e

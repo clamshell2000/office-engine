@@ -298,6 +298,33 @@ describe('aggregates & statistics', () => {
       ['RANK(31,A1:A5)', E('#N/A')],
     ]))
 
+  test('COUNTIF over whole columns and rows counts the empty cells past the last used one', () => {
+    const p = makeProvider({ Sheet1: { A1: 'Order', B1: 'State', A2: 1, B2: 'Done', A3: 2, A4: 3, B4: 'Open', A5: 4, A6: 5, B6: 'Done' }, Other: { A9: 1 } })
+    const rows = MAX_ROW + 1
+    const cases: [string, Value][] = [
+      ['COUNTIF(B:B,"<>Done")', rows - 2],
+      ['COUNTIF(B:B,"")', rows - 4],
+      ['COUNTIF(B:B,"=")', rows - 4],
+      ['COUNTIF(B:B,"<>5")', rows],
+      ['COUNTIF(B3:B1048576,"")', rows - 4],
+      ['COUNTIF(A:B,"")', 2 * rows - 10],
+      ['ROWS(B:B)-COUNTIF(B:B,"")', 4],
+      ['COUNTIF(3:3,"=")', 16384 - 1],
+      ['COUNTIFS(B:B,"")', rows - 4],
+      ['COUNTIFS(A:A,"",B:B,"<>Done")', rows - 6],
+      ['COUNTIFS(B:B,"",Other!A:A,"")', rows - 5],
+      // conditions no empty cell meets, or not all of them
+      ['COUNTIF(B:B,"Done")', 2],
+      ['COUNTIF(B:B,"<>")', 4],
+      ['COUNTIF(A:A,"<=2")', 2],
+      ['COUNTIFS(A:A,">1",B:B,"")', 2],
+      // a range that is read whole
+      ['COUNTIF(B1:B1000,"<>Done")', 998],
+      ['COUNTIF(B1:B6,"")', 2],
+    ]
+    for (const [f, want] of cases) expect(ev(f, 'J20', p), f).toBe(want)
+  })
+
   test('COUNTIF "<>" counts a formula that gives an empty text', () => {
     const p = makeProvider({ Sheet1: { F1: 'x', F2: '=""' /* F3 empty */ } })
     for (const f of ['COUNTIF(F1:F3,"<>")', 'COUNTIFS(F1:F3,"<>")', 'COUNTA(F1:F3)']) expect(ev(f, 'J20', p), f).toBe(2)

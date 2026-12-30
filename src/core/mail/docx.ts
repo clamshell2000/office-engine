@@ -348,6 +348,6 @@ export async function mailToDocx(msg: MailMessage, texts: MailTexts, locale?: st
       ctx.shown.clear()
     }
   }
-  const docx = await parasToDocx(messageParas(msg, ctx, 0))
+  const docx = await parasToDocx(messageParas(msg, ctx, 0), { page: {} })
   return { docx, attachments: savedAttachments(msg, ctx.shown, texts) }
 }

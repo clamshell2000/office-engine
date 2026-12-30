@@ -8,14 +8,16 @@ import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { plainLine } from '../../core/docx/border-lines'
 import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
 import { codeText } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
+import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '../../core/docx/structure'
+import { slug } from '../docx/anchors'
 import { live } from '../docx/rows'
-import { headerRows, headingLevel, listItem } from '../../core/docx/structure'
 import { gapsOf } from '../docx/tables'
 import { resolveMarks, wholeDeleted } from '../docx/track'
 import { headerFooters, type Notes } from '../docx/walk'
@@ -361,10 +363,74 @@ function codeSpan(text: string): string {
   return `${fence}${pad}${text}${pad}${fence}`
 }
 
+/** what the paragraphs of a document are written as Markdown with */
+interface MdCtx {
+  images?: Pictures
+  cited?: Cited
+  places?: Places
+}
+
+/**
+ * Where the links to places in the document go in its Markdown, which has no bookmarks: a heading is found by its words
+ * there (`#getting-started`). A link to a bookmark anywhere else would lead nowhere: it is its text alone.
+ */
+class Places {
+  private names?: Map<string, string>
+  constructor(private blocks: Block[]) {}
+
+  /** the address to write for `href`; undefined: none */
+  link(href: string): string | undefined {
+    if (!href.startsWith('#')) return href
+    let name = href.slice(1)
+    try {
+      name = decodeURIComponent(name)
+    } catch {
+      // (a % that starts no escape: the name as it is written)
+    }
+    const to = (this.names ??= this.read()).get(name.toLowerCase())
+    // (a name the document has no bookmark for: as the file has it)
+    return to === undefined ? href : to && `#${to}`
+  }
+
+  /** the headings the bookmarks are in, by name ('': one that is in none) */
+  private read(): Map<string, string> {
+    const names = new Map<string, string>()
+    const seen = new Map<string, number>()
+    let waits: string[] = []
+    const all = (items: Item[], top: boolean) => {
+      for (const i of items) {
+        if (i.t === 'tbl') for (const row of i.rows) for (const c of row) all(c.items, false)
+        for (const p of i.t === 'p' ? [i.p] : i.t === 'code' ? i.paras : []) {
+          const level = top && i.t === 'p' ? headingOf(p) : 0
+          const text = plain(p.runs)
+          const label = level ? (listItem(p)?.label ?? '') : ''
+          // (those of a paragraph with nothing to show belong to what comes next)
+          waits.push(...(p.bm ?? []))
+          if (!text.trim() && !label) continue
+          let to = ''
+          if (level) {
+            to = slug(`${label} ${text.replace(/\s+/g, ' ')}`)
+            const n = seen.get(to) ?? 0
+            seen.set(to, n + 1)
+            if (n) to = `${to}-${n}`
+          }
+          for (const b of waits) if (!names.has(b.toLowerCase())) names.set(b.toLowerCase(), to)
+          waits = []
+        }
+      }
+    }
+    all(walk(this.blocks), true)
+    for (const b of waits) if (!names.has(b.toLowerCase())) names.set(b.toLowerCase(), '')
+    // (Word's name for the start of the document)
+    if (!names.has('_top')) names.set('_top', '')
+    return names
+  }
+}
+
 /** what a paragraph is made of, as far as Markdown tells looks apart */
 type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
-function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited): Seg[] {
+function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx): Seg[] {
   const out: Seg[] = []
   /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
   let mark: string | undefined
@@ -396,7 +462,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], images?: Pi
       continue
     }
     // a script link is exported as its text
-    const href = r.t === 'text' && safeHref(r.href) ? r.href : undefined
+    const href = r.t === 'text' && safeHref(r.href) ? (places ? places.link(r.href!) : r.href) : undefined
     let text = r.t === 'field' ? (r.result ?? '') : read(r)
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
@@ -537,7 +603,7 @@ function mdSegs(segs: Seg[], before = ''): string {
 }
 
 /** `heading`: bold is the heading's own look, not emphasis; `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], images?: Pictures, cited?: Cited) => mdSegs(segments(runs, heading, maths, images, cited))
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx) => mdSegs(segments(runs, heading, maths, ctx))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -565,24 +631,24 @@ function trimBreaks(s: string): string {
 }
 
 /** everything in a cell on its one line; a table inside it is its cells in their order */
-function mdCell(items: Item[], maths: string[], images?: Pictures, cited?: Cited): string {
+function mdCell(items: Item[], maths: string[], ctx: MdCtx): string {
   const one = (p: Paragraph) => {
     const list = listItem(p)
     // (a list cannot stand in a cell: its marker is text)
-    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, images, cited))
+    return (list?.label ? `${mdEsc(list.label)} ` : '') + trimBreaks(mdInline(p.runs, false, maths, ctx))
   }
   return items
-    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, images, cited))) : []))
+    .flatMap((i) => (i.t === 'p' ? [one(i.p)] : i.t === 'tbl' ? i.rows.flatMap((r) => r.map((c) => mdCell(c.items, maths, ctx))) : []))
     .filter(Boolean)
     .join(' ')
     .replace(/[\s\u0005]+/g, ' ')
     .trim()
 }
 
-function mdTable(rows: Cell[][], images?: Pictures, cited?: Cited): string {
+function mdTable(rows: Cell[][], ctx: MdCtx): string {
   const grid = tableGrid(rows, (c) => {
     const maths: string[] = []
-    const text = mdCell(c.items, maths, images, cited)
+    const text = mdCell(c.items, maths, ctx)
     // (the | that would end the cell escaped, in code too: the table is read before what is in it)
     const cell = dollars(text, maths.map((m) => m.replace(/\s+/g, (space) => (space.includes('\n') ? ' ' : space)).replace(/\|/g, '\\|')))
     // (a bar with a backslash of its own before it is escaped already)
@@ -620,10 +686,11 @@ const headingOf = (p: Paragraph) => {
  */
 export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = false, around }: { saved?: boolean; around?: Around } = {}): string {
   blocks = shownBlocks(blocks)
-  if (!around) return markdown(blocks, images, saved)
+  const ctx: MdCtx = { images, ...(saved ? {} : { places: new Places(blocks) }) }
+  if (!around) return markdown(blocks, ctx, saved)
   const cited = new Cited(around.notes, (kind, n) => (kind === 'end' ? `e${n}` : `${n}`))
-  const body = markdown(blocks, images, saved, cited)
-  const write = (part: Block[]) => markdown(part, images, saved).trim()
+  const body = markdown(blocks, { ...ctx, cited }, saved)
+  const write = (part: Block[]) => markdown(part, ctx, saved).trim()
   const { header, footer } = edges(blocks, around.meta, write)
   const notes = cited.list.map(({ label, blocks }) => {
     const lines = write(blocks).split('\n')
@@ -635,23 +702,29 @@ export function docxToMarkdown(blocks: Block[], images?: Pictures, { saved = fal
   return [...header, body.trim(), ...footer, ...notes].filter(Boolean).join('\n\n') + '\n'
 }
 
-function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean, cited?: Cited): string {
+function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
   const out: string[] = []
   let prevList = false
   /** the lists open at each depth: where their markers stand, how many are around, and the number and delimiter of the last item */
   let lists: ({ indent: number; width: number; nest: number; n?: number; delim?: string } | undefined)[] = []
   // code blocks wait in `codes` until the blank lines between blocks are made even: their own blank lines stay
   const codes: string[] = []
+  const levels = new ListLevels()
+  /** the last item written has no text */
+  let bare = false
+  // (an item without text can hold only what is right below it)
+  const blank = () => !bare && out.push('')
   for (const i of walk(blocks)) {
     if (i.t !== 'p') {
+      levels.apart()
       // (a block right after a list is set off from it, or it reads as more of the last item)
       if (prevList) out.push('')
       if (i.t === 'code') {
         out.push(`\u0000${codes.push(mdFence(i.lang, i.paras.map((p) => codeText(p.runs)).join('\n'))) - 1}\u0000`, '')
         // (a block of code holds no reference: those of its notes follow it, or the notes would be left out)
-        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (cited?.of(r) ?? [])))
+        const refs = i.paras.flatMap((p) => p.runs).flatMap((r) => (r.tc?.k === 'del' || (r.t === 'ref' && r.s.vanish) ? [] : (ctx.cited?.of(r) ?? [])))
         if (refs.length) out.push(refs.map((n) => `[^${n}]`).join(' '), '')
-      } else out.push(mdTable(i.rows, images, cited), '')
+      } else out.push(mdTable(i.rows, ctx), '')
       prevList = false
       lists = []
       continue
@@ -659,10 +732,10 @@ function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean,
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, images, cited))
-    const list = listItem(b)
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx))
+    const list = levels.item(b, !level)
     // a numbered heading stays a heading, its number in front as text
-    if (list && !level) {
+    if (list) {
       const { depth } = list
       if (!prevList) lists = []
       // (the item above it is the nearest of a lower level: levels may be left out, and a list may start on any. With
@@ -682,12 +755,14 @@ function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean,
         // a number that does not follow on: a new list (another delimiter, and a blank line)
         if (n !== open.n + 1) {
           delim = delim === '.' ? ')' : '.'
-          out.push('')
+          blank()
         }
       }
       const one = saved && /^[\da-zA-Z]{1,4}[.)]$/.test(list.label)
       const marker = one ? '1.' : n !== undefined ? `${n}${delim}` : '-'
       const label = !saved && n === undefined && !list.bullet ? `${mdEsc(list.label)} ` : ''
+      // (right below a line of text only a list that begins with 1 is one, and only an item that has text)
+      if (prevList && !open && ((n !== undefined && n !== 1) || !(label + text))) blank()
       if (!prevList && out.length && out[out.length - 1] !== '') out.push('')
       lists.length = depth
       lists[depth] = { indent, width: marker.length + 1, nest, n, delim }
@@ -696,13 +771,19 @@ function markdown(blocks: Block[], images: Pictures | undefined, saved: boolean,
       if (marker === '-' && /^-[ -]*-[ \t]*(?:\n|$)/.test(item)) item = `\\${item}`
       out.push(`${' '.repeat(indent)}${marker} ${dollars(item, maths)}`)
       prevList = true
+      bare = !item
+      continue
+    }
+    const number = level ? listItem(b)?.label : ''
+    const label = number ? `${mdEsc(number)} ` : ''
+    // (nothing is written for it: to a reader of Markdown what comes next stands below the list, and may go on with it)
+    if (!text && !label) {
+      if (prevList) blank()
       continue
     }
     if (prevList) out.push('')
     prevList = false
     lists = []
-    const label = level && list?.label ? `${mdEsc(list.label)} ` : ''
-    if (!text && !label) continue
     if (level) {
       // one line, and a `#` at its end is its text, not the closing of the heading
       const line = (label + text)
@@ -870,10 +951,24 @@ function lastLine(runs: Inline[]): string {
 /** an empty line: a paragraph with nothing in it but its mark (not one whose text is deleted or hidden, nor one that holds a break or a picture) */
 const blankLine = (p: Paragraph): boolean => p.runs.every((r) => r.t === 'text' && !r.tc && !r.s.vanish && !r.text.trim())
 
+/** what is behind code */
+const CODE_BOX = '#f3f3f3'
+
+/** how light a color looks, 0 to 1 */
+function lightness(color: string | undefined): number {
+  const m = /^#(..)(..)(..)$/.exec(color ?? '')
+  const [r, g, b] = m ? m.slice(1).map((x) => (parseInt(x, 16) / 255) ** 2.2) : [0, 0, 0]
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+/** whether text in this color is not read in the box of code (a contrast below 3) */
+const lostInCode = (color: string | undefined) => lightness(color) > 0.265
+/** whether the blue a browser gives a link is not read on this fill */
+const hidesLinks = (fill: string | undefined) => !!fill && lightness(fill) < 0.285
+
 const HTML_CSS =
   'body{max-width:48em;margin:2em auto;padding:0 1em;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#222}' +
   'table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:4px 8px;vertical-align:top}th{font-weight:inherit;text-align:start}img{max-width:100%;height:auto}' +
-  'code{font-family:ui-monospace,Menlo,Consolas,monospace;background:#f3f3f3;padding:0 .2em}pre{background:#f3f3f3;padding:.6em .8em;overflow:auto}pre code{padding:0}' +
+  `code{font-family:ui-monospace,Menlo,Consolas,monospace;background:${CODE_BOX};padding:0 .2em}pre{background:${CODE_BOX};padding:.6em .8em;overflow:auto}pre code{padding:0}` +
   'merror{border:0;background:none;color:#a33;font-family:ui-monospace,Menlo,Consolas,monospace}'
 
 /**
@@ -884,15 +979,19 @@ const HTML_CSS =
 export function docxToHtml(blocks: Block[], opts: { title?: string; images?: Pictures; lang?: string; back?: string; asStored?: boolean } = {}): string {
   blocks = shownBlocks(blocks)
   const back = cssColor(opts.back)
-  // The page's text was chosen for this color, and that of a cell, a paragraph, a run or a text box for the fill it
-  // has over it: these fills are written too (a page without a color has none of them). Text and links without a
-  // color of their own go by what is behind them; code keeps its light box.
-  const body = back ? htmlBlocks(walk(blocks, [], false, true), { images: opts.images, as: 'page', ids: new Set(), fills: true }) : docxBodyHtml(blocks, opts.images)
+  // The text of a cell, a paragraph or a run was chosen for the fill it has: white on dark is not read without. So was
+  // the page's text for this color, and a text box's for its fill, which is written on a page with a color. Text and
+  // links without a color of their own go by what is behind them; code keeps its light box.
+  const body = htmlBlocks(walk(blocks, [], false, !!back), { images: opts.images, as: 'page', ids: new Set(), fills: true })
   const dark = autoInk(back) === WHITE_INK
+  // on a page without a color: over a fill that hides a link's blue it has the color of the text there, and code is dark
+  // in its light box
+  const fills = back ? [] : [...new Set(Array.from(body.matchAll(/style="[^"]*background:(#[0-9a-f]{6});color:#/gi), (m) => m[1]))].filter(hidesLinks)
+  const over = fills.length ? `:is(${fills.map((f) => `[style*="background:${f};color"]`)}) a{color:inherit}[style*=";color:${WHITE_INK}"] :is(code,pre){color:#222}` : ''
   const page = back ? `html{background:${back}}${dark ? `body{color:${WHITE_INK}}a{color:inherit}` : '[style*="background:"] a{color:inherit}'}code,pre{color:#222}.box{padding:.1px .6em}` : ''
   return (
     `<!doctype html>\n<html${opts.lang ? ` lang="${hEsc(opts.lang)}"` : ''}><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
-    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
+    `<title>${hEsc(opts.title ?? '')}</title>\n<style>${HTML_CSS}${page}${over}${opts.asStored ? 'img{image-orientation:none}' : ''}</style></head>\n<body>\n${body}\n</body></html>\n`
   )
 }
 
@@ -911,7 +1010,7 @@ interface HtmlCtx {
   ids: Set<string>
   /** the size and font a run says are written too: a slide's text has them of its own */
   looks?: boolean
-  /** the pages have a color: what is filled over it has its fill written */
+  /** what is filled has its fill written */
   fills?: boolean
 }
 
@@ -925,7 +1024,9 @@ function fillCss(fill: string | null | undefined, ink?: string): string {
 /** the runs written by `html`, those with a fill in an element with it */
 function overFills(runs: Inline[], ctx: HtmlCtx, html: (runs: Inline[]) => string): string {
   if (!ctx.fills) return html(runs)
-  const css = (r: Inline) => (('s' in r && fillCss(runFill(r.s))) || '')
+  // (light text is not read in the light box of code; a link is not blue on a dark highlight)
+  runs = runs.map((r) => (r.t === 'text' && r.s.font && MONO.test(r.s.font) && lostInCode(cssColor(r.s.color)) ? { ...r, s: { ...r.s, color: undefined } } : r))
+  const css = (r: Inline) => (('s' in r && fillCss(r.t === 'text' && r.href && hidesLinks(cssColor(r.s.hl)) ? r.s.hl : runFill(r.s))) || '')
   let out = ''
   for (let a = 0, b = 0; a < runs.length; a = b) {
     const over = css(runs[a])
@@ -987,7 +1088,7 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   const fill = ctx.fills ? fillCss(c.of.shd) : ''
   let span = `${c.colSpan > 1 ? ` colspan="${c.colSpan}"` : ''}${c.rowSpan > 1 ? ` rowspan="${c.rowSpan}"` : ''}`
   // (another program has no style sheet for them: the cell says its fill and its lines)
-  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(c.of.borders[side[0] as 't']!)}`] : [])).join(';') : ''
+  const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(plainLine(c.of.borders[side[0] as 't']!))}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
   const scope = tag === 'th' ? ' scope="col"' : ''
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
@@ -1056,12 +1157,14 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
   // empty lines wait for what comes after them: the last ones are not written (a cell must end in a paragraph, and has an
   // empty one after a table in it)
   let blanks = ''
+  const levels = new ListLevels()
   const lines = () => {
     if (blanks) out.push(blanks)
     blanks = ''
   }
   for (const i of items) {
     if (i.t !== 'p') {
+      levels.apart()
       closeTo(0)
       lines()
       if (pending) out.push(take())
@@ -1077,13 +1180,13 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
     const b = i.p
     const level = headingOf(b)
     const file = ctx.as === 'file'
-    let list = listItem(b)
+    let list: ListItem | null = levels.item(b, file || !level)
     // a saved file's list is a numbered or a bulleted one, and a numbered heading an item of it
     if (file && list) list = { bullet: !/^[\da-zA-Z]{1,4}[.)]$/.test(list.label), depth: list.depth, label: list.label, delim: list.delim }
     const inner = overFills(b.runs, ctx, (runs) => htmlInline(runs, !!level, ctx.images, file, ctx.as === 'clipboard', ctx.looks)).trim() + lastLine(b.runs)
     const at = anchors(b, ctx)
     const fill = ctx.fills ? fillCss(b.ps.shd) : ''
-    if (list && (!level || file)) {
+    if (list) {
       // a marker HTML cannot number by: the item has it as text (on the clipboard it is still a numbered item)
       const literal = !file && !list.bullet && list.n === undefined
       const tag = list.bullet || (literal && ctx.as !== 'clipboard') ? 'ul' : 'ol'
@@ -1105,7 +1208,8 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       } else {
         out[out.length - 1] += '</li>'
         const next = lists[depth - 1].next
-        if (list.n !== undefined && next !== undefined && next !== list.n) value = ` value="${list.n}"`
+        // (a list opened only to stand between has no item yet: its first counts from 1)
+        if (list.n !== undefined && (next ?? 1) !== list.n) value = ` value="${list.n}"`
       }
       if (list.n !== undefined) lists[depth - 1].next = list.n + 1
       // (an item without text has its line, or it would be left out when read again as the first or the last: on the
@@ -1114,10 +1218,11 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       continue
     }
     closeTo(0)
-    const label = level && list?.label ? markerText(list.label, ctx) : ''
+    const number = level ? listItem(b)?.label : ''
+    const label = number ? markerText(number, ctx) : ''
     if (!inner && !label) {
       pending += at
-      if (blankLine(b)) blanks += `${blanks && '\n'}<p><br></p>`
+      if (blankLine(b)) blanks += `${blanks && '\n'}<p${ownAttrs(b, ctx, '')}><br></p>`
       continue
     }
     lines()

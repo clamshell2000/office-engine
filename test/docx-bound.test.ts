@@ -279,14 +279,15 @@ describe('what is typed in a bound control is saved in its place (#602)', () => 
     }
   })
 
-  test('Enter in one that stands around a paragraph: its value has the line break, its paragraphs stay', async () => {
+  test('Enter in one that stands around a paragraph: a line break in it, which its value has', async () => {
     for (const [pr, value] of [['<w:text/>', 'North  Ltd'], ['<w:text w:multiLine="1"/>', 'North \nLtd']]) {
       const x = await open(control(CLIENT, p(run('North Ltd')), pr) + p(run('z')))
       await x.enter(6)
       const s = await x.saved()
       expect(s.item).toBe(`<data><client>${value}</client></data>`)
       const again = await openBlob(s.blob)
-      expect([again.text(0), again.text(1), again.text(2)]).toEqual(['North ', 'Ltd', 'z'])
+      // (plain text is one paragraph: two in it are a file Word calls unreadable, #1214)
+      expect([again.text(0), again.text(1)]).toEqual(['North \nLtd', 'z'])
     }
   })
 
