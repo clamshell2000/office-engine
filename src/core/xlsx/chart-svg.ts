@@ -14,7 +14,7 @@ import { lineHeight, pathData, Svg, textWidth, wrap, type Paint, type Pt, type S
 import { cssFont } from '../fonts'
 import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, Fill, FillLook, LineLook, OfPie, TextLook, Trendline } from './chart'
 import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
-import { drawCartesian3D, drawPie3D } from './chart-3d'
+import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
 import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang } from './chart-axes'
@@ -365,47 +365,87 @@ function trendName(t: Trendline, series: string): string {
   return `${kind} (${series})`
 }
 
-function drawLegend(svg: Svg, entries: LegendEntry[], box: Box, vertical: boolean, size: number, color: string, bold?: boolean, font?: string) {
-  const sw = size * 0.8
-  const lh = lineHeight(size) + 2
-  let x = box.x
-  let y = box.y
-  const rowW = box.w
-  for (const e of entries) {
-    const w = sw + 4 + textWidth(e.label, size, bold) + 12
-    if (!vertical && x + w > box.x + rowW + 1 && x > box.x) {
-      x = box.x
-      y += lh
+/** a legend laid out: its size, and each entry's place in it, its name as the lines that fit there */
+interface LegendLayout {
+  w: number
+  h: number
+  /** `entry.label` is the name's first line, `more` the others; `key`: the room its key takes */
+  at: { entry: LegendEntry; more: string[]; key: number; x: number; y: number }[]
+}
+
+/** `name` in lines of `max` px: broken at its spaces, and within a word that is longer than a line */
+function nameLines(name: string, max: number, size: number, bold?: boolean): string[] {
+  if (textWidth(name, size, bold) <= max) return [name]
+  // no more than 1,000 characters are laid out, as a crafted name may have millions; what is left out is said by the
+  // ellipsis (without half of a character of two units before it)
+  const all = name.trim()
+  const some = all.length > 1000 ? all.slice(0, 1000).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…' : all
+  return wrap([some.replace(/\s+/g, ' ')], max, size, bold).flatMap((line) => {
+    if (textWidth(line, size, bold) <= max) return [line]
+    const parts: string[] = []
+    let part = ''
+    let w = 0
+    // (a letter keeps its marks, an emoji its skin tone and what is joined to it, and a flag its two letters)
+    for (const [ch] of line.matchAll(/\p{RI}{2}|\P{M}(?:\p{M}|\p{EMod}|\u200d\P{M})*|\p{M}+/gu)) {
+      const cw = textWidth(ch, size, bold)
+      if (part && w + cw > max) (parts.push(part), (part = ''), (w = 0))
+      part += ch
+      w += cw
     }
-    const cy = y + lh / 2
+    return [...parts, part]
+  })
+}
+
+/**
+ * The legend's entries below each other (`vertical`) or in rows, names longer than `max.w` in several lines. Where
+ * that is taller than `max.h`, the longest names keep fewer lines, down to one, and end in an ellipsis.
+ */
+function layLegend(entries: LegendEntry[], vertical: boolean, size: number, max: { w: number; h: number }, bold?: boolean): LegendLayout {
+  const lh = lineHeight(size)
+  const wide = (line: string) => textWidth(line, size, bold)
+  const names = entries.map((entry) => {
+    const key = size * 0.8 * (entry.line || entry.marker ? 1.6 : 1) + 4
+    const lines = nameLines(entry.label, max.w - key, size, bold)
+    return { entry, key, lines, widths: lines.length > 1 ? lines.map(wide) : [wide(lines[0])] }
+  })
+  const lay = (most: number): LegendLayout => {
+    const at: LegendLayout['at'] = []
+    let [x, y, row, w] = [0, 0, 0, 0]
+    for (const { entry, key, lines: all, widths } of names) {
+      const cut = all.length > most
+      const lines = cut ? [...all.slice(0, most - 1), ellipsis(all.slice(most - 1).join(' '), max.w - key, size, bold)] : all
+      const ew = key + (cut ? Math.max(highest(widths.slice(0, most - 1)), wide(lines[most - 1])) : highest(widths)) + 12
+      if (!vertical && x + ew > max.w + 1 && x > 0) (x = 0), (y += row), (row = 0)
+      at.push({ entry: { ...entry, label: lines[0] }, more: lines.slice(1), key, x, y })
+      const eh = lines.length * lh + 2
+      if (vertical) (y += eh), (w = Math.max(w, ew))
+      else (x += ew), (row = Math.max(row, eh)), (w += ew)
+    }
+    return { w: Math.min(max.w, w), h: y + row, at }
+  }
+  let most = Math.min(highest(names.map((x) => x.lines.length)), Math.max(1, Math.ceil(max.h / lh)))
+  let out = lay(most)
+  while (most > 1 && out.h > max.h) out = lay(--most)
+  return out
+}
+
+function drawLegend(svg: Svg, layout: LegendLayout, box: Box, size: number, color: string, bold?: boolean, font?: string) {
+  const sw = size * 0.8
+  const lh = lineHeight(size)
+  for (const { entry: e, more, key, ...at } of layout.at) {
+    const x = box.x + at.x
+    // the key stands at the first line
+    const cy = box.y + at.y + (lh + 2) / 2
     if (e.line || e.marker) {
       if (e.line) svg.line(x, cy, x + sw * 1.6, cy, { stroke: e.line.color, sw: Math.min(3, e.line.width * PX), dash: dashOf(e.line.dash, e.line.width) })
       if (e.marker) marker(svg, x + sw * 0.8, cy, { ...e.marker, size: Math.min(e.marker.size, 7) })
       svg.text(x + sw * 1.6 + 4, cy, e.label, { size, color, bold, font })
-      x += sw * 1.6 + 4 + textWidth(e.label, size, bold) + 12
     } else {
       svg.rect(x, cy - sw / 2, sw, sw, { fill: fillPaint(svg, e.fill, e.look), ...(e.edge && e.fill === null ? linePaint(e.edge) : {}) })
       svg.text(x + sw + 4, cy, e.label, { size, color, bold, font })
-      x += w
     }
-    if (vertical) {
-      x = box.x
-      y += lh
-    }
+    if (more.length) svg.text(x + key, cy + ((more.length + 1) * lh) / 2, more, { size, color, bold, font })
   }
-}
-
-function legendSize(entries: LegendEntry[], vertical: boolean, size: number, maxW: number, bold?: boolean): { w: number; h: number } {
-  const lh = lineHeight(size) + 2
-  const widths = entries.map((e) => size * 0.8 * (e.line || e.marker ? 1.6 : 1) + 4 + textWidth(e.label, size, bold) + 12)
-  if (vertical) return { w: Math.min(maxW, Math.max(0, highest(widths))), h: entries.length * lh }
-  let rows = 1
-  let x = 0
-  for (const w of widths) {
-    if (x + w > maxW && x > 0) (rows++, (x = 0))
-    x += w
-  }
-  return { w: Math.min(maxW, widths.reduce((a, b) => a + b, 0)), h: rows * lh }
 }
 
 // ---------------------------------------------------------------- pie and doughnut
@@ -660,14 +700,18 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     const lt = textOf(m, m.legend.text)
     const pos = m.legend.pos
     const vertical = pos === 'r' || pos === 'l' || pos === 'tr'
-    const ls = legendSize(entries, vertical, lt.size, vertical ? area.w * 0.4 : area.w, lt.bold)
+    // (names in several lines may take its height at the side, half of it above or below the plot)
+    const most = vertical ? { w: area.w * 0.4, h: area.h } : { w: area.w, h: area.h / 2 }
+    let ls = layLegend(entries, vertical, lt.size, most, lt.bold)
+    // a plot the file places does not make room for them: they get what is free on that side of it
+    if (m.plot && ls.at.some((x) => x.more.length)) ls = layLegend(entries, vertical, lt.size, freeBeside(svg, m, area, most, lt.size), lt.bold)
     let lb: Box
     if (pos === 't') lb = { x: area.x + (area.w - ls.w) / 2, y: area.y, w: ls.w, h: ls.h }
     else if (pos === 'b') lb = { x: area.x + (area.w - ls.w) / 2, y: area.y + area.h - ls.h, w: ls.w, h: ls.h }
     else if (pos === 'l') lb = { x: area.x, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
     else if (pos === 'tr') lb = { x: area.x + area.w - ls.w, y: area.y, w: ls.w, h: ls.h }
     else lb = { x: area.x + area.w - ls.w, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
-    drawLegend(svg, entries, lb, vertical, lt.size, lt.color, lt.bold, lt.font)
+    drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
     if (!m.legend.overlay) {
       if (pos === 't') area = { ...area, y: area.y + ls.h + 6, h: area.h - ls.h - 6 }
       else if (pos === 'b') area = { ...area, h: area.h - ls.h - 6 }
@@ -676,12 +720,9 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     }
   }
   // the plot's place where the file fixes it
-  let inner: Box | null = null
-  if (m.plot) {
-    const b = { x: m.plot.x * W, y: m.plot.y * H, w: m.plot.w * W, h: m.plot.h * H }
-    if (m.plot.target === 'inner') inner = b
-    else area = b
-  }
+  const placed = placedPlot(m, size)
+  const inner = m.plot?.target === 'inner' ? placed : null
+  if (placed && !inner) area = placed
   const bg = m.bgLook || m.bg === null || round ? '' : (m.bg ?? '#ffffff')
 
   const pie = m.groups.find((g) => g.type === 'pie' || g.type === 'doughnut')
@@ -696,6 +737,38 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
   else if (surface) drawSurface(svg, m, surface, area, inner, fontSize)
   else drawCartesian(svg, m, area, inner, fontSize)
   return svg.toString(W, H, bg)
+}
+
+/** the place the file gives the plot, in px: that of its axes' box alone (`inner`), or with their labels and titles */
+const placedPlot = ({ plot: p }: ChartModel, chart: Size): Box | null => p ? { x: p.x * chart.w, y: p.y * chart.h, w: p.w * chart.w, h: p.h * chart.h } : null
+
+/**
+ * The room a legend has beside a plot that the file places, `most` at most: up to the plot, or to the labels and titles
+ * of its axes. Where that is too little (less than a few letters wide), each name has one line, as wide as `most`.
+ */
+function freeBeside(svg: Svg, m: ChartModel, area: Box, most: { w: number; h: number }, size: number): { w: number; h: number } {
+  const b = placedPlot(m, chartSizes.get(svg)!)!
+  const pos = m.legend!.pos
+  const across = pos === 't' || pos === 'b'
+  const side = pos === 't' ? 'top' : pos === 'b' ? 'bottom' : pos === 'l' ? 'left' : 'right'
+  // (the labels are laid out in what the legend leaves of the chart: asked for both with none of it taken and with all)
+  const rest = across ? { ...area, h: area.h - most.h } : { ...area, w: area.w - most.w }
+  const taken = Math.max(...[area, rest].map((box) => roomOf(svg, m, box, b)[side]))
+  const edge = { top: b.y - area.y, bottom: area.y + area.h - b.y - b.h, left: b.x - area.x, right: area.x + area.w - b.x - b.w }[side]
+  if (across) return { w: most.w, h: Math.min(most.h, edge - taken - 6) }
+  const w = edge - taken - 8
+  return w < size * 5 ? { w: most.w, h: 0 } : { w: Math.min(most.w, w), h: most.h }
+}
+
+/** the room, in px, that the labels and titles of the axes take on each side of the plot `placed` by the file */
+function roomOf(svg: Svg, m: ChartModel, area: Box, placed: Box): Room {
+  const g = m.groups[0]
+  const none = { left: 0, right: 0, top: 0, bottom: 0 }
+  // (a pie and a radar have their labels in their box)
+  if (m.plot?.target !== 'inner' || !g || m.groups.some((x) => x.type === 'pie' || x.type === 'doughnut' || x.type === 'radar')) return none
+  if (m.view3d && g.three) return drawCartesian3D(svg, m, g, area, placed, true) ?? none
+  const surface = m.groups.find((x) => x.type === 'surface')
+  return (surface ? drawSurface(svg, m, surface, area, placed, m.fontSize * PX, true) : drawCartesian(svg, m, area, placed, m.fontSize * PX, true)) ?? none
 }
 
 /** the plot area's own fill and border, under everything drawn in it */
@@ -713,7 +786,8 @@ export function gridPaint(m: ChartModel, a: ChartAxis): Paint | null {
   return a.grid ? linePaint(a.grid) : { stroke: m.gridColor }
 }
 
-function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, size: number) {
+/** `measure`: draws nothing, and returns the room that the labels and titles take around the plot `fixed` */
+function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, size: number, measure = false): Room | void {
   const axis = (id: string) => m.axes.find((a) => a.id === id)
   const groups = m.groups.filter((g) => g.series.length)
   const horizontal = groups.some((g) => g.type === 'bar' && g.dir === 'bar')
@@ -855,7 +929,6 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const catThick = showCats ? (horizontal ? catW + levelW.reduce((a, b) => a + b, 0) : catH + levels.length * levelH) : 0
 
   // titles stand on the side of their axis' labels
-  type Edge = 'left' | 'right' | 'bottom' | 'top'
   const edge = (side: ReturnType<typeof placeAxis>, across: boolean): Edge => (side.lab > 0.5 ? (across ? 'top' : 'right') : across ? 'bottom' : 'left')
   const titles: { text: ChartText; edge: Edge }[] = []
   // an axis' title, and inward of it the name of its display units
@@ -915,6 +988,19 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   for (const p of [pp, sp]) if (p && shows(p)) ends(p, horizontal)
   if (xPlan && shows(xPlan)) ends(xPlan, true)
 
+  if (fixed && measure) {
+    // turned labels, and titles longer than their axis, reach past the plot's sides too
+    if (showCats && angle)
+      cats.forEach((c, k) => {
+        const i = bandOf(k)
+        const t = Math.min(turnedMax, textWidth(c.slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
+        hang[angle < 0 ? 'left' : 'right'].push({ t, d: ((catReverse === angle < 0 ? units - 1 - i : i) + 0.5) / units })
+      })
+    for (const { text: t, edge: e } of titles)
+      for (const side of e === 'top' || e === 'bottom' ? (['left', 'right'] as const) : (['top', 'bottom'] as const)) hang[side].push({ t: textWidth(t.text.slice(0, 1000), t.size * PX, t.bold) / 2, d: 0.5 })
+    const past = (e: Edge) => titleRoom(e) + overhang(hang[e], e === 'left' || e === 'right' ? fixed.w : fixed.h)
+    return { left: past('left'), right: past('right'), top: past('top'), bottom: past('bottom') }
+  }
   let inner: Box
   if (fixed) inner = fixed
   else {
@@ -1155,6 +1241,7 @@ function baseUnitOf(dates: number[], date1904: boolean): 'days' | 'months' | 'ye
 /** the size of the chart a picture is of, for labels moved by fractions of it */
 const chartSizes = new WeakMap<Svg, Size>()
 type Size = { w: number; h: number }
+type Edge = keyof Room
 
 /** while a chart's series are drawn, the layer their data labels go on (unclipped, above them) */
 const labelLayers = new WeakMap<Svg, Svg>()
@@ -1317,7 +1404,7 @@ function drawLines(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo
         if (m.blanks !== 'span' || s.values[k] !== null) runs.push([])
       } else runs[runs.length - 1].push({ x: catMid(k), y: valPos(p, v) })
     }
-    if (s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, s.smooth), linePaint(s.line))
+    if (s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, !!s.smooth), linePaint(s.line))
     vals.forEach((v, k) => {
       if (v === null) return
       const x = catMid(k)
@@ -1372,7 +1459,8 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
       pts.push(pt)
       runs[runs.length - 1].push(pt)
     })
-    const smooth = s.smooth || g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker'
+    // the series' own word, over the chart's style
+    const smooth = s.smooth ?? (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')
     if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, smooth), linePaint(s.line))
     pts.forEach((pt) => {
       if (s.marker && markerShown(pt.k)) marker(svg, pt.x, pt.y, s.marker)
@@ -1719,7 +1807,7 @@ export function surfaceBands(g: ChartGroup, m: ChartModel): Band[] {
  * the values colored by the band its value (interpolated between the four around it) falls in. A wireframe draws the
  * grid's lines in their bands' colors instead. A 3D surface is drawn in its view (chart-3d.ts).
  */
-function drawSurface(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: Box | null, size: number) {
+function drawSurface(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: Box | null, size: number, measure = false): Room | void {
   const bands = surfaceBands(g, m)
   if (!bands.length) return
   const rows = g.series.map((s) => s.values.map((v) => v ?? 0))
@@ -1739,6 +1827,7 @@ function drawSurface(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: B
   const cats = g.series[0]?.cats ?? []
   const left = showSer ? Math.max(0, highest(names.map((x) => textWidth(x, serT.size, serT.bold)))) + 8 : 0
   const bottom = showCats ? lineHeight(catT.size) + 6 : 0
+  if (measure) return { left, right: 0, top: 0, bottom }
   const inner = fixed ?? { x: area.x + left, y: area.y + lineHeight(size) / 2, w: Math.max(10, area.w - left - 8), h: Math.max(10, area.h - bottom - lineHeight(size) / 2) }
   plotArea(svg, m, inner)
   const X = (i: number) => inner.x + (i / (nx - 1)) * inner.w

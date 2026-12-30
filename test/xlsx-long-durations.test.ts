@@ -62,11 +62,13 @@ test('edited again it starts as what reads back as the same duration', () => {
   const text = (serial: number, fmt: string, locale?: string) => dateEditText(serial, fmt, formatValue(serial, fmt, false).text, { date1904: false, locale, year: YEAR })
   // (16:00 of a cell that shows 40 hours so, 90:30 for minutes and seconds, seconds that are not shown)
   expect([text(secs(40), 'h:mm'), text(secs(40), 'h:mm AM/PM'), text(secs(1, 30, 30), '[mm]:ss'), text(secs(0, 12, 30), '[mm]:ss'), text(secs(40, 0, 30), '[h]:mm'), text(secs(36), '[h]')]).toEqual(['40:00:00', '40:00:00', '1:30:30', '0:12:30', '40:00:30', '36:00:00'])
+  // (the d of a color is no day)
+  expect([text(secs(57, 47, 41), 'hh:mm:ss;[Red]-hh:mm:ss'), text(secs(40), '[Red]h:mm')]).toEqual(['57:47:41', '40:00:00'])
   // (a day of January 1900 is not one, nor what no one can type)
   expect([text(5, 'd/m/yyyy', 'en-GB'), text(secs(10000), '[h]:mm', 'en-GB')]).toEqual([undefined, undefined])
   let seed = 1279
   const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
-  const formats = ['h:mm', 'h:mm:ss', 'h:mm AM/PM', '[h]:mm', '[h]:mm:ss', '[mm]:ss', '[ss]', 'mm:ss', '"in all "[h]:mm']
+  const formats = ['h:mm', 'h:mm:ss', 'h:mm AM/PM', '[h]:mm', '[h]:mm:ss', '[mm]:ss', '[ss]', 'mm:ss', '"in all "[h]:mm', 'h:mm;[Red]-h:mm', '[White]h:mm:ss']
   let wrong = 0
   for (let i = 0; i < 4000; i++) {
     // (up to the end of February 1900, where a time with its day begins to be a date)

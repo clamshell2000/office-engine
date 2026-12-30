@@ -115,6 +115,21 @@ describe('axes and their labels', () => {
     expect(corner.y).toBeLessThan(at(svg, '-4').y)
   })
 
+  test('a scatter line is straight or a curve as its series says, else as the chart style does', async () => {
+    const xy = (i: number, smooth: string) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:xVal>${nums([1, 2, 3, 4])}</c:xVal><c:yVal>${nums([2, 9, 3, 3])}</c:yVal>${smooth}</c:ser>`
+    const curved = async (style: string, ...smooth: string[]) => {
+      const svg = await draw(chart(`<c:scatterChart>${style && `<c:scatterStyle val="${style}"/>`}${smooth.map((s, i) => xy(i, s)).join('')}${IDS}</c:scatterChart>` + axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l')))
+      return [...svg.matchAll(/<path d="M[-\d. ]+(L|C)/g)].map((m) => m[1] === 'C')
+    }
+    const [no, yes, bare] = ['<c:smooth val="0"/>', '<c:smooth val="1"/>', '<c:smooth/>']
+    // each series of one chart by its own word
+    for (const style of ['smoothMarker', 'smooth']) expect(await curved(style, no, yes, bare, '')).toEqual([false, true, true, true])
+    for (const style of ['lineMarker', 'line', '']) expect(await curved(style, no, yes, bare, '')).toEqual([false, true, true, false])
+    // a line chart has no such style: without a word its lines are straight
+    const lines = await draw(chart(line([no, yes, bare, ''].map((after, i) => ser(i, 'S', [2, 9, 3], { after })).join('')) + AXES))
+    expect([...lines.matchAll(/<path d="M[-\d. ]+(L|C)/g)].map((m) => m[1])).toEqual(['L', 'C', 'C', 'L'])
+  })
+
   test('long category labels end inside the chart, cut where they would take too much of it', async () => {
     const names = Array.from({ length: 8 }, (_, i) => `Category ${i + 1} quarterly total`)
     const svg = await draw(chart(bar(ser(0, 'V', [1, 2, 3, 4, 5, 6, 7, 8], { cats: str(names) })) + AXES))
@@ -191,6 +206,145 @@ describe('series and legend order', () => {
     const svg = renderChart(m, 480, 320)
     expect(at(svg, 'South').y).toBeLessThan(at(svg, 'North').y)
     expect(bars(svg)[0].fill).toBe('#ed7d31')
+  })
+
+  test('a long name in the legend is written in several lines, whole, inside the chart and off the plot', async () => {
+    const A = 'Total revenue of the northern region before discounts and returns'
+    const B = 'Orders'
+    const xml = (pos: string, a = A) => chart(bar(ser(0, a, [20, 35, 30]) + ser(1, B, [15, 10, 25])) + AXES, { legend: pos })
+    const names = (svg: string) => texts(svg).filter((t) => !/^(Q\d|-?\d+)$/.test(t.text))
+    const keys = (svg: string) => [...svg.matchAll(/<rect x="([-\d.]+)" y="([-\d.]+)" width="([\d.]+)" height="\3"/g)].map((m) => ({ x: +m[1], y: +m[2] + +m[3] / 2 }))
+    for (const [pos, w] of [['r', 480], ['tr', 480], ['l', 480], ['b', 300], ['t', 300], ['r', 200]] as const) {
+      const svg = await draw(xml(pos), w)
+      const lines = names(svg)
+      const mine = lines.slice(0, -1)
+      expect(mine.length).toBeGreaterThan(1)
+      expect(mine.map((t) => t.text).join(' ')).toBe(A)
+      for (const t of lines) expect(t.x + textWidth(t.text, 10 * 96 / 72)).toBeLessThanOrEqual(w)
+      // one under the other, each a line down, at one left edge; the other name is clear of them
+      for (let i = 1; i < mine.length; i++) (expect(mine[i].x).toBe(mine[0].x), expect(mine[i].y - mine[i - 1].y).toBeGreaterThan(12))
+      const other = lines.at(-1)!
+      expect(other.text).toBe(B)
+      if (other.x === mine[0].x) expect(other.y - mine.at(-1)!.y).toBeGreaterThan(12)
+      // the key at the first line
+      expect(keys(svg)).toHaveLength(2)
+      expect(Math.abs(keys(svg)[0].y - (mine[0].y - 4.5))).toBeLessThan(3)
+      // off the plot: the columns begin after a legend at the left, end before one at the right
+      const box = bars(svg)
+      if (pos === 'l') expect(Math.min(...box.map((b) => b.x))).toBeGreaterThan(Math.max(...lines.map((t) => t.x + textWidth(t.text, 10 * 96 / 72))))
+      if (pos === 'r') expect(Math.max(...box.map((b) => b.x + b.w))).toBeLessThan(keys(svg)[0].x)
+    }
+    // short names: one line, as ever
+    expect(names(await draw(xml('r', 'Sales'))).map((t) => t.text)).toEqual(['Sales', B])
+  })
+
+  test('beside a plot that the file places, a long legend name has the room that is free there', async () => {
+    const A = 'Total revenue of the northern region before discounts and returns, all branches'
+    const B = 'Costs of the southern region with rent, wages and energy, all of the branches'
+    const inner = (x: number, y: number, w: number, h: number, target = '<c:layoutTarget val="inner"/>') =>
+      `<c:layout><c:manualLayout>${target}<c:xMode val="edge"/><c:yMode val="edge"/><c:x val="${x}"/><c:y val="${y}"/><c:w val="${w}"/><c:h val="${h}"/></c:manualLayout></c:layout>`
+    const plot = bar(ser(0, A, [20, 35, 30]) + ser(1, B, [15, 10, 25]))
+    const title = '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Quarter</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+    const turned = '<c:txPr><a:bodyPr rot="-5400000"/><a:p/></c:txPr>'
+    const split = (svg: string) => {
+      const all = texts(svg)
+      const own = (t: Text) => /^(Q\d|-?\d+|Quarter)$/.test(t.text)
+      return { names: all.filter((t) => !own(t)), others: all.filter(own) }
+    }
+    const PX = 96 / 72
+    const right = (t: Text) => t.x + textWidth(t.text, 10 * PX)
+
+    // no room for a second line under the plot: a name stays in its line, as it was before names took several
+    const low = split(await draw(chart(inner(0.1, 0.05, 0.85, 0.78) + plot + AXES, { legend: 'b' })))
+    expect(low.names).toHaveLength(2)
+    for (const t of low.names) (expect(t.text).toEndWith('…'), expect(right(t)).toBeLessThanOrEqual(480))
+    // the same above it
+    const high = split(await draw(chart(inner(0.1, 0.13, 0.85, 0.75) + plot + AXES, { legend: 't' })))
+    expect(high.names).toHaveLength(2)
+    expect(Math.max(...high.names.map((t) => t.y))).toBeLessThan(0.13 * 320)
+
+    // room for them: whole, and under what the axis has there, also a title and turned labels
+    for (const [h, extra] of [[0.6, ''], [0.52, title], [0.5, turned]] as const) {
+      const svg = await draw(chart(inner(0.1, 0.05, 0.85, h) + plot + axis('catAx', 1, 2, 'b', extra) + axis('valAx', 2, 1, 'l'), { legend: 'b' }))
+      const { names, others } = split(svg)
+      expect(names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+      const lowest = Math.max(...others.map((t) => t.y + (extra === turned && /^Q/.test(t.text) ? textWidth(t.text, 10 * PX) : 0)))
+      expect(names[0].y - 10 * PX).toBeGreaterThanOrEqual(lowest - 1)
+    }
+
+    // beside it: as wide as the free part, off the axis' numbers and the columns
+    for (const pos of ['l', 'r', 'tr']) for (const target of [undefined, '']) {
+      const svg = await draw(chart(inner(pos === 'l' ? 0.32 : 0.1, 0.05, 0.6, 0.8, target) + plot + AXES, { legend: pos }))
+      const { names, others } = split(svg)
+      expect(names.length).toBeGreaterThan(4)
+      expect(names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+      if (pos === 'l') expect(Math.max(...names.map(right))).toBeLessThan(Math.min(...others.map((t) => t.x - (/^\d+$/.test(t.text) ? textWidth(t.text, 10 * PX) : 0))))
+      else expect(Math.min(...names.map((t) => t.x))).toBeGreaterThan(Math.max(...bars(svg).map((b) => b.x + b.w)))
+    }
+    // no room beside it: one line a name
+    for (const pos of ['l', 'r']) expect(split(await draw(chart(inner(0.02, 0.05, 0.96, 0.8) + plot + AXES, { legend: pos }))).names).toHaveLength(2)
+
+    // 3D columns and a pie: the same
+    const solid = (h: number) => chart(inner(0.1, 0.05, 0.85, h) + plot.replaceAll('barChart>', 'bar3DChart>') + AXES, { legend: 'b' }).replace('<c:plotArea>', '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>')
+    expect(split(await draw(solid(0.78))).names).toHaveLength(2)
+    expect(split(await draw(solid(0.6))).names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+    const round = (h: number) => chart(inner(0.3, 0.05, 0.4, h) + `<c:pieChart><c:varyColors val="1"/>${ser(0, 'P', [1, 2], { cats: str([A, B]) })}</c:pieChart>`, { legend: 'b' })
+    expect(split(await draw(round(0.85))).names).toHaveLength(2)
+    expect(split(await draw(round(0.65))).names.map((t) => t.text).join(' ')).toBe(`${A} ${B}`)
+  })
+
+  test('a legend name without a space is broken within it, and names too long for the chart end in an ellipsis', async () => {
+    const legend = async (names: string[], pos = 'r', h = 320) => {
+      const svg = await draw(chart(bar(names.map((n, i) => ser(i, n, [i + 1])).join('')) + AXES, { legend: pos }), 480, h)
+      return texts(svg).filter((t) => !/^(Q\d|-?[\d.]+)$/.test(t.text))
+    }
+    const word = 'Donaudampfschifffahrtsgesellschaftskapitänswitwenrente'
+    const parts = await legend([word])
+    expect(parts.length).toBeGreaterThan(1)
+    expect(parts.map((t) => t.text).join('')).toBe(word)
+    // what is one character to a reader is not taken apart
+    for (const one of ['😀', 'e\u0301', '👩\u200d💻', '👍🏽', '👩🏽\u200d💻', '🇻🇳', '1\ufe0f\u20e3']) {
+      for (const before of ['', 'i', 'ii', 'a', 'aa', 'W']) {
+        const lines = await legend([before + one.repeat(60)])
+        expect(lines.length).toBeGreaterThan(1)
+        expect([one, before, lines.map((t) => t.text.replaceAll(one, '')).join('')]).toEqual([one, before, before])
+      }
+    }
+    for (const pos of ['r', 'b']) {
+      const lines = await legend(['a long name '.repeat(5000), 'Orders'], pos)
+      expect(lines.length).toBeLessThan(30)
+      expect(lines.some((t) => t.text.endsWith('…'))).toBe(true)
+      expect(lines.at(-1)!.text).toBe('Orders')
+      for (const t of lines) (expect(t.y).toBeLessThanOrEqual(320), expect(t.y).toBeGreaterThan(0))
+    }
+    // many names: the long ones get fewer lines before one falls out below
+    const many = Array.from({ length: 12 }, (_, i) => `Series number ${i} with a name that is long`)
+    const lines = await legend(many)
+    expect(Math.max(...lines.map((t) => t.y))).toBeLessThanOrEqual(320)
+    for (const n of many) expect(lines.some((t) => n.startsWith(t.text.replace('…', '').trim()))).toBe(true)
+  })
+
+  test('a legend name too long to be laid out ends in an ellipsis where there would be room for all its lines, too', async () => {
+    const legend = async (name: string, w: number, h: number) => {
+      const svg = await draw(chart(bar(ser(0, name, [1])) + AXES, { legend: 'r' }), w, h)
+      return texts(svg).filter((t) => !/^(Q\d|-?[\d.]+)$/.test(t.text)).map((t) => t.text)
+    }
+    for (const n of [1001, 1500]) for (const unit of ['word ', '😀', 'a😀', '👩\u200d💻', 'e\u0301'])
+      for (const [w, h] of [[3000, 1500], [600, 400]]) {
+        // (the last character is told from the others)
+        const name = unit.repeat(n).slice(0, n - 1).replace(/[\uD800-\uDBFF]$/, 'x') + 'z'
+        const lines = await legend(name, w, h)
+        const said = lines.join(unit === 'word ' ? ' ' : '')
+        expect(said.endsWith('…')).toBe(true)
+        expect(name.startsWith(said.slice(0, -1).trimEnd())).toBe(true)
+        // no half of a character
+        expect(said).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|\ufffd/)
+      }
+    // as many as are laid out: whole
+    const whole = 'word '.repeat(200).trim()
+    expect((await legend(whole, 3000, 1500)).join(' ')).toBe(whole)
+    // spaces behind a name are not a part left out
+    expect((await legend(`${whole}${' '.repeat(500)}`, 3000, 1500)).join(' ')).toBe(whole)
   })
 
   test('a deleted legend entry stays with its series when the order moves it', async () => {
@@ -320,6 +474,34 @@ describe('data labels', () => {
     expect(svg).toContain('>2.5<')
     expect(svg).not.toContain('>500000<')
     for (const by of ['0', '-5', 'NaN', '1e999']) expect(await draw(value(`<c:dispUnits><c:custUnit val="${by}"/></c:dispUnits>`))).toContain('>3000000<')
+  })
+
+  test('the values in data labels are in the display units of their axis', async () => {
+    const unit = (u: string, name = '') => `<c:dispUnits>${u}${name}</c:dispUnits>`
+    const M = unit('<c:builtInUnit val="millions"/>')
+    const [a, b] = [74_460_000, -58_200_000]
+    const v = (i: number, o: Ser = {}, values = [a, null, b]) => ser(i, 'V', values, { after: dl('<c:numFmt formatCode="#,##0.0" sourceLinked="0"/>'), ...o })
+    const axes = (u: string, id = 1) => axis('catAx', id, id + 1, 'b') + axis('valAx', id + 1, id, 'l', u)
+    const has = async (plot: string, ...want: string[]) => {
+      const svg = await draw(chart(plot))
+      for (const w of want) expect(svg).toContain(`>${w}<`)
+      return svg
+    }
+    for (const plot of [bar(v(0)), bar(v(0), { dir: 'bar' }), bar(v(0), { grouping: 'stacked' }), line(v(0)), `<c:areaChart>${v(0)}${IDS}</c:areaChart>`, `<c:radarChart><c:radarStyle val="marker"/>${v(0)}${IDS}</c:radarChart>`])
+      expect(await has(plot + axes(M), '74.5', '-58.2')).not.toContain('>74,460,000.0<')
+    const xy = v(0).replace('<c:cat>', '<c:xVal>').replace('</c:cat>', '</c:xVal>').replace('<c:val>', '<c:yVal>').replace('</c:val>', '</c:yVal>')
+    // (the unit of the X axis is not that of the Y values)
+    await has(`<c:scatterChart>${xy}${IDS}</c:scatterChart>` + axis('valAx', 1, 2, 'b', M) + axis('valAx', 2, 1, 'l', unit('<c:custUnit val="1000"/>')), '74,460.0')
+    // each series by the axis it is on; a pie has none
+    const two = bar(v(0)) + line(v(1, {}, [2_000_000, 1, 3])).replaceAll(IDS, '<c:axId val="3"/><c:axId val="4"/>')
+    await has(two + axes(M) + axes(unit('<c:builtInUnit val="thousands"/>'), 3), '74.5', '2,000.0')
+    await has(two + axes(M) + axes('', 3), '74.5', '2,000,000.0')
+    await has(two + axes('') + axes(M, 3), '74,460,000.0', '2.0')
+    // the source's format, a value as a field of the label's own text, and what is no value of the axis: a share, a text of a cell
+    await has(bar(v(0, { after: dl() })) + axes(M), '74.46', '-58.2')
+    const own = '<c:dLbls><c:dLbl><c:idx val="0"/><c:tx><c:rich><a:p><a:fld type="VALUE"><a:t>[VALUE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>'
+    expect(await draw(chart(bar(v(0, { after: own })) + axes(M)))).toMatch(/<tspan[^>]*>74\.46</)
+    for (const bad of ['0', '-5', 'x']) await has(bar(v(0)) + axes(unit(`<c:custUnit val="${bad}"/>`)), '74,460,000.0')
   })
 
   test("a format linked to the source is the values' own", async () => {

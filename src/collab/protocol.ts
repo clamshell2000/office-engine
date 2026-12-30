@@ -265,11 +265,14 @@
  *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
  *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
  *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
- * - 125: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
+ * - 125: what a filter and *Replace* find in cells whose number format hides or signs a number (`""`, `[<0]`, a negative time
+ *   counted from 1904), and what is computed of totals among totals and of dates past the year 9999, is as Excel has it: a
+ *   copy of before would hide other rows
+ * - 126: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions are left untouched, and comment changes converge in every order
  */
-export const OPS_REV = 125
+export const OPS_REV = 126
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

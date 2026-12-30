@@ -42,6 +42,10 @@ import { colAt, ownRow, wrote, CLOCK, MAX_COL, MAX_ROWS, T_BOOL, T_DATE, T_EMPTY
 type Id = string // `${sheet}:${key}`
 /** rows `r0` to `r1` of a sheet */
 type Span = { sheet: number; r0: number; r1: number }
+/** a formula that is a total: it calls SUBTOTAL or AGGREGATE, the latter also as a file and a sheet hold it, `_xlfn.AGGREGATE` */
+const SUBTOTAL = /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i
+const AGGREGATE = /(?:^|[^A-Za-z0-9_.])_xlfn\.AGGREGATE\s*\(/i
+
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -1586,8 +1590,14 @@ export class Calc {
       },
       isSubtotal: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
-        const f = d && d.formulas.size ? formulaAt(d, r * MAX_COL + c) : undefined
-        return f !== undefined && /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i.test(f)
+        if (!d?.formulas.size) return false
+        const key = r * MAX_COL + c
+        const f = formulaAt(d, key)
+        if (f === undefined) return false
+        if (SUBTOTAL.test(f)) return true
+        // (a formula that gives a list, as FILTER(…, … > AGGREGATE(…)), is no total: its cells are added like any others)
+        const over = d.arrays.get(key)
+        return AGGREGATE.test(f) && !d.dynamic.has(key) && !(over && (over.r1 > over.r0 || over.c1 > over.c0))
       },
       cellInfo: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))

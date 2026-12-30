@@ -151,10 +151,10 @@ function ascii(text: string, s: NumberSyntax): string | null {
 }
 
 /**
- * Whether the thousands of a grouped whole number are nought and what follows is not: "0.250" where the point groups. No
- * one writes 250 so: it has the decimal sign of another locale, and is none here ("0.000" is nought in either).
+ * Whether a grouped whole number is one below 1 with the decimal sign of another locale: "0.250" where the point groups. No
+ * one writes 250 so ("0.000" is nought in either; a space or two signs are no decimal sign).
  */
-export const noThousands = (whole: string): boolean => /^0+\D.*[1-9]/.test(whole)
+export const foreignDecimal = (whole: string): boolean => /^0+[.,]\d*[1-9]\d*$/.test(whole)
 
 export interface TypedNumber {
   /** the number (a percentage as typed: 50 for 50%) */
@@ -200,7 +200,7 @@ export function readTyped(text: string, locale?: string | null): TypedNumber | n
   const grouped = /\D/.test(m[3])
   // (a plain number without a currency was read before; grouped by one character throughout, not "1 234.567")
   if ((!m[2] && !m[5] && !grouped) || new Set(m[3].replace(/\d/g, '')).size > 1) return null
-  if (noThousands(m[3])) return null
+  if (!m[4] && foreignDecimal(m[3])) return null
   const c = (m[1] === '-' ? '-' : '') + m[3].replace(/\D/g, '') + (m[4] ? '.' + m[4].slice(1) : '')
   const value = Number(c)
   if (!Number.isFinite(value)) return null

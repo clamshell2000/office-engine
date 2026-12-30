@@ -188,7 +188,7 @@ describe('rules over the whole range', () => {
     expect(await hits(rule('aboveAverage', 'dxfId="0" equalAverage="1"'), column([1, 2, 3]), 'A1:A3')).toEqual(['A2', 'A3'])
   })
 
-  test('duplicate and unique values: over all the ranges, texts without case, a number is not its text', async () => {
+  test('duplicate and unique values: over all the ranges, texts without case, a number is its text', async () => {
     const grid = [
       ['a', 'A'],
       [1, '1'],
@@ -196,8 +196,8 @@ describe('rules over the whole range', () => {
       [2, 3],
       [3, 'b'],
     ]
-    expect(await hits(rule('duplicateValues', 'dxfId="0"'), grid, 'A1:A5 B1:B5')).toEqual(['A1', 'B1', 'B4', 'A5'])
-    expect(await hits(rule('uniqueValues', 'dxfId="0"'), grid, 'A1:B5')).toEqual(['A2', 'B2', 'A4', 'B5'])
+    expect(await hits(rule('duplicateValues', 'dxfId="0"'), grid, 'A1:A5 B1:B5')).toEqual(['A1', 'B1', 'A2', 'B2', 'B4', 'A5'])
+    expect(await hits(rule('uniqueValues', 'dxfId="0"'), grid, 'A1:B5')).toEqual(['A4', 'B5'])
   })
 })
 

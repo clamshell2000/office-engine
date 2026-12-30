@@ -327,11 +327,14 @@ function wall(svg: Svg, v: View, pts: V3[], w: (Fill & { line?: LineLook | null 
   if (fill !== 'none' || line) svg.poly(p, { fill, ...(line ?? {}) })
 }
 
+/** px on each side of a plot */
+export type Room = Record<'left' | 'right' | 'top' | 'bottom', number>
+
 /**
  * Columns and bars (clustered, stacked, 100 % or one behind another), ribbons, areas and surfaces, with their walls,
  * floor, gridlines and axis labels.
  */
-export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: Box | null) {
+export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: Box | null, measure = false): Room | void {
   const v3 = m.view3d!
   const axis = (id: string | undefined) => m.axes.find((a) => a.id === id)
   const catAxis = axis(g.axIds[0])
@@ -363,6 +366,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const bottom = horizontal ? (showVal ? lineHeight(valT.size) + 6 : 4) + titleRoom(valAxis) : (showCat ? lineHeight(catT.size) + 6 : 4) + titleRoom(catAxis)
   const right = showSer ? Math.min(area.w * 0.3, widest(names, serT)) + 10 : 6
   const top = lineHeight(valT.size) / 2
+  // (`measure`: nothing is drawn, only this room is asked for)
+  if (measure) return { left, right, top, bottom }
   const box: Box = fixed ?? { x: area.x + left, y: area.y + top, w: Math.max(20, area.w - left - right), h: Math.max(20, area.h - top - bottom) }
 
   // the world: categories across (up, for horizontal bars), values up (across), rows into the depth, in pixels

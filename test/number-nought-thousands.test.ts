@@ -17,9 +17,13 @@ const cell = async (o: Opened, r: number, c = 0) => {
 }
 
 describe('a first group of nought', () => {
-  test('is none, in every form an amount has and with every sign that groups', () => {
-    for (const t of ['0.250', '0.500', '0.001', '-0.250', '+0.250', '00.250', '0.500.000', '0.250,5', '0.250 €', '€0.250', '0.250 ₫']) for (const locale of ['vi-VN', 'de-DE', 'es-ES', 'pt-BR', 'id-ID', 'tr-TR']) expect([t, locale, value(t, locale)]).toEqual([t, locale, null])
-    expect([value('0,250'), value('0,250', 'en-US'), value('$0,250', 'en-US'), value('0,250', 'en-IN'), value('0,12,345', 'en-IN'), value('0 250', 'fr-FR'), value('0\u202f250', 'fr-FR'), value("0'250", 'de-CH'), value('٠٬٢٥٠', 'ar-EG')]).toEqual(Array(9).fill(null))
+  test('is none, in every form an amount has, where the sign could be the decimal one of another locale', () => {
+    for (const t of ['0.250', '0.500', '0.001', '-0.250', '+0.250', '00.250', '0.250 €', '€0.250', '0.250 ₫']) for (const locale of ['vi-VN', 'de-DE', 'es-ES', 'pt-BR', 'id-ID', 'tr-TR']) expect([t, locale, value(t, locale)]).toEqual([t, locale, null])
+    expect([value('0,250'), value('0,250', 'en-US'), value('$0,250', 'en-US'), value('0,250', 'en-IN'), value('0,250', 'ja-JP')]).toEqual(Array(5).fill(null))
+  })
+
+  test('is read as it was where the sign can be no decimal one: a space, an apostrophe, two signs, decimals after it', () => {
+    for (const [t, locale, n] of [['0 250', 'fr-FR', 250], ['0\u202f250', 'fr-FR', 250], ["0'250", 'de-CH', 250], ['٠٬٢٥٠', 'ar-EG', 250], ['0.500.000', 'de-DE', 500000], ['0,25,000', 'en-IN', 25000], ['0.250,75', 'de-DE', 250.75]] as const) expect([t, locale, value(t, locale)]).toEqual([t, locale, n])
   })
 
   test('nought itself is 0 whichever sign is meant, and what is not grouped is read as it was', () => {
@@ -70,7 +74,7 @@ test('typed and pasted with vi-VN, 0.250 stays the text typed, and a sum leaves 
 
 test('Replace reads what comes of it alike', async () => {
   const signs = { decimal: ',', group: '.' }
-  expect(['0.250', '-0.250', '0.000', '1.250', '0,250', '0.250,5'].map((t) => replacedNumber(t, signs))).toEqual([null, null, '0000', '1250', '0.250', null])
+  expect(['0.250', '-0.250', '0.000', '1.250', '0,250', '0.250,5'].map((t) => replacedNumber(t, signs))).toEqual([null, null, '0000', '1250', '0.250', '0250.5'])
   const o = await open([[1250, 0.5]])
   await o.engine.call('xlsx.replace', [0, '1250', '0.250', { shown: signs, whole: true }])
   await o.engine.call('xlsx.replace', [0, '0,5', '0,250', { shown: signs, whole: true }])
@@ -99,4 +103,18 @@ test('in a room it is the same text for the one whose decimal sign is the point'
   await Promise.all([peers[0].client.call('xlsx.set', 0, [{ r: 1, c: 0, input: '0.250' }], { locale: 'vi-VN' }), peers[1].client.call('xlsx.set', 0, [{ r: 2, c: 0, input: '0.250' }], { locale: 'en-US' })])
   await settle()
   for (const p of peers) expect(await Promise.all([1, 2, 3].map(async (r) => ((await p.client.call('xlsx.cell', 0, r, 0)) as { value: string }).value))).toEqual(['0.250', '0.25', '0.25'])
+})
+
+test('Find and Replace go on in a cell whose format writes 250 as 0,250', async () => {
+  const styles =
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0,000"/></numFmts><fonts count="1"><font/></fonts><fills count="1"><fill/></fills><borders count="1"><border/></borders>' +
+    '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/></cellXfs></styleSheet>'
+  for (const shown of [undefined, { decimal: ',', group: '.' }]) {
+    const sign = shown ? '.' : ','
+    const o = await openBook(await book({ styles, sheets: [{ name: 'S', rows: rows([[{ s: 1, v: 250 }], [{ s: 1, v: 250 }]]) }] }))
+    await o.engine.call('xlsx.replace', [0, `0${sign}2`, `1${sign}2`, { shown }])
+    expect([await cell(o, 0), await cell(o, 1)]).toEqual([1250, 1250])
+    await o.engine.call('xlsx.replace', [0, `1${sign}25`, `0${sign}26`, { shown }])
+    expect([await cell(o, 0), await cell(o, 1)]).toEqual([260, 260])
+  }
 })

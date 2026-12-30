@@ -158,7 +158,9 @@ function intDigits(min: number, grouping: boolean): string {
 function numberPart(n: ONode, facts: FormatFacts | undefined, plain: boolean): string {
   // (a style that gives neither, or "at least 0" only, has General's decimals)
   const decimals = n.attrs['number:decimal-places'] ?? (places(n).least > 0 ? String(places(n).most) : undefined)
-  const minInt = int(n.attrs['number:min-integer-digits'], decimals === undefined ? 1 : 0)
+  // so many of the digits, the first ones, are blank where the number has none (`"-"??`, as in the accounting formats)
+  const blank = Math.min(int(n.attrs['number:max-blank-integer-digits'] ?? n.attrs['loext:max-blank-integer-digits']), 30)
+  const minInt = Math.max(blank, int(n.attrs['number:min-integer-digits'], decimals === undefined ? 1 : 0))
   const grouping = flag(n.attrs['number:grouping'])
   const embedded = children(n, 'number:embedded-text')
   let int_: string
@@ -175,11 +177,14 @@ function numberPart(n: ONode, facts: FormatFacts | undefined, plain: boolean): s
     int_ = ''
     for (let p = digits; p >= 0; p--) {
       if (at.has(p) && p > 0) int_ += literal(at.get(p)!)
-      if (p > 0) int_ += p > minInt ? '#' : '0'
+      if (p > 0) int_ += p > minInt ? '#' : p > minInt - blank ? '?' : '0'
       if (grouping && p > 1 && (p - 1) % 3 === 0 && !at.size) int_ += ','
     }
     if (at.has(0)) int_ += literal(at.get(0)!)
-  } else int_ = intDigits(minInt, grouping)
+  } else {
+    let left = blank
+    int_ = intDigits(minInt, grouping).replace(/0/g, (d) => (left-- > 0 ? '?' : d))
+  }
   let code = int_
   if (decimals === undefined) {
     // general decimals: "General" when nothing else is asked
@@ -370,10 +375,21 @@ export function excelFormat(styles: OdfStyles, name: string | undefined, facts?:
     const s = n ? styles.dataStyles.get(n) : undefined
     return s ? section(styles, s, told) : 'General'
   }
+  // a format with a section for text is a text style: that section itself, those for numbers in its maps, of which the
+  // third is for every number the first two do not take (`A;B;C;text`)
+  const third = el.name === 'number:text-style' && maps.length === 3 ? sub(maps[2].attrs['style:apply-style-name']) : undefined
   const conditions = maps
     .map((m) => ({ cond: condition(m.attrs['style:condition']), code: sub(m.attrs['style:apply-style-name']) }))
     .filter((m): m is { cond: [string, number]; code: string } => !!m.cond)
     .slice(0, 2)
+  // LibreOffice writes the minus sign of a number itself unless the limits are 0 (`[<-100]0.0` shows -300 as -300.0);
+  // Excel leaves it to a section that is for negative numbers alone, so it is written there
+  if (conditions.some((m) => m.cond[1]))
+    for (const m of conditions) {
+      const [op, v] = m.cond
+      const negative = op === '<' ? v <= 0 : (op === '<=' || op === '=') && v < 0
+      if (negative && /[0#?]|General/.test(m.code.replace(/"[^"]*"|\\.|\[[^\]]*\]/g, ''))) m.code = m.code.replace(/^(?:\[[A-Z][a-z]+\])?/, '$&-')
+    }
   let code = main
   if (conditions.length === 1) {
     const [op, v] = conditions[0].cond
@@ -386,8 +402,10 @@ export function excelFormat(styles: OdfStyles, name: string | undefined, facts?:
     const ops = conditions.map((m) => `${m.cond[0]}${m.cond[1]}`)
     const pos = ops.indexOf('>0')
     const neg = ops.indexOf('<0')
-    if (pos >= 0 && neg >= 0) code = `${conditions[pos].code};${conditions[neg].code};${main}`
-    else code = `[${ops[0]}]${conditions[0].code};[${ops[1]}]${conditions[1].code};${main}`
+    const two = pos >= 0 && neg >= 0 ? `${conditions[pos].code};${conditions[neg].code};` : `[${ops[0]}]${conditions[0].code};[${ops[1]}]${conditions[1].code};`
+    code = two + main
+    // (too long with all four: without the one for text, a text is shown as it is)
+    if (third !== undefined) code = [`${two}${third};${main}`, two + third].find((c) => c.length <= 255) ?? code
   }
   // every section empty: nothing is shown, text included (`;;;`)
   if (/^;*$/.test(code)) code = ';;;'

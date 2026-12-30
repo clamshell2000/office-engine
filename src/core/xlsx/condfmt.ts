@@ -14,8 +14,8 @@ import { dict } from '../dict'
 import { INTERSECT } from './formula/parser'
 import { Area, originOf, within } from './cond-area'
 import { ICON_SETS } from './cond-icons'
-import { isoToSerial } from './formula/dates'
-import { compare } from './formula/values'
+import { getDate1904, hasOrder, isoToSerial, setDate1904, setDayFirst } from './formula/dates'
+import { compare, parseNumberText } from './formula/values'
 import { FormulaError, namesIn, parseFormula, parseStructured, references, translator, type Ast, type Value } from './formula'
 import { formatText, formatValue, type ShownSigns } from './numfmt'
 import { borderCss, fillCss } from './styles'
@@ -481,7 +481,35 @@ function unwritten(d: SheetData, area: Area, at: number): boolean {
   return true
 }
 
-const countKey = (v: number | string | boolean) => (typeof v === 'string' ? `s${v.toLowerCase()}` : typeof v === 'number' ? `n${+v.toPrecision(15)}` : `b${v}`)
+/**
+ * The number a text reads as, as COUNTIF has it (`001`, `1.0`, `1,234`, `50%`, `2024-01-15`); null: none. Nor one with more digits
+ * than a number holds (two card numbers that differ in the last digit are not one), or a date that is another day where
+ * the day comes first.
+ */
+function numberIn(text: string, date1904: boolean): number | null {
+  if (!/\d/.test(text)) return null
+  if (text.length > 15 && text.split(/e[-+]?\d/i)[0].replace(/\D/g, '').replace(/^0+/, '').length > 15) return null
+  if (/^\d+$/.test(text)) return Number(text)
+  const system = getDate1904()
+  setDate1904(date1904)
+  const order = setDayFirst(false)
+  try {
+    const n = hasOrder(text.trim()) ? null : parseNumberText(text)
+    // (`0E12` and `0E99` are codes, not the same nought)
+    return n !== null && Number.isFinite(n) && (n || !/[1-9]/.test(text)) ? n : null
+  } finally {
+    setDate1904(system)
+    setDayFirst(order)
+  }
+}
+
+/** the same for the values that are duplicates of each other: texts without regard to case, a text that reads as a number is that number */
+function countKey(v: number | string | boolean, date1904: boolean): string {
+  if (typeof v === 'boolean') return `b${v}`
+  const n = typeof v === 'number' ? v : numberIn(v, date1904)
+  if (n === null) return `s${(v as string).toLowerCase()}`
+  return `n${Number.isInteger(n) && Math.abs(n) < 1e15 ? n : +n.toPrecision(15)}`
+}
 
 function percentile(sorted: Float64Array, p: number): number {
   const x = (sorted.length - 1) * (p / 100)
@@ -692,11 +720,11 @@ class Pass {
         const counts = (s.counts = new Map<string, number>())
         this.each(rule, (x) => {
           if (x === null || x instanceof FormulaError) return
-          const key = countKey(x as number)
+          const key = countKey(x as number, this.wb.date1904)
           counts.set(key, (counts.get(key) ?? 0) + 1)
         })
       }
-      const times = s.counts.get(countKey(v as number)) ?? 0
+      const times = s.counts.get(countKey(v as number, this.wb.date1904)) ?? 0
       return rule.type === 'duplicateValues' ? times > 1 : times === 1
     }
     if (rule.type === 'cellIs') {

@@ -4960,7 +4960,7 @@ export class XlsxEditor {
         break
       }
       // (the values are what the file's criteria name; a reader of other signs is shown each in theirs)
-      seen.set(key, { text: text[i], label: (signs && !Number.isNaN(num[i]) ? this.wb.labelAt(d, f.r0 + 1 + i, col, signs) : undefined) ?? text[i], num: num[i] })
+      seen.set(key, { text: text[i], label: (signs && text[i] && !Number.isNaN(num[i]) ? this.wb.labelAt(d, f.r0 + 1 + i, col, signs) : undefined) ?? text[i], num: num[i] })
     }
     const sorted = [...seen.values()]
       .sort((a, b) => {
