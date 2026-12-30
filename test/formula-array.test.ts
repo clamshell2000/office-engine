@@ -310,7 +310,7 @@ describe('what is marked', () => {
 describe('as a file writes them', () => {
   test('prefixes of the new functions, of the names of LET / LAMBDA, SINGLE and ANCHORARRAY', () => {
     expect(withFunctionPrefixes('LET(x,1,x+1)')).toBe('_xlfn.LET(_xlpm.x,1,_xlpm.x+1)')
-    expect(withFunctionPrefixes('=LAMBDA(a,[b],a+b)(1,2)')).toBe('=_xlfn.LAMBDA(_xlpm.a,[_xlpm.b],_xlpm.a+_xlpm.b)(1,2)')
+    expect(withFunctionPrefixes('=LAMBDA(a,[b],a+b)(1,2)')).toBe('=_xlfn.LAMBDA(_xlpm.a,_xlop.b,_xlpm.a+_xlpm.b)(1,2)')
     expect(withFunctionPrefixes('LET(f,LAMBDA(v,v*2),f(A1))')).toBe('_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(A1))')
     expect(withFunctionPrefixes('@A1:A3*2')).toBe('_xlfn.SINGLE(A1:A3)*2')
     expect(withFunctionPrefixes('=@SUM(A1:A3)+@B1')).toBe('=_xlfn.SINGLE(SUM(A1:A3))+_xlfn.SINGLE(B1)')
@@ -326,7 +326,7 @@ describe('as a file writes them', () => {
     expect(withFunctionPrefixes('SUM(Table1[Qty])', 'Sales')).toBe('SUM(Table1[Qty])')
     expect(withFunctionPrefixes('[@Qty]*2')).toBe('[@Qty]*2')
     // an optional parameter of LAMBDA is no column of the table the formula is in
-    expect(withFunctionPrefixes('LAMBDA(a,[b],a+[@Qty])(1)', 'Sales')).toBe('_xlfn.LAMBDA(_xlpm.a,[_xlpm.b],_xlpm.a+Sales[[#This Row],[Qty]])(1)')
+    expect(withFunctionPrefixes('LAMBDA(a,[b],a+[@Qty])(1)', 'Sales')).toBe('_xlfn.LAMBDA(_xlpm.a,_xlop.b,_xlpm.a+Sales[[#This Row],[Qty]])(1)')
     expect(stripFunctionPrefixes('_xlfn.LET(_xlpm.x,1,_xlpm.x+1)')).toBe('LET(x,1,x+1)')
     expect(stripFunctionPrefixes('=_xlfn.LAMBDA(_xlpm.a,[_xlpm.b],_xlpm.a+_xlpm.b)(1,2)')).toBe('=LAMBDA(a,[b],a+b)(1,2)')
     expect(stripFunctionPrefixes('_xlfn.LET(_xlpm.f,_xlfn.LAMBDA(_xlpm.v,_xlpm.v*2),_xlpm.f(A1))')).toBe('LET(f,LAMBDA(v,v*2),f(A1))')
@@ -344,6 +344,8 @@ describe('as a file writes them', () => {
   })
 
   test('what is shown is written as it was: a function not known here keeps its prefix, a range from SINGLE() its words', () => {
+    // (nor is the `_xludf.` the save puts before a macro command or a function with wrong arguments)
+    expect(stripFunctionPrefixes('_xludf.EVALUATE(A1)+_xludf.ROUND(A1)')).toBe('EVALUATE(A1)+ROUND(A1)')
     for (const f of ['_xlfn.ECMA.CEILING(A1,1)', '=_xlfn._xlws.PY(0,1,A1)', '_xludf.MYFN(A1)']) expect([stripFunctionPrefixes(f), withFunctionPrefixes(f)]).toEqual([f, f])
     expect(stripFunctionPrefixes('SUM(_xlfn.SINGLE(A1):B9)')).toBe('SUM(SINGLE(A1):B9)')
   })

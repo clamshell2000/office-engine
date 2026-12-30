@@ -386,6 +386,76 @@ function parseSection(src: string): Section {
   return { toks, color, isDate, cond, lcid, hasDigits, ...(quoted ? { quoted } : {}), ...(dbnum && !(lcid !== undefined && (lcid & 0x3ff) === KOREAN) ? { dbnum } : {}) }
 }
 
+/** the words of a format code that are not letters to show: General, the two halves of the day, a scientific exponent */
+const CODE_WORD = /^(?:general|am\/pm|a\/p|上午\/下午|午前\/午後|e[+-])/i
+/** letters that are fields of a date (`e` and `g` of an era, `b` of the Buddhist year, `aaa` the day of the week), alone */
+const DATE_LETTERS = /^(?:[ymdhsbge]|a{3,})+$/i
+/** Chinese, Japanese and Korean, where a word is not parted from the date field beside it (`yyyy年m月`) */
+const CJK_LETTERS = /([\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}ー々]+)/u
+
+/**
+ * `code` as a file can hold it: the letters that are no code of the format are put in quotes. They show the same here,
+ * but Excel takes a file's code as it stands and offers to repair a workbook with `0 kg` or `#,##0 VND` in it (where
+ * a `D` would be read as the day, too). In a section with places for digits no letter is a date field.
+ */
+export function quotedFormat(code: string): string {
+  if (code === 'e' || code === 'b') return code
+  return splitSections(code).map(quotedSection).join(';')
+}
+
+function quotedSection(src: string): string {
+  // (the zeros after seconds are their fraction, not places for a number)
+  // (nor beside `General` or `@`: there a number or a text is shown, not a date)
+  const number = /[0#?@]|general/i.test(src.replace(/"[^"]*"?|[\\_*]./gu, '').replace(/(s\]?)\.0+/gi, '$1').replace(/\[[^\]]*\]/g, ''))
+  let out = ''
+  let word = ''
+  /** the length of `out` when it ends in quotes made here: letters that follow go inside them */
+  let closed = -1
+  const put = (s: string) => {
+    out = closed === out.length ? `${out.slice(0, -1)}${s}"` : `${out}"${s}"`
+    closed = out.length
+  }
+  const flush = () => {
+    for (const [i, part] of word.split(CJK_LETTERS).entries()) {
+      if (!part) continue
+      const iso = /^([ymd]*)T([hms]*)$/i.exec(part)
+      if (i % 2) put(part)
+      else if (!number && DATE_LETTERS.test(part)) out += part
+      else if (!number && iso && (iso[1] || iso[2])) {
+        out += iso[1]
+        put('T')
+        out += iso[2]
+      } else put(part)
+    }
+    word = ''
+  }
+  for (let i = 0; i < src.length; ) {
+    const c = String.fromCodePoint(src.codePointAt(i)!)
+    const known = CODE_WORD.exec(src.slice(i, i + 7))?.[0]
+    if (!known && /[\p{L}\p{M}]/u.test(c)) {
+      word += c
+      i += c.length
+      continue
+    }
+    flush()
+    let end = i + c.length
+    if (known) end = i + known.length
+    else if (c === '"' || c === '[') {
+      const close = src.indexOf(c === '"' ? '"' : ']', i + 1)
+      end = close < 0 ? src.length : close + 1
+      // (a quote left open is closed)
+      if (c === '"' && close < 0) {
+        out += src.slice(i) + '"'
+        break
+      }
+    } else if (c === '\\' || c === '_' || c === '*') end = i + 1 + (src.codePointAt(i + 1) !== undefined ? String.fromCodePoint(src.codePointAt(i + 1)!).length : 0)
+    out += src.slice(i, end)
+    i = end
+  }
+  flush()
+  return out
+}
+
 const cache = new Map<string, Section[]>()
 
 function compile(fmt: string): Section[] {

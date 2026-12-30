@@ -39,7 +39,7 @@ function formatBase(n: number, base: number, places: Value | undefined): string 
 }
 
 function baseConv(from: number, to: number): FnDef {
-  return S(1, 2, ([x, places]) => {
+  return S(1, to === 10 ? 1 : 2, ([x, places]) => {
     const n = from === 10 ? int(x) : parseBase(x, from)
     return to === 10 ? n : formatBase(n, to, places)
   })

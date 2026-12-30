@@ -4,6 +4,7 @@
  * SVG paths, polygons and ellipse segments.
  */
 import { ellipseParam } from '../../pptx/geometry'
+import { PRESETS } from '../../pptx/presets'
 import { children, toPt, type ONode } from './common'
 import { emu } from './odp-style'
 import { dict } from '../../dict'
@@ -253,6 +254,12 @@ export interface Geom {
   textArea?: [number, number, number, number]
 }
 
+/** the preset a type "ooxml-…" names; none for a name that is no preset (`ooxml-non-primitive` among them) */
+function ooxmlPreset(type: string): string | undefined {
+  const name = /^ooxml-([a-zA-Z0-9]+)$/.exec(type)?.[1]
+  return name && (Object.hasOwn(PRESETS, name) || name === 'upArrow') ? name : undefined
+}
+
 const prst = (name: string, adj = '') => `<a:prstGeom prst="${name}"><a:avLst>${adj}</a:avLst></a:prstGeom>`
 export const RECT = prst('rect')
 
@@ -426,8 +433,8 @@ function exactPreset(type: string, mods: number[], w: number, h: number): string
       return prst('flowChartDecision')
   }
   // shapes kept from Office Open XML files, at their default adjustments
-  const ooxml = /^ooxml-([a-zA-Z0-9]+)$/.exec(type)
-  if (ooxml && ooxml[1] !== 'non' && !/primitive/i.test(ooxml[1]) && !mods.length) return prst(ooxml[1])
+  const ooxml = ooxmlPreset(type)
+  if (ooxml && !mods.length) return prst(ooxml)
   void w
   void h
   return undefined
@@ -651,7 +658,7 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
       // unreadable path: the preset by name below
     }
   }
-  const name = BY_NAME[type] ?? (/^ooxml-([a-zA-Z0-9]+)$/.exec(type)?.[1] !== 'non' ? /^ooxml-([a-zA-Z0-9]+)$/.exec(type)?.[1] : undefined)
+  const name = BY_NAME[type] ?? ooxmlPreset(type)
   return { xml: name ? prst(name) : RECT, flipH: mirrorH, flipV: mirrorV, open: false, turn }
 }
 

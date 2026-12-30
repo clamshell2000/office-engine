@@ -32,11 +32,11 @@ export const partsAt = (blocks: Block[], pid: number): Part[] => partsIn(blocks,
 /**
  * An edit's paragraphs, whole, once it is made in `blocks`. A copy that receives the op replaces every part of its pids:
  * one part sent made the others go, the page break with them. The parts of those pids around the edited ones are added,
- * before and after.
+ * before and after. `locate`: `partsAt`, where many are asked for.
  */
-export function wholeParas(blocks: Block[], before: Paragraph[], next: Paragraph[]): { before: Paragraph[]; next: Paragraph[] } {
+export function wholeParas(blocks: Block[], before: Paragraph[], next: Paragraph[], locate = (pid: number) => partsAt(blocks, pid)): { before: Paragraph[]; next: Paragraph[] } {
   if (!next.length || next[0].pid === undefined) return { before, next }
-  const at = partsAt(blocks, next[0].pid).find((l) => l.p === next[0])
+  const at = locate(next[0].pid).find((l) => l.p === next[0])
   if (!at) return { before, next }
   const list = at.list
   const end = at.index + next.length - 1

@@ -144,9 +144,10 @@ export class DocumentClient {
 
   /**
    * Set by a collaboration session: whether what has to wait for the others can be made now, and word of it changing;
-   * and when what came in from them so far is in the document, and told
+   * when what came in from them so far is in the document, and told; how many changes made here wait for the others
+   * (their callers are not answered until then), and word of the changes on their way being more or fewer
    */
-  link?: { live(): boolean; watch(fn: (live: boolean) => void): () => void; idle(): Promise<void> }
+  link?: { live(): boolean; watch(fn: (live: boolean) => void): () => void; idle(): Promise<void>; ordering(): number; pending(fn: () => void): () => void }
 
   /** calls the engine directly, bypassing `interceptor` */
   direct<M extends keyof Methods>(method: M, ...args: Parameters<Methods[M]>): Promise<ReturnType<Methods[M]>> {

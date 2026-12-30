@@ -41,7 +41,7 @@ export function sameSheet(a: string | undefined, b: string | undefined): boolean
 /** Sheet name as it must appear before '!' (quoted when needed). */
 export function quoteSheet(name: string): string {
   const plain =
-    /^[A-Za-z_\u00A1-\uFFFF][\w.\u00A1-\uFFFF]*$/.test(name) &&
+    /^[\p{L}_][\p{L}\p{N}\p{M}_.]*$/u.test(name) &&
     !/^[A-Za-z]{1,3}\d+$/.test(name) &&
     !/^(R\d*C?\d*|C\d*)$/i.test(name) &&
     !/^(TRUE|FALSE)$/i.test(name)

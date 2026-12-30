@@ -268,7 +268,7 @@ export interface Methods {
   /** where the functions menu writes for a selection, and over what (`whole`: whole rows or columns are selected) */
   'xlsx.totals'(sheet: number, range: Range, whole?: boolean): TotalAt[]
   /** the sheet's pictures and charts, where they are anchored */
-  'xlsx.drawings'(sheet: number): SheetDrawing[]
+  'xlsx.drawings'(sheet: number, signs?: ShownSigns): SheetDrawing[]
   /** the sparklines in the sheet's cells, with their values as they are computed now */
   'xlsx.sparklines'(sheet: number): SheetSparklines
   /** the tab colors of the sheets and chart sheets at `paths` (`WorkbookMeta.tabColorsLater`): a few at a time */
@@ -285,6 +285,11 @@ export interface Methods {
   'xlsx.findPart'(sheet: number, query: string, opts: FindOptions, part: FindPart): FindResult
   /** the sheet as delimited text (the values as shown, a General number with its digits; texts a spreadsheet would run as formulas with a `'` in front). `as`: 'csv' or 'tsv': in the form of the text file of that kind the sheet was read from (separator, decimal mark, quotes, line breaks, encoding), else after a byte order mark with commas or tabs, or for CSV with semicolons and decimal commas where the numbers of `shown` have one. Another text is the separator (a comma, a semicolon, a tab), with a decimal point and the byte order mark. Past `limit` characters it fails */
   'xlsx.text'(sheet: number, as: string, limit?: number, shown?: ShownSigns): Blob
+  /**
+   * sets (null: deletes) a comment of a workbook as a step of Undo (`comments.set` is none); `join`: one step with the
+   * comment set just before it, which opened the thread it answers. Null when nothing changed
+   */
+  'xlsx.comment'(id: string, c: DocComment | null, join?: boolean): XlsxEditResult | null
   /** replaces text in matching cells (or only `at`); null when nothing changed */
   'xlsx.replace'(sheet: number, query: string, by: string, opts?: FindOptions, at?: { r: number; c: number }): XlsxEditResult | null
   /**
@@ -349,7 +354,8 @@ export interface Methods {
    * loaded; `sep` is detected from the first line when missing, `name` defaults to the file's
    */
   'xlsx.import'(after: number, src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; residentCells?: number; pageRows?: number; encoding?: string }): XlsxEditResult
-  'xlsx.undo'(): XlsxEditResult | null
+  /** `only`: that step (`XlsxEditResult.step`) or nothing */
+  'xlsx.undo'(only?: number | string): XlsxEditResult | null
   'xlsx.redo'(): XlsxEditResult | null
   'pptx.slide'(index: number): SlideModel
   /** every slide's title placeholder text ('' where there is none), read without laying out the slides */

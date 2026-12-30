@@ -7,9 +7,10 @@
 import { CommentStore, fileText, guidFrom, type CommentUser, type DocComment, asDateTime } from '../comments'
 import { plainStream } from '../xmlform'
 import { relOfType, relsOfType, relsPathFor, type OpcPackage, type Rels } from '../opc'
-import { escAttr, escText } from '../raw'
+import { escAttr, escText, isNode, keptNamespaces, kidOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, type RNode } from '../raw'
 import type { PartData } from '../zipwrite'
 import { decodeEntities, kid, kids, textOf, type XEl } from '../xml'
+import { declared, type Namespaces } from './follow'
 import type { SheetInfo } from './types'
 import { colName, parseRef } from './workbook'
 
@@ -37,7 +38,8 @@ interface XlsxOrig {
   sheet: string
   /** the cell it was on in the file (its note shape, in the sheet's VML, is there) */
   ref?: string
-  note?: { xml: string; author: string; text: string }
+  /** (`root`: the attributes of the elements it stood in, whose namespaces its own names are of) */
+  note?: { xml: string; author: string; text: string; root: string }
   /** of a comment copied with its sheet: the note shape of the original, where that had a look of its own */
   shape?: string
   /** the persons the file named for it (its author, the people it mentions), by who they are (`userKey`) */
@@ -65,6 +67,36 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   /** a comment is written under a GUID: its own, or the one made from its id (the same every time) */
   override key(id: string): string {
     return guidOf(id)
+  }
+
+  /**
+   * A thread is kept whole: deleted, its replies go with it, and a reply to a thread that is not there is not kept. A
+   * file has no place for a reply without its thread: the copies that were there would hold what one that joined since,
+   * from the workbook as it was saved then, does not, and would show it the day the thread is set again.
+   */
+  override put(id: string, c: DocComment | null, kept?: boolean): DocComment | null {
+    const k = this.key(id)
+    const was = this.map.get(k) ?? null
+    if (c?.parent) {
+      const under = this.threaded(c, (i) => this.map.get(i))
+      if (!under) return was
+      c = under
+    }
+    const prev = super.put(id, c, kept)
+    if (!c && was && !was.parent) for (const r of [...this.map.values()]) if (r.parent === k) this.set(r.id, null)
+    return prev
+  }
+
+  /**
+   * Reply `c` under its thread, among the comments `at` knows: one that answers a comment which became a reply itself
+   * (two threads started on one cell) goes to the thread that one answers. Null: there is no thread for it.
+   */
+  threaded(c: DocComment, at: (id: string) => DocComment | null | undefined): DocComment | null {
+    const parent = at(this.key(c.parent!))
+    if (!parent) return null
+    if (!parent.parent) return c
+    const root = at(parent.parent)
+    return root && !root.parent ? { ...c, parent: parent.parent } : null
   }
 
   protected override canon(c: DocComment): DocComment {
@@ -98,6 +130,38 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
     const { at: _at, done: _done, ...rest } = c
     return { ...rest, parent: there.id }
   }
+}
+
+const VML_PREFIX: Record<string, string> = { 'urn:schemas-microsoft-com:vml': 'v', 'urn:schemas-microsoft-com:office:office': 'o', 'urn:schemas-microsoft-com:office:excel': 'x' }
+
+/**
+ * A VML drawing with the prefixes `v`, `o` and `x`, declared on its root, as Excel writes one: what is put into it, and
+ * what is looked for in it, names them so. openpyxl writes a bare `<xml>` with prefixes of its own, each declared on
+ * the element that has it.
+ */
+export function plainVml(vml: string): string {
+  const head = /<xml\b[^>]*>/.exec(vml)?.[0] ?? ''
+  const usual = Object.entries(VML_PREFIX).every(([uri, p]) => new RegExp(`\\sxmlns:${p}\\s*=\\s*["']${uri}["']`).test(head))
+  if (usual && [...vml.matchAll(/\sxmlns(?::([\w.-]+))?\s*=\s*["']([^"']*)["']/g)].every((m) => !VML_PREFIX[m[2]] || VML_PREFIX[m[2]] === m[1])) return vml
+  const nodes = parseRaw(vml)
+  const root = rootEl(nodes)
+  if (!root) return vml
+  const walk = (n: RNode, around: Namespaces) => {
+    const env = declared(n.a, around)
+    const as = (name: string, prefix: string) => {
+      const known = VML_PREFIX[env.get(prefix) ?? '']
+      return known ? `${known}:${local(name)}` : name
+    }
+    n.q = as(n.q, prefixOf(n.q).slice(0, -1))
+    n.a = n.a.replace(/(\s+)([^\s=]+)(\s*=\s*)("[^"]*"|'[^']*')/g, (all, space: string, name: string, eq: string, value: string) => {
+      if (name === 'xmlns' || name.startsWith('xmlns:')) return VML_PREFIX[value.slice(1, -1)] ? '' : all
+      return name.includes(':') ? space + as(name, prefixOf(name).slice(0, -1)) + eq + value : all
+    })
+    for (const k of n.c) if (isNode(k)) walk(k, env)
+  }
+  walk(root, new Map())
+  for (const [uri, p] of Object.entries(VML_PREFIX)) setAttr(root, `xmlns:${p}`, uri)
+  return serialize(nodes)
 }
 
 /** the <comment> elements of a legacy comments part as source text, by cell */
@@ -192,7 +256,10 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
       }
     }
     if (legacy) {
-      const raw = rawNotes(await pkg.text(legacy))
+      const source = await pkg.text(legacy)
+      const raw = rawNotes(source)
+      const top = rootEl(parseRaw(source))
+      const around = `${top?.a ?? ''} ${kidOf(top, 'commentList')?.a ?? ''}`
       const root = await pkg.xml(legacy)
       const authors = kids(kid(root, 'authors'), 'author').map((a) => a.t)
       for (const c of kids(kid(root, 'commentList'), 'comment')) {
@@ -210,7 +277,7 @@ export async function readXlsxComments(pkg: OpcPackage, wbPath: string, wbRels: 
         if (name && text.startsWith(name + ':')) text = text.slice(name.length + 1).replace(/^\r?\n/, '')
         store.map.set(id, { id, author: { name: name || 'Unknown' }, time: '', text, at: { sheet: s.path, r: row, c: col } })
         const xml = raw.get(ref.toUpperCase())
-        store.orig.set(id, xml ? { sheet: s.path, ref: ref.toUpperCase(), note: { xml, author: name, text } } : { sheet: s.path, ref: ref.toUpperCase() })
+        store.orig.set(id, xml ? { sheet: s.path, ref: ref.toUpperCase(), note: { xml, author: name, text, root: around } } : { sheet: s.path, ref: ref.toUpperCase() })
       }
     }
   }
@@ -247,7 +314,7 @@ export async function copyComments(pkg: OpcPackage, store: XlsxComments, from: s
   const threads = store.threads().filter((t) => t.root.at && 'sheet' in t.root.at && t.root.at.sheet === from)
   if (!threads.length) return
   const vml = store.parts.get(from)?.vml
-  const shapes = noteShapes(vml && pkg.has(vml) ? await pkg.text(vml) : undefined)
+  const shapes = noteShapes(vml && pkg.has(vml) ? plainVml(await pkg.text(vml)) : undefined)
   for (const { root, replies } of threads) {
     const at = root.at as { sheet: string; r: number; c: number }
     const ref = colName(at.c) + (at.r + 1)
@@ -372,7 +439,7 @@ export async function noteBoxes(pkg: OpcPackage, store: XlsxComments, path: stri
     const at = root.at
     const orig = store.orig.get(root.id)
     if (!at || !('sheet' in at) || at.sheet !== path || replies.length || !orig?.note || !orig.ref || orig.note.text !== root.text) continue
-    shapes ??= noteShapes(vml && pkg.has(vml) ? await pkg.text(vml) : undefined)
+    shapes ??= noteShapes(vml && pkg.has(vml) ? plainVml(await pkg.text(vml)) : undefined)
     const [r, c] = parseRef(orig.ref)
     const shape = shapes.get(`${r},${c}`) ?? orig.shape
     const visible = shape && /<x:Visible\s*(?:\/>|>([^<]*)<)/i.exec(shape)
@@ -429,7 +496,7 @@ export async function usedBlocks(pkg: OpcPackage, own?: string): Promise<{ block
   const ids: number[] = []
   for (const path of pkg.paths()) {
     if (path === own || !/\.vml$/i.test(path) || !pkg.has(path)) continue
-    const vml = await pkg.text(path)
+    const vml = plainVml(await pkg.text(path))
     for (const b of idmap(vml)) blocks.add(b)
     for (const m of vml.matchAll(/_x0000_s(\d+)/g)) {
       ids.push(Number(m[1]))
@@ -545,6 +612,13 @@ function toStream(d: PartData): Promise<ReadableStream<Uint8Array>> {
   )
 }
 
+/** what follows the rows of sheet `path`, as it is written into `pkg`, passed through `fix` */
+export function patchSheetTail(pkg: OpcPackage, path: string, fix: (tail: string, P: string) => string) {
+  const cur = pkg.changed(path)
+  if (cur === null) return
+  pkg.setPart(path, patchTail(async () => plainStream(await (cur === undefined ? pkg.zip.stream(path) : toStream(cur))), fix))
+}
+
 /** points sheet `path` at its legacy drawing `rid` (null: none) */
 function linkSheet(pkg: OpcPackage, path: string, rid: string | null) {
   let cur = pkg.changed(path)
@@ -614,7 +688,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     // every save starts from the drawing as the file has it: the shape of a note is found where the file had it (a
     // note moved since keeps its own box), and new shapes are numbered from there (two replicas, or two saves, write
     // the same drawing)
-    const oldVml = parts.vml && pkg.has(parts.vml) ? await pkg.text(parts.vml) : undefined
+    const oldVml = parts.vml && pkg.has(parts.vml) ? plainVml(await pkg.text(parts.vml)) : undefined
     const others = await usedBlocks(pkg, parts.vml)
     // the drawing keeps the block of numbers it has while no other has it; else it takes that of its sheet's part, or the
     // first that is free and no sheet's: what the package has and what the sheets are say which, on every copy of a room
@@ -641,6 +715,8 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
     }
     let tc = ''
     let legacy = ''
+    /** the roots the notes kept as they were come from: their namespaces go on the root made here */
+    const roots = new Set<string>()
     const authors: string[] = []
     const had = noteShapes(oldVml)
     // The shape of each note: the one the file had for it where it was, when somebody gave it a look of its own (a note
@@ -686,6 +762,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
         const head = note.xml.slice(0, note.xml.indexOf('>') + 1)
         const named = head.replace(/\sguid="[^"]*"/, '').replace(/^(<[^>]*?\sref=")[^"]*"/, (_, pre: string) => `${pre}${ref}"${root.id === noteId(s.path, ref) ? '' : ` guid="${root.id}"`}`).replace(/\sauthorId="\d+"/, ` authorId="${k}"`)
         legacy += named + note.xml.slice(head.length)
+        roots.add(note.root)
         continue
       }
       const rootId = guidOf(root.id)
@@ -707,7 +784,7 @@ export async function writeXlsxComments(pkg: OpcPackage, wbPath: string, store: 
       legacy += `<comment ref="${ref}" authorId="${authors.length - 1}" shapeId="0"><text><t xml:space="preserve">${escText(legacyBody(root, replies))}</t></text></comment>`
     }
     const threadedXml = `${XML_HEAD}<ThreadedComments xmlns="${TC_NS}" xmlns:x="${MAIN_NS}">${tc}</ThreadedComments>`
-    const legacyXml = `${XML_HEAD}<comments xmlns="${MAIN_NS}"><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${legacy}</commentList></comments>`
+    const legacyXml = `${XML_HEAD}<comments xmlns="${MAIN_NS}"${keptNamespaces(roots)}><authors>${authors.map((a) => `<author>${escText(a)}</author>`).join('')}</authors><commentList>${legacy}</commentList></comments>`
     if (tc) {
       if (!parts.threaded) {
         parts.threaded = partName(pkg, s.path, 'xl/threadedComments', 'threadedComment', 'xml')

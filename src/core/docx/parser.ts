@@ -2018,6 +2018,8 @@ export class DocxDocument {
   gone = new Map<number, number | undefined>()
   /** lists made to start at 1 again: `ParaDirty.restart` and the list its items were in → the new one */
   restarted = new Map<string, string>()
+  /** lists that were pasted: `ParaDirty.restart.apart` and the definition they were made from → their own */
+  apart = new Map<string, string>()
   /** the XML of the paragraphs written otherwise than as read (new ones, those whose content changed), see `paraXml` */
   genXml = new Map<number, string>()
   /** the paragraphs of the file with a point between their runs */

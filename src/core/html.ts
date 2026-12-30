@@ -3,10 +3,12 @@
  * (also in the worker, where a small DOM-free parser reads them).
  */
 import { awayWords, cleanAlt, outsidePicture, webAddress } from './docx/away'
+import { markerNumber } from './docx/list-starts'
 import { readOwnPara, type OwnPara } from './docx/own-para'
 import type { ImportPara } from './convert'
 import type { Inline, RunSet, RunStyle, TexMath } from './docx/types'
 import { namedColor } from './color'
+import { dict } from './dict'
 import { cssFont } from './fonts'
 import { safeHref } from './url'
 import { titleMarks } from './markdown/titles'
@@ -23,8 +25,10 @@ export interface PastedPara {
   list?: 'bullet' | 'number'
   /** nesting of the list item (0: first level), when deeper */
   level?: number
-  /** the first item of a numbered list: the number it has (`<ol start>`, else 1) */
+  /** the first item of a numbered list: the number it has (`<ol start>`, else 1); a further one that says its own (`<li value>`) */
   start?: number
+  /** an item of a numbered list: the kind of its number, where the page says it (`lowerRoman`: a `w:numFmt`) */
+  fmt?: string
   /** of a paste: the list item the paragraph is a further one of (`<li><p>a</p><p>b</p></li>`): it stands under the item's text, and has no number */
   under?: PastedPara
   /** the `<ul>` / `<ol>` the item is one of: the same object for every item of a list, so a numbered one goes on counting after what stands between two of them */
@@ -100,7 +104,7 @@ export interface PastedCell {
 const DATA_IMG = /^data:image\/(?:png|jpe?g|gif|webp|bmp|svg\+xml)[;,]/i
 export const MAX_IMG = 25_000_000
 
-type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationLine' | 'color' | 'backgroundColor' | 'fontSize' | 'fontFamily' | 'verticalAlign' | 'width' | 'height' | 'whiteSpace' | 'whiteSpaceCollapse' | 'textAlign'
+type StyleKey = 'fontWeight' | 'fontStyle' | 'textDecoration' | 'textDecorationLine' | 'color' | 'backgroundColor' | 'fontSize' | 'fontFamily' | 'verticalAlign' | 'width' | 'height' | 'whiteSpace' | 'whiteSpaceCollapse' | 'textAlign' | 'listStyleType' | 'listStyle'
 type HStyle = Partial<Record<StyleKey, string>>
 
 /** What the conversion reads of a node: a DOM node, or one of the light parser's */
@@ -195,6 +199,8 @@ function lookOf(st: HStyle): HStyle {
   for (const k of LOOK) if (st[k]) out[k] = st[k]
   const { background } = st as { background?: string }
   if (background && !out.backgroundColor) out.backgroundColor = backgroundOf(background)
+  const type = st.listStyleType || st.listStyle
+  if (type) out.listStyleType = type
   return out
 }
 
@@ -451,14 +457,35 @@ function lengthPt(v: string | null | undefined): number {
   return m ? Math.round(Number(m[1]) * (m[2]?.toLowerCase() === 'pt' ? 1 : 0.75) * 10) / 10 : 0
 }
 
-/** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`), looked for once in each declaration */
-function msoLevel(css: string): RegExpExecArray | null {
+/** the level Word gives a list paragraph (`mso-list: l0 level2 lfo1`) and what names its list, looked for once in each declaration */
+function msoList(css: string): { level: number; list: string } | null {
   for (const decl of css.split(';')) {
     const at = decl.search(/mso-list:/i)
-    const m = at < 0 ? null : /level(\d+)/i.exec(decl.slice(at + 'mso-list:'.length))
-    if (m) return m
+    if (at < 0) continue
+    const said = decl.slice(at + 'mso-list:'.length)
+    const m = /level(\d+)/i.exec(said)
+    if (m) return { level: Math.max(0, Math.min(8, Number(m[1]) - 1)), list: said.replace(m[0], '').trim().replace(/\s+/g, ' ') }
   }
   return null
+}
+
+/** the kinds of number `type` and `list-style-type` can say that a document has too */
+const KINDS: Record<string, string> = dict({ '1': 'decimal', a: 'lowerLetter', A: 'upperLetter', i: 'lowerRoman', I: 'upperRoman' })
+const CSS_KINDS: Record<string, string> = dict({
+  decimal: 'decimal', 'decimal-leading-zero': 'decimalZero', 'lower-alpha': 'lowerLetter', 'lower-latin': 'lowerLetter', 'upper-alpha': 'upperLetter',
+  'upper-latin': 'upperLetter', 'lower-roman': 'lowerRoman', 'upper-roman': 'upperRoman',
+})
+
+/** the kind of number an `<ol>` or an `<li>` says its items have */
+function kindOf(el: HElement, look: HStyle): string | undefined {
+  for (const word of (look.listStyleType || look.listStyle || '').toLowerCase().split(/\s+/)) if (CSS_KINDS[word]) return CSS_KINDS[word]
+  return KINDS[el.getAttribute('type')?.trim() ?? '']
+}
+
+/** the number in a `start` or a `value`; a blank one is none, as in a browser (`Number` would read it as 0) */
+export function numberIn(v: string | null): number | undefined {
+  const n = v?.trim() ? Number(v) : NaN
+  return Number.isInteger(n) && n >= 0 && n <= 32767 ? n : undefined
 }
 
 /** whether a style gives its element a border: a `border` that is not none, hidden or of no width ("0", "0px") */
@@ -545,6 +572,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   }
   /** an `<ol start>` being read: the number of its first item, at the depth of its items */
   let olStart: { depth: number; n: number } | null = null
+  /** the kind of number each `<ol>` says, by the `listId` of its items */
+  const kinds = new WeakMap<object, string>()
+  /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
+  const wordLists = new Map<string, { id: object; last: { n: number; fmt?: string }[] }>()
   /** the paragraph of the list item opened last */
   let item: PastedPara | null = null
   const waits = (p: PastedPara | null) => (p?.runs.every((r) => r.t === 'text' && r.text === ' ') ? p : null)
@@ -720,6 +751,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             made.start = olStart.n
             olStart = null
           }
+          if (made.list === 'number') {
+            made.start = numberIn(el.getAttribute('value')) ?? made.start
+            const fmt = kindOf(el, c.look?.(el) ?? el.style) ?? (listId && kinds.get(listId))
+            if (fmt) made.fmt = fmt
+          }
           if (read.from) made.el = el as LElement
           const own = c.paste ? readOwnPara(el.getAttribute('data-oe-p')) : undefined
           if (own) made.own = own
@@ -728,20 +764,36 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           cur = null
         } else endText()
         if (el.tagName === 'OL') {
-          // (a blank `start` is none, as in a browser; `Number` would read it as 0)
-          const n = Number(el.getAttribute('start')?.trim() || 1)
           // (every one: two lists one after the other are two lists, the second counting from 1 again)
-          olStart = { depth: nextDepth, n: Number.isInteger(n) && n >= 0 && n <= 32767 ? n : 1 }
+          olStart = { depth: nextDepth, n: numberIn(el.getAttribute('start')) ?? 1 }
         }
+        const inner = isList ? {} : listId
+        const kind = el.tagName === 'OL' && kindOf(el, c.look?.(el) ?? el.style)
+        if (inner && kind) kinds.set(inner, kind)
         const around = host
         if (c.paste && el.tagName === 'LI') host = made!
-        walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), isList ? {} : listId)
+        walk(el, st, nextList, nextDepth, !c.paste && (pre || el.tagName === 'PRE'), inner)
         host = around
         // a Word list paragraph: "mso-list: l0 level2 lfo1"
-        const mso = made && !made.list && !made.heading ? msoLevel(css) : null
+        const mso = made && !made.list && !made.heading ? msoList(css) : null
         if (made && mso) {
-          made.list = NUMBERED.test(markers.get(made) ?? '') ? 'number' : 'bullet'
-          if (Number(mso[1]) > 1) made.level = Math.min(8, Number(mso[1]) - 1)
+          const { level } = mso
+          let of = wordLists.get(mso.list)
+          if (!of) wordLists.set(mso.list, (of = { id: {}, last: [] }))
+          const marker = markers.get(made) ?? ''
+          const before = of.last[level]
+          // (one that numbers, but as no document does ("1a."), is the next one of its list)
+          const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
+          made.list = said ? 'number' : 'bullet'
+          if (level) made.level = level
+          if (said) {
+            made.listId = of.id
+            if (said.fmt) made.fmt = said.fmt
+            // (one that goes on, or begins at 1, need not say it)
+            if (said.n !== (before?.n ?? 0) + 1) made.start = said.n
+            of.last[level] = said
+          }
+          of.last.length = Math.min(of.last.length, level + 1)
         }
         // (an empty first block leaves the item waiting for its text)
         cur = own && cur === own ? waits(own) : null

@@ -162,6 +162,47 @@ export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
+/** a part that is a list many edits add to: relationships, content types */
+export const isSharedList = (path: string) => /(^|\/)_rels\/[^/]*\.rels$|^\[content_types\]\.xml$/i.test(path)
+
+/**
+ * A shared list `current`, with what an edit changed in it (`from` before, `to` after) made in it: the entries the edit
+ * added or took away, and no other, since other edits write the same part. Null: no part.
+ */
+export function patchList(current: string | null, from: string | null, to: string | null): string | null {
+  // (nothing else was written since: the part as it was, byte for byte)
+  if (current === from) return to
+  if (from === to) return current
+  const read = (xml: string | null) => {
+    const nodes = xml === null ? undefined : parseRaw(xml)
+    const root = nodes && rootEl(nodes)
+    const entries = new Map<string, RNode>()
+    for (const c of root ? kidsOf(root) : []) entries.set(getAttr(c, 'Id') ?? `${local(c.q)} ${(getAttr(c, 'Extension') ?? getAttr(c, 'PartName') ?? '').toLowerCase()}`, c)
+    return { nodes, root, entries }
+  }
+  const now = read(current)
+  const was = read(from)
+  const next = read(to)
+  const out = new Map(now.entries)
+  for (const k of was.entries.keys()) if (!next.entries.has(k)) out.delete(k)
+  const order = [...out.keys()]
+  let after = -1
+  for (const [k, n] of next.entries) {
+    const old = was.entries.get(k)
+    if (!old || serialize([old]) !== serialize([n])) {
+      if (!out.has(k)) order.splice(after + 1, 0, k)
+      out.set(k, n)
+    }
+    if (out.has(k)) after = order.indexOf(k)
+  }
+  if (!out.size && to === null) return null
+  const doc = now.root ? now : next.root ? next : was
+  if (!doc.root) return null
+  doc.root.c = order.flatMap((k) => out.get(k) ?? [])
+  doc.root.self = !doc.root.c.length
+  return serialize(doc.nodes!)
+}
+
 export class OpcPackage {
   private relsCache = new Map<string, Promise<Rels>>()
   private xmlCache = new Map<string, Promise<XEl | undefined>>()
@@ -318,15 +359,26 @@ export class OpcPackage {
     path = path.replace(/^\/+/, '')
     this.changes.set(normalize(path), { path, data })
     this.xmlCache.delete(path)
-    this.relsCache.clear()
+    this.forgetRels(path)
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
+  }
+
+  /**
+   * What was read of a part's relationships is as good as the part that holds them. (Forgotten with every change of any
+   * part, taking 40 pictures out of a deck of 300 slides read the relationships of all slides 40 times.)
+   */
+  private forgetRels(path: string) {
+    const owner = this.ownerOf(path)
+    if (owner === undefined) return
+    const key = normalize(owner)
+    for (const p of this.relsCache.keys()) if (normalize(p) === key) this.relsCache.delete(p)
   }
 
   /** Takes a change of a part back: it is what the archive has, byte for byte (or no part, where that has none). */
   restore(path: string): void {
     this.changes.delete(normalize(path.replace(/^\/+/, '')))
     this.xmlCache.delete(path)
-    this.relsCache.clear()
+    this.forgetRels(path)
     if (/\[content_types\]\.xml$/i.test(path)) this.contentTypes = undefined
   }
 

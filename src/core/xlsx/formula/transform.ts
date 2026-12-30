@@ -1,4 +1,5 @@
 /** Formula text rewriting (fill/copy, row/col insert/delete, sheet rename) and dependency extraction. */
+import { excelArity, MACRO_NAMES } from './excel-names'
 import { bracketed } from './structured'
 import { tokenize, type Token } from './lexer'
 import { parseFormula, type Ast, type WrittenOut } from './parser'
@@ -549,7 +550,7 @@ const FUTURE = new Set(
     'SHEET SHEETS SINGLE SKEW.P SORTBY STDEV.P STDEV.S SWITCH T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT TOCOL TOROW ' +
     'UNICHAR UNICODE UNIQUE VALUETOTEXT VAR.P VAR.S VSTACK WEBSERVICE WEIBULL.DIST WRAPCOLS WRAPROWS XLOOKUP XMATCH XOR Z.TEST ' +
     'ANCHORARRAY GROUPBY PIVOTBY PERCENTOF TRIMRANGE REGEXTEST REGEXEXTRACT REGEXREPLACE TRANSLATE DETECTLANGUAGE STOCKHISTORY ENCODEURL ' +
-    'IMPORTCSV IMPORTTEXT'
+    'IMPORTCSV IMPORTTEXT _TRO_ALL _TRO_LEADING _TRO_TRAILING'
   ).split(' '),
 )
 /** these are of the worksheet namespace as well */
@@ -612,7 +613,7 @@ function withoutAt(text: string): string {
 /** the names LET and LAMBDA give values and parameters in a formula (lower case) */
 function parameters(ast: Ast, out = new Set<string>()): Set<string> {
   const name = (n: Ast | undefined) => {
-    if (n?.type === 'name' && n.sheet === undefined) out.add(n.name.replace(/^\[|\]$/g, '').trim().toLowerCase())
+    if (n?.type === 'name' && n.sheet === undefined) out.add(n.name.replace(/^\[|\]$/g, '').trim().replace(/^_xlpm\./i, '').toLowerCase())
   }
   switch (ast.type) {
     case 'call':
@@ -653,10 +654,11 @@ function withParameterPrefixes(text: string): string {
   const lead = text.startsWith('=') ? 1 : 0
   return rewrite(text, (t) => {
     const src = text.slice(t.s + lead, t.e + lead)
-    if (t.t === 'name' && t.sheet === undefined && !/^\[?_xlpm\./i.test(src)) {
+    if (t.t === 'name' && t.sheet === undefined && !/^_xl(?:pm|op)\./i.test(src)) {
+      // an optional parameter is declared `_xlop.y`, without the brackets it is typed with
       const optional = /^\[.*\]$/.test(src)
-      const bare = optional ? src.slice(1, -1).trim() : src
-      if (params.has(bare.toLowerCase())) return optional ? `[_xlpm.${bare}]` : `_xlpm.${bare}`
+      const bare = (optional ? src.slice(1, -1).trim() : src).replace(/^_xlpm\./i, '')
+      if (params.has(bare.toLowerCase())) return optional ? `_xlop.${bare}` : `_xlpm.${bare}`
     }
     // a name of LET called as a function
     if (t.t === 'func' && !src.startsWith('_') && params.has(src.toLowerCase())) return `_xlpm.${src}`
@@ -766,7 +768,7 @@ function withOperators(text: string): string {
 export function stripFunctionPrefixes(text: string): string {
   if (text.includes('[')) text = withAt(text)
   if (!text.includes('_xl') && !text.includes('_XL')) return text
-  return withOperators(stripPrefixes(text))
+  return withOperators(stripPrefixes(withTrims(text)))
 }
 
 /** `Table[[#This Row],[Qty]]` as it is typed: `Table[@Qty]` (see `withThisRow`), a name of more than letters, digits, `_` and `.` in brackets of its own */
@@ -783,13 +785,40 @@ function withAt(text: string): string {
   })
 }
 
+const TRIMS: Record<string, string> = { _TRO_ALL: '.:.', _TRO_LEADING: '.:', _TRO_TRAILING: ':.' }
+
+/** `_TRO_TRAILING(A1:B9)` as it is typed: `A1:.B9` */
+function withTrims(text: string): string {
+  if (!/_TRO_/i.test(text)) return text
+  const lead = text.startsWith('=') ? 1 : 0
+  let toks: Token[]
+  try {
+    toks = tokenize(text.slice(lead))
+  } catch {
+    return text
+  }
+  const edits = new Map<number, string>()
+  for (let i = 0; i + 3 < toks.length; i++) {
+    const [f, open, ref, close] = toks.slice(i, i + 4)
+    if (f.t !== 'func' || !Object.hasOwn(TRIMS, f.v) || open.t !== 'punc' || ref.t !== 'ref' || ref.ref.kind === 'cell' || close.t !== 'punc' || close.v !== ')') continue
+    edits.set(f.s, '')
+    edits.set(open.s, '')
+    edits.set(ref.s, text.slice(ref.s + lead, ref.e + lead).replace(/:(?=[^!]*$)/, TRIMS[f.v]))
+    edits.set(close.s, '')
+  }
+  return edits.size ? rewrite(text, (t) => edits.get(t.s)) : text
+}
+
 function stripPrefixes(text: string): string {
   return rewrite(text, (t) => {
     const src = text.slice(text.startsWith('=') ? t.s + 1 : t.s, text.startsWith('=') ? t.e + 1 : t.e)
     // (the names of LET and the parameters of LAMBDA have a prefix of their own)
+    if (t.t === 'name' && t.sheet === undefined && /^_xlop\./i.test(src)) return `[${src.slice(6)}]`
     if (t.t === 'name' && t.sheet === undefined && /_xlpm\./i.test(src)) return src.replace(/^(\[?)_xlpm\./i, '$1')
     if (t.t !== 'func') return undefined
     if (/^_xlpm\./i.test(src)) return src.slice(6)
+    // (what the save marks as a function of no program — a macro command, wrong arguments — it marks again: `xludf`)
+    if (/^_xludf\./i.test(src)) return MACRO_NAMES.has(src.slice(7).toUpperCase()) || excelArity(src.slice(7).toUpperCase()) ? src.slice(7) : undefined
     const bare = src.replace(/^_xlfn\.(?:_xlws\.)?/i, '')
     return bare !== src && isNew(bare) ? bare : undefined
   })

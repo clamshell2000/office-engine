@@ -11,7 +11,7 @@
  */
 import type { Block, Inline, Paragraph, Table, TexMath } from './docx/types'
 import { headingRun, paragraphOrder, type ImportPara } from './convert'
-import { element, isBlock, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
+import { element, isBlock, numberIn, sourceChars, styleOf, type Ctx, type LElement, type LNode, type LText, type PastedPara } from './html'
 import { NOWHERE, placeOf, type Place } from './htmlcss'
 import { importParas, indentSteps } from './htmlimport'
 import { missing, type KeptPara } from './htmlkept'
@@ -1221,8 +1221,9 @@ interface Splice {
 interface Written {
   list: number
   html: string
-  /** the number a numbered item has */
+  /** the number a numbered item has, and its level */
   num?: number
+  level?: number
 }
 
 const LISTS = new Set(['UL', 'OL'])
@@ -1404,7 +1405,7 @@ class Edits {
       if (box) inner = element_(tagOf(box), start(box), inner)
       // (a paragraph that becomes an item: what its element says, the item says)
       const was = !item && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit) : undefined
-      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num }
+      return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, level: d.p?.pd?.ilvl ?? d.p?.ilvl ?? 0 }
     }
     const el = model && !model.item && model.own && !model.atom ? model.el : undefined
     const like = h ? el && el.tagName === `H${h}` : el && /^(?:P|DIV|PRE)$/.test(el.tagName)
@@ -1415,6 +1416,11 @@ class Edits {
     // (a line break right after `<pre>` is not of the text: one the text begins with needs another before it)
     if (tag === 'pre' && /^[\r\n]/.test(inner)) inner = this.w.file.eol + inner
     return { list: 0, html: element_(tag, like ? start(el!) : made(tag), inner) }
+  }
+
+  /** whether `b` is the next item of the list of `a`: a numbered one without the number after is of another list (two were pasted, one after the other) */
+  private goesOn(a: Written, b: Written): boolean {
+    return a.list === b.list && (b.list !== 2 || a.level !== b.level || a.num === undefined || b.num === a.num + 1)
   }
 
   /** elements one after another, items of a kind that follow each other in one list */
@@ -1428,7 +1434,8 @@ class Edits {
       }
       const tag = this.w.name(list === 2 ? 'ol' : 'ul')
       let body = ''
-      while (n < items.length && items[n].list === list) body += sep + items[n++].html
+      do body += sep + items[n++].html
+      while (n < items.length && this.goesOn(items[n - 1], items[n]))
       out.push(`<${tag}${list === 2 && num !== undefined && num !== 1 ? ` start="${num}"` : ''}>${body}${sep}</${tag}>`)
     }
     return out
@@ -1536,7 +1543,7 @@ class Edits {
     /** how many of the last are items of the list `N` begins in, and go into it */
     const trailing = () => {
       let n = items.length
-      if (N?.item?.parent) while (n && items[n - 1].list === listKind(N.item.parent)) n--
+      if (N?.item?.parent) while (n && items[n - 1].list === listKind(N.item.parent) && (n === items.length || this.goesOn(items[n - 1], items[n]))) n--
       return n
     }
     // What follows the item's first text is inside the item too: a block, or a list in it. The new paragraphs go between,
@@ -1559,7 +1566,7 @@ class Edits {
     if (P?.item?.parent && !(N?.item && within(N.item, P.item))) {
       const kind = listKind(P.item.parent)
       let lead = 0
-      while (lead < items.length && items[lead].list === kind) lead++
+      while (lead < items.length && items[lead].list === kind && (!lead || this.goesOn(items[lead - 1], items[lead]))) lead++
       const sep = this.between(P.item.from)
       const rest = items.slice(lead)
       const list = P.item.parent
@@ -1622,6 +1629,45 @@ class Edits {
     } else this.put(from, to, this.wrap(items, sep).join(sep))
   }
 
+  /**
+   * An item that is gone may have said the number the ones after it went on from (`<li value="4">`): the next one that
+   * stays says it then. So does one that took the place, and the number, of an item of another list (a deletion from one
+   * list into the next). `members`: the paragraphs of the file in each list.
+   */
+  private keepNumbers(members: Map<LElement, number[]>, relisted: Set<number>) {
+    const { doc, plan: p, paras } = this
+    for (const [list, m] of members) {
+      if (list.tagName !== 'OL' || list.from < 0) continue
+      // (and only then: a list no deletion reached is not looked at)
+      if (m.every((i) => p.of[i] >= 0 && doc[p.of[i]].pid === paras[i].pid)) continue
+      let before = -1
+      const seen = new Set<LElement>()
+      for (const i of m) {
+        const j = p.of[i]
+        const li = paras[i].item!
+        const further = paras[i].el !== li && seen.has(li)
+        seen.add(li)
+        const num = j >= 0 ? doc[j].num : undefined
+        if (num === undefined || relisted.has(j) || doc[j].unit.list !== 2 || further) continue
+        // the number it has by itself: the one after the item before, and after the new ones that go on from that
+        let at = before >= 0 ? doc[before].num! : (numberIn(list.getAttribute('start')) ?? 1) - 1
+        let k = before + 1
+        if (before < 0) for (k = j; k && p.home[k - 1] < 0; ) k--
+        for (; k < j; k++) if (p.home[k] < 0 && doc[k].unit.list === 2 && doc[k].num === at + 1) at++
+        const goes = num === at + 1
+        before = j
+        const said = li.getAttribute('value')
+        if (said === null) {
+          if (!goes) this.put(li.from + 3, li.from + 3, ` value="${num}"`, -0.5)
+        } else if (numberIn(said) !== num) {
+          // (its text went to an item with another number)
+          const at = /\svalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/i.exec(this.src.slice(li.from, li.inner))
+          if (at) this.put(li.from + at.index, li.from + at.index + at[0].length, goes ? '' : ` value="${num}"`, -0.5)
+        }
+      }
+    }
+  }
+
   // ------------------------------------------------------------ the whole
 
   run() {
@@ -1655,7 +1701,8 @@ class Edits {
     })
     for (const [list, kind] of renamed) {
       const tag = w.name(kind === 2 ? 'ol' : 'ul')
-      this.put(list.from, list.from + list.tagName.length + 1, `<${tag}`)
+      const num = kind === 2 ? doc[of[members.get(list)![0]]]?.num : undefined
+      this.put(list.from, list.from + list.tagName.length + 1, `<${tag}${num !== undefined && num !== 1 ? ` start="${num}"` : ''}`)
       if (list.to > list.innerEnd) this.put(list.innerEnd, list.to, `</${tag}>`)
     }
     // what stays in its place
@@ -1726,6 +1773,7 @@ class Edits {
       fresh = []
       before = N
     }
+    this.keepNumbers(members, relisted)
     // what is gone
     paras.forEach((f, i) => {
       if (of[i] >= 0) return

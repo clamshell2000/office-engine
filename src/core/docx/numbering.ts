@@ -57,6 +57,21 @@ function letters(n: number): string {
   return ch.repeat(Math.floor((n - 1) / 26) + 1)
 }
 
+/** the number that `formatNumber` writes as `text`: of the kinds a page, or Word's text for one, can have */
+export function readNumber(text: string, fmt: string): number | undefined {
+  const low = text.toLowerCase()
+  let n = 0
+  if (/^decimal/.test(fmt)) n = /^\d{1,5}$/.test(text) ? Number(text) : -1
+  else if (/Letter$/.test(fmt)) n = (low.length - 1) * 26 + low.charCodeAt(0) - 96
+  else for (let i = 0; i < low.length; i++) {
+    const [a, b] = [ROMAN[low[i]], ROMAN[low[i + 1]] ?? 0]
+    if (!a) return undefined
+    n += a < b ? -a : a
+  }
+  return n >= 0 && n <= 32767 && formatNumber(n, fmt) === text ? n : undefined
+}
+const ROMAN: Record<string, number> = dict({ i: 1, v: 5, x: 10, l: 50, c: 100, d: 500, m: 1000 })
+
 /** a sequence of letters / syllables that repeats as doubled marks (a, b … z, aa, bb …) */
 function alphabetic(n: number, alpha: string): string {
   const chars = [...alpha]

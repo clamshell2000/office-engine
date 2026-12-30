@@ -49,7 +49,7 @@ export function ListCard(props: { id: string; style: CSSProperties; data?: ListV
  * The list the selected cells take: its values typed here, or the cells that hold them; whether another value is
  * refused. `had`: the validation of the first of the cells, to start from (one of another kind is replaced).
  */
-export function ValidationDialog(props: { cells: string; had?: CellValidation; onApply: (rule: ListRule | null) => void; onClose: () => void }) {
+export function ValidationDialog(props: { cells: string; had?: CellValidation; onApply: (rule: ListRule | null) => void | Promise<string | undefined>; onClose: () => void }) {
   const str = useStrings()
   const Dialog = useHostUI().Dialog ?? DefaultDialog
   const list = props.had?.type === 'list' ? props.had : undefined
@@ -63,10 +63,16 @@ export function ValidationDialog(props: { cells: string; had?: CellValidation; o
   }, [kind])
   const rule = (): ListRule => (kind === 'range' ? { source: source.trim().replace(/^=/, ''), strict } : { values: values.split(/[\n,]/).map((v) => v.trim()).filter((v) => v !== ''), strict })
   const empty = kind === 'range' ? !source.trim() : !values.trim()
-  const done = () => {
-    if (empty) return
-    props.onClose()
-    props.onApply(rule())
+  /** why the rule was not taken: the dialog stays for it to be put right */
+  const [bad, setBad] = useState<string>()
+  const sent = useRef(false)
+  const done = async () => {
+    if (empty || sent.current) return
+    sent.current = true
+    const refused = await props.onApply(rule())
+    sent.current = false
+    if (refused) setBad(refused)
+    else props.onClose()
   }
   const actions: DialogAction[] = [
     ...(props.had
@@ -98,14 +104,15 @@ export function ValidationDialog(props: { cells: string; had?: CellValidation; o
         </label>
       </div>
       {kind === 'values' ? (
-        <textarea ref={field} rows={4} lang="" value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => setValues(e.target.value)} />
+        <textarea ref={field} rows={4} lang="" value={values} aria-label={str.xlsx.validationValues} placeholder={str.xlsx.validationValuesHint} onChange={(e) => (setValues(e.target.value), setBad(undefined))} />
       ) : (
-        <input ref={field} value={source} aria-label={str.xlsx.validationRange} placeholder={str.xlsx.validationRangeHint} spellCheck={false} autoComplete="off" onChange={(e) => setSource(e.target.value)} />
+        <input ref={field} value={source} aria-label={str.xlsx.validationRange} placeholder={str.xlsx.validationRangeHint} spellCheck={false} autoComplete="off" onChange={(e) => (setSource(e.target.value), setBad(undefined))} />
       )}
       <label className="de-dv-opt">
         <input type="checkbox" checked={strict} onChange={(e) => setStrict(e.target.checked)} />
         {str.xlsx.validationStrict}
       </label>
+      {bad && kind === 'range' && <div className="de-dialog-note" role="alert">{bad}</div>}
       {props.had && !list && <div className="de-dialog-note">{str.xlsx.validationOther}</div>}
     </Dialog>
   )

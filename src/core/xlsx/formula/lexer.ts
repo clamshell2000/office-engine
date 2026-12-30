@@ -284,6 +284,12 @@ export function tokenize(src: string): Token[] {
         i = r.end
         continue
       }
+      // an optional parameter of LAMBDA as a file declares it
+      if (/^_xlop\./i.test(word)) {
+        out.push({ t: 'name', v: `[${word.slice(6)}]`, s, e: j })
+        i = j
+        continue
+      }
       const up = word.toUpperCase()
       if (up === 'TRUE' || up === 'FALSE') {
         out.push({ t: 'bool', v: up === 'TRUE', s, e: j })

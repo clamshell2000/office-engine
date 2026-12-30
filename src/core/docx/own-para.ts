@@ -8,6 +8,8 @@ export interface OwnPara {
   /** the indent at the paragraph's start; `rtl`: of a right-to-left one, whose start is its right side */
   indL?: number
   rtl?: true
+  /** the first item of its list, which begins at another number than 1: the number is the list's, not where the copy was cut */
+  first?: true
 }
 
 const ALIGNS = ['left', 'center', 'right', 'justify', 'distribute']
@@ -21,12 +23,13 @@ export function readOwnPara(value: string | null | undefined): OwnPara | undefin
     return undefined
   }
   if (!x || typeof x !== 'object') return undefined
-  const { style, align, indL, rtl } = x as Record<string, unknown>
+  const { style, align, indL, rtl, first } = x as Record<string, unknown>
   const out: OwnPara = {}
   if (typeof style === 'string' && style && style.length <= 255) out.style = style
   if (ALIGNS.includes(align as string)) out.align = align as OwnPara['align']
   // (a page is at most 1584 pt wide)
   if (typeof indL === 'number' && indL >= -1584 && indL <= 1584 && indL) out.indL = indL
   if (rtl === true) out.rtl = true
+  if (first === true) out.first = true
   return out
 }

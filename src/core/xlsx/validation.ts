@@ -34,6 +34,8 @@ export const IN_EXT = 1_000_000
 export const MAX_VALIDATIONS = 100_000
 /** what is said of a value a list refuses when the file has no message of its own (the view says it in its language) */
 export const LIST_REFUSED = 'This cell takes a value of its list only.'
+/** what is said of a source of a list that names no cells */
+export const LIST_SOURCE_BAD = 'The cells of the list are not given as a range that reads: write them like $A$1:$A$9 or Sheet2!$A$1:$A$9, or as a defined name.'
 /** characters the typed values of a list take at most, commas included (Excel's limit for the formula of a validation) */
 export const LIST_TEXT_MAX = 255
 

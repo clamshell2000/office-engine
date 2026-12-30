@@ -193,6 +193,25 @@ describe('xlsx: data validation', () => {
     expect(v.errors.filter((e) => !e.includes('[office-engine]'))).toEqual([])
   })
 
+  test('a source that names no cells is refused: the dialog stays and says so, and is applied once it is put right', async () => {
+    const v = await open({ tail: '' })
+    await select(v, 'B2')
+    await v.btn('Data validation').click()
+    await dialog(v).waitFor()
+    await dialog(v).getByText('Values held by cells').click()
+    await dialog(v).locator('input:not([type])').fill('Small Large')
+    await dialog(v).locator('.de-btn-primary').click()
+    expect(await dialog(v).getByRole('alert').innerText()).toContain('range')
+    await dialog(v).locator('input:not([type])').fill('$E$1:$E$3')
+    await dialog(v).locator('.de-btn-primary').click()
+    await dialog(v).waitFor({ state: 'detached' })
+    await button(v).waitFor()
+    await button(v).click()
+    await card(v).locator('.de-listcard-item').first().waitFor()
+    expect(await items(v)).toEqual(['S', 'M', 'L'])
+    expect(v.errors.filter((e) => !e.includes('[office-engine]'))).toEqual([])
+  })
+
   test('a view that cannot edit has no list button', async () => {
     const v = await open({ editable: false })
     await select(v, 'B2')

@@ -574,9 +574,11 @@ export interface ParaDirty {
   ilvl?: number
   /**
    * It is an item of the list that starts at 1 again, not of the one it was in: `id` names that new list (one for each
-   * "Restart at 1"; all items moved there have the same), `lvl` is the level that starts at 1
+   * "Restart at 1"; all items moved there have the same), `lvl` is the level that starts at 1.
+   * Of a list that was pasted (see list-starts.ts): `start`, the number that level starts at instead; `fmts`, the kind of
+   * number of a level, by level; `apart`: the lists with the same one count together, and apart from the document's
    */
-  restart?: { id: number; lvl: number }
+  restart?: { id: number; lvl: number; start?: number; fmts?: Record<number, string>; apart?: number }
   indL?: number
   /** the indent at the end of the lines, in pt */
   indR?: number

@@ -160,7 +160,7 @@ describe('xlsx: the saved file is a valid workbook', () => {
     await o.set(0, 'A1', '1e999')
     await o.set(0, 'A2', '-1e999')
     await o.set(0, 'A3', '=A1*2')
-    await o.set(0, 'A4', '=1e308*10')
+    await o.set(0, 'A4', '=1e307*100')
     const saved = await o.save()
     const xml = await saved.text('xl/worksheets/sheet1.xml')
     expect(xml).not.toContain('Infinity')

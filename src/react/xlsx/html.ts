@@ -121,6 +121,48 @@ export async function writeCopy(text: string, id: string, look?: Parameters<type
   await navigator.clipboard.writeText(text)
 }
 
+/** a copy whose cells are read after its event: `write` puts them on the clipboard, `drop` leaves the clipboard as it is */
+export interface LaterCopy {
+  id: string
+  write(text: string, look?: Parameters<typeof copyHtml>[2]): Promise<void>
+  drop(): void
+}
+
+/**
+ * In a copy event, for cells that are not there yet. The clipboard gets the mark of the copy at once, so that it never
+ * holds on to what was copied before (a paste here waits for the cells); and a write is begun in the event, its parts
+ * to come, which browsers that ask for a gesture of the user still allow however long the reading takes. Where there
+ * is none to begin, or it is refused, `writeCopy` tries when the cells are there.
+ */
+export function laterCopy(data: DataTransfer): LaterCopy {
+  const id = newCopyId()
+  data.setData('text/plain', '')
+  data.setData('text/html', copyMark(id))
+  let give: (parts: [string, string] | null) => void = () => {}
+  const got = new Promise<[string, string]>((ok, no) => (give = (parts) => (parts ? ok(parts) : no(new Error('no copy')))))
+  got.catch(() => {})
+  let early: Promise<boolean> | undefined
+  try {
+    const part = (i: 0 | 1, type: string) => {
+      const blob = got.then((parts) => new Blob([parts[i]], { type }))
+      blob.catch(() => {})
+      return blob
+    }
+    early = navigator.clipboard.write([new ClipboardItem({ 'text/plain': part(0, 'text/plain'), 'text/html': part(1, 'text/html') })]).then(() => true, () => false)
+  } catch {
+    // (no such thing here)
+  }
+  return {
+    id,
+    drop: () => give(null),
+    async write(text, look) {
+      const html = copyHtml(id, text, look)
+      give(html ? [text, html] : null)
+      if (!(html && early && (await early))) await writeCopy(text, id, look)
+    },
+  }
+}
+
 /** the text and the HTML of the clipboard, asked for outside a paste event (undefined: the browser gives the text only) */
 export async function readClipboard(): Promise<{ text: string; html: string | undefined }> {
   const clipboard = navigator.clipboard

@@ -6,6 +6,9 @@
 import { colName } from '../../xlsx/workbook'
 import { ERRORS, latin1, utf16 } from './biff'
 import { FUNCS } from './ftab'
+import { quoteSheet } from '../../xlsx/formula/refs'
+
+export { quoteSheet }
 
 export class Unsupported extends Error {}
 
@@ -27,12 +30,6 @@ export interface FormulaEnv {
 const XLFN_2007 = new Set(['IFERROR', 'SUMIFS', 'COUNTIFS', 'AVERAGEIF', 'AVERAGEIFS'])
 
 const BINARY: Record<number, string> = { 0x03: '+', 0x04: '-', 0x05: '*', 0x06: '/', 0x07: '^', 0x08: '&', 0x09: '<', 0x0a: '<=', 0x0b: '=', 0x0c: '>=', 0x0d: '>', 0x0e: '<>', 0x0f: ' ', 0x10: ',', 0x11: ':' }
-
-/** a sheet name as a formula writes it: quoted when it is not a plain name */
-export function quoteSheet(name: string): string {
-  if (/^[A-Za-z_À-￿][\w.À-￿]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) && !/^R\d*C?\d*$/i.test(name) && !/^(TRUE|FALSE)$/i.test(name)) return name
-  return `'${name.replace(/'/g, "''")}'`
-}
 
 /** a number as formula text */
 export function numText(v: number): string {

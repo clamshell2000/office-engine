@@ -1,3 +1,4 @@
+import type { DocComment } from '../comments'
 import type { ColumnRename } from './formula/transform'
 import type { Fill, ShownSigns } from './numfmt'
 
@@ -591,6 +592,8 @@ export type HeaderRename = ColumnRename & { sheet: string; area: Range }
 export type NotCopied = 'controls' | 'objects' | 'slicers' | 'timelines' | 'queries'
 
 export interface XlsxEditResult {
+  /** `xlsx.comment` in a room: what the comment was */
+  was?: DocComment | null
   /** the chart sheets, where the sheets changed: they stand among them */
   chartSheets?: ChartSheetInfo[]
   /** *Replace all*: how many cells show another text now, and how many hold the text and show what they did (results of formulas, dates, parts of a number format, numbers that read the same, rows the filter hides); `long`: the cells left because they would hold more than a cell does */
@@ -615,6 +618,8 @@ export interface XlsxEditResult {
   imported?: boolean
   /** the edit is an Undo: it takes back the last change not taken back yet */
   undone?: boolean
+  /** in a room: an Undo or Redo of a comment with nothing left to take back (others deleted or answered it) */
+  stale?: boolean
   /** `range` stands for the sheet (rows or columns inserted, their sizes, a filter…), not for cells that changed */
   sheetwide?: boolean
   /** style entries appended to the workbook (index → css/format) */
@@ -957,6 +962,18 @@ export const LIMIT_MESSAGE = {
   nest: `A formula can nest ${EXCEL_NEST} functions inside one another at most, Excel's limit.`,
   args: `A function can take ${EXCEL_ARGS} arguments at most, Excel's limit.`,
   text: `A text inside a formula can be ${EXCEL_TEXT} characters long at most, Excel's limit.`,
+}
+
+/** how a formula Excel cannot read is refused, after the name of the function where one is at fault (`ExcelFault`) */
+export const FAULT_MESSAGE = {
+  few: 'Too few arguments for this function.',
+  many: 'Too many arguments for this function.',
+  range: 'This argument of the function has to be a range of cells.',
+  twice: 'The same name is used twice.',
+  noName: 'A name has to stand here.',
+  empty: 'There is nothing to calculate: the last argument is empty.',
+  rc: 'C and R mean a column and a row: they cannot be names.',
+  big: 'The number is larger than Excel takes (9.99999999999999E+307).',
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */

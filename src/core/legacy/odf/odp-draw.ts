@@ -41,6 +41,9 @@ export interface Drawn {
 }
 
 const MAX_NEST = 16
+/** whether an `svg:d` is one straight piece (one that is says so in a few characters: a long one is not matched, which took minutes) */
+const STRAIGHT = /^\s*M[\s,]*-?[\d.]+[\s,]+-?[\d.]+\s*(?:[HV]\s*-?[\d.]+|L?[\s,]*-?[\d.]+[\s,]+-?[\d.]+)\s*$/i
+const straight = (d: string) => d.length <= 200 && STRAIGHT.test(d)
 const WEB = new Set(['png', 'jpeg', 'gif', 'bmp', 'svg', 'webp'])
 const OFFICE = new Set(['emf', 'wmf', 'tiff'])
 
@@ -93,7 +96,10 @@ export class Drawer {
   private nv(tag: string, el: ONode | undefined, kind: string, extra: string, ph?: string): string {
     const id = ++this.env.ids.n
     const name = el?.attrs['draw:name'] || `${kind} ${id}`
-    return `<p:nv${tag}Pr><p:cNvPr id="${id}" name="${escAttr(name)}"${el ? descrOf(el) : ''}/>${extra}<p:nvPr>${ph ?? ''}</p:nvPr></p:nv${tag}Pr>`
+    // LibreOffice writes the visibility of a shape as drawooo:display; keep the shape in the file, hidden
+    const display = el?.attrs['drawooo:display']
+    const hidden = display === 'none' || display === 'printer' ? ' hidden="1"' : ''
+    return `<p:nv${tag}Pr><p:cNvPr id="${id}" name="${escAttr(name)}"${el ? descrOf(el) : ''}${hidden}/>${extra}<p:nvPr>${ph ?? ''}</p:nvPr></p:nv${tag}Pr>`
   }
 
   /** the drawings of a page (or group), back to front */
@@ -136,6 +142,9 @@ export class Drawer {
       case 'draw:a': {
         // a linked drawing: the drawing itself
         const inner = children(el).find((k) => k.name.startsWith('draw:'))
+        const display = el.attrs['drawooo:display']
+        if (inner && (display === 'none' || display === 'printer'))
+          return this.drawable({ ...inner, attrs: { ...inner.attrs, 'drawooo:display': display } }, nest + 1)
         return inner ? this.drawable(inner, nest + 1) : undefined
       }
       default:
@@ -382,15 +391,16 @@ export class Drawer {
     const { env } = this
     const [family, name] = styleOf(el, env.masterName)
     const props = env.styles.full(family, name, env.master)
-    // a routed connector with its path (in 1/100 mm on the page)
-    if (el.name === 'draw:connector' && el.attrs['svg:d']) {
+    // a routed connector with its path (in 1/100 mm on the page); one that is a single straight piece is a line
+    if (el.name === 'draw:connector' && el.attrs['svg:d'] && !straight(el.attrs['svg:d'])) {
       const b = svgPathBounds(el.attrs['svg:d'])
       if (b) {
         const k = 72 / 2540
         const box: Box = { x: b[0] * k, y: b[1] * k, w: (b[2] - b[0]) * k, h: (b[3] - b[1]) * k, rot: 0, flipH: false, flipV: false }
         const geom = svgPathGeom(el, box.w, box.h, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
         if (geom) {
-          const xml = `<p:cxnSp>${this.nv('CxnSp', el, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:cxnSp>`
+          // (PowerPoint takes a connector with a preset shape only: a route of its own is a shape, not filled)
+          const xml = `<p:sp>${this.nv('Sp', el, 'Connector', '<p:cNvSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:sp>`
           return { xml, box }
         }
       }

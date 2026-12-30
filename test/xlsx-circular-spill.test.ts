@@ -142,7 +142,8 @@ describe('a circle through a spill that is broken', () => {
   test('by a cell in the way of the spill: what was in the circle through it is computed', async () => {
     const out = await play([['D3', '=B4:B6+1'], ['B4', '=D5+1'], ['D4', '2']])
     expect(out[1]).toBe('B4=0 D3=0 Z1=0')
-    expect(out[2]).toBe('B4=1 D3=#SPILL! D4=2 Z1=0')
+    // (a file cannot hold #SPILL! as a value: the blocked formula is written as #VALUE!, and computed again when read)
+    expect(out[2]).toBe('B4=1 D3=#VALUE! D4=2 Z1=0')
   })
 
   test('by the removal of one of its formulas', async () => {

@@ -906,6 +906,49 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const room = (area.w * 0.85) / n
   let angle = 0
   let wrapped: string[][] | null = null
+  // (every how many bands of `of` px a label of `space` px has room)
+  const every = (space: number, of: number) => catAxis?.skip ?? (Math.max(1, Math.ceil(space / Math.max(1e-6, of))) || 1)
+  // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
+  const dateLabels = (band: number, space: number): { i: number; text: string }[] => {
+    const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
+    const major = catAxis?.major !== undefined && catAxis.major >= 1 ? Math.floor(catAxis.major) : undefined
+    let stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
+    let step = major ?? every(space, band)
+    // (a major unit shorter than a band would put more than one label at it)
+    if (major && step * DAYS[stepUnit] < DAYS[unit]) [step, stepUnit] = [1, unit]
+    // left to Excel, steps of a month and more are whole months (1, 2, 3 or 6) or years, not so many days
+    if (!major && catAxis?.skip === undefined) {
+      if (stepUnit === 'days' && step >= 28) [step, stepUnit] = [Math.ceil(step / 31), 'months']
+      if (stepUnit === 'months' && step > 6) [step, stepUnit] = [Math.ceil(step / 12), 'years']
+      else if (stepUnit === 'months' && step > 3) step = 6
+    }
+    const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
+    const k = major && ticks.length > 1 ? every(space, (ticks[1].i - ticks[0].i) * band) : 1
+    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, f, m.date1904) }))
+  }
+  const wide = (lines: string[]) => highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
+  // (two that touch by less than half a pixel are two still)
+  const TOUCH = 0.5
+  // these labels in a row, about `need` px apart, each in one line or `wrapped` at the distance to its neighbours: fewer
+  // where two of them would meet, as a date between the points can have a longer name than theirs
+  const dateRow = (band: number, need: number, wrapped: boolean) => {
+    let count = 0
+    for (let tries = 0; ; tries++) {
+      const ticks = dateLabels(band, need)
+      const gaps = ticks.map((t, k) => (k ? (t.i - ticks[k - 1].i) * band : Infinity))
+      const at = ticks.map((t, k) => ({ ...t, lines: wrapped ? wrap([t.text], Math.max(8, Math.min(gaps[k], gaps[k + 1] ?? Infinity) - 2), catT.size, catT.bold) : [t.text] }))
+      const widths = at.map((t) => wide(t.lines))
+      // how much of the distance to the last one a label and that one take, at the narrowest place
+      const taken = highest([0, ...gaps.slice(1).map((gap, k) => ((widths[k] + widths[k + 1]) / 2 + (wrapped ? 2 : -TOUCH)) / Math.max(1e-6, gap))])
+      // (over some months, steps of three weeks would be at any day of them, and name some months twice)
+      const uneven = wrapped && !catAxis?.major && span > 90 && unit === 'days' && need < 28 * band && (need > 14 * band || ticks.some((t, k) => k > 0 && t.text === ticks[k - 1].text))
+      if ((taken <= 1 && !uneven) || catAxis?.skip || tries > 20) return { at, fits: taken <= 1 }
+      if (uneven) need = 28 * band
+      else need = Math.max(need * taken, (Math.ceil(need / band) + 0.5) * band) * (at.length === count ? 1.2 : 1)
+      count = at.length
+    }
+  }
+  let wrappedDates: { i: number; text: string; lines: string[] }[] | null = null
   if (showCats && !horizontal && !table) {
     if (catAxis?.rot !== undefined) angle = catAxis.rot
     else if (catTextW + 2 > room) {
@@ -913,6 +956,13 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       const widest = highest(ws.flatMap((l) => l.map((x) => textWidth(x, catT.size, catT.bold))))
       if (widest + 2 <= room && highest(ws.map((l) => l.length)) * catLh <= area.h * 0.4) wrapped = ws
       else angle = -45
+      if (wrapped && byDate) {
+        // (as many as have room for their longest word)
+        const word = highest(ws.flatMap((l) => l.flatMap((x) => x.split(' ').map((w) => textWidth(w, catT.size, catT.bold)))))
+        const row = dateRow((fixed?.w ?? area.w * 0.85) / units, word + 2, true)
+        if (row.fits && highest(row.at.map((t) => t.lines.length)) * catLh <= area.h * 0.4) (wrappedDates = row.at), (wrapped = row.at.map((t) => t.lines))
+        else (wrapped = null), (angle = -45)
+      }
     }
   }
   const rad = (Math.abs(angle) * Math.PI) / 180
@@ -1094,33 +1144,18 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   if (showCats && !table) {
     // wrapped labels were made to fit their categories: all of them are shown
     const space = horizontal ? catLh : angle ? catLh / Math.max(0.2, Math.sin(rad)) : wrapped ? 0 : catTextW + 2
-    // (a band is a fraction of a pixel where a series has more points than the plot is wide)
-    const every = (of: number) => catAxis?.skip ?? (Math.max(1, Math.ceil(space / Math.max(1e-6, of))) || 1)
-    let shown: { i: number; text: string; k?: number }[]
-    if (byDate) {
-      // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
-      const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
-      const major = catAxis?.major !== undefined && catAxis.major >= 1 ? Math.floor(catAxis.major) : undefined
-      let stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
-      let step = major ?? every(band)
-      // left to Excel, steps of a month and more are whole months (1, 2, 3 or 6) or years, not so many days
-      if (!major && catAxis?.skip === undefined) {
-        if (stepUnit === 'days' && step >= 28) [step, stepUnit] = [Math.ceil(step / 31), 'months']
-        if (stepUnit === 'months' && step > 6) [step, stepUnit] = [Math.ceil(step / 12), 'years']
-        else if (stepUnit === 'months' && step > 3) step = 6
-      }
-      const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
-      const k = major && ticks.length > 1 ? every((ticks[1].i - ticks[0].i) * band) : 1
-      shown = ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, f, m.date1904) }))
-    } else {
-      const k = every(band)
+    let shown: { i: number; text: string; lines?: string[] }[]
+    if (byDate) shown = wrappedDates ?? (angle || horizontal ? dateLabels(band, space) : dateRow(band, space, false).at)
+    else {
+      const k = every(space, band)
       shown = []
-      for (let at = 0; at < cats.length; at += k) shown.push({ i: before + at, text: cats[at], k: at })
+      for (let at = 0; at < cats.length; at += k) shown.push({ i: before + at, text: cats[at], lines: wrapped?.[at] })
     }
     const o = { size: catT.size, color: catT.color, bold: catT.bold, font: catT.font }
     const up = catSide.dir > 0
     const axisY = acrossY(catSide.lab)
     const axisX = acrossX(catSide.lab)
+    let last: { x: number; w: number } | undefined
     for (const c of shown) {
       const mid = unitMid(c.i)
       if (horizontal) {
@@ -1134,7 +1169,15 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
         const y = axisY - catSide.dir * (4 + (catLh / 2) * Math.cos(rad))
         const text = ellipsis(c.text, turnedMax, catT.size, catT.bold)
         words.raw(`<g transform="rotate(${Math.round(angle * 100) / 100} ${Math.round(mid)} ${Math.round(y)})">`).text(mid, y, text, { ...o, anchor: angle < 0 !== up ? 'end' : 'start' }).raw('</g>')
-      } else if (wrapped && c.k !== undefined) words.text(mid, rowY(catSide, catLh, wrapped[c.k].length), wrapped[c.k], { ...o, anchor: 'middle' })
+      } else if (byDate) {
+        const lines = c.lines ?? [c.text]
+        const w = wide(lines)
+        const x = inChart(mid, w / 2, chartSize.w)
+        // (one moved in from the chart's edge, or in a plot narrower than was reckoned with, has no room beside the last)
+        if (last && Math.abs(x - last.x) < (w + last.w) / 2 - TOUCH) continue
+        last = { x, w }
+        words.text(x, rowY(catSide, catLh, lines.length), lines, { ...o, anchor: 'middle' })
+      } else if (c.lines) words.text(mid, rowY(catSide, catLh, c.lines.length), c.lines, { ...o, anchor: 'middle' })
       else words.text(acrossLabel(mid, c.text, catT), rowY(catSide, catLh), c.text, { ...o, anchor: 'middle' })
     }
     // the outer levels, each name over the categories it spans, lines between the groups
@@ -1227,6 +1270,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
 }
 
 const CLIP_MARGIN = 6
+
+/** the most days a unit has */
+const DAYS = { days: 1, months: 31, years: 366 }
 
 /** the base unit Excel picks for dates left to it: years where they all fall on one day of the year, months where they
  *  all fall on one day of the month, else days */

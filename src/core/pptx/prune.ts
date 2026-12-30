@@ -62,6 +62,33 @@ export async function idleLinks(pkg: OpcPackage, slide: string): Promise<Set<str
   return new Set(made.filter((r) => !named.has(r.id)).map((r) => r.id))
 }
 
+/**
+ * The relationships of `slide` to parts that are not there, which it does not name: of a link pasted to a slide that an
+ * Undo then took away again (kept for its Redo). PowerPoint does not open a file with one.
+ */
+export async function lostRels(pkg: OpcPackage, slide: string): Promise<string[]> {
+  const lost = [...(await pkg.rels(slide)).values()].filter((r) => !r.external && !pkg.has(r.target))
+  if (!lost.length) return []
+  const named = namedIn(await pkg.text(slide))
+  return lost.filter((r) => !named.has(r.id)).map((r) => r.id)
+}
+
+/**
+ * Takes out of `n` (paragraphs, or a shape) the links whose relationship `rels` has not: built on a template kept from
+ * before their slide was deleted, they would name nothing. (A link that says no id, as an action button's to the next
+ * slide, stays.)
+ */
+export function dropDeadLinks(n: RNode, rels: Rels) {
+  const had = n.c.length
+  n.c = n.c.filter((c) => {
+    if (!isNode(c) || !/^hlink(Click|MouseOver|Hover)$/.test(local(c.q))) return true
+    const id = getAttr(c, 'id', true)
+    return !id || rels.has(id)
+  })
+  if (had && !n.c.length) n.self = true
+  for (const c of n.c) if (isNode(c)) dropDeadLinks(c, rels)
+}
+
 /** the relationship ids `n` and what is below it name (attributes in the relationships' namespace) */
 export function relIdsIn(n: RNode, prefixes: Set<string>, out = new Set<string>()): Set<string> {
   for (const m of n.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) if (prefixes.has(m[1])) out.add(m[3] ?? m[4] ?? '')

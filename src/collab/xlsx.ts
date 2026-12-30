@@ -12,7 +12,7 @@ import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
-import { applyComment, revertComment, type CommentOp } from './comments'
+import type { CommentOp } from './comments'
 import { checkSheetName } from '../core/names'
 import { OPS_REV, TOO_LARGE, WHOLE_REV } from './protocol'
 
@@ -40,6 +40,7 @@ const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
   'xlsx.findPart': 'read',
   'xlsx.text': 'read',
   'xlsx.replace': 'op',
+  'xlsx.comment': 'op',
   'xlsx.set': 'op',
   'xlsx.listValues': 'read',
   'xlsx.refused': 'read',
@@ -172,6 +173,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private steps = new Map<XOp, Inverse>()
   /** cells being cut and pasted: the paste, by the operation that clears them where they were */
   private moves = new WeakMap<XOp, Extract<XOp, { t: 'sheet' }>>()
+  /** the last comment set here as a step of Undo */
+  private commented?: { id: string; cid: string }
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
   private offLocal: () => void
@@ -229,7 +232,16 @@ export class XlsxCollab implements Adapter<XOp> {
       case 'xlsx.import':
         return this.importFile(this.path(a[0]), a[1], a[2] ?? {})
       case 'comments.set':
-        return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] })
+        return this.submit({ t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }).then((r) => (r as XlsxEditResult | null)?.was ?? null)
+      case 'xlsx.comment': {
+        const op: XOp = { t: 'comment', id: this.id(), cid: a[0], c: a[1] as CommentOp['c'] }
+        // (a reply that opened its thread again is one step with that)
+        const last = this.commented
+        const top = this.undoStack.at(-1)
+        const after = a[2] && last && top?.kind === 'op' && top.id === last.id && op.c?.parent === last.cid ? last.id : undefined
+        this.commented = { id: op.id!, cid: op.cid }
+        return this.local(op, after)
+      }
       case 'xlsx.set': {
         const opts = a[2] as SetOptions | undefined
         // (the locale goes with the op: each replica, and a server replaying the log, reads the numbers as typed)
@@ -300,8 +312,12 @@ export class XlsxCollab implements Adapter<XOp> {
           return Promise.reject(e)
         }
         return this.local({ t: 'book', id: this.id(), op: this.pbook(a[0]) })
-      case 'xlsx.undo':
+      case 'xlsx.undo': {
+        // (a step asked for by its name, here that of its operation, or nothing)
+        const top = this.undoStack.at(-1)
+        if (a[0] !== undefined && !(top?.kind === 'op' && top.id === a[0])) return Promise.resolve(null)
         return this.history(this.undoStack, this.redoStack, 'prev')
+      }
       case 'xlsx.redo':
         return this.history(this.redoStack, this.undoStack, 'next')
     }
@@ -627,10 +643,10 @@ export class XlsxCollab implements Adapter<XOp> {
     }
     for (const op of ops) this.idle.delete(op)
     // nothing of it is here to take back, what it changed is gone: the step is left, and the one before it taken
-    const gone = steps.filter((_, i) => ops[i].rec === null)
+    const gone = steps.filter((_, i) => ops[i].rec === null || all[i]?.stale)
     if (gone.length) this.pass(...gone)
     if (gone.length < steps.length) await this.trim().then(() => this.publishHistory())
-    else if (steps.length === 1 && !only && this.done === done) return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
+    else if ((steps.length === 1 || all.every((r) => r?.stale)) && !only && this.done === done) return which === 'prev' ? this.history(this.undoStack, this.redoStack, which) : this.history(this.redoStack, this.undoStack, which)
     if (steps.some((x) => x.table)) {
       const results = all.filter((r): r is XlsxEditResult => !!r)
       const answer = results.pop()
@@ -751,7 +767,12 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   private async write(op: XOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
-    if (op.t === 'comment') return applyComment(this.client, op)
+    // (a comment is recorded as other changes are, so that it can be taken back: see `XlsxEditor.setComment`)
+    if (op.t === 'comment') {
+      const { res, rec } = await this.client.direct('collab.xlsx.apply', op, kind)
+      if (kind === 'local' && rec === null) this.idle.add(op)
+      return { result: res, undo: rec }
+    }
     if (kind === 'local' && !this.pessimistic(op)) this.stray(op)
     // (a revert that follows structural changes always says what it takes back: one from the room without it is no
     // editor's, and each copy's own record would not be every copy's)
@@ -887,8 +908,6 @@ export class XlsxCollab implements Adapter<XOp> {
   }
 
   async revert(undo: unknown) {
-    const cm = revertComment(this.client, undo)
-    if (cm) return cm
     if (typeof undo !== 'number') return
     const res = await this.client.direct('collab.xlsx.revert', undo)
     if (res) this.client.notify('collab:xlsx', { ...res, rebased: true })

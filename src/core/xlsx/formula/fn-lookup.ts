@@ -195,6 +195,8 @@ function index(a: Val[], ev: Ev): Val {
   if (r < 0 || c < 0) throw ERR.VALUE
   if (r > h || c > w) throw ERR.REF
   if (src instanceof RangeV) {
+    // cells of several rows and columns need both numbers, as in Excel (of an array, one number gives the whole row)
+    if (a.length < 3 && h > 1 && w > 1) throw ERR.REF
     const [r0, r1] = r ? [src.r0 + r - 1, src.r0 + r - 1] : [src.r0, src.r1]
     const [c0, c1] = c ? [src.c0 + c - 1, src.c0 + c - 1] : [src.c0, src.c1]
     return new RangeV(src.sheet, r0, c0, r1, c1)

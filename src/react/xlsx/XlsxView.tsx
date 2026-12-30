@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
-import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
+import { FAULT_MESSAGE, RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
 import type { TotalAt } from '../../core/xlsx/totals'
 import { colName, MAX_ROWS } from '../../core/xlsx/workbook'
@@ -40,7 +40,7 @@ import { Axis } from './axis'
 import { ListCard, ValidationDialog } from './Validation'
 import { BLACK_INK, hexToRgb, WHITE_INK } from '../../core/color'
 import { noteFunctions, recentFunctions } from './recent'
-import { LIST_REFUSED } from '../../core/xlsx/validation'
+import { LIST_REFUSED, LIST_SOURCE_BAD } from '../../core/xlsx/validation'
 import { outlineAlong, outlineLevels, outlineSides, type FoldAsked } from './outline-margin'
 import type { SheetOutline } from '../../core/xlsx/outline'
 import { chartPrintable, ChartSheetView } from './ChartSheetView'
@@ -61,7 +61,7 @@ import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
 import { lineWidth, runCss } from './measure'
 import { useDocFonts } from '../common/fonts'
-import { copyHtml, copyIdOf, copyMark, holdsCopy, htmlToTsv, newCopyId, readClipboard, readTable, writeCopy, type CopiedCell, type CopyOnClipboard } from './html'
+import { copyHtml, copyIdOf, holdsCopy, htmlToTsv, laterCopy, newCopyId, readClipboard, readTable, type CopiedCell, type CopyOnClipboard, type LaterCopy } from './html'
 import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, oneLineAt, shownText } from '../../core/xlsx/rowfit'
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
@@ -75,7 +75,7 @@ import { PeersAt } from '../PeersAt'
 import { dict } from '../../core/dict'
 import { flushSync } from 'react-dom'
 import type { SetOptions, TableEnd, UnlockedRows } from '../../core/xlsx/types'
-import { enterGathered, Held, type Gathered, type RowOutcome } from './held'
+import { enterGathered, Held, type Gathered, type Pick, type RowOutcome } from './held'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { byKeyboard, leaveSurface, returnToDocument, WayOut } from '../common/focus'
@@ -343,8 +343,11 @@ interface Clip extends CopyOnClipboard {
 /** the operations that change the look of a sheet or where its rows and columns are, and write no cell: a cut goes on */
 const CELLS_KEPT = new Set<SheetOp['op']>(['insertRows', 'deleteRows', 'insertCols', 'deleteCols', 'hideRows', 'hideCols', 'outline', 'gridlines', 'colWidth', 'widen', 'rowHeight', 'rowHeights', 'freeze', 'filter', 'filterBy'])
 
-/** operations on how a sheet is shown, which leave the last command to be repeated */
-const VIEW_OPS = new Set<SheetOp['op']>(['gridlines', 'freeze', 'outline', 'filter', 'filterBy'])
+/** how long a key waits for an edit on its way, see `afterEdits` */
+const EDIT_WAIT = 15_000
+
+/** folding an outline is no edit: it leaves the last command to be repeated (not Freeze, Gridlines or a filter, after which F4 does nothing) */
+const VIEW_OPS = new Set<SheetOp['op']>(['outline'])
 
 /** where a command is done again (see repeat.ts): the grid as it is then, with its selection */
 interface SheetNow {
@@ -357,7 +360,29 @@ interface SheetNow {
   sizePicked(axis: 'col' | 'row', px: number): void
 }
 
+/**
+ * Something under way that says where the selection goes only when its answer is here: a key that reads the cells
+ * before it moves (Ctrl+Arrow, End), an Undo or a Redo. What is typed, pressed, copied or clicked meanwhile is kept,
+ * and done after it, in order: each on what the ones before it left.
+ *
+ * It waits for what this machine answers by itself, never for the network: a change the room has to order first is not
+ * waited for (`localAnswer`). And what is kept always has somebody to do it: the grid, or, the grid gone, the workbook
+ * (`handOver`).
+ */
+interface Walk {
+  queue: Gathered[]
+  /** how many are under way: nothing kept is done while there is one */
+  busy: number
+  /** those that are Undos and Redos, which are not to be given up */
+  steps: number
+  /** the grid was left with something typed for where this was going: entered there from here (`held.ts`) */
+  gone?: Held
+  /** an Undo is showing another sheet: the grid of that one goes on with what is kept */
+  moving?: boolean
+}
+
 class XlsxStore {
+  walk: Walk | null = null
   /** by the sheet's place in the list now (what the worker's calls take): moved along when the list changes */
   sheets = new Map<number, SheetState>()
   /**
@@ -410,12 +435,16 @@ class XlsxStore {
     this.held = null
     h.ended = true
     h.resume = resume
+    this.leave(h)
+    if (h.outcome) this.away(h)
+  }
+  /** `h` is no grid's any more: a save waits until what it has is entered */
+  leave(h: Held) {
     this.leaving.add(h)
     void h.done.then(() => {
       this.leaving.delete(h)
       this.emit()
     })
-    if (h.outcome) this.away(h)
   }
   /** the signs cells are shown with (`shownSigns`): those of the viewer's locale */
   signs?: ShownSigns
@@ -935,7 +964,15 @@ async function enterAway(store: XlsxStore, client: DocumentClient, meta: Workboo
         notEntered(cells.map((x) => x.input).join(' '))
         return undefined
       }
-    }, notUndone)
+    }, notUndone, async ({ copy, later }, r, c) => {
+      try {
+        const data = await client.call('xlsx.copy', store.indexOf(h.sheet), { r0: r, c0: c, r1: r, c1: c }, copy, store.signs)
+        await later.write(data.text)
+      } catch (e) {
+        later.drop()
+        say((e as Error).message)
+      }
+    })
   } finally {
     h.close()
   }
@@ -1251,6 +1288,11 @@ export function XlsxView({ client, onStatus, initialSheet }: XlsxViewProps) {
     cm.setHost({
       kind: 'xlsx',
       hint: () => cm.t.xlsx.commentHint,
+      write: async (id, c, join) => {
+        const res = await client.call('xlsx.comment', id, c, join)
+        if (res?.history) store.history = res.history
+        if (res) store.edited()
+      },
       pending: () => {
         const i = curRef.current
         const sh = meta.sheets[i]
@@ -1949,7 +1991,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const way = s.rtl ? -1 : 1
   const unzoomed = (style: CSSProperties): CSSProperties => (zoom === 1 ? style : { ...style, transform: `scale(${1 / zoom})`, transformOrigin: `${start} ${style.bottom === undefined ? 'top' : 'bottom'}` })
   const scroll = useLongScroll(scrollRef)
-  const [picked, setSelState] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  const [picked, setPicked] = useState<Selection>(() => s.sel ?? { ar: 0, ac: 0, fr: 0, fc: 0 })
+  /** the selection as last set, drawn or not: until it is drawn, nothing kept is played into the grid */
+  const wanted = useRef(picked)
+  const setSelState = (next: Selection | ((was: Selection) => Selection)) => {
+    wanted.current = typeof next === 'function' ? next(wanted.current) : next
+    setPicked(wanted.current)
+  }
   const sel = toSheetEnd(picked, s.rows, s.cols)
   // (the sheet starts further down or to the right: the cell selected as it opens is the first one in view)
   const { skip: top } = s.rowAxis
@@ -2038,7 +2086,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * the tag a finished fill leaves at the corner of the filled cells, with what it filled and the mode it used (what a
    * drag amounted to, when it chose); `step`: the fill recorded a history step, which the tag's menu takes back first
    */
-  const [fillTag, setFillTag] = useState<{ src: Range; ext: Range; mode: 'copy' | 'series'; step: boolean } | null>(null)
+  const [fillTag, setFillTag] = useState<{ src: Range; ext: Range; mode: 'copy' | 'series'; step?: XlsxEditResult['step'] } | null>(null)
   /** the result of the last edit `run` made (what an automatic fill amounted to is read from it) */
   const lastEdit = useRef<XlsxEditResult | null>(null)
   const [fillMenu, setFillMenu] = useState<{ x: number; y: number } | null>(null)
@@ -2054,6 +2102,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const tabStart = useRef<number | null>(null)
   /** the last edit sent to the worker (a save waits for it) */
   const lastRun = useRef<Promise<unknown>>(Promise.resolve())
+  /** settles with the last edit sent, undo and redo too, as far as this machine answers it; null once it is answered */
+  const unanswered = useRef<Promise<unknown> | null>(null)
   /** an emptied cell whose write waits to hear whether it held something: Undo and Redo come after it */
   const asking = useRef<EditState['held'] | null>(null)
   const [find, setFind] = useState<{ open: boolean; q: string; idx: number; replace: boolean; tick: number }>({ open: false, q: '', idx: 0, replace: false, tick: 0 })
@@ -2142,7 +2192,12 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }, [store, meta, sheet])
   const cm = useCommentsCtl()
   // (a comment written here is the last thing done, and none that is done again)
-  useEffect(() => cm?.onOwnWrite(() => store.lastCommand.forget()), [cm, store])
+  useEffect(() => cm?.onOwnWrite(() => {
+    store.lastCommand.forget()
+    // (as after any edit: the fill is no longer the last step, which is all the tag could take back)
+    setFillTag(null)
+    setFillMenu(null)
+  }), [cm, store])
   const cmState = useCommentsState(cm)
   const cmCells = useMemo(() => commentCells(cm, meta.sheets[sheet]?.path, cmState.active), [cm, cmState, meta.sheets, sheet])
   const cmAt = (r: number, c: number) => {
@@ -2155,7 +2210,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const [resizing, setResizing] = useState<{ axis: 'col' | 'row'; i: number; start: number; size: number; dragged?: boolean } | null>(null)
 
   const { rowAxis, colAxis } = s
-  const drawings = useSheetDrawings(client, sheet, store.edits)
+  const drawings = useSheetDrawings(client, sheet, store.edits, store.signs)
   // the sheet reaches as far as its drawings, past its last filled cell
   const boxes = useNoteBoxes(client, sheet, meta.sheets[sheet]?.path, cmState.rev)
   const notes = useMemo(() => (boxes.length ? shownNotes(boxes, cm?.threads() ?? []) : []), [boxes, cm, cmState])
@@ -3440,10 +3495,31 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // (an edit by no command leaves none to repeat; not what only finishes one, as the rows of a wrapped text)
     const refused = kind === 'edit' && !follows ? store.lastCommand.edited() : undefined
     const sent = store.resuming ? p.then((res) => (res && store.ofPaste.add(res), res)) : p
-    const done = () => ran(sent, kind, clip, refused)
-    return clip === 'carries' ? store.carry(done()) : done()
+    const done = () => ran(sent, kind, clip, refused, follows)
+    const result = clip === 'carries' ? store.carry(done()) : done()
+    const local: Promise<unknown> = localAnswer(Promise.resolve(result).then(answered, answered))
+    function answered() {
+      if (unanswered.current === local) unanswered.current = null
+    }
+    unanswered.current = local
+    return result
   }
-  const ran = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo', clip: 'forgets' | 'keeps' | 'carries', refused?: () => void) => {
+  /**
+   * Resolves once `p`, just asked for, is answered (false), or once the room holds what it asked for (true): that is
+   * answered when the hub has ordered it, and nothing typed here waits for the network
+   */
+  const localAnswer = (p: Promise<unknown>) =>
+    new Promise<boolean>((done) => {
+      const link = client.link
+      const before = link?.ordering() ?? 0
+      const off = link?.pending(() => link.ordering() > before && end(true))
+      const end = (held: boolean) => {
+        off?.()
+        done(held)
+      }
+      void p.then(() => end(false), () => end(false))
+    })
+  const ran = async (p: Promise<XlsxEditResult | null>, kind: 'edit' | 'undo' | 'redo', clip: 'forgets' | 'keeps' | 'carries', refused?: () => void, follows = false) => {
     try {
       const res = await (clip === 'forgets' ? store.forgets(p) : p)
       if (clip === 'keeps') store.kept = res
@@ -3463,7 +3539,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         else store.history = { undo: h.undo + 1, redo: Math.max(0, h.redo - 1) }
       }
       // nothing to undo or redo: the worker's history is shorter than counted (it keeps the last 200 edits)
-      else if (kind === 'undo') store.history = { ...h, undo: 0 }
+      // (one that only follows another, the refill's, asks for a step by name: none says nothing of the others)
+      else if (kind === 'undo' && !follows) store.history = { ...h, undo: 0 }
       else if (kind === 'redo') store.history = { ...h, redo: 0 }
       // The current workbook view publishes dirty/history; a detached store has no listeners.
       if (res) store.edited()
@@ -3477,15 +3554,21 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }
 
+  /** what was said of the last change refused: a dialog that stays open says it too */
+  const refusedText = useRef('')
   /** why an edit was not made, said in the view's language */
   const sayRefused = (e: unknown) => {
     console.error('[office-engine]', e)
     const said = (e as Error).message
     // (why an edit would cut through an array, a table or a pivot table: see `whole.ts`; why inserted rows stay; why one
     // cannot go around the rows a filter hides)
-    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow, [LINK_PART]: str.xlsx.linkPart, [LINKS_FULL]: str.xlsx.linksFull, [LIMIT_MESSAGE.chars]: str.xlsx.limitChars, [LIMIT_MESSAGE.nest]: str.xlsx.limitNest, [LIMIT_MESSAGE.args]: str.xlsx.limitArgs, [LIMIT_MESSAGE.text]: str.xlsx.limitText, [TOO_LARGE]: str.collab.tooLarge }
+    const cut: Record<string, string> = { [ARRAY_PART]: str.xlsx.arrayPart, [ARRAY_SORT]: str.xlsx.arraySort, [ARRAY_MERGE]: str.xlsx.arrayMerge, [TABLE_MERGE]: str.xlsx.tableMerge, [TABLE_HEADER]: str.xlsx.tableHeader, [PIVOT_PART]: str.xlsx.pivotPart, [PIVOT_WHOLE]: str.xlsx.pivotWhole, [INSERT_KEPT]: str.xlsx.insertKept, [HIDDEN_PASTE]: str.xlsx.hiddenPaste, [HIDDEN_MERGE]: str.xlsx.hiddenMerge, [HIDDEN_BELOW]: str.xlsx.hiddenBelow, [LINK_PART]: str.xlsx.linkPart, [LINKS_FULL]: str.xlsx.linksFull, [LIST_SOURCE_BAD]: str.xlsx.listSourceBad, [LIMIT_MESSAGE.chars]: str.xlsx.limitChars, [LIMIT_MESSAGE.nest]: str.xlsx.limitNest, [LIMIT_MESSAGE.args]: str.xlsx.limitArgs, [LIMIT_MESSAGE.text]: str.xlsx.limitText, [TOO_LARGE]: str.collab.tooLarge }
+    // (what keeps a formula from being one of Excel, after the name of the function at fault)
+    const fault = (Object.keys(FAULT_MESSAGE) as (keyof typeof FAULT_MESSAGE)[]).find((k) => said === FAULT_MESSAGE[k] || said.endsWith(`: ${FAULT_MESSAGE[k]}`))
     // (the file's own message is said as it is)
-    setToast(Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said.endsWith(CELL_TOO_LONG) ? said.slice(0, -CELL_TOO_LONG.length) + str.xlsx.cellTooLong : said)
+    const text = fault ? said.slice(0, -FAULT_MESSAGE[fault].length) + str.xlsx.formulaFault[fault] : Object.hasOwn(cut, said) ? cut[said] : said === TABLE_FILTER ? str.xlsx.filterTable : said.endsWith(LIST_REFUSED) ? said.slice(0, -LIST_REFUSED.length) + str.xlsx.listRefused : said.endsWith(CELL_TOO_LONG) ? said.slice(0, -CELL_TOO_LONG.length) + str.xlsx.cellTooLong : said
+    refusedText.current = text
+    setToast(text)
   }
 
   const shown = (d: CellDetail | undefined, r: number, c: number) => {
@@ -3658,9 +3741,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       await h.arrived
       await new Promise((r) => setTimeout(r))
       api.current.drain()
-      while (stepping.current) {
-        await stepping.current
-        await new Promise((r) => setTimeout(r))
+      while (store.walk?.busy) {
+        await new Promise((r) => setTimeout(r, 20))
         api.current.drain()
       }
       // (the playing waits for something of the user's own, as a composition: entered from here)
@@ -3676,6 +3758,19 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   flush.current = async (keepTyped) => {
     // (kept: what is typed, or waits for a row, since the save was called is no part of it)
     if (!keepTyped) {
+      // (what waits for a Ctrl+Arrow or an Undo is played once that is done, which waits for nobody else; where the
+      // grid cannot play it, a composition that does not end or a grid that is not drawn, it is entered from here)
+      for (let tries = 0, w = store.walk; w; w = store.walk) {
+        if (!w.busy) {
+          api.current.drain()
+          if (store.walk !== w) continue
+          if (++tries > 50) {
+            handOver(w)
+            break
+          }
+        }
+        await new Promise((r) => setTimeout(r, 20))
+      }
       if (unentered()) await enterWaiting()
       api.current.commit()
     }
@@ -3688,16 +3783,17 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** what the hidden field holds while it may not be emptied: text composed while a row is awaited */
   const [sinkText, setSinkText] = useState('')
   const draining = useRef(false)
-  /** an Undo or Redo being played */
-  const stepping = useRef<Promise<void> | null>(null)
   const [, setPlayTick] = useState(0)
-  /** the wait that takes what the user does now (none while what it took is being played) */
-  const gathering = () => (draining.current || store.held?.sheet !== sid ? null : store.held)
+  /**
+   * The wait that takes what the user does now, for a table's new row or for what else is under way (`Walk`): none
+   * while what it took is being played
+   */
+  const gathering = (): { queue: Gathered[] } | null => (draining.current ? null : store.held?.sheet === sid ? store.held : store.walk)
   const gather = (g: Gathered) => {
-    const h = store.held!
+    const h = gathering()!
     h.queue.push(g)
     // (from here on the document has something that is not saved, and would be lost with it)
-    if (h.queue.length === 1) store.edited()
+    if ((h === store.held && h.queue.length === 1) || 'text' in g || 'paste' in g) store.edited()
   }
   /** the text of the hidden field, taken out of it */
   const takeSink = (el: HTMLTextAreaElement) => {
@@ -3714,7 +3810,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (was) {
       h.queue = was.queue.splice(0)
       was.close()
-    }
+    } else if (store.walk) h.queue = store.walk.queue.splice(0)
     store.held = h
     h.unwatch = client.link?.watch((live) => {
       if (!live) store.know(h, 'refused')
@@ -3748,13 +3844,105 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     h.playing = true
     setPlayTick((n) => n + 1)
   }
+  /** something sets out: the wait it starts, or goes on in, when it is one of those kept */
+  const startWalk = () => {
+    const w = (store.walk ??= { queue: [], busy: 0, steps: 0 })
+    w.busy++
+    return w
+  }
+  /** it is done: what was kept for it is played, once the grid is drawn with the selection there */
+  const walkOver = (w: Walk) => {
+    if (store.walk !== w || --w.busy) return
+    if (!w.queue.length) store.walk = null
+    // (the grid that is there now draws, an Undo's may be of another sheet)
+    if (w.queue.length || store.held) store.emit()
+  }
+  /** a key that moves about and writes nothing */
+  const moves = (g: Gathered) => 'key' in g && (/^(Arrow|Home|End|Page)/.test(g.key.key) || (!g.key.ctrlKey && !g.key.metaKey && /^(Tab|Enter|Escape)$/.test(g.key.key)))
+  /** whether all that waits for a key only moves about: nothing typed, pasted, copied or written would be lost with it */
+  const onlyMoves = (w: Walk) => !w.steps && !composing.current && w.queue.every(moves)
+  /** Escape, or a press of the mouse, where the keys only move about: they do not any more */
+  const endWalk = () => {
+    if (!store.walk || !onlyMoves(store.walk)) return false
+    store.walk = null
+    setSinkText('')
+    return true
+  }
+  useEffect(() => {
+    const press = () => void endWalk()
+    const win = winOf(scrollRef.current)
+    win.addEventListener('pointerdown', press, true)
+    return () => win.removeEventListener('pointerdown', press, true)
+  }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
+  /**
+   * The grid cannot do what is kept: it is going (another sheet, a chart sheet, the view itself), or cannot be drawn.
+   * What was typed is for where the key or the Undo under way goes, and is entered there once that says; with nothing
+   * under way, in the selected cell.
+   */
+  const handOver = (w: Walk) => {
+    store.walk = null
+    if (w.queue.every((g) => moves(g) || 'pick' in g || 'back' in g || 'press' in g)) return
+    const h = new Held(sid, { r: s.sel?.ar ?? 0, c: s.sel?.ac ?? 0 }, { name: '', c0: 0, c1: 0 })
+    h.queue = w.queue.splice(0)
+    h.options = typed
+    store.leave(h)
+    if (w.busy) w.gone = h
+    else enterAt(h, h.from)
+  }
+  const enterAt = (h: Held, at: { r: number; c: number }) => {
+    if (h.resume) return
+    h.resume = at
+    store.away(h)
+  }
+  useLayoutEffect(() => {
+    // (a grid that is new draws the sheet's selection: nothing asked of the one before is waited for)
+    if (store.walk) store.walk.moving = false
+    return () => {
+      const w = store.walk
+      if (w && !w.moving) handOver(w)
+    }
+  }, [store]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** a key has found where it goes: there, or, its grid gone, what was typed for it is entered there */
+  const arrive = (w: Walk, r: number, c: number, extend: boolean) => {
+    if (w.gone) enterAt(w.gone, { r, c })
+    else if (store.walk === w) gotoCell(r, c, extend)
+  }
+  /** a key that found no way (its rows could not be read) */
+  const lostWay = (w: Walk) => {
+    if (w.gone && !w.gone.resume) {
+      w.gone.outcome = 'refused'
+      store.away(w.gone)
+    }
+    walkOver(w)
+  }
+  const drainWalk = () => {
+    const w = store.walk
+    if (!w || w.busy || draining.current) return
+    draining.current = true
+    try {
+      // (drawn with the selection where the jump or the Undo put it: a slow machine draws it a while after the walk is
+      // over, and a key played before that went on from the cell before)
+      while (store.walk === w && !w.busy && scrollRef.current && !s.goto && !composing.current && !opening.current && wanted.current === api.current.picked) {
+        const g = w.queue.shift()
+        if (!g) break
+        flushSync(() => api.current.play(g))
+      }
+    } finally {
+      draining.current = false
+    }
+    if (store.walk !== w || w.busy || w.queue.length || opening.current) return
+    store.walk = null
+    if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
+    setSinkText('')
+  }
   /** plays what was gathered into the grid, one thing at a time, nothing of the user's coming between */
   const drain = () => {
     const h = store.held
-    if (!h?.playing || h.sheet !== sid || draining.current) return
+    if (!h) return drainWalk()
+    if (!h.playing || h.sheet !== sid || draining.current) return
     draining.current = true
     try {
-      while (store.held === h && !composing.current && !opening.current && !stepping.current) {
+      while (store.held === h && !store.walk?.busy && !s.goto && !composing.current && !opening.current) {
         const g = h.queue.shift()
         if (!g) break
         flushSync(() => api.current.play(g))
@@ -3762,7 +3950,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     } finally {
       draining.current = false
     }
-    if (store.held !== h || h.queue.length || opening.current || stepping.current) return
+    if (store.held !== h || h.queue.length || store.walk?.busy || opening.current) return
     store.release(h)
     // (text still being composed stays in the field, which becomes the editor of the cell)
     if (composing.current && editRef.current) api.current.sinkStart(editRef.current, true)
@@ -3782,13 +3970,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const keepKey = (e: React.KeyboardEvent) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
     const mod = e.metaKey || e.ctrlKey
-    const last = store.held!.queue[store.held!.queue.length - 1]
+    const queue = gathering()!.queue
+    const last = queue[queue.length - 1]
     // (a character: it comes as text. Shift+Space after text is one; else it selects the row)
     if (e.key.length === 1 && (!mod || (e.ctrlKey && e.altKey)) && !(e.code === 'Space' && e.shiftKey && (!last || 'key' in last))) return
     const k = keyOf(e)
     const ours = mod
-      ? ['z', 'y', 'b', 'i', 'u', 'd', 'r', '\\', 'x', 'f', 'h', 'a', 's', 'l', ';', ' '].includes(k) || e.code === 'Semicolon' || e.code === 'Space' || /^(Enter|Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)
-      : /^(Enter|Tab|Escape|Delete|Backspace|Arrow|Home|End|Page|F2$|F4$| $)/.test(e.key) || (e.altKey && e.code === 'Equal')
+      ? ['z', 'y', 'b', 'i', 'u', 'd', 'r', 'k', '\\', 'x', 'f', 'h', 'a', 's', 'l', ';', ' '].includes(k) || e.code === 'Semicolon' || e.code === 'Space' || /^(Enter|Arrow|Home|End|Page|Delete|Backspace)/.test(e.key)
+      : /^(Enter|Tab|Escape|Delete|Backspace|Arrow|Home|End|Page|F2$|F4$|F8$| $)/.test(e.key) || (e.altKey && e.code === 'Equal')
     // (copy, cut and paste come as events of their own; the rest is the browser's)
     if ((!ours && !sheetCommand(e, whole)) || (mod && k === 'x' && !e.shiftKey)) return
     e.preventDefault()
@@ -3801,6 +3990,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       setEdit((p) => (p ? { ...p, value: p.value.slice(0, p.caret) + v + p.value.slice(p.caretEnd), caret: p.caret + v.length, caretEnd: p.caret + v.length, sync: p.sync + 1, point: undefined } : p))
     if ('text' in g) return edit ? insert(g.text) : void startEdit(g.text)
     if ('paste' in g) return edit ? insert(g.paste) : pasteText(g.paste, g.html)
+    if ('copy' in g) return oneRange() ? takeCopy(g.copy, g.later) : g.later.drop()
+    if ('pick' in g) return pressedCell(g.pick)
+    if ('back' in g) return takeBack(g.back)
+    if ('press' in g) return void (g.press.isConnected && g.press.click())
     let taken = false
     const el = editRef.current
     const e = { ...g.key, keyCode: 0, nativeEvent: { isComposing: false }, target: el, currentTarget: el, preventDefault: () => (taken = true), stopPropagation: () => {} } as unknown as React.KeyboardEvent<HTMLTextAreaElement>
@@ -3822,7 +4015,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     setEdit((p) => (p ? { ...p, value, caret: a, caretEnd: b, sync: p.sync + 1, point: undefined } : p))
   }
   useEffect(() => {
-    if (store.held?.playing && store.held.sheet === sid) setTimeout(() => api.current.drain())
+    if (store.held?.playing ? store.held.sheet === sid : !store.held && store.walk && !store.walk.busy) setTimeout(() => api.current.drain())
   })
   useLayoutEffect(() => {
     if (editable) return
@@ -4171,7 +4364,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const out = new Map<number, CellOut[]>()
     for (let b = Math.floor(r0 / BLOCK); b <= Math.floor(r1 / BLOCK); b++) {
       const cached = s.blocks.get(b)
-      let rows = cached?.complete ? cached.rows : undefined
+      let rows = cached?.complete && !cached.stale ? cached.rows : undefined
       if (rows) cached!.fixed.forEach((r) => fixed?.add(r))
       else {
         const read = (await client.call('xlsx.block', place(), b * BLOCK, (b + 1) * BLOCK, false, store.signs)).rows
@@ -4208,7 +4401,16 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
    * Ctrl+Arrow, as Excel has it: from a filled cell with a filled neighbour to the last cell of that block; else to
    * the next filled cell, or to the end of the data when there is none.
    */
-  const jump = async (dr: number, dc: number, extend: boolean) => {
+  const jump = async (dr: number, dc: number, extend: boolean, waited?: Walk) => {
+    const w = waited ?? startWalk()
+    if (!waited && afterEdits(w, () => void api.current.jump(dr, dc, extend, w))) return
+    try {
+      await jumpTo(dr, dc, extend, w)
+    } finally {
+      lostWay(w)
+    }
+  }
+  const jumpTo = async (dr: number, dc: number, extend: boolean, w: Walk) => {
     const lastR = Math.max(0, s.rows - 1)
     const lastC = Math.max(0, s.cols - 1)
     let r = extend ? sel.fr : sel.ar
@@ -4242,11 +4444,37 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         c = dc > 0 ? lastC : dc < 0 ? 0 : Math.max(0, Math.min(lastC, c))
       }
     }
-    gotoCell(r, c, extend)
+    arrive(w, r, c, extend)
+  }
+
+  /**
+   * A key that goes by what the cells hold, pressed while an edit is on its way, is done once that is in (a recalculation
+   * may take seconds; in a room an edit may wait for the connection, so not for ever). False when there is none to wait
+   * for. Left out when the selection moved meanwhile: the key was pressed on another cell.
+   */
+  const afterEdits = (w: Walk, go: () => void): boolean => {
+    const sent = unanswered.current
+    if (!sent) return false
+    const on = s.sel
+    // (a turn later: the grid has drawn what the edit changed, and `go` is of that drawing)
+    // (its grid gone meanwhile, it still finds where it was going for what was typed: `w.gone`)
+    void Promise.race([sent, new Promise((r) => setTimeout(r, EDIT_WAIT))]).then(() => setTimeout(() => (store.walk === w || w.gone) && (s.sel === on ? go() : lostWay(w))))
+    return true
   }
 
   /** Home / End / Ctrl+Home / Ctrl+End */
-  const homeEnd = async (end: boolean, mod: boolean, extend: boolean) => {
+  const homeEnd = async (end: boolean, mod: boolean, extend: boolean, waited?: Walk) => {
+    // (End asks what is filled: Home does not)
+    if (!end) return homeEndTo(end, mod, extend)
+    const w = waited ?? startWalk()
+    if (!waited && afterEdits(w, () => void api.current.homeEnd(end, mod, extend, w))) return
+    try {
+      await homeEndTo(end, mod, extend, w)
+    } finally {
+      lostWay(w)
+    }
+  }
+  const homeEndTo = async (end: boolean, mod: boolean, extend: boolean, w?: Walk) => {
     const row = extend ? sel.fr : sel.ar
     // (Ctrl+Home with frozen panes: the first cell that scrolls)
     if (mod) return gotoCell(end ? Math.max(0, s.rows - 1) : Math.max(rowAxis.skip, frozen.rows), end ? Math.max(0, s.cols - 1) : Math.max(colAxis.skip, frozen.cols), extend)
@@ -4254,7 +4482,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // End: the last filled cell of the row (the last column of the sheet when the row is empty)
     const cells = (await rowsOf(row, row)).get(row) ?? []
     const last = cells.reduce((m, x) => (x[1] !== '' ? Math.max(m, x[0]) : m), -1)
-    gotoCell(row, last >= 0 ? last : Math.max(0, s.cols - 1), extend)
+    const to = last >= 0 ? last : Math.max(0, s.cols - 1)
+    if (w) arrive(w, row, to, extend)
+    else gotoCell(row, to, extend)
   }
 
   /**
@@ -4609,10 +4839,40 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       await enterWaiting()
       api.current.commit()
     }
+    // (what is done before the grid shows where this went waits for it)
+    const w = startWalk()
+    w.steps++
+    const on = s.sel
+    let released = false
+    /** `at`: where this went, for what was typed with the grid gone */
+    const release = (at?: { r: number; c: number }) => {
+      if (w.gone) enterAt(w.gone, at ?? w.gone.from)
+      if (released) return
+      released = true
+      // (a turn later: the grid has drawn its selection)
+      setTimeout(() => {
+        w.steps--
+        walkOver(w)
+      })
+    }
+    // (the selection moved on meanwhile, where the room made this wait: it stays where it is by then)
+    const done = stepBack(kind, grid, w, () => released && s.sel !== on)
+    // (rows or columns in a room: taken back when the hub has ordered it, however long that is)
+    void localAnswer(done).then((held) => held && release())
+    let at: { r: number; c: number } | undefined
+    try {
+      at = await done
+    } finally {
+      release(at)
+    }
+  }
+  const stepBack = async (kind: 'undo' | 'redo', grid: Element | null | undefined, w: Walk, stays: () => boolean) => {
     if (asking.current) await asking.current
     if (!(await run(client.call(`xlsx.${kind}`), kind))) return
     const res = lastEdit.current
     if (!res || meta.sheets[res.sheet]?.hidden) return
+    const changed = res.sheet === store.indexOf(sid) ? { r: res.range.r0, c: res.range.c0 } : undefined
+    if (w.gone || stays()) return changed
     const { r0, c0, r1, c1 } = res.range
     const t = store.sheet(res.sheet)
     // (several ranges that hold all it changed stay: the command on them is taken back where they are)
@@ -4620,26 +4880,25 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const kept = [...(res.earlier ?? []), res].every((x) => x.sheet === res.sheet && holds(x.range))
     // (rows, columns or their sizes: the sheet is shown, the selection stays)
     if (!res.sheetwide && !kept) t.goto = { r: r0, c: c0, to: { r: r1, c: c1 } }
-    if (res.sheet === store.indexOf(store.shown)) return store.emit()
-    // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
-    store.focusGrid = !!grid?.contains(docOf(grid).activeElement)
-    onSheet(res.sheet)
+    if (res.sheet === store.indexOf(store.shown)) store.emit()
+    else {
+      // (the keys stay with the grid where it had them: the next Ctrl+Z goes on)
+      store.focusGrid = !!grid?.contains(docOf(grid).activeElement)
+      // (what is kept goes on in the grid of that sheet)
+      if (store.walk) store.walk.moving = true
+      onSheet(res.sheet)
+    }
+    return changed
   }
   const toggle = (k: 'b' | 'i' | 'u' | 'strike') => {
     const on = cellFmt[k === 'b' ? 'bold' : k === 'i' ? 'italic' : k === 'u' ? 'underline' : 'strike']
     fmt({ [k]: !on })
   }
-  /** one played from what was gathered: the rest waits for it, as it goes where it leaves the selection */
+  /** Undo or Redo, by a button too: behind what is kept for something under way */
   const takeBack = (kind: 'undo' | 'redo') => {
+    if (!draining.current && store.walk) return gather({ back: kind })
     store.taking++
-    const done = step(kind).finally(() => store.taking--)
-    if (!draining.current) return void done
-    stepping.current = done.finally(async () => {
-      // (and for the grid to be drawn with that selection: what is played next acts on it)
-      await new Promise((r) => setTimeout(r))
-      stepping.current = null
-      setPlayTick((n) => n + 1)
-    })
+    void step(kind).finally(() => store.taking--)
   }
   const undo = () => takeBack('undo')
   const redo = () => takeBack('redo')
@@ -4793,17 +5052,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     e.preventDefault()
     // (the clipboard stays as it is)
     if (!oneRange()) return
+    const local = store.pasting ? null : tsv(cut)
+    if (local === null) return takeCopy(cut, laterCopy(e.clipboardData))
+    const id = newCopyId()
+    const html = copyHtml(id, local, shownLook(cut))
+    e.clipboardData.setData('text/plain', local)
+    if (html) e.clipboardData.setData('text/html', html)
+    takeCopy(cut, undefined, { id, text: local, marked: !!html })
+  }
+
+  /** the selected cells are the copy at hand: their text is on the clipboard (`there`), or is read and written `later` */
+  const takeCopy = (cut: boolean, later?: LaterCopy, there?: { id: string; text: string; marked: boolean }) => {
     // (whole columns / rows reach the last row / column: what is past the last cell is copied as the empty cells it is)
     const range = { ...fmtRange() }
     const whole = !!sel.whole
     // (made while a paste waits: read after it, the cells as it leaves them)
     const behind = store.pasting
-    const local = behind ? null : tsv(cut)
-    const id = newCopyId()
-    const html = local === null ? copyMark(id) : copyHtml(id, local, shownLook(cut))
-    e.clipboardData.setData('text/plain', local ?? '')
-    if (html) e.clipboardData.setData('text/html', html)
-    const clip: Clip = { id, range, text: local, marked: !!html, data: null, ready: Promise.resolve(), cut, from: { pending: null, cells: null, later: { list: [], sealed: 0 }, version: 0, sent: 0, whole } }
+    const id = there?.id ?? later!.id
+    const clip: Clip = { id, range, text: there?.text ?? null, marked: there?.marked ?? true, data: null, ready: Promise.resolve(), cut, from: { pending: null, cells: null, later: { list: [], sealed: 0 }, version: 0, sent: 0, whole } }
     store.clip = clip
     store.emit()
     const asked = behind ? readBehind(behind, range, clip) : client.call('xlsx.copy', sheet, range, clip.cut, store.signs)
@@ -4816,27 +5082,44 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         clip.from.cells = copiedBlock(data, name)
         clip.from.pending = clip.from.escaped ? null : clip.cut ? pendingCut(movedCells(data), data.sheet, name, g.r0, g.c0) : copiedCells(data)
         store.emit()
-        const failed = (err: Error) => setToast(local === null && err.name === 'NotAllowedError' ? str.xlsx.clipboardCopyBlocked : err.message)
+        const failed = (err: Error) => setToast(err.name === 'NotAllowedError' || !navigator.clipboard ? str.xlsx.clipboardCopyBlocked : err.message)
         // (not over what was copied since)
         // (what a browser leaves of HTML written this way is not counted on: without the id, the text tells the copy)
-        if (local === null && store.clip === clip) void writeCopy(data.text, id, copiedLook(data.rows ?? data.cells.map((_, i) => g.r0 + i), g.c0, (i, j) => {
+        if (later && store.clip === clip) void later.write(data.text, copiedLook(data.rows ?? data.cells.map((_, i) => g.r0 + i), g.c0, (i, j) => {
           const cell = data.cells[i]?.[j]
           return cell ? { style: cell[2], text: cell[0] === 2 } : undefined
         })).then(() => (clip.marked = false), failed)
+        else later?.drop()
         // (cells that cannot be cleared are not cut: what is pasted is a copy)
         if (clip.cut) void client.call('xlsx.vet', store.indexOf(sid), [{ op: 'clear', range: cutFrom({ from: g, cells: data.cells }), hidden: true }]).catch((e) => ((clip.cut = false), sayRefused(e)))
       },
       (err: Error) => {
+        later?.drop()
         if (store.clip === clip) store.clip = null
         setToast(err.message)
       },
     )
   }
 
+  const keepPress = (e: React.MouseEvent) => {
+    const press = (e.target as Element).closest('button')
+    if (!press || draining.current || !store.walk || store.held) return
+    e.preventDefault()
+    e.stopPropagation()
+    gather({ press })
+  }
+
+  /** a copy made while something is under way: of what is selected when its turn comes. The clipboard is its at once */
+  const keepCopy = (e: React.ClipboardEvent, cut: boolean) => {
+    e.preventDefault()
+    if (!cut || editable) gather({ copy: cut, later: laterCopy(e.clipboardData) })
+  }
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     // (an edit F2 asked for and the worker has not answered yet is let go, whatever else Escape closes)
     if (e.key === 'Escape') opening.current = null
     if (edit) return
+    if (e.key === 'Escape' && !store.held && !draining.current && endWalk()) return e.preventDefault()
     if (gathering()) return keepKey(e)
     // Shift+F8: one more range, gone to with the keys; again, one more; Escape ends it. So does any other command.
     if (e.key === 'F8' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -4917,7 +5200,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       }
       if (k === 'd' || k === 'r') {
         e.preventDefault()
-        fillFrom(k === 'd' ? 'down' : 'right')
+        // (with Shift they fill nothing: what a cell holds is not lost to a slip of the finger, nor the page read again by the browser)
+        if (!e.shiftKey) fillFrom(k === 'd' ? 'down' : 'right')
         return
       }
       if (k === 'k' && !e.shiftKey) {
@@ -5149,7 +5433,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     // the mode an automatic fill amounted to is the worker's to say (it read the cells); an edit that changed nothing records no step
     const used = mode === 'auto' ? (res.filled ?? 'copy') : mode
     const after = store.history.undo
-    const step = after > before || after >= 200
+    const step = after > before || after >= 200 ? res.step : undefined
     setSelState({ ar: src.r0, ac: src.c0, fr: ext.r1, fc: ext.c1 })
     if (showTag) setFillTag({ src, ext, mode: used, step })
     else setFillTag((t) => (t ? { ...t, mode: used, step } : t))
@@ -5163,9 +5447,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (!tag || refilling.current) return
     refilling.current = true
     try {
-      if (tag.step) {
-        const undone = (await run(client.call('xlsx.undo'), 'undo')) && lastEdit.current
-        // (nothing was taken back, the history was emptied since: there is no fill left for the tag to make again)
+      if (tag.step !== undefined) {
+        const undone = (await run(client.call('xlsx.undo', tag.step), 'undo', 'carries', true)) && lastEdit.current
+        // (nothing was taken back: the fill's step is no longer the last one, a host's edit say, or is gone)
         if (!undone) {
           setFillTag(null)
           return
@@ -5203,6 +5487,24 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const onMouseDown = (e: React.MouseEvent) => {
     end()
     if (e.button !== 0) return
+    if (gathering()) {
+      e.preventDefault()
+      // (a drag of the fill handle or of a size cannot wait its turn: not begun)
+      if ((e.target as HTMLElement).closest('[data-fill],[data-grip-col],[data-grip-row]')) return
+      const el = e.currentTarget as HTMLElement
+      const at = cellAt(e.clientX, e.clientY, el)
+      gather({ pick: { ...at, shift: e.shiftKey, add: addsRange(e, isApple()) } })
+      focusGrid()
+      // (dragged: the range reaches to where the button is let go, taken in its turn or, nothing waiting by then, now)
+      winOf(el).addEventListener('mouseup', (up) => {
+        const to = cellAt(up.clientX, up.clientY, el)
+        if (to.r === at.r && to.c === at.c) return
+        const g: Gathered = { pick: { ...to, shift: true, add: false } }
+        if (gathering()) gather(g)
+        else flushSync(() => api.current.play(g))
+      }, { once: true, capture: true })
+      return
+    }
     if (listAt) setListAt(null)
     setFillTag(null)
     setFillMenu(null)
@@ -5290,6 +5592,22 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     dragging.current = r < 0 ? 'col' : c < 0 ? 'row' : 'cell'
     followOut()
+  }
+
+  /** a press that waited its turn: what was being typed is entered, and the cell is selected */
+  const pressedCell = ({ r, c, shift, add }: Pick) => {
+    if (edit) commit()
+    tabStart.current = null
+    byKey.current = false
+    if (r < 0 && c < 0) return selectSheet()
+    if (r < 0 || c < 0) {
+      const from = sel.from ?? { r: sel.ar, c: sel.ac }
+      const to = r < 0 ? columns(shift ? from.c : c, c) : rowsPicked(shift ? from.r : r, r)
+      return setSel(add ? addArea(sel, to) : shift ? inPlace(sel, to) : to)
+    }
+    if (shift) return extendTo(r, c)
+    const cell = { ar: r, ac: c, fr: r, fc: c }
+    setSel(add ? addArea(sel, cell) : cell)
   }
 
   /** the columns `a` to `b` whole, as their headings pick them; `rowsPicked`: the rows */
@@ -6260,7 +6578,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   }
 
   /** what outlives the render it was made in calls the grid as it is now */
-  const latest = { play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked }
+  const latest = { picked, play, drain, end, sinkStart, commit, fmt, clearRange, rowsOp, merge, sortBy, fillFrom, sizePicked, jump, homeEnd }
   const api = useRef(latest)
   api.current = latest
 
@@ -6651,11 +6969,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         tabIndex={0}
         onKeyDown={onKeyDown}
         onCopy={(e) => {
-          if (gathering()) e.preventDefault()
+          if (gathering()) keepCopy(e, false)
           else if (!edit) copySel(e, false)
         }}
         onCut={(e) => {
-          if (gathering()) e.preventDefault()
+          if (gathering()) keepCopy(e, true)
           else if (!edit && editable) copySel(e, true)
         }}
         onFocus={(e) => {
@@ -6703,6 +7021,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             onDoubleClick={(e) => {
               if (edit) return
               const el = e.target as HTMLElement
+              // (its two presses wait their turn: so does the entry it opens)
+              if (gathering()) return void (editable && !el.closest('[data-fill],[data-grip-col],[data-grip-row]') && gather({ key: { key: 'F2', code: 'F2', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false } }))
               if (el.closest('[data-fill]')) {
                 e.preventDefault()
                 e.stopPropagation()
@@ -6811,6 +7131,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       </div>
       </div>
       {editable && (
+        // (a button pressed while something typed waits for its turn takes its own after it)
+        <div style={{ display: 'contents' }} onClickCapture={keepPress}>
         <XlsxToolbar
           css={activeCss}
           base={meta.baseFont as { fontFamily?: string; fontSize?: string | number }}
@@ -6869,6 +7191,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           onValidation={() => void openRules()}
           onLink={() => void askLink()}
         />
+        </div>
       )}
       {find.open && (
         <FindBar
@@ -6929,10 +7252,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             setRuleFor(null)
             focusGrid()
           }}
-          onApply={(rule) => {
+          onApply={async (rule) => {
             const ops = stillThere(ruleFor.held)?.map((range): SheetOp => ({ op: 'validate', range, rule }))
-            if (!ops) return setToast(str.xlsx.cellsGone)
-            void (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))
+            if (!ops) return void setToast(str.xlsx.cellsGone)
+            refusedText.current = ''
+            return (await (ops.length > 1 ? onEach(ops) : sheetOp(ops[0]))) ? undefined : refusedText.current
           }}
         />
       )}

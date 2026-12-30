@@ -11,6 +11,7 @@ import { canonCols, rowKey } from '../core/xlsx/layout'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
+import { checkedComment } from '../core/comments'
 import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange } from './xlsx-record'
 import type { ApplyKind } from './session'
@@ -78,6 +79,8 @@ export class XlsxCollabWorker {
   /** how many structural operations were applied (also those that move nothing: a sheet added) */
   private epoch = 0
   private paths?: readonly string[]
+  /** the operations of this copy that said they took the cells past the number formats Excel reads */
+  private toldFormats = new Set<string>()
 
   constructor(
     private ed: XlsxEditor,
@@ -239,6 +242,7 @@ export class XlsxCollabWorker {
     } catch (e) {
       keep()
       nowWhole()
+      this.ed.tellFormats(true)
       if (e instanceof SkipOp) return { res: null, rec: null }
       throw e
     } finally {
@@ -252,6 +256,8 @@ export class XlsxCollabWorker {
       carried = { ...carried, filter: f ? { r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1 } : null }
     }
     this.ed.tellCircles(res)
+    // (once for each operation of this copy: it is made again after those of the others that came before it)
+    if (this.ed.tellFormats(kind === 'remote' || this.toldFormats.has(op.id))) this.toldFormats.add(op.id)
     const ch = this.ed.takeRecord()
     if (ch?.renamed) carried = { ...carried, renamed: ch.renamed }
     const after = await this.ed.styleMark()
@@ -307,9 +313,14 @@ export class XlsxCollabWorker {
   private async run(op: XOp): Promise<XlsxEditResult | null> {
     const ed = this.ed
     switch (op.t) {
-      // comments are set through the engine (main-thread adapter)
-      case 'comment':
-        return null
+      case 'comment': {
+        const c = op.c === null ? null : checkedComment(op.c)
+        const key = (id: string) => this.wb.comments.key(id)
+        if (op.c !== null && (!c || key(c.id) !== key(op.cid))) throw new Error('Invalid comment')
+        const was = this.wb.comments.get(key(op.cid)) ?? null
+        const res = ed.setComment(op.cid, c, op.kept)
+        return res && { ...res, was }
+      }
       case 'set': {
         const at = await this.sheet(op.sheet)
         // (rows inserted meanwhile can push a cell past the end of the sheet: dropped, as they drop what is there)

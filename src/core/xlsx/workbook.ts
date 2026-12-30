@@ -23,6 +23,7 @@ import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outli
 import { elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { quoteSheet } from './formula/refs'
+import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
 import { filteredRow, inRuns } from './filtered'
@@ -1390,6 +1391,19 @@ export class XlsxWorkbook {
   converted = false
   /** names the file declares that are not read as formulas (`loadNames`), in lower case, without `_xlnm.` */
   skippedNames = new Set<string>()
+
+  /** what a formula is read with where it is taken in and written out (`formula/excel.ts`) */
+  formulaBook(): Book {
+    const all = () => this.sheets.map((s) => s.name.toLowerCase())
+    let sheets: Set<string> | undefined
+    return {
+      // (made when asked for: only a sheet name with a sign in it asks)
+      get sheets() {
+        return (sheets ??= new Set(all()))
+      },
+      names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+    }
+  }
   /** sheets filled from something else than their XML (a text file being imported), by sheet path: run when the sheet loads */
   readonly loaders = new Map<string, SheetLoader>()
   /** the form of the text file the workbook was opened from: that of the sheets added to it */

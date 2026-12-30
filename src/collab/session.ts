@@ -559,6 +559,11 @@ export class CollabSession<Op = unknown> {
     return (this.inflight?.items.length ?? 0) + this.buffer.length
   }
 
+  /** how many of our changes are applied only once the hub has ordered them: what asked for one waits for the network */
+  get ordering(): number {
+    return [...(this.inflight?.items ?? []), ...this.buffer].filter((it) => !!it.done && this.waits(it)).length
+  }
+
   /** a unique id for ops created by this client */
   nextId(): string {
     return `${this.site}.${++this.counter}.${Math.random().toString(36).slice(2, 6)}`
@@ -612,6 +617,7 @@ export class CollabSession<Op = unknown> {
         }
         this.buffer.push({ op: ops[0], applied: false, done: (r) => resolve([r]), fail: reject })
         this.keeping?.keeper.touch()
+        this.tell()
       } else {
         const made: Item<Op>[] = []
         const results: unknown[] = []

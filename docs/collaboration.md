@@ -76,7 +76,7 @@ One case cannot be told and is set aside: changes made before the room had any b
 | XLSX   | cell values, formats, layout, fill / sort, row & column structure | last writer wins per cell and property; inserted / deleted rows and columns shift the other edits     |
 | PPTX   | shape text, shape edits, slide list                               | last writer wins per shape; an open box takes others' text, but typing or composing there wins        |
 | XLSX   | a table that grows, or fills a calculated column ([features](features.md#tables-that-grow)) | an op of its own after the typing, saying what the table takes in, decided by who typed; it takes only what still touches the table (rows others inserted in between keep it from growing), writes into empty cells only, and two who grow one table together give it both. Its Undo gives back what it took, from the table's edge, and keeps a column that something names (with nothing to give back, the undo goes on to the step before) |
-| all    | comments (one op per comment set / deleted)                       | last writer wins per comment; DOCX ranges travel with the text, XLSX threads move with rows / columns |
+| all    | comments (one op per comment set / deleted)                       | last writer wins per comment; DOCX ranges travel with the text, XLSX threads move with rows / columns; in a workbook a thread goes with its replies |
 
 ## Storage, snapshots and version history
 

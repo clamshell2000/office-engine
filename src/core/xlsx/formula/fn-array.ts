@@ -636,6 +636,10 @@ export const ARRAY: Record<string, FnDef> = {
   DROP: A(2, 3, (a, ev) => takeDrop(a, ev, true)),
   EXPAND: A(2, 4, expand),
   TRIMRANGE: A(1, 3, trimRange),
+  // `A1:.A10`, `A.:.A` as a file writes them (`withTrims`)
+  _TRO_ALL: A(1, 1, (a, ev) => trimRange([a[0], 3, 3], ev)),
+  _TRO_LEADING: A(1, 1, (a, ev) => trimRange([a[0], 1, 1], ev)),
+  _TRO_TRAILING: A(1, 1, (a, ev) => trimRange([a[0], 2, 2], ev)),
   GROUPBY: A(3, 8, groupBy),
   PIVOTBY: A(4, 11, pivotBy),
 

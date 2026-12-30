@@ -673,6 +673,16 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
       if (held && (name === 'ext' || name === 'extLst') && !n.c.some(isNode)) return
       // a group of sparklines without one
       if (name === 'sparklineGroup' && !kidOf(n, 'sparklines')) return
+      // A sparkline, or the date axis of a group, whose cells are gone reads nothing: Excel names no formula then, and
+      // does not open a file with `Data!#REF!` there (it opens a sparkline of a deleted sheet, a bare `#REF!`, but no
+      // date axis that says that).
+      if (name === 'sparkline' || name === 'sparklineGroup') {
+        const gone = n.c.find((k): k is RNode => isNode(k) && local(k.q) === 'f' && textContent(k).includes('#REF!') && (name === 'sparklineGroup' || textContent(k) !== '#REF!'))
+        if (gone) {
+          n.c = n.c.filter((k) => k !== gone)
+          if (name === 'sparklineGroup') setAttr(n, 'dateAxis', undefined)
+        }
+      }
     }
     // where a form control or an embedded object stands on the sheet (`<anchor>` of its `<controlPr>` / `<objectPr>`)
     if (name === 'anchor') {

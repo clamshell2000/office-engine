@@ -430,11 +430,58 @@ describe('ods → xlsx: formulas and number formats', () => {
       ['oooc:=SUM([.A1:.B2])', 'SUM(A1:B2)'],
       ['msoxl:=SUM(A1:B2)', 'SUM(A1:B2)'],
       ['of:=TRUE()', 'TRUE()'],
+      // a row number alone is the whole row there, #REF! in Excel (#1406)
+      ['of:=INDEX([.A1:.C3];2)', 'INDEX(A1:C3,2,0)'],
+      ["of:=SUM(INDEX([$'My; Sheet'.$A$1:.$C$3];MATCH([.E1];[.A1:.A3];0)))", "SUM(INDEX('My; Sheet'!$A$1:$C$3,MATCH(E1,A1:A3,0),0))"],
+      ['of:=INDEX([.A:.C];2)+index([.2:.9];1)', 'INDEX(A:C,2,0)+INDEX(2:9,1,0)'],
+      ['of:=INDEX([.A1:.C3];([.E1]=1)AND([.E2]=2))', 'INDEX(A1:C3,AND((E1=1),(E2=2)),0)'],
+      ['of:=INDEX(([.A1:.C3]);2)+INDEX((([$S.A1:.C3]));2)', 'INDEX((A1:C3),2,0)+INDEX(((S!A1:C3)),2,0)'],
+      ["of:=INDEX((['a, (b)'.A1:.C3]~[.A1:.A3]);2)&INDEX(([.A1:.A3]~[.A1:.C3]);2)", "INDEX(('a, (b)'!A1:C3,A1:A3),2,0)&INDEX((A1:A3,A1:C3),2)"],
+      ['of:=INDEX(([.A1:.C3]~[.A1:.A3])*([.A1:.A3]~[.A1]);2)', 'INDEX((A1:C3,A1:A3)*(A1:A3,A1),2)'],
+      ['of:=INDEX(OFFSET([.A1];0;0;2;2);2)', 'INDEX(OFFSET(A1,0,0,2,2),2)'],
+      ['of:=INDEX([.A1:.C3];2;1)', 'INDEX(A1:C3,2,1)'],
+      ['of:=INDEX([.A1:.C3];2;)', 'INDEX(A1:C3,2,)'],
+      ['of:=INDEX([.A1:.A3];2)&INDEX([.A1:.C1];2)&INDEX([.A1];1)', 'INDEX(A1:A3,2)&INDEX(A1:C1,2)&INDEX(A1,1)'],
+      ['of:=INDEX([.A:.A];2)&INDEX([.2:.2];1)&INDEX(Prices;2)', 'INDEX(A:A,2)&INDEX(2:2,1)&INDEX(Prices,2)'],
+      ['of:=INDEX({1;2|3;4};2)', 'INDEX({1,2;3,4},2)'],
+      ['of:=MATCH([.A1:.C3];2)', 'MATCH(A1:C3,2)'],
       ['of:Err:502', undefined],
       ['of:=SUM(1;2', undefined],
     ]
     for (const [odf, xl] of cases) expect([odf, excelFormula(odf)]).toEqual([odf, xl])
     expect(excelFormula("of:=['Old name'.A1]", (s) => (s === 'Old name' ? 'New' : s))).toBe('New!A1')
+  })
+
+  test('INDEX with a row number alone keeps the whole row, here and in the file saved (#1406)', async () => {
+    const c = (v: number, more = '') => `<table:table-cell ${more} office:value-type="float" office:value="${v}"><text:p>${v}</text:p></table:table-cell>`
+    const matrix = 'table:number-matrix-columns-spanned="2" table:number-matrix-rows-spanned="1"'
+    const book = await openBook(
+      await ods(
+        `<table:table table:name="S"><table:table-row>${c(1)}${c(2)}${c(7, 'table:formula="of:=SUM(INDEX([.A1:.B2];2))"')}</table:table-row>` +
+          `<table:table-row>${c(3)}${c(4)}${c(3, `table:formula="of:=INDEX([.A1:.B2];2)" ${matrix}`)}${c(4)}</table:table-row></table:table>`,
+      ),
+    )
+    expect((await book.sheet(0)).row(0, 4)).toEqual(['1', '2', '7', ''])
+    await book.engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '30' }]])
+    const after = await book.sheet(0)
+    expect([after.text(0, 2), after.text(1, 2), after.text(1, 3)]).toEqual(['34', '30', '4'])
+    const saved = await ZipArchive.open(new BlobSource((await book.engine.call('save', [])) as Blob))
+    expect(await saved.text('xl/worksheets/sheet1.xml')).toContain('SUM(INDEX(A1:B2,2,0))')
+  })
+
+  test('INDEX with a row number alone of a named range (#1406)', async () => {
+    const range = (name: string, addr: string) => `<table:named-range table:name="${name}" table:base-cell-address="$S.$A$1" table:cell-range-address="${addr}"/>`
+    const c = (x: string) => `<table:table-cell table:formula="of:=${x}" office:value-type="float" office:value="0"/>`
+    const part = await converted(
+      await ods(
+        `<table:table table:name="S"><table:table-row>${['SUM(INDEX(Prices;2))', 'SUM(INDEX(prices;2;1))', 'INDEX(Line;2)', 'INDEX(Both;2)', 'INDEX(Unknown;2)', 'INDEX((Prices);2)', 'INDEX((Line~Prices);2)', 'INDEX(Areas;2)'].map(c).join('')}</table:table-row>` +
+          `<table:named-expressions>${range('Both', '$S.$A$1:.$C$1')}</table:named-expressions></table:table>` +
+          `<table:named-expressions>${range('Prices', '$S.$A$1:.$B$2')}${range('Line', '$S.$A$1:.$C$1')}${range('Both', '$S.$A$1:.$B$2')}${range('Areas', '$S.$A$1:.$B$2 $S.$D$1:.$D$2')}` +
+          `<table:named-expression table:name="Second" table:base-cell-address="$S.$A$1" table:expression="INDEX(Prices;2)"/></table:named-expressions>`,
+      ),
+    )
+    expect([...(await part('xl/worksheets/sheet1.xml'))!.matchAll(/<f>([^<]*)/g)].map((m) => m[1])).toEqual(['SUM(INDEX(Prices,2,0))', 'SUM(INDEX(prices,2,1))', 'INDEX(Line,2)', 'INDEX(Both,2)', 'INDEX(Unknown,2)', 'INDEX((Prices),2,0)', 'INDEX((Line,Prices),2)', 'INDEX(Areas,2,0)'])
+    expect(await part('xl/workbook.xml')).toContain('>INDEX(Prices,2,0)</definedName>')
   })
 
   test('data styles to Excel number formats', () => {

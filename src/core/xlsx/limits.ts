@@ -5,6 +5,11 @@ export const MAX_ROWS = 1_048_576
 export const MAX_CELL_TEXT = 32_767
 /** how an entry longer than that is refused, after the name of its cell (the view says it in its language) */
 export const CELL_TOO_LONG = 'A cell holds at most 32,767 characters: nothing was entered'
+/**
+ * the number formats of its own a workbook may have. Microsoft gives "between 200 and 250, depending on the language
+ * version" ("Excel specifications and limits"), and 206 for what Office reads ([MS-OI29500] 2.1.713)
+ */
+export const MAX_NUMBER_FORMATS = 206
 /** the width (px) of a column of a sheet that does not give its own */
 export const DEFAULT_COL_W = 64
 /** past the rows of any text file: what bounds a row of a sheet longer than Excel's (see `SheetData.rowLimit`) */

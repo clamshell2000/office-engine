@@ -90,6 +90,8 @@ export interface CommentHost {
   placed(threads: CommentThread[]): PlacedThread[]
   /** shows thread `id`'s place */
   reveal(id: string): void
+  /** writes a comment where the document makes a step of Undo of it (XLSX); `join`: one step with the write before */
+  write?(id: string, c: DocComment | null, join?: boolean): Promise<void>
   /** what to do to comment, when `pending()` finds nothing */
   hint: () => string
 }
@@ -393,9 +395,10 @@ export class CommentsCtl {
     return { name: u.name, ...(u.id ? { id: u.id } : {}), initials: u.initials ?? initialsOf(u.name) }
   }
 
-  private async write(id: string, c: DocComment | null): Promise<boolean> {
+  private async write(id: string, c: DocComment | null, join?: boolean): Promise<boolean> {
     try {
-      await this.client.call('comments.set', id, c)
+      if (this.host?.write) await this.host.write(id, c, join)
+      else await this.client.call('comments.set', id, c)
       this.onWrite?.()
       this.writes.forEach((f) => f())
       return true
@@ -475,7 +478,7 @@ export class CommentsCtl {
     const c: DocComment = { id, parent: rootId, author: this.author(), ...this.now(), text: text.trim(), ...(mentions.length ? { mentions } : {}) }
     // answering a resolved thread opens it again, as in Word
     if (root.done && !(await this.write(rootId, { ...root, done: undefined }))) return false
-    if (!(await this.write(id, c))) return false
+    if (!(await this.write(id, c, !!root.done))) return false
     this.unsent.delete(`reply:${rootId}`)
     this.set({})
     this.emit('reply', c, mentions)

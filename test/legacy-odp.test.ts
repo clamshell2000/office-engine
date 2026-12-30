@@ -546,3 +546,49 @@ test('a right-to-left paragraph with no alignment of its own begins at the right
   const { slides } = await open(fodp({ body, auto }))
   expect(byText(slides[0], 'שלום').text!.paras.map((p) => [p.algn, !!p.rtl])).toEqual([['right', true], ['center', true], ['left', false]])
 })
+
+test('LibreOffice shapes hidden by drawooo:display are not drawn and stay hidden when saved (#1355)', async () => {
+  const box = 'svg:x="1cm" svg:y="1cm" svg:width="5cm" svg:height="3cm"'
+  const rect = (name: string, attrs = '') =>
+    '<draw:rect draw:name="' + name + '" ' + box + ' ' + attrs + '><text:p>' + name + '</text:p></draw:rect>'
+  const body = page(
+      rect('Visible') +
+      rect('Always', 'drawooo:display="always"') +
+      rect('Screen', 'drawooo:display="screen"') +
+      rect('Secret', 'drawooo:display="none"') +
+      rect('Printer', 'drawooo:display="printer"') +
+      '<draw:frame draw:name="HiddenFrame" drawooo:display="none" ' + box + '><draw:text-box><text:p>HiddenFrame</text:p></draw:text-box></draw:frame>' +
+      '<draw:g draw:name="HiddenGroup" drawooo:display="none">' + rect('GroupChild', 'drawooo:display="always"') + '</draw:g>' +
+      '<draw:g draw:name="VisibleGroup">' + rect('GroupVisible') + rect('HiddenMember', 'drawooo:display="printer"') + '</draw:g>' +
+      '<draw:a drawooo:display="none" xlink:href="https://example.com">' + rect('HiddenLink') + '</draw:a>' +
+      rect('Legacy', 'draw:display="none"'),
+  )
+  const masters =
+    '<style:master-page style:name="Default" style:page-layout-name="PM1">' +
+    rect('MasterHidden', 'drawooo:display="none"') + rect('MasterVisible') +
+    '</style:master-page>'
+  const xml = fodp({ body, masters }).replace('<office:document ', '<office:document xmlns:drawooo="http://openoffice.org/2010/draw" ')
+  const { engine, slides, part } = await open(xml)
+  const visible = (s: SlideModel) => shapes(s).map(textOf).filter(Boolean).sort()
+  const expected = ['Always', 'GroupVisible', 'MasterVisible', 'Screen', 'Visible']
+  expect(visible(slides[0])).toEqual(expected)
+
+  const checkHidden = (content: string | undefined) => {
+    expect(content).toBeDefined()
+    for (const name of ['Secret', 'Printer', 'HiddenFrame', 'HiddenGroup', 'HiddenMember', 'HiddenLink']) {
+      const m = content!.match(new RegExp('<p:cNvPr id="[0-9]+" name="' + name + '"[^>]*>'))
+      expect(m?.[0]).toContain('hidden="1"')
+    }
+    for (const name of ['Visible', 'Always', 'Screen', 'GroupVisible']) {
+      const m = content!.match(new RegExp('<p:cNvPr id="[0-9]+" name="' + name + '"[^>]*>'))
+      expect(m).not.toBeNull()
+      expect(m![0]).not.toContain('hidden=')
+    }
+    expect(content).not.toContain('name="Legacy"')
+  }
+  checkHidden(await part('ppt/slides/slide1.xml'))
+  const saved = (await engine.call('save', [])) as Blob
+  const again = await open(new Uint8Array(await saved.arrayBuffer()), 'saved.pptx')
+  expect(visible(again.slides[0])).toEqual(expected)
+  checkHidden(await again.part('ppt/slides/slide1.xml'))
+})

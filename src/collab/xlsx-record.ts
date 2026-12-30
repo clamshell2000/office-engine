@@ -362,7 +362,9 @@ function step(x: XRec, c: SheetChange): XRec | null {
     const [before, after] = [side(x.cm.before), side(x.cm.after)]
     // (a thread whose cell is gone went with it, its replies too: nothing of them comes back)
     const stays = ([id, t]: [string, DocComment | null]) => !gone.has(id) && !(t?.parent && gone.has(t.parent))
-    out.cm = { before: before.filter(stays), after: after.filter(stays) }
+    // (both sides of a comment or neither: a reply that went has nothing on the other side to say whose it was)
+    const went = new Set([...before, ...after].filter((p) => !stays(p)).map(([id]) => id))
+    out.cm = { before: before.filter(([id]) => !went.has(id)), after: after.filter(([id]) => !went.has(id)) }
     if (!out.cm.before.length && !out.cm.after.length) delete out.cm
   }
   // ---- the block a cut moved, for a cut waiting to be pasted: said only while it is still one block

@@ -239,6 +239,51 @@ describe('depreciation', () => {
     expect(err('VDB(2400,300,10,5,4)')).toBe('#NUM!')
     expect(err('VDB(2400,300,10,-1,4)')).toBe('#NUM!')
   })
+  test('VDB from a start period that is a fraction (#1401)', () => {
+    // the values Excel gives: the periods are counted anew from such a start
+    const excel: [string, number][] = [
+      ['VDB(2400,300,10,0.5,3.25,2)', 984.96],
+      ['VDB(20000,500,5,1.75,3.5,2,FALSE)', 4873.333333333333],
+      ['VDB(50000,5000,8,1.5,3,2,FALSE)', 11279.296875],
+      ['VDB(50000,5000,8,1.5,7.5,2,FALSE)', 26972.579956054688],
+      ['VDB(1000,0,5,2.5,4.25,2,FALSE)', 201.6],
+      ['VDB(1000,0,5,2.999999999,4.25,2,FALSE)', 135.0000001305],
+      ['VDB(1000,100,10,8.15,9.59,2)', 48.834677344864865],
+      ['VDB(1000,100,5,3.5,4.5,2)', 69.12],
+      ['VDB(1000,100,5,3.25,4.75,0)', 270],
+      ['VDB(1000,100,5,3.25,4.75,1)', 264],
+      ['VDB(1000,100,5,1.5,5,6)', 0],
+      // the end of the life: what is left, and less of it than there is
+      ['VDB(1000,100,5,4.1,5,2)', 21.9744],
+      ['VDB(1000,100,5,4.5,4.55,2)', 0.184],
+      ['VDB(1000,100,5,4.6,5,2)', 0],
+      // a life that is a fraction, with either start; a life below one period
+      ['VDB(1000,100,5.5,1.5,5.25,1.5)', 499.0719554675228],
+      ['VDB(1000,100,5.5,5.2,5.5,1.5)', 34.39447887558166],
+      ['VDB(1000,100,10.625,8.375,10.625,2.5)', 6.619888550073284],
+      ['VDB(1000,25,5.5,3,5.5)', 232.70097670924116],
+      ['VDB(1000,100,5.5,0,5.25,1.5,FALSE)', 871.532682193839],
+      ['VDB(1000,100,0.5,0,0.5)', 900],
+      ['VDB(1000,100,0.25,0.125,0.25,1)', 450],
+      // without the switch the periods stay where they are
+      ['VDB(1000,100,5,3.5,4.5,2,TRUE)', 58],
+      ['VDB(50000,5000,8,1.5,3,2,TRUE)', 11718.75],
+      ['VDB(1000,0,5,2.999999999,4.25,2,TRUE)', 99.360000144],
+      ['VDB(1000,100,5.5,1.5,5.25,1.5,TRUE)', 438.50818571869667],
+    ]
+    for (const [f, x] of excel) expect([f, val(f).toFixed(8)]).toEqual([f, x.toFixed(8)])
+    // nothing is left to lose: 0 to the last digit, as Excel saves it, not 1.13687E-13
+    for (const f of ['VDB(2400,300,10,9.5,10)', 'VDB(1000,100,5,4.6,5,2)', 'VDB(1000,100,5,4.9,4.95,2)', 'VDB(8100,0,5,1.1,1.4,5)', 'VDB(9700,2910,9,8.65,9)']) expect([f, val(f)]).toEqual([f, 0])
+    // so the two halves of a period are not the whole of it: 0.1479 less, in Excel too
+    close('VDB(100,10,13,0,1,1)-VDB(100,10,13,0,0.5,1)-VDB(100,10,13,0.5,1,1)', 0.1479, 4)
+    // round numbers stay round to the last digit: the worth times the factor first, then by the life
+    expect(val('VDB(1200,0,5,2,3,3)')).toBe(115.2)
+    expect(val('VDB(1200,0,10,2,3,1.5)')).toBe(130.05)
+    expect(val('DDB(1200,0,5,3,1)')).toBe(153.6)
+    expect(val('VDB(2400,300,10,2.5,2.5)')).toBe(0)
+    expect(err('VDB(2400,300,10,2.5,2.25)')).toBe('#NUM!')
+    expect(err('VDB(1000,0,3000000,0.5,2000000)')).toBe('#NUM!')
+  })
   test('AMORLINC / AMORDEGRC', () => {
     expect(val('AMORLINC(2400,39679,39813,300,1,0.15,1)')).toBe(360)
     expect(val('AMORDEGRC(2400,39679,39813,300,1,0.15,1)')).toBe(776)

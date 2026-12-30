@@ -8,7 +8,7 @@
  */
 import { CommentStore, fileText, guidFrom, mentionsIn, type CommentUser, type DocComment, asDateTime, hasZone, isDateTime, isoOf } from '../comments'
 import { relsOfType, type OpcPackage, type Rels } from '../opc'
-import { escAttr, escText } from '../raw'
+import { el, escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, setAttr, type RNode } from '../raw'
 import { EMU_PER_PX } from '../units'
 import { kid, kids, num, parseXml, textOf, type XEl } from '../xml'
 
@@ -30,6 +30,15 @@ interface Author {
   initials?: string
   userId?: string
   providerId?: string
+}
+
+/** the author `a` of the file's list, as a comment says one (none: unknown) */
+function saidBy(a: Author | undefined): CommentUser {
+  if (!a) return { name: 'Unknown' }
+  const u: CommentUser = { name: a.name }
+  if (a.initials) u.initials = a.initials
+  if (a.userId && a.providerId === 'None' && a.userId !== a.name) u.id = a.userId
+  return u
 }
 
 /** what a modern comment was read from: its anchor and position as written (they may point at a shape) */
@@ -201,14 +210,7 @@ export async function readPptxComments(pkg: OpcPackage, presRels: Rels, slides: 
   const legacyAuthors = new Map<string, { name: string; initials?: string }>()
   const la = relsOfType(presRels, 'commentAuthors').find((r) => !r.external && pkg.has(r.target))
   if (la) for (const a of kids(await pkg.xml(la.target), 'cmAuthor')) legacyAuthors.set(a.a.id ?? '', { name: a.a.name ?? '', initials: a.a.initials })
-  const author = (id: string | undefined) => {
-    const a = id ? store.authors.get(id) : undefined
-    if (!a) return { name: 'Unknown' }
-    const u: DocComment['author'] = { name: a.name }
-    if (a.initials) u.initials = a.initials
-    if (a.userId && a.providerId === 'None' && a.userId !== a.name) u.id = a.userId
-    return u
-  }
+  const author = (id: string | undefined) => saidBy(id ? store.authors.get(id) : undefined)
   /** the author the file names (by GUID), for the comment that names them */
   const named = (id: string | undefined, u: CommentUser): Map<string, string> | undefined => (id && store.authors.has(id) ? new Map([[userKey(u), id]]) : undefined)
   for (const s of slides) {
@@ -291,6 +293,63 @@ const txBody = (text: string) =>
     .map((l) => (l ? `<a:p><a:r><a:rPr lang="en-US" dirty="0"/><a:t>${escText(l)}</a:t></a:r></a:p>` : '<a:p><a:endParaRPr lang="en-US" dirty="0"/></a:p>'))
     .join('')}</p188:txBody>`
 
+const ANCHOR = /^(sldMkLst|sldMasterMkLst|deMkLst|txMkLst|unknownAnchor)$/
+
+/** the namespaces and other attributes of a list's root, put together from those of the parts it is written from */
+class Root {
+  private attrs = new Map<string, string>([
+    ['xmlns:a', A],
+    ['xmlns:r', R],
+    ['xmlns:p188', P188],
+  ])
+  /**
+   * Takes the attributes of `root`; returns what gives an element taken from under it the declarations that cannot
+   * stand on the new root (a prefix that means something else there)
+   */
+  take(root: RNode): (n: RNode) => RNode {
+    const own: [string, string][] = []
+    for (const [, name, value] of root.a.matchAll(/([\w.:-]+)\s*=\s*"([^"]*)"/g)) {
+      const had = this.attrs.get(name)
+      if (had === undefined) this.attrs.set(name, value)
+      else if (had !== value && name.startsWith('xmlns')) own.push([name, value])
+      else if (had !== value && /:Ignorable$/.test(name)) this.attrs.set(name, [...new Set(`${had} ${value}`.split(/\s+/))].join(' '))
+    }
+    return (n) => {
+      for (const [name, value] of own) if (getAttr(n, name) === undefined) setAttr(n, name, value)
+      return n
+    }
+  }
+  xml(q: string, body: string): string {
+    return `${XML_HEAD}<${q}${[...this.attrs].map(([k, v]) => ` ${k}="${v}"`).join('')}>${body}</${q}>`
+  }
+}
+
+/** puts `child` into `n` in the place the schema has for it: before the first of the elements named in `before` */
+function putBefore(n: RNode, child: RNode, before: string[]) {
+  const at = n.c.findIndex((c) => isNode(c) && before.includes(local(c.q)))
+  n.c.splice(at < 0 ? n.c.length : at, 0, child)
+  n.self = false
+}
+
+/** the elements the comments parts `paths` hold, by comment id: what a comment that is written again starts from */
+async function keptComments(pkg: OpcPackage, paths: string[], root: Root) {
+  const cms = new Map<string, RNode>()
+  const replies = new Map<string, RNode>()
+  const exts: RNode[] = []
+  for (const path of paths) {
+    if (!pkg.has(path)) continue
+    const top = rootEl(parseRaw(await pkg.text(path)))
+    if (!top) continue
+    const taken = root.take(top)
+    for (const cm of kidsOf(top, 'cm')) {
+      cms.set(getAttr(cm, 'id') ?? '', taken(cm))
+      for (const reply of kidsOf(kidOf(cm, 'replyLst'), 'reply')) replies.set(getAttr(reply, 'id') ?? '', taken(reply))
+    }
+    if (!exts.length) exts.push(...kidsOf(top, 'extLst').map(taken))
+  }
+  return { cms, replies, exts }
+}
+
 /** slide id (presentation.xml) and creation id (slide extension) PowerPoint names a slide by */
 async function slideMonikers(pkg: OpcPackage, presPath: string, slide: string): Promise<{ sldId: string; cId: string }> {
   const pres = await pkg.text(presPath)
@@ -330,7 +389,9 @@ function linkSlide(xml: string, rid: string | null): string {
 
 /**
  * Writes into `pkg` (a copy of the presentation's package, made for one save) the comments of every slide that has
- * (or had) some, as modern comments. Nothing is kept from one save to the next.
+ * (or had) some, as modern comments. A comment the file holds as a modern one is its element as it is there
+ * (reactions, formatting, tasks, extensions), with what the document says differently now written into it. Nothing
+ * is kept from one save to the next.
  */
 export async function writePptxComments(pkg: OpcPackage, presPath: string, store: PptxComments, slides: { path: string }[]): Promise<void> {
   const threads = store.threads()
@@ -351,12 +412,32 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
     return id
   }
   const mentioned: CommentUser[] = []
+  /** `c` as an element of the list: the one the file has for it, with what `c` says differently, else a new one */
+  const element = (name: 'cm' | 'reply', c: DocComment, kept: RNode | undefined): RNode => {
+    const n = kept ?? el(`p188:${name}`, { id: c.id })
+    const was = getAttr(n, 'authorId')
+    const known = was === undefined ? undefined : store.authors.get(was)
+    if (known && userKey(userOf(saidBy(known))) === userKey(userOf(c.author))) authors.set(known.id, known)
+    else setAttr(n, 'authorId', authorOf(c, c.author))
+    const created = getAttr(n, 'created')
+    if (created === undefined || createdOf({ ...c, time: timeOf(created, store.undated) }) !== createdOf(c)) setAttr(n, 'created', createdOf(c))
+    const text = kidOf(n, 'txBody')
+    if (!text || fileText(bodyText(parseXml(serialize(text)))) !== fileText(c.text)) {
+      const now = parseRaw(txBody(c.text))[0] as RNode
+      if (text) n.c[n.c.indexOf(text)] = now
+      else putBefore(n, now, ['extLst'])
+    }
+    for (const u of c.mentions ?? []) mentioned.push(u)
+    return n
+  }
   for (const s of slides) {
     const list = threads.filter((t) => t.root.at && 'slide' in t.root.at && t.root.at.slide === s.path)
     const rels = [...(await pkg.rels(s.path)).values()].filter((r) => !r.external)
     const modern = rels.filter((r) => isModern(r.type))
     const legacy = rels.filter((r) => isLegacy(r.type))
     if (!list.length && !modern.length && !legacy.length) continue
+    const root = new Root()
+    const kept = await keptComments(pkg, modern.map((r) => r.target), root)
     // legacy parts go: the slide's comments are written as modern ones
     for (const r of [...legacy, ...(list.length ? modern.slice(1) : modern)]) {
       pkg.setPart(r.target, null)
@@ -371,24 +452,33 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
     const slideXml = await pkg.text(s.path)
     let body = ''
     for (const t of list) {
-      const root = t.root
-      const at = root.at as { x: number; y: number }
-      const o = store.orig.get(root.id)
+      const c = t.root
+      const at = c.at as { x: number; y: number }
+      const n = element('cm', c, kept.cms.get(c.id))
+      const status = getAttr(n, 'status')
+      if ((status === 'resolved' || status === 'closed') !== !!c.done) setAttr(n, 'status', c.done ? 'resolved' : undefined)
       // The anchor read stays while it still puts the thread where the document has it (it may point at a shape: one
       // that moved, or went, would take the thread along when the file is read again). Else the thread is anchored to
       // its slide, where it is.
-      const says = o && o.slide === s.path ? anchored(store, o, slideXml) : undefined
-      const same = !!says && says.x === at.x && says.y === at.y
-      const anchor = same
-        ? o!.anchor! + (o!.pos ?? '')
-        : `<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`
-      const replies = t.replies.length
-        ? `<p188:replyLst>${t.replies.map((r) => `<p188:reply id="${r.id}" authorId="${authorOf(r, r.author)}" created="${escAttr(createdOf(r))}">${txBody(r.text)}</p188:reply>`).join('')}</p188:replyLst>`
-        : ''
-      for (const c of [root, ...t.replies]) for (const u of c.mentions ?? []) mentioned.push(u)
-      body += `<p188:cm id="${root.id}" authorId="${authorOf(root, root.author)}"${root.done ? ' status="resolved"' : ''} created="${escAttr(createdOf(root))}">${anchor}${replies}${txBody(root.text)}</p188:cm>`
+      const anchor = n.c.filter(isNode).find((x) => ANCHOR.test(local(x.q)))
+      const pos = kidOf(n, 'pos')
+      const rel = { x: (Number(pos && getAttr(pos, 'x')) || 0) / EMU_PER_PX, y: (Number(pos && getAttr(pos, 'y')) || 0) / EMU_PER_PX }
+      const says = anchor && anchored(store, { slide: s.path, anchor: serialize(anchor), rel }, slideXml)
+      if (!says || says.x !== at.x || says.y !== at.y) {
+        n.c = n.c.filter((x) => x !== anchor && x !== pos)
+        const now = parseRaw(`<pc:sldMkLst xmlns:pc="${PC}"><pc:docMk/><pc:sldMk cId="${cId}" sldId="${sldId}"/></pc:sldMkLst><p188:pos x="${Math.round(at.x * EMU_PER_PX)}" y="${Math.round(at.y * EMU_PER_PX)}"/>`) as RNode[]
+        n.c.unshift(...now)
+        n.self = false
+      }
+      const replies = t.replies.map((r) => element('reply', r, kept.replies.get(r.id)))
+      const had = kidOf(n, 'replyLst')
+      n.c = n.c.filter((x) => x !== had)
+      if (replies.length) putBefore(n, { ...(had ?? el('p188:replyLst')), self: false, c: replies }, ['txBody', 'extLst'])
+      body += serialize(n)
     }
-    const xml = `${XML_HEAD}<p188:cmLst xmlns:a="${A}" xmlns:r="${R}" xmlns:p188="${P188}">${body}</p188:cmLst>`
+    // (the people the elements kept name besides their authors: who reacted, who a task is for)
+    for (const a of store.authors.values()) if (body.includes(a.id)) authors.set(a.id, a)
+    const xml = root.xml('p188:cmLst', body + serialize(kept.exts))
     let path = modern[0]?.target
     let rid = modern[0]?.id
     if (!path) {
@@ -407,15 +497,29 @@ export async function writePptxComments(pkg: OpcPackage, presPath: string, store
     const uid = u.id ?? u.name
     if (![...authors.values()].some((a) => a.name === u.name && (u.id === undefined || (a.userId ?? a.name) === uid))) authorOf(undefined, { name: u.name, ...(u.id !== undefined ? { id: u.id } : {}) })
   }
+  // (and those the tasks of the presentation name)
+  for (const path of pkg.paths().filter((p) => /tasks?\d*\.xml$/i.test(p))) {
+    const tasks = await pkg.text(path)
+    for (const a of store.authors.values()) if (tasks.includes(a.id)) authors.set(a.id, a)
+  }
   if (authors.size) {
+    const root = new Root()
+    const kept = new Map<string, RNode>()
+    const top = store.authorsPath && pkg.has(store.authorsPath) ? rootEl(parseRaw(await pkg.text(store.authorsPath))) : undefined
+    if (top) {
+      const taken = root.take(top)
+      for (const a of kidsOf(top, 'author')) kept.set(getAttr(a, 'id') ?? '', taken(a))
+    }
     // (in the order of their ids: the list is the same whatever order the comments were made in)
-    const xml = `${XML_HEAD}<p188:authorLst xmlns:a="${A}" xmlns:r="${R}" xmlns:p188="${P188}">${[...authors.values()]
+    const list = [...authors.values()]
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-      .map(
-        (a) =>
-          `<p188:author id="${a.id}" name="${escAttr(a.name)}" initials="${escAttr(a.initials ?? '')}" userId="${escAttr(a.userId ?? a.name)}" providerId="${escAttr(a.providerId ?? 'None')}"/>`,
-      )
-      .join('')}</p188:authorLst>`
+      .map((a) => {
+        const own = kept.get(a.id)
+        if (own) return serialize(own)
+        return `<p188:author id="${a.id}" name="${escAttr(a.name)}" initials="${escAttr(a.initials ?? '')}" userId="${escAttr(a.userId ?? a.name)}" providerId="${escAttr(a.providerId ?? 'None')}"/>`
+      })
+      .join('')
+    const xml = root.xml('p188:authorLst', list)
     // (the part the file has for them, or one made in `pkg`, the copy of the package this save writes)
     let path = store.authorsPath
     if (!path) {

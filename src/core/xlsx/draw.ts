@@ -452,7 +452,7 @@ export class SheetDrawer {
     if (!d) throw new Error(`No sheet #${sheet}`)
     if (d.error) throw new Error(d.error)
     const dr = new SheetDrawer(wb, sheet, d, opts)
-    dr.drawings = await readSheetDrawings(wb, sheet).catch((e: Error) => {
+    dr.drawings = await readSheetDrawings(wb, sheet, opts.signs).catch((e: Error) => {
       dr.warn(`The pictures and charts of ${info.name} could not be read: ${e.message}`)
       return []
     })

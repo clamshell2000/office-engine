@@ -19,7 +19,7 @@ import { addLimits, autoFilterXml } from '../autofilter'
 import { addDocProps } from '../props'
 import { filterOf } from './ods-filter'
 import { fallbackFormat } from './ods-format'
-import { excelFormula, excelRef, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
+import { excelFormula, excelRef, isBlock, quoteSheet, rangeList, rangeOnSheet } from './ods-formula'
 import { pageSetup, viewSettings } from './ods-page'
 import { CellFormats } from './ods-styles'
 import { definedName, duration, excelError, hasContent, linkOf, paragraphs, rep, serial, sheetName } from './ods-values'
@@ -168,6 +168,9 @@ class OdsConverter {
   private view: ReturnType<typeof viewSettings>
   private defined: string[] = []
   private sheetOf = (s: string) => this.names.get(s) ?? this.lowerNames.get(s.toLowerCase()) ?? s
+  /** the named ranges, in lower case, and whether each is of several rows and columns (wherever it is defined) */
+  private blocks = new Map<string, boolean>()
+  private block = (name: string) => this.blocks.get(name.toLowerCase()) ?? false
 
   constructor(
     private pkg: OdfPackage,
@@ -282,7 +285,7 @@ class OdsConverter {
 
   /** a formula in Excel syntax, or undefined when it has none Excel would read (the cell keeps its value) */
   private formula(src: string): string | undefined {
-    const f = excelFormula(src, this.sheetOf)
+    const f = excelFormula(src, this.sheetOf, this.block)
     if (!f || f.length > 8192) return undefined
     const parses = (x: string) => {
       try {
@@ -682,7 +685,7 @@ class OdsConverter {
         if (parts.length && !parts.includes('#REF!')) v = parts.join(',')
       } else if (n.name === 'table:named-expression') {
         const e = n.attrs['table:expression'] ?? ''
-        v = excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf)
+        v = excelFormula(/^[a-z]+:=/i.test(e) ? e : `of:=${e.replace(/^=/, '')}`, this.sheetOf, this.block)
       }
       const name = definedName(raw)
       if (!v || used.has(name.toLowerCase())) continue
@@ -706,6 +709,10 @@ class OdsConverter {
     if (hidden.length && hidden.every(Boolean)) hidden[0] = false
     let active = tables.findIndex((t) => t.attrs['table:name'] === this.view.global.get('ActiveTable'))
     if (active < 0 || hidden[active]) active = Math.max(0, hidden.indexOf(false))
+    for (const n of [this.body, ...tables].flatMap((k) => children(child(k, 'table:named-expressions'), 'table:named-range'))) {
+      const name = (n.attrs['table:name'] ?? '').toLowerCase()
+      this.blocks.set(name, (this.blocks.get(name) ?? true) && isBlock(excelRef(rangeList(n.attrs['table:cell-range-address'] ?? '')[0] ?? '')))
+    }
     const sheets: SheetOut[] = tables.map((t, i) => this.sheet(t, tnames[i], i, i === active, hidden[i]))
     if (this.truncated) console.warn(`[office-engine] spreadsheet cut at ${MAX_CELLS} cells`)
     if (!sheets.length) sheets.push({ name: 'Sheet1', odfName: 'Sheet1', hidden: false, head: `${XML_HEAD}<worksheet ${NS}><sheetData>`, rows: [], tail: '</sheetData>\u0001HYPERLINKS\u0001\u0001DRAWING\u0001</worksheet>', links: [], notes: [] })

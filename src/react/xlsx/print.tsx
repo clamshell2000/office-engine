@@ -274,7 +274,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     return []
   }
   const marks = await markedCells(client, meta.sheets[sheet()]?.path).catch(without)
-  const drawings: ShownDrawing[] = await readDrawings(client, sheet()).catch(without)
+  const drawings: ShownDrawing[] = await readDrawings(client, sheet(), signs).catch(without)
   // (rows out of view above frozen ones are printed all the same)
   l = { ...l, rowAxis: l.rowAxis.whole(), colAxis: l.colAxis.whole() }
   let lastR = -1

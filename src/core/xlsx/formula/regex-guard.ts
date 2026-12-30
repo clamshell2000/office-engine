@@ -176,7 +176,7 @@ function risky(n: Node, inRepeat = false): boolean {
 }
 
 /** Replays the match (not its result, only its backtracking) from every start position; the end of the first match, or -1. */
-function simulate(root: Node, text: string, unicode: boolean, ignoreCase: boolean, names: Map<string, number>, from: number, steps: { n: number }): number {
+function simulate(root: Node, text: string, { unicode, ignoreCase, multiline }: RegExp, names: Map<string, number>, from: number, steps: { n: number }): number {
   const caps: ([number, number] | undefined)[] = []
   const tick = () => {
     if (++steps.n > STEP_BUDGET) throw new OverBudget()
@@ -189,6 +189,8 @@ function simulate(root: Node, text: string, unicode: boolean, ignoreCase: boolea
     }
     return text[p]
   }
+  // (`(?m)`: `^` and `$` stand at every line, so a line in the middle can be the one that blows up)
+  const lineEnd = (p: number) => multiline && /[\n\r\u2028\u2029]/.test(text[p])
   const word = (p: number) => p >= 0 && p < text.length && /\w/.test(text[p])
 
   const m = (n: Node, p: number, k: (q: number) => boolean): boolean => {
@@ -243,9 +245,9 @@ function simulate(root: Node, text: string, unicode: boolean, ignoreCase: boolea
         return loop(0, p)
       }
       case 'bol':
-        return p === 0 && k(p)
+        return (p === 0 || lineEnd(p - 1)) && k(p)
       case 'eol':
-        return p === text.length && k(p)
+        return (p === text.length || lineEnd(p)) && k(p)
       case 'wb':
         return word(p - 1) !== word(p) !== n.neg && k(p)
       case 'ref': {
@@ -276,9 +278,9 @@ const seen = new Map<string, ReturnType<typeof parse> | 'safe' | 'unmodeled'>()
 
 /**
  * Would running `re` (a pattern already accepted by the native engine) over `text` take unreasonably long? `all`: the
- * caller goes through every match, not only the first one.
+ * caller goes through every match, not only the first one. `unread`: the answer for a pattern this file does not model.
  */
-export function regexTooCostly(re: RegExp, text: string, all: boolean): boolean {
+export function regexTooCostly(re: RegExp, text: string, all: boolean, unread = text.length > UNMODELED_TEXT_LIMIT): boolean {
   // (a column of cells asks for the same pattern again and again: it is read once)
   const flags = re.flags.replace(/[gy]/g, '')
   const key = flags + '/' + re.source
@@ -293,13 +295,13 @@ export function regexTooCostly(re: RegExp, text: string, all: boolean): boolean 
     if (seen.size >= 256) seen.clear()
     seen.set(key, parsed)
   }
-  if (parsed === 'unmodeled') return text.length > UNMODELED_TEXT_LIMIT
+  if (parsed === 'unmodeled') return unread
   if (parsed === 'safe') return false
   const steps = { n: 0 }
   try {
     let from = 0
     while (from <= text.length) {
-      const end = simulate(parsed.root, text, re.unicode, re.ignoreCase, parsed.names, from, steps)
+      const end = simulate(parsed.root, text, re, parsed.names, from, steps)
       if (end < 0 || !all) break
       from = Math.max(end, from + 1)
     }

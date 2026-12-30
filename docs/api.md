@@ -315,7 +315,7 @@ Comments are offered where the open file can hold them. Pictures, PDF files, sou
 
 `focus` shows a thread when the document opens (a link from a notification): the panel opens on it and the document scrolls to its place.
 
-`onEvent` is called for the changes made in this viewer (not for collaborators' — each of them reports their own):
+`onEvent` is called for the changes made in this viewer (not for collaborators' — each of them reports their own). It is not called for what Undo and Redo do to comments (in a workbook they take back and make again comments as they do edits of cells): a host that keeps its own copy of the comments follows the document's `comment` event, or `comments.list`.
 
 | `CommentEvent` | Meaning                                                                                     |
 |----------------|---------------------------------------------------------------------------------------------|
@@ -735,7 +735,7 @@ await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: 'www.example.com', link: tru
 await doc.call('xlsx.nameOf', 0, { r0: 1, c0: 1, r1: 1, c1: 1 }) // 'Rate': the name of exactly these cells (a defined name, or a table whose data they are), if any
 await doc.call('xlsx.placeOf', 0, 'Rate', { r: 0, c: 0 }) // { sheet: 0, r0: 1, c0: 1, r1: 1, c1: 1 }: the cells an address, a range or a name stands for, read at that cell; undefined: none. Of a list (`A1:B2,D4`) or a name of several areas the others are `more: [range, …]`
 await doc.call('xlsx.listValues', 0, 1, 1) // { values, inputs, capped? }: the list of B2 as shown, and what `xlsx.set` takes for each
-await doc.call('xlsx.set', 0, [{ r: 1, c: 1, input: 'Pink' }], { validate: true }) // as typed by a person: fails with the message of the list that does not take it (without `validate` every value goes in)
+await doc.call('xlsx.set', 0, [{ r: 1, c: 1, input: 'Pink' }], { validate: true }) // as typed by a person: fails with the message of the list that does not take it, or with what keeps a formula from being one Excel reads ([Features](features.md#formulas-excel-reads); without `validate` every value goes in, such a formula as its text)
 await doc.call('xlsx.set', 0, [{ r: 4, c: 1, input: '5' }], { grow: true }) // as a person enters it: a table beside takes it in, a formula in an empty column of one fills it (a step of Undo of its own; `paste` takes `grow: true` too)
 await doc.call('xlsx.sheetOp', 0, { op: 'table', table: 'Table1', down: [4, 4] }) // the table takes in these rows under it (`right`: columns right of it), as far as they touch it and hold something (the first new row may be empty)
 await doc.call('xlsx.addRow', 0, 'Table1') // the row Tab in its last cell adds (`addedRow`), or null where it takes none
@@ -753,12 +753,14 @@ await doc.call('xlsx.text', 0, 'csv') // the same in the form of the CSV it was 
 // byte order mark, the declared charset, what a web page / XML / SVG file declares itself, UTF-8, then (Vietnamese text) Windows-1258, then Windows-1252 decide. An unknown label is an error
 // open(src, { language: 'python' }): a text file is source code in this language (as the `language` prop)
 // the worker also emits `warning` ({ text, unsigned }) when a file opened but not whole (a CSV with more than 16,384 columns, or with a quote
-// that is never closed) and when formulas show #VALUE! for want of rows of a paged sheet (the viewer shows it as a message).
+// that is never closed) and when formulas show #VALUE! for want of rows of a paged sheet (the viewer shows it as a message),
+// and when an edit or a save leaves more number formats than Excel opens (206).
 // `unsigned: true`: the file just saved has no digital signature any more, the one opened had
 // `save` and `xlsx.text` reject while a sheet's load has failed: what they would write lacks the rows that did not arrive
 const comments = await doc.call('comments.list')  // DocComment[]: threads are roots + replies (threadsOf)
 doc.on('comment', ({ id, c }) => {})       // a comment set / deleted (c null), here or by a collaborator; also sent when Accept all, Reject all or their Undo changes its text
 await doc.call('comments.set', c.id, { ...c, done: true }) // XLSX / PPTX threads carry their place (`at`)
+// in a workbook a thread is kept whole: deleting it (`null`) deletes its replies, and a reply to a thread that is not there is not kept
 const blob = await doc.call('save')        // edited file
 await doc.call('save', undefined, { time: new Date(), by: 'Ann' }) // …that says when it was changed, and by whom
 const docx = await doc.call('save', 'docx') // an .odt opened with `nativeOdf`: the Word document it is edited as

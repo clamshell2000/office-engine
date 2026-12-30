@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import type { ShownSigns } from '../../core/xlsx/numfmt'
 import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl, releaseChart } from '../common/chart'
 import type { SheetDrawing } from '../../core/xlsx/drawings'
@@ -57,18 +58,18 @@ export function useSheetRead<T>(sheet: number, edits: number, client: DocumentCl
 const NONE: ShownDrawing[] = []
 
 /** the drawings of the sheet, each picture with its object URL */
-export async function readDrawings(client: DocumentClient, sheet: number): Promise<ShownDrawing[]> {
-  const drawings = await client.call('xlsx.drawings', sheet)
+export async function readDrawings(client: DocumentClient, sheet: number, signs?: ShownSigns): Promise<ShownDrawing[]> {
+  const drawings = await client.call('xlsx.drawings', sheet, signs)
   return Promise.all(drawings.map(async (d): Promise<ShownDrawing> => ({ ...d, url: d.target ? await client.mediaUrl(d.target).catch(() => undefined) : undefined })))
 }
 
 /** The pictures, charts and shapes of the sheet (`xlsx.drawings`) */
-export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 0): ShownDrawing[] {
+export function useSheetDrawings(client: DocumentClient, sheet: number, edits = 0, signs?: ShownSigns): ShownDrawing[] {
   return useSheetRead(
     sheet,
     edits,
     client,
-    () => readDrawings(client, sheet),
+    () => readDrawings(client, sheet, signs),
     NONE,
     releaseCharts,
   )

@@ -5,7 +5,7 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
-import { dirOf, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
+import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
   clone, el, getAttr, relIdAttrs, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, walkOoxml,
   escAttr, escText, takenBranch, type RChild, type RNode,
@@ -597,7 +597,7 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
   ;(redo ? pres.undoStack : pres.redoStack).push(e)
   pres.touched = true
   if (e.parts) {
-    for (const x of e.parts) pres.pkg.setPart(x.path, redo ? x.after : x.before)
+    await applyParts(pres, e.parts, redo)
     if (e.slideNote) restoreSlideNote(pres.deleted, e.slideNote, redo)
     // the comments of a deleted slide come back with it (and go again on redo)
     for (const c of e.gone ?? []) pres.comments.set(c.id, redo ? null : c)
@@ -611,6 +611,76 @@ export async function undoShapes(pres: PptxPresentation, redo = false): Promise<
   const index = pres.meta.slides.findIndex((s) => s.path === e.path)
   if (index < 0) return null
   return { index, model: await pres.slide(index) }
+}
+
+/**
+ * Takes a step that holds whole parts back, or makes it again. Relationships and content types are lists other edits
+ * write too (a picture put in, a link typed, a chart pasted): only what the step changed in them is taken back or
+ * made (`patchList`). A part that goes is kept as it is at that moment for the way back, and with it what only it
+ * held up, which edits since may have given it (`parts` grows by those).
+ */
+async function applyParts(pres: PptxPresentation, parts: PartPatch[], redo: boolean) {
+  const pkg = pres.pkg
+  const [from, to] = redo ? (['before', 'after'] as const) : (['after', 'before'] as const)
+  const lists = parts.filter((p) => isSharedList(p.path))
+  const gone = parts.filter((p) => !isSharedList(p.path) && p[to] === null && pkg.has(p.path))
+  // what the parts that go lead to now: parts that nothing else may lead to any more, then
+  const below: string[] = []
+  const lead = async (path: string) => {
+    for (const r of (await pkg.rels(path)).values()) if (!r.external) below.push(r.target)
+  }
+  for (const p of gone) await lead(p.path)
+  for (const p of parts) if (!isSharedList(p.path) && p[to] !== null) pkg.setPart(p.path, p[to])
+  const goes = new Set(gone.map((p) => p.path))
+  const types = '[Content_Types].xml'
+  for (const p of lists) {
+    if (p.path === types) continue
+    if (p[to] === null && goes.has(p.path.replace(/_rels\/([^/]*)\.rels$/, '$1'))) {
+      if (pkg.has(p.path)) p[from] = await pkg.text(p.path)
+      pkg.setPart(p.path, null)
+    } else pkg.setPart(p.path, patchList(pkg.has(p.path) ? await pkg.text(p.path) : null, p[from] as string | null, p[to] as string | null))
+  }
+  /** takes `p` out, noting what it is now; a picture that something still shows stays */
+  const remove = async (p: PartPatch) => {
+    if (/^ppt\/media\//.test(p.path) && (await pkg.referenced(p.path))) return false
+    p[from] = await snap(pres, p.path)
+    p.type = await pkg.contentType(p.path)
+    pkg.setPart(p.path, null)
+    const rels = relsPathFor(p.path)
+    if (pkg.has(rels) && !parts.some((x) => x.path === rels)) {
+      parts.push({ path: rels, [from]: await pkg.text(rels), [to]: null } as unknown as PartPatch)
+      pkg.setPart(rels, null)
+    }
+    return true
+  }
+  for (const p of gone) await remove(p)
+  const extra: PartPatch[] = []
+  while (below.length) {
+    const path = below.pop()!
+    if (!pkg.has(path) || (await pkg.referenced(path))) continue
+    await lead(path)
+    const p = { path, before: null, after: null }
+    parts.push(p)
+    if (await remove(p)) extra.push(p)
+  }
+  const list = lists.find((p) => p.path === types)
+  if (list) pkg.setPart(types, patchList(await pkg.text(types), list[from] as string, list[to] as string))
+  for (const p of extra) if (p.type && !/^ppt\/media\//.test(p.path)) await pkg.setContentType(p.path, null)
+  for (const p of parts) {
+    if (isSharedList(p.path) || p[to] === null) continue
+    const ext = /\.([^./]+)$/.exec(p.path)?.[1]
+    if (!p.type || (await pkg.contentType(p.path)) === p.type) continue
+    // (a picture's type is that of its extension, as it was put in)
+    if (ext && /^ppt\/media\//.test(p.path)) await pkg.ensureDefaultType(ext, p.type)
+    else await pkg.setContentType(p.path, p.type)
+  }
+  // a type the step added for an extension, which a part put in since needs too
+  if (list) {
+    for (const [, ext, type] of String(list[from]).matchAll(/<Default\s+Extension="([^"]+)"\s+ContentType="([^"]+)"/g)) {
+      if (pkg.paths().some((x) => x.toLowerCase().endsWith('.' + ext.toLowerCase()))) await pkg.ensureDefaultType(ext, type)
+    }
+  }
+  pres.forgetParts(parts.map((p) => p.path))
 }
 
 export async function addSlideImage(pres: PptxPresentation, index: number, bytes: Uint8Array, ext: string, svg?: Uint8Array): Promise<string> {
@@ -1322,11 +1392,17 @@ const OWNED_REL = new Set([
 const isOwned = (type: string) => OWNED_REL.has(type.slice(type.lastIndexOf('/') + 1))
 
 /**
- * Lets go of relationships that are gone: an element naming one by its id would name a part that is not there. A link
- * (`a:hlinkClick r:id="rId7" action="ppaction://hlinksldjump"`, on a run or on a shape) to a deleted slide is removed,
- * the text or the shape stays: a jump with no slide to go to is not a link PowerPoint opens, and the id of the removed
- * relationship would have it ask to repair the file. (Not checked against PowerPoint, which is not at hand; it is what a
- * file with no such link looks like.) Anything else holding the id loses the attribute.
+ * Lets go of relationships that are gone, in any part that had them: an element naming one by its id would name a part
+ * that is not there. This is where everything that names a slide by a relationship is taken out when the slide goes
+ * (Undo puts the parts back as they were):
+ * - a link (`a:hlinkClick r:id="rId7" action="ppaction://hlinksldjump"`, on a run, a shape, a picture, an action
+ *   button; `hlinkHover`, `hlinkMouseOver`) is removed, the text or the shape stays;
+ * - an entry of a list of slides is removed: of the presentation (`p:sldId`), of a custom show and of the outline view
+ *   in `viewProps.xml` (`p:sld`, which the schema does not take without its id);
+ * - anything else holding the id loses the attribute.
+ * Sections and zooms name slides by their number in the list instead (`syncSections`, `zoomsGone`), and the text
+ * templates kept of other slides are cleaned when they are used (`dropDeadLinks`). (Not checked against PowerPoint,
+ * which is not at hand; it is what a file with no such link or entry looks like.)
  */
 async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], slideIds?: Set<string>): Promise<string[]> {
   if (!/\.xml$/i.test(part) || !pres.pkg.has(part)) return []
@@ -1361,7 +1437,7 @@ async function unlinkIds(pres: PptxPresentation, part: string, ids: string[], sl
       for (const m of c.a.matchAll(/([\w.-]+):([\w.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
         if (!prefixes.has(m[1]) || !gone.has(m[3] ?? m[4] ?? '')) continue
         changed = true
-        if (/^(hlink\w+|sldId)$/.test(local(c.q))) return false
+        if (/^(hlink\w+|sldId|sld)$/.test(local(c.q))) return false
         setAttr(c, `${m[1]}:${m[2]}`, undefined)
       }
       visit(c)
@@ -1557,11 +1633,6 @@ async function applySlideOp(pres: PptxPresentation, op: SlideOp): Promise<Presen
       const entry = kidsOf(lst, 'sldId').find((x) => rels.get(getAttr(x, 'r:id') ?? '')?.target === s.path)
       if (entry) lst.c.splice(lst.c.indexOf(entry), 1)
       syncSections(root, lst)
-      // a custom show names its slides by their relationship, which goes with the slide
-      for (const show of kidsOf(kidOf(root, 'custShowLst'), 'custShow')) {
-        const list = kidOf(show, 'sldLst')
-        if (list) list.c = list.c.filter((c) => !(isNode(c) && rels.get(getAttr(c, 'r:id') ?? '')?.target === s.path))
-      }
       pres.pkg.setPart(pres.mainPath, serialize(nodes))
       // its comments go with it
       const roots = await slideRoots(pres, s.path)

@@ -228,8 +228,8 @@ export const TEXT: Record<string, FnDef> = {
     const all = [...text.matchAll(re)]
     if (!all.length) throw ERR.NA
     if (mode === 0) return all[0][0]
-    // 1: every match, down a column; 2: the groups of the first match, along a row
-    if (mode === 1) return new ArrayV(all.map((m) => [m[0]]))
+    // along a row, as in Excel: 1: every match; 2: the groups of the first match
+    if (mode === 1) return new ArrayV([all.map((m) => m[0])])
     if (all[0].length < 2) throw ERR.NA
     return new ArrayV([all[0].slice(1).map((g) => g ?? '')])
   }),
@@ -323,9 +323,23 @@ function numberValue(text: string, dec: string, grp: string): number {
   return n
 }
 
+/**
+ * The options a pattern begins with, as PCRE2 and RE2 write them (`(?i)`, `(?s)`, `(?m)`, `(?is)`, `(?-i)`, or several
+ * one after another): a RegExp takes them as flags only. Gives the pattern without them, and `flags` changed by them.
+ */
+export function leadingOptions(pattern: string, flags: string): [string, string] {
+  for (;;) {
+    const m = /^\(\?(?=-?[ims])([ims]*)(?:-([ims]+))?\)/.exec(pattern)
+    if (!m) return [pattern, flags]
+    pattern = pattern.slice(m[0].length)
+    // (a letter on both sides of the hyphen is off)
+    flags = [...new Set(flags + m[1])].filter((f) => !m[2]?.includes(f)).join('')
+  }
+}
+
 /** a pattern as a RegExp: with the Unicode classes when it reads so, without when only so (`\-` outside a class) */
-function regex(pattern: string, ignoreCase: boolean, global: boolean, text: string): RegExp {
-  const flags = (global ? 'g' : '') + (ignoreCase ? 'i' : '')
+function regex(written: string, ignoreCase: boolean, global: boolean, text: string): RegExp {
+  const [pattern, flags] = leadingOptions(written, (global ? 'g' : '') + (ignoreCase ? 'i' : ''))
   let re: RegExp
   try {
     re = new RegExp(pattern, flags + 'u')

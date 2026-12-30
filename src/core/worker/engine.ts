@@ -62,7 +62,7 @@ import { workbookPages, type SheetDrawOptions } from '../xlsx/draw'
 import { drawsStored } from '../stored'
 
 const WRITES = new Set<string>([
-  'comments.set',
+  'comments.set', 'xlsx.comment',
   // `docx.convert` only reads, but what it reads (styles, lists) is what the writes before it set
   'docx.edit', 'docx.table', 'docx.image', 'docx.link', 'docx.style', 'docx.styleSet', 'docx.page', 'docx.hf', 'docx.settle', 'docx.changes', 'docx.convert', 'save',
   'xlsx.set', 'xlsx.format', 'xlsx.sheetOp', 'xlsx.sheetOps', 'xlsx.pasteTable', 'xlsx.tableOps', 'xlsx.bookOp', 'xlsx.import', 'xlsx.replace', 'xlsx.undo', 'xlsx.redo', 'collab.xlsx.apply', 'collab.xlsx.revert', 'collab.xlsx.sequenced',
@@ -413,11 +413,13 @@ export class Engine {
         return convertParas(this.need(this.docx), args[0] as ParaSpec[], args[1] as boolean | undefined)
       case 'comments.list':
         return this.comments().list()
-      case 'comments.set': {
+      case 'comments.set':
+      case 'xlsx.comment': {
         const id = args[0] as string
         const c = args[1] === null ? null : checkedComment(args[1])
         // (the comment is the one named: by the id it is kept under, which a format may make from the one given)
         if (args[1] !== null && (!c || this.comments().key(c.id) !== this.comments().key(id))) throw new Error('Invalid comment')
+        if (method === 'xlsx.comment') return this.withHistory(this.xed().setComment(id, c, false, args[2] === true))
         return this.comments().put(id, c, args[2] === true)
       }
       case 'save':
@@ -488,7 +490,7 @@ export class Engine {
         return this.withHistory(await this.xed().importText(args[0] as number, { source, sep: p.sep, budget: p.residentCells, pageRows: p.pageRows, encoding: p.encoding, onWarning: (text) => this.emit('warning', { text }) }, p.name))
       }
       case 'xlsx.undo':
-        return this.withHistory(this.xed().recompute(this.xed().undo()))
+        return this.withHistory(this.xed().recompute(this.xed().undo(args[0] as number | undefined)))
       case 'xlsx.redo':
         return this.withHistory(this.xed().recompute(this.xed().redo()))
       case 'collab.xlsx.apply':
@@ -578,7 +580,7 @@ export class Engine {
       case 'xlsx.sparklines':
         return readSparklines(this.need(this.xlsx), args[0] as number)
       case 'xlsx.drawings':
-        return readSheetDrawings(this.need(this.xlsx), args[0] as number)
+        return readSheetDrawings(this.need(this.xlsx), args[0] as number, signsOf(args[1]))
       case 'xlsx.tabColors':
         return this.need(this.xlsx).tabColors(args[0] as string[])
       case 'xlsx.outline':
@@ -925,8 +927,15 @@ export class Engine {
   }
 
   private async withHistory<T>(edit: T | Promise<T>): Promise<T> {
-    const res = await edit
+    let res: T
+    try {
+      res = await edit
+    } catch (e) {
+      this.xed().tellFormats(true)
+      throw e
+    }
     this.xed().tellCircles(res as XlsxEditResult | null)
+    this.xed().tellFormats()
     if (res && typeof res === 'object') (res as { history?: { undo: number; redo: number } }).history = this.xed().history
     return res
   }

@@ -4,9 +4,9 @@
  * user typed) and what the growth says in a table's part. `XlsxEditor` applies it, the same in every copy of a room.
  */
 import { el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
-import { parseFormula, parseStructured, type Ast, type TableInfo } from './formula'
+import { parseFormula, parseStructured, withFunctionPrefixes, type Ast, type TableInfo } from './formula'
 import type { Range, SheetOp } from './types'
-import { colName, encodeColumn, MAX_COL, MAX_ROWS } from './workbook'
+import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
 /** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`) */
 export interface Written {
@@ -216,4 +216,69 @@ export function reshapeTable(xml: string, to: Range, totals: number, added: stri
     filter.c = filter.c.filter((c) => !(isNode(c) && local(c.q) === 'filterColumn' && Number(getAttr(c, 'colId') ?? 0) >= width))
   }
   return serialize(nodes)
+}
+
+/** a cell of a totals row as the sheet has it now: its formula (without `=`), else its text when it holds one */
+export interface TotalCell {
+  formula?: string
+  array?: boolean
+  text?: string
+}
+
+/** the number `SUBTOTAL` takes for each function a total can be */
+const SUBTOTALS: Record<string, string> = { '101': 'average', '102': 'countNums', '103': 'count', '104': 'max', '105': 'min', '107': 'stdDev', '109': 'sum', '110': 'var' }
+
+/** the function of a total that `formula` is: the `SUBTOTAL` of its own column, as Excel writes one; else it is one of its own */
+function totalFunction(formula: string, table: string, column: string): string {
+  const m = /^\s*SUBTOTAL\(\s*(\d+)\s*,\s*([^[\]!]*)(?:\[\[((?:'.|[^[\]'])*)\]\]|\[((?:'.|[^[\]'])*)\])\s*\)\s*$/i.exec(formula)
+  const own = m && (!m[2] || m[2].toLowerCase() === table.toLowerCase()) && (m[3] ?? m[4]).replace(/'(.)/g, '$1').toLowerCase() === column.toLowerCase()
+  return (own && SUBTOTALS[m![1]]) || 'custom'
+}
+
+/** the totals row of a table's part (from 0); undefined: it has none */
+export function totalsRow(xml: string): number | undefined {
+  const table = rootEl(parseRaw(xml))
+  const ref = table && Number(getAttr(table, 'totalsRowCount') ?? 0) > 0 ? /(\d+)$/.exec(getAttr(table, 'ref') ?? '') : null
+  return ref ? Number(ref[1]) - 1 : undefined
+}
+
+/**
+ * A table's part with what it says of its totals row as the cells are (`cell`: by the column of the sheet; undefined: a
+ * cell nothing was done to). Excel does not open a file whose column names a label or a function its cell does not
+ * hold. A column that says nothing of its total goes on saying nothing.
+ */
+export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell | undefined): string {
+  const r = totalsRow(xml)
+  if (r === undefined) return xml
+  const nodes = parseRaw(xml)
+  const table = rootEl(nodes)!
+  const from = /^\$?([A-Z]+)/i.exec(getAttr(table, 'ref') ?? '')?.[1]
+  if (!from) return xml
+  const c0 = parseRef(`${from.toUpperCase()}1`)[1]
+  const name = getAttr(table, 'displayName') ?? getAttr(table, 'name') ?? ''
+  let changed = false
+  kidsOf(kidOf(table, 'tableColumns'), 'tableColumn').forEach((col, i) => {
+    const own = kidOf(col, 'totalsRowFormula')
+    const was = { label: getAttr(col, 'totalsRowLabel'), fn: getAttr(col, 'totalsRowFunction'), f: own && textContent(own), array: own && getAttr(own, 'array') }
+    if (was.label === undefined && was.fn === undefined && !own) return
+    const now = cell(r, c0 + i)
+    if (!now) return
+    let label: string | undefined
+    let fn: string | undefined
+    let formula: string | undefined
+    if (now.formula !== undefined) {
+      fn = totalFunction(now.formula, name, decodeColumn(getAttr(col, 'name') ?? ''))
+      if (fn === 'custom') formula = withFunctionPrefixes(now.formula, name)
+    } else if (now.text) label = encodeColumn(now.text)
+    const array = formula !== undefined && now.array ? '1' : undefined
+    if (label === was.label && fn === was.fn && formula === was.f && array === was.array) return
+    changed = true
+    setAttr(col, 'totalsRowLabel', label)
+    setAttr(col, 'totalsRowFunction', fn)
+    const at = own ? col.c.indexOf(own) : col.c.findIndex((k) => isNode(k) && local(k.q) !== 'calculatedColumnFormula')
+    const made = formula === undefined ? [] : [el(prefixOf(table.q) + 'totalsRowFormula', { array }, [escText(formula)])]
+    col.c.splice(at < 0 ? col.c.length : at, own ? 1 : 0, ...made)
+    col.self = !col.c.length
+  })
+  return changed ? serialize(nodes) : xml
 }

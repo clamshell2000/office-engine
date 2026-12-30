@@ -184,6 +184,27 @@ export function setOrdered(parent: RNode, child: RNode | undefined, loc: string,
   parent.self = false
 }
 
+/**
+ * What a root made anew says for the pieces of other parts it is given (`roots`: the attribute text of their roots):
+ * the namespaces they are written in and what of them a reader may pass over. `own`: the prefixes it declares itself.
+ */
+export function keptNamespaces(roots: Iterable<string>, own: readonly string[] = []): string {
+  const spaces = new Map<string, string>()
+  const ignorable = new Set<string>()
+  for (const a of roots) {
+    // (`matchAll` begins where the last reader of the shared pattern stopped)
+    ATTR_RE.lastIndex = 0
+    for (const [, name, value] of a.matchAll(ATTR_RE)) {
+      if (name.startsWith('xmlns:') && !own.includes(name.slice(6)) && !spaces.has(name.slice(6))) spaces.set(name.slice(6), value)
+      else if (name.endsWith(':Ignorable')) for (const p of value.slice(1, -1).split(/\s+/)) ignorable.add(p)
+    }
+  }
+  const skip = [...ignorable].filter((p) => spaces.has(p) || own.includes(p))
+  if (skip.length && !spaces.has('mc') && !own.includes('mc')) spaces.set('mc', '"http://schemas.openxmlformats.org/markup-compatibility/2006"')
+  const out = [...spaces].map(([p, value]) => ` xmlns:${p}=${value}`).join('')
+  return skip.length ? `${out} mc:Ignorable="${skip.join(' ')}"` : out
+}
+
 export function escText(s: string): string {
   // strip characters that are illegal in XML 1.0
   return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')

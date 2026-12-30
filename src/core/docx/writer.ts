@@ -824,6 +824,14 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   const W = root ? prefixOf(root.q) : ''
   const abs = kidsOf(root, 'abstractNum').find((a) => getAttr(a, W + 'abstractNumId') === abstractId)
   if (!abs) return
+  fillLevels(abs, W)
+  const out = serialize(nodes)
+  doc.pkg.setPart(path, out)
+  doc.numbering = new Numbering(parseXml(out), doc.theme)
+}
+
+/** gives the definition `abs` the levels it does not have, see `ensureLevel` */
+function fillLevels(abs: RNode, W: string) {
   const levelOf = (n: RChild) => (isNode(n) && local(n.q) === 'lvl' ? Number(getAttr(n, W + 'ilvl') ?? 0) : -1)
   const first = abs.c.find((c) => levelOf(c) === 0) as RNode | undefined
   const bullet = kidOf(first, 'numFmt') ? getAttr(kidOf(first, 'numFmt')!, W + 'val') === 'bullet' : false
@@ -849,53 +857,136 @@ async function ensureLevel(doc: DocxDocument, numId: string, ilvl: number) {
   abs.self = false
   const type = kidOf(abs, 'multiLevelType')
   if (type && getAttr(type, W + 'val') === 'singleLevel') setAttr(type, W + 'val', 'hybridMultilevel')
-  const out = serialize(nodes)
-  doc.pkg.setPart(path, out)
-  doc.numbering = new Numbering(parseXml(out), doc.theme)
+}
+
+/** the kinds of number a pasted list can have */
+const NUMBER_KINDS = new Set(['decimal', 'decimalZero', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman'])
+
+/**
+ * Gives `num`, a list being made in `root`, these kinds of number at these levels, and the definition of the lists
+ * pasted with it (`apart`): lists of one definition count together.
+ */
+function dressList(doc: DocxDocument, root: RNode, W: string, num: RNode, of: string, fmts: (readonly [level: number, fmt: string])[], apart: number | undefined) {
+  const val = W + 'val'
+  const at = (n: RNode) => Number(getAttr(n, W + 'ilvl') ?? 0)
+  const idOf = (a: RNode) => getAttr(a, W + 'abstractNumId')
+  // (the one that holds the levels, for a list that follows a list style)
+  const from = doc.numbering.abstractOf(of)
+  const all = kidsOf(root, 'abstractNum')
+  const definition = all.find((a) => idOf(a) === from)
+  if (!definition) return
+  for (const [l, fmt] of fmts) {
+    let over = kidsOf(num, 'lvlOverride').find((o) => at(o) === l)
+    const level = over && kidOf(over, 'lvl') ? kidOf(over, 'lvl') : kidsOf(definition, 'lvl').find((x) => at(x) === l)
+    if (!level) continue
+    if (!over) {
+      over = el(W + 'lvlOverride', { [W + 'ilvl']: String(l) })
+      const after = num.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && at(c) > l)
+      num.c.splice(after < 0 ? num.c.length : after, 0, over)
+    }
+    const own = clone(level)
+    // (Word writes `001, 002, …` as a choice of two formats, in an `mc:AlternateContent`)
+    own.c = own.c.filter((c) => !(isNode(c) && local(c.q) === 'AlternateContent' && c.c.some((x) => isNode(x) && kidOf(x, 'numFmt'))))
+    const kind = kidOf(own, 'numFmt')
+    if (kind) {
+      setAttr(kind, val, fmt)
+      setAttr(kind, W + 'format', undefined)
+    }
+    else own.c.splice(own.c.findIndex((c) => isNode(c) && local(c.q) === 'start') + 1, 0, el(W + 'numFmt', { [val]: fmt }))
+    removeKids(own, (x) => x === 'isLgl' || x === 'pStyle')
+    removeKids(over, 'lvl')
+    over.c.push(own)
+    over.self = false
+  }
+  if (apart === undefined || !Number.isSafeInteger(apart)) return
+  const key = `${apart}:${from}`
+  let id = doc.apart.get(key)
+  if (id === undefined) {
+    // (the ids after the last are for the lists `ensureList` makes)
+    id = String(Math.max(...all.map((a) => Number(idOf(a)) || 0)) + (doc.apart.size ? 1 : 3))
+    const own = clone(definition)
+    setAttr(own, W + 'abstractNumId', id)
+    // (what names a definition names that one: Word takes a second one with the same `nsid` for it)
+    removeKids(own, (x) => x === 'nsid' || x === 'tmpl' || x === 'name' || x === 'styleLink')
+    for (const l of kidsOf(own, 'lvl')) removeKids(l, 'pStyle')
+    // (all of them: which ones the definition has by now is another in each copy of a room)
+    fillLevels(own, W)
+    root.c.splice(root.c.lastIndexOf(all[all.length - 1]) + 1, 0, own)
+    doc.apart.set(key, id)
+  }
+  setAttr(kidOf(num, 'abstractNumId')!, val, id)
 }
 
 /**
  * The list the items of `numId` are in after a "Restart at 1" (`restart`), which starts at 1 on the level that was asked
- * for. It has the same definition, so the levels above that one count on. Made once for all its items.
+ * for. It has the same definition, so the levels above that one count on. Made once for all its items. A list that was
+ * pasted may start at another number, have another kind of number, and have a definition of its own (`ParaDirty.restart`).
  */
-async function restartedList(doc: DocxDocument, numId: string, restart: { id: number; lvl: number }): Promise<string> {
-  const ilvl = restart.lvl
-  const key = `${restart.id}:${ilvl}:${numId}`
-  const made = doc.restarted.get(key)
-  if (made) return made
+async function restartedList(doc: DocxDocument, numId: string, restart: Restart): Promise<string> {
+  const key = restartKey(restart, numId)
+  if (!doc.restarted.has(key)) await restartLists(doc, numId, [restart])
+  return doc.restarted.get(key) ?? numId
+}
+type Restart = NonNullable<ParaDirty['restart']>
+const restartKey = (restart: Restart, numId: string) => `${restart.id}:${restart.lvl}:${numId}`
+
+/** the lists the paragraphs of a paste go into, made at once: for each on its own, the numbering was read and written again */
+async function pastedLists(doc: DocxDocument, specs: ParaSpec[]) {
+  for (const kind of ['number', 'bullet'] as const) {
+    const lists = new Map(specs.flatMap(({ pd }) => (pd?.list === kind && isRestart(pd.restart) && pd.restart.apart !== undefined ? [[pd.restart.id, pd.restart] as const] : [])))
+    if (lists.size > 1) await restartLists(doc, await ensureList(doc, kind), [...lists.values()])
+  }
+}
+
+/** makes those of the lists of `restarts` that are not there yet, see `restartedList` */
+async function restartLists(doc: DocxDocument, numId: string, restarts: Restart[]) {
+  restarts = restarts.filter((r) => !doc.restarted.has(restartKey(r, numId)))
+  if (!restarts.length) return
+  const kinds = (r: Restart) => LEVELS.flatMap((l) => (NUMBER_KINDS.has(r.fmts?.[l] ?? '') ? [[l, r.fmts![l]] as const] : []))
+  for (const l of new Set(restarts.flatMap((r) => kinds(r).map(([l]) => l)))) await ensureLevel(doc, numId, l)
   const path = relOfType(doc.rels, 'numbering')?.target
-  if (!path || !doc.pkg.has(path)) return numId
+  if (!path || !doc.pkg.has(path)) return
   const nodes = parseRaw(await doc.pkg.text(path))
   const root = rootEl(nodes)
   const W = root ? prefixOf(root.q) : ''
   const nums = kidsOf(root, 'num')
   const of = nums.find((n) => getAttr(n, W + 'numId') === numId)
-  if (!root || !of) return numId
+  if (!root || !of) return
   // (the ids after the last are for the lists `ensureList` makes)
-  const id = String(Math.max(...nums.map((n) => Number(getAttr(n, W + 'numId')) || 0)) + (doc.restarted.size ? 1 : 3))
-  const next = clone(of)
-  setAttr(next, W + 'numId', id)
-  // (Word knows a list by it: a second one with the same is taken for a copy)
-  setAttr(next, 'w16cid:durableId', undefined)
+  let last = Math.max(...nums.map((n) => Number(getAttr(n, W + 'numId')) || 0)) + (doc.restarted.size ? 0 : 2)
   const level = (n: RNode) => Number(getAttr(n, W + 'ilvl') ?? 0)
-  let own = kidsOf(next, 'lvlOverride').find((n) => level(n) === ilvl)
-  if (!own) {
-    own = el(W + 'lvlOverride', { [W + 'ilvl']: String(ilvl) })
-    const after = next.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && level(c) > ilvl)
-    next.c.splice(after < 0 ? next.c.length : after, 0, own)
-  }
-  // (a start the list had for a level above is not said again: that level goes on)
-  for (const o of kidsOf(next, 'lvlOverride')) if (level(o) <= ilvl) removeKids(o, 'startOverride')
-  next.c = next.c.filter((c) => c === own || !isNode(c) || local(c.q) !== 'lvlOverride' || kidsOf(c).length > 0)
-  own.c.unshift(el(W + 'startOverride', { [W + 'val']: '1' }))
-  own.self = next.self = false
-  root.c.splice(root.c.lastIndexOf(nums[nums.length - 1]) + 1, 0, next)
+  const made = restarts.map((restart) => {
+    const ilvl = restart.lvl
+    const next = clone(of)
+    setAttr(next, W + 'numId', String(++last))
+    // (Word knows a list by it: a second one with the same is taken for a copy)
+    setAttr(next, 'w16cid:durableId', undefined)
+    let own = kidsOf(next, 'lvlOverride').find((n) => level(n) === ilvl)
+    if (!own) {
+      own = el(W + 'lvlOverride', { [W + 'ilvl']: String(ilvl) })
+      const after = next.c.findIndex((c) => isNode(c) && local(c.q) === 'lvlOverride' && level(c) > ilvl)
+      next.c.splice(after < 0 ? next.c.length : after, 0, own)
+    }
+    // (a start the list had for a level above is not said again: that level goes on)
+    for (const o of kidsOf(next, 'lvlOverride')) if (level(o) <= ilvl) removeKids(o, 'startOverride')
+    next.c = next.c.filter((c) => c === own || !isNode(c) || local(c.q) !== 'lvlOverride' || kidsOf(c).length > 0)
+    own.c.unshift(el(W + 'startOverride', { [W + 'val']: String(isCount(restart.start) ? Math.min(restart.start, 32767) : 1) }))
+    own.self = next.self = false
+    const fmts = kinds(restart)
+    if (fmts.length || restart.apart !== undefined) dressList(doc, root, W, next, numId, fmts, restart.apart)
+    doc.restarted.set(restartKey(restart, numId), String(last))
+    return next
+  })
+  root.c.splice(root.c.lastIndexOf(nums[nums.length - 1]) + 1, 0, ...made)
   const out = serialize(nodes)
   doc.pkg.setPart(path, out)
   doc.numbering = new Numbering(parseXml(out), doc.theme)
-  doc.restarted.set(key, id)
-  return id
 }
+
+const isCount = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) >= 0
+const LEVELS = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+/** (it may come from a peer: checked) */
+const isRestart = (r: ParaDirty['restart']): r is Restart => !!r && Number.isSafeInteger(r.id) && LEVELS.includes(r.lvl)
 
 /** whether a paragraph's changes may reach the list it is in (nearly every paragraph made by an Enter says it has no page break) */
 const mayList = (x: ParaSpec) => !!x.pd && Object.keys(x.pd).some((k) => k !== 'pageBreak' && k !== 'mark')
@@ -953,12 +1044,16 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
       put('numPr', numPr(numId, pd.ilvl))
     }
   }
-  // (it may come from a peer: checked)
-  if (pd.restart && Number.isSafeInteger(pd.restart.id) && [0, 1, 2, 3, 4, 5, 6, 7, 8].includes(pd.restart.lvl)) {
+  if (isRestart(pd.restart)) {
     const cur = kidOf(pPr, 'numPr')
     const numId = (cur && attrOf(kidOf(cur, 'numId'), val)) ?? styleNum?.numId
     const ilvl = Number((cur && attrOf(kidOf(cur, 'ilvl'), val)) ?? styleNum?.ilvl ?? 0)
-    if (numId && numId !== '0') put('numPr', numPr(await restartedList(doc, numId, pd.restart), ilvl))
+    if (numId && numId !== '0') {
+      const own = await restartedList(doc, numId, pd.restart)
+      // (its definition may have been made for an item of a level above)
+      if (ilvl && pd.restart.apart !== undefined) await ensureLevel(doc, own, ilvl)
+      put('numPr', numPr(own, ilvl))
+    }
   }
 }
 
@@ -2685,6 +2780,7 @@ export async function applyEdit(doc: DocxDocument, op: EditOp): Promise<EditResu
   doc.markEdited()
   // list numbering only needs recomputing when list paragraphs or paragraph properties are involved
   const involved = [op.anchor, ...op.list.map((x) => x.pid), ...(op.remove ?? [])]
+  await pastedLists(doc, op.list)
   const listy = op.list.some(mayList) || involved.some((pid) => doc.info.get(pid)?.num)
   const listPids = op.list.map((s) => s.pid)
   const noted = notesIn(doc, op.beside ? listPids : [op.anchor, ...(op.remove ?? [])])
@@ -4079,6 +4175,7 @@ export async function applyTable(doc: DocxDocument, op: TableOp): Promise<EditRe
   doc.markEdited()
   const paras: CellPara[] = []
   const pids: number[] = []
+  await pastedLists(doc, op.spec?.rows.flatMap((r) => r.cells.flatMap((c) => c.paras)) ?? [])
   const written = op.spec ? await genTable(doc, op.spec, paras, pids) : undefined
   const xml = written?.xml ?? ''
   const look = written && doc.styles.tableLook(parseXml(serialize(written.tblPr), undefined, DOCX_UNDERSTOOD))

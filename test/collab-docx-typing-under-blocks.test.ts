@@ -170,7 +170,7 @@ const CASES: [string, Act, Act, string][] = [
   ['Enter in a cell of the row deleted', tableOp('1.0.0.0', 'delRow'), all(enter('1.0.0.0', 1), type('1.0.0.1', 0, 'X')), 'One [c|d] Two End'],
   ['two changes of the table, two keys', all(tableOp('1.0.0.0', 'rowAbove'), tableOp('1.0.0.0', 'colLeft')), all(type('1.0.0.0', 1, 'X'), type('1.1.1.0', 1, 'Y')), 'One [||;|aX|b;|c|dY] Two End'],
   ['cells pasted over others', fill('1.0.0.0', ['x', 'y']), type('1.1.0.0', 1, 'XYZ'), 'One [x|y;cXYZ|d] Two End'],
-  ['cells pasted over it', fill('1.0.0.0', ['x', 'y']), type('1.0.0.0', 1, 'XYZ'), 'One [x|y;c|d] Two End'],
+  ['cells pasted over it', fill('1.0.0.0', ['x', 'y']), type('1.0.0.0', 1, 'XYZ'), 'One [xXYZ|y;c|d] Two End'],
   ['cells pasted, for which rows and a column are added', fill('1.1.1.0', ['x', 'y'], ['z', '']), all(type('1.0.0.0', 1, 'X'), enter('1.1.0.0', 1), type('1.1.0.1', 0, 'Y')), 'One [aX|b|;c/Y|x|y;|z|] Two End'],
   ['a table pasted, typed at the end', paste(2, 1), keys(2, 3, 'XYZ'), 'One [a|b;c|d] T [t] woXYZ End'],
   ['a table pasted, typed at the start', paste(2, 1), keys(2, 0, 'XYZ'), 'One [a|b;c|d] XYZT [t] wo End'],
@@ -341,9 +341,9 @@ describe('collab docx: typing under a change of blocks', () => {
     }
   }, 30_000)
 
-  test('typed in a merged cell that cells are pasted over: it stays, as a paragraph after them', async () => {
+  test('typed in a merged cell that cells are pasted over: it stays', async () => {
     const body = para('One') + table([['m1', 'k']], { tcPr: (_, c) => (c ? '' : '<w:gridSpan w:val="2"/>') }).replace(para('m1'), para('m1') + para('m2')) + para('End')
-    for (const [pa, tracking, want] of [['1.0.0.0', false, 'A/B/XYZ'], ['1.0.0.1', false, 'A/B/XYZ'], ['1.0.0.1', true, 'A/Bm1/m2XYZ']] as const)
+    for (const [pa, tracking, want] of [['1.0.0.0', false, 'A/BXYZ'], ['1.0.0.1', false, 'A/BXYZ'], ['1.0.0.1', true, 'A/Bm1/m2XYZ']] as const)
       await race(body, 'Ann', (c) => (c.ed.setTracking(tracking), fill('1.0.0.0', ['A', 'B'])(c)), keys(pa, 2, 'XYZ'), (_a, _b, check) => check(`One [${want}|k] End`))
   }, 30_000)
 

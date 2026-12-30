@@ -962,7 +962,7 @@ const styleAttr = (css: string) => (css ? ` style="${css}"` : '')
 
 /** what a copy in the editor adds to a paragraph: the style's name (without it, nothing more is said) */
 export interface Copied {
-  copied?: { style?: string }
+  copied?: { style?: string; first?: boolean }
 }
 
 /** on the clipboard, the indent for other programs, and for another document of ours what HTML does not say (see own-para.ts) */
@@ -974,7 +974,7 @@ function ownAttrs(p: Paragraph, ctx: HtmlCtx, css: string, listed = false): stri
   const indent = listed ? [] : [indL ? `margin-${bidi ? 'right' : 'left'}:${indL}pt` : '', indFirst ? `text-indent:${indFirst}pt` : '']
   // (the side the text is at is said where the direction of where it lands may be another: a right-to-left paragraph)
   const side = align ?? (bidi ? 'right' : undefined)
-  const own = { ...(copied.style && !headingOf(p) ? { style: copied.style } : {}), ...(side && (bidi || side !== 'left') ? { align: side } : {}), ...(!listed && indL ? { indL, ...(bidi ? { rtl: true } : {}) } : {}) }
+  const own = { ...(copied.style && !headingOf(p) ? { style: copied.style } : {}), ...(side && (bidi || side !== 'left') ? { align: side } : {}), ...(!listed && indL ? { indL, ...(bidi ? { rtl: true } : {}) } : {}), ...(listed && copied.first ? { first: true } : {}) }
   return styleAttr([css, ...indent].filter(Boolean).join(';')) + ` data-oe-p="${hEsc(JSON.stringify(own))}"`
 }
 

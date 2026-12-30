@@ -6,6 +6,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { writeZip } from '../src/core/zipwrite'
+import { problems } from './xlsx-valid'
 
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const NS_R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -168,6 +169,18 @@ export async function openBook(src: Blob, first = 0): Promise<Opened> {
     },
     formula: async (sheet, r, c) => ((await engine.call('xlsx.cell', [sheet, r, c])) as any)?.formula,
     set: (sheet, ref, input) => engine.call('xlsx.set', [sheet, [{ ...at(ref), input }]]),
-    save: async () => unzip((await engine.call('save', [])) as Blob),
+    save: async () => {
+      const out = (await engine.call('save', [])) as Blob
+      // what an edit made of the workbook agrees with itself (what was wrong with the file as it came is not its doing)
+      const found = await problems(out)
+      if (found.length) {
+        // (an edit may have moved what such a finding quotes: the same kind of fault in the same part is not new)
+        const kind = (p: string) => p.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+        const before = new Set((await problems(src).catch(() => [])).map(kind))
+        const made = found.filter((p) => !before.has(kind(p)))
+        if (made.length) throw new Error('The saved workbook does not agree with itself:\n' + made.join('\n'))
+      }
+      return unzip(out)
+    },
   }
 }

@@ -17,7 +17,7 @@ import { isSymbolFont, symbolShown, symbolTyped } from '../symbol'
 import { isCompound } from './lines'
 import { hash128, hexOf } from '../hash'
 import { diagramBudget, DiagramParts, DRAWN_NS, drawnSize, labelColor, type DiagramColors, type DiagramDrawing } from './diagram'
-import { DELETED_PART, dropDeleted, dropThumbnail, idleLinks, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
+import { DELETED_PART, dropDeadLinks, dropDeleted, dropThumbnail, idleLinks, lostRels, readDeleted, relIdsIn, relPrefixes, takeFallbacks, writeDeleted, type Deleted } from './prune'
 import { OpcPackage, relOfType, relsOfType, type Rels } from '../opc'
 import { parseTheme, type Theme } from '../theme'
 import { emuToPx } from '../units'
@@ -422,6 +422,8 @@ export interface PartPatch {
   path: string
   before: string | Uint8Array | null
   after: string | Uint8Array | null
+  /** the content type of a part that went when the step was taken back or made again (see `applyParts`) */
+  type?: string
 }
 
 /**
@@ -1108,8 +1110,12 @@ export class PptxPresentation {
     }
     const origShape = this.template(p, sid, cell)
     if (!shape || !origShape) throw new Error(cell ? `Cell ${cell} of table ${sid} not found` : `Shape ${sid} not found`)
+    dropDeadLinks(origShape, await this.pkg.rels(p))
     const { nodes, map } = make(key, origShape, shape)
     await this.linkRels(p, nodes)
+    // (given as XML by a copy that made them before a slide they link to went)
+    const rels = await this.pkg.rels(p)
+    for (const n of nodes) dropDeadLinks(n, rels)
     let txBody = kidOf(shape, 'txBody')
     if (!txBody) {
       const P = prefixOf(shape.q)
@@ -1222,6 +1228,7 @@ export class PptxPresentation {
       this.tplBase.set(key, kidsOf(kidOf(shape, 'txBody'), 'p').length)
       orig = this.template(p, sid, cell)!
     }
+    dropDeadLinks(orig, await this.pkg.rels(p))
     const made = this.buildParas(key, orig, shape, paras)
     return { xml: made.nodes.map((n) => serialize(n)), map: made.map }
   }
@@ -1312,8 +1319,9 @@ export class PptxPresentation {
     if (this.keepDeleted) writeDeleted(pkg, this.deleted)
     else {
       for (const { path } of this.meta.slides) {
-        const idle = this.pkg.has(path) ? await idleLinks(this.pkg, path) : undefined
-        if (idle?.size) await pkg.removeRels(path, idle)
+        if (!this.pkg.has(path)) continue
+        const idle = [...(await idleLinks(this.pkg, path)), ...(await lostRels(this.pkg, path))]
+        if (idle.length) await pkg.removeRels(path, idle)
       }
       if (await dropDeleted(pkg, this.meta.slides.map((s) => s.path), this.deleted)) await dropThumbnail(pkg)
       if (pkg.has(DELETED_PART)) pkg.setPart(DELETED_PART, null)

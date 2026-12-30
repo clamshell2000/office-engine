@@ -47,38 +47,27 @@ export function adjustments(spt: number, props: Props, w: number, h: number): st
   const ss = Math.max(1, Math.min(w, h))
   const a = adj(0)
   switch (spt) {
+    // (176, the alternate process of a flow chart, has corners of its own and no adjust value in DrawingML)
     case 2:
-    case 176:
       return a === undefined ? '' : gd('adj', Math.max(0, Math.min(50000, ((a | 0) / 21600) * 100000)))
     case 5:
       return a === undefined ? '' : gd('adj', Math.max(0, Math.min(100000, ((a | 0) / 21600) * 100000)))
     case 13:
     case 14:
-    case 66: {
-      // head length (x of the head's base) and shaft (y of its top edge)
-      const head = adj(0)
-      const shaft = adj(1)
-      let out = ''
-      if (shaft !== undefined) out += gd('adj1', Math.max(0, Math.min(100000, ((21600 - 2 * (shaft | 0)) / 21600) * 100000)))
-      else out += gd('adj1', 50000)
-      if (head !== undefined) {
-        const len = spt === 66 ? head | 0 : 21600 - (head | 0)
-        out += gd('adj2', Math.max(0, ((len / 21600) * w * 100000) / ss))
-      }
-      return out
-    }
+    case 66:
     case 67:
     case 68: {
-      const head = adj(0)
-      const shaft = adj(1)
-      let out = ''
-      if (shaft !== undefined) out += gd('adj1', Math.max(0, Math.min(100000, ((21600 - 2 * (shaft | 0)) / 21600) * 100000)))
-      else out += gd('adj1', 50000)
-      if (head !== undefined) {
-        const len = spt === 68 ? head | 0 : 21600 - (head | 0)
-        out += gd('adj2', Math.max(0, ((len / 21600) * h * 100000) / ss))
-      }
-      return out
+      // head length (where the head's base is, along the arrow) and shaft (where its side is, across it). A file
+      // does not store a value that is the default, and PowerPoint takes an arrow with both values or none: a missing
+      // one is the binary format's own default
+      const start = spt === 66 || spt === 68
+      const head = adj(0) ?? (start ? 5400 : 16200)
+      const shaft = adj(1) ?? 5400
+      const len = start ? head | 0 : 21600 - (head | 0)
+      return (
+        gd('adj1', Math.max(0, Math.min(100000, ((21600 - 2 * (shaft | 0)) / 21600) * 100000))) +
+        gd('adj2', Math.max(0, ((len / 21600) * (spt >= 67 && spt <= 68 ? h : w) * 100000) / ss))
+      )
     }
   }
   return ''

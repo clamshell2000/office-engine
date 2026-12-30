@@ -136,6 +136,8 @@ test('a drag over a hidden row: merged, the cell has what was selected; the keys
   await rows(['aa\ncc bb', '#hid2', 'dd', '#low1 low2'])
   await v.page.keyboard.press('ControlOrMeta+z')
   await rows(['aa bb', '#hid1 hid2', 'cc dd', '#low1 low2'])
+  // (the two cells are selected again a moment after the rows are back: a caret put before that would be lost)
+  await v.page.waitForFunction(() => document.querySelectorAll('.de-cell-sel').length === 2)
   await v.selectText('bb', 'end')
   await v.page.keyboard.press('ArrowRight')
   await v.page.keyboard.type('x')

@@ -1,7 +1,8 @@
 /**
  * What a save leaves out of a Word document once it was deleted: footnotes and endnotes no reference names, the
  * relationships a part no longer names (of a picture, a link, a chart…), the parts nothing leads to then, the lists made
- * here that no paragraph is in, and, where the pages changed, the package's thumbnail.
+ * here that no paragraph is in, and, where the pages changed, the package's thumbnail. The lists made here that stay are
+ * numbered by where they stand in the text.
  *
  * Nothing is noted while editing: a save compares the copy of the package it writes with the file as it was opened, so
  * what undo (or a collaborator) brought back is kept, and what the file itself left unused stays. (A room's copies all
@@ -9,7 +10,7 @@
  */
 import { OpcPackage, relsPathFor, type Rel } from '../opc'
 import { drawingsOf, dropThumbnail, namedIn } from '../pptx/prune'
-import { isNode, kidOf, kidsOf, local, getAttr, parseRaw, rootEl, serialize, type RChild, type RNode } from '../raw'
+import { isNode, kidOf, kidsOf, local, getAttr, parseRaw, prefixOf, rootEl, serialize, setAttr, type RChild, type RNode } from '../raw'
 
 /** what a document has beside its text, and is never dropped whatever names it */
 const ALWAYS_KEPT = /\/(settings|styles|numbering|fontTable|theme)$/
@@ -37,9 +38,12 @@ async function dropNotes(pkg: OpcPackage, file: OpcPackage, mainPath: string) {
   }
 }
 
+const NUM_PR = /<(?:[\w.-]+:)?numPr(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?numPr\s*>/g
+const NUM_ID = /(<(?:[\w.-]+:)?numId\s[^>]*?val\s*=\s*["'])([^"']*)(["'])/
+
 /** the lists the paragraphs (and styles) of an XML part are in, each with its level: `numId:ilvl` */
 function listsIn(xml: string, out: Set<string>) {
-  for (const [, inner] of xml.matchAll(/<(?:[\w.-]+:)?numPr(?:\s[^>]*)?>([\s\S]*?)<\/(?:[\w.-]+:)?numPr\s*>/g)) {
+  for (const [, inner] of xml.matchAll(NUM_PR)) {
     const val = (tag: string) => new RegExp(`<(?:[\\w.-]+:)?${tag}\\s[^>]*?val\\s*=\\s*["']([^"']*)["']`).exec(inner)?.[1]
     const num = val('numId')
     if (num !== undefined) out.add(`${num}:${Number(val('ilvl') ?? 0)}`)
@@ -52,6 +56,56 @@ async function asItWas(pkg: OpcPackage, file: OpcPackage, path: string) {
 }
 
 /**
+ * The lists that were pasted or made to start again (of those not in `own`), and the definitions made for them (not in `had`), get their ids by where
+ * they first stand in the text, not by when they were made: two people who paste at once make theirs in another order in
+ * each copy, and a paste that was undone leaves a gap. `used`: the lists of the text, in its order.
+ */
+async function idsByPlace(pkg: OpcPackage, root: RNode, own: Set<string>, had: Map<string, RNode>, used: string[], numbering: string) {
+  const id = (n: RNode | undefined, name: string) => (n && getAttr(n, name, true)) ?? ''
+  const W = prefixOf(root.q)
+  const place = new Map(used.map((u, i) => [u, i]))
+  /** gives the elements `tag` made here new ids in the order `at` says, and puts them in it */
+  const renumber = (tag: string, name: string, files: (id: string) => boolean, at: (n: RNode) => number) => {
+    const all = kidsOf(root, tag)
+    const made = all.filter((n) => !files(id(n, name)))
+    const ids = new Map<string, string>()
+    if (!made.length) return ids
+    const base = Math.max(tag === 'num' ? 0 : -1, ...all.filter((n) => !made.includes(n)).map((n) => Number(id(n, name)) || 0)) + 1
+    // (the bulleted and the numbered one of `ensureList` have the first two ids after the file's, in every copy)
+    const fixed = (n: RNode) => Number(id(n, name)) < base + 2
+    const others = made.filter((n) => !fixed(n)).sort((a, b) => at(a) - at(b))
+    const slots = new Set<RChild>(made)
+    const sorted = [...made.filter(fixed).sort((a, b) => Number(id(a, name)) - Number(id(b, name))), ...others]
+    others.forEach((n, i) => {
+      ids.set(id(n, name), String(base + 2 + i))
+      setAttr(n, W + name, String(base + 2 + i))
+    })
+    let k = 0
+    root.c = root.c.map((c) => (slots.has(c) ? sorted[k++] : c))
+    return ids
+  }
+  const nums = renumber('num', 'numId', (n) => own.has(n), (n) => place.get(id(n, 'numId')) ?? Infinity)
+  const first = new Map<string, number>()
+  kidsOf(root, 'num').forEach((n, i) => {
+    const of = id(kidOf(n, 'abstractNumId'), 'val')
+    if (!first.has(of)) first.set(of, i)
+  })
+  const abstracts = renumber('abstractNum', 'abstractNumId', (a) => had.has(a), (a) => first.get(id(a, 'abstractNumId')) ?? Infinity)
+  for (const n of kidsOf(root, 'num')) {
+    const of = kidOf(n, 'abstractNumId')
+    const to = abstracts.get(id(of, 'val'))
+    if (to !== undefined) setAttr(of!, W + 'val', to)
+  }
+  if (![...nums].some(([a, b]) => a !== b)) return
+  for (const p of pkg.paths()) {
+    if (!/\.xml$/i.test(p) || p === numbering || pkg.changed(p) === undefined) continue
+    const xml = await pkg.text(p)
+    const now = xml.replace(NUM_PR, (all) => all.replace(NUM_ID, (m, head: string, was: string, end: string) => (nums.has(was) ? head + nums.get(was) + end : m)))
+    if (now !== xml) pkg.setPart(p, now)
+  }
+}
+
+/**
  * Takes out the lists that were made for paragraphs which are in none any more (switched off, undone, deleted), and the
  * levels a list of the file was given for them. A copy of the document that got the result alone (it joined from a
  * snapshot, or never had the paragraph as an item) has not made them, and is the same document.
@@ -60,7 +114,9 @@ async function dropLists(pkg: OpcPackage, file: OpcPackage, mainPath: string) {
   const rel = [...(await pkg.rels(mainPath)).values()].find((r) => !r.external && r.type.endsWith('/numbering'))
   if (!rel || pkg.changed(rel.target) === undefined || !pkg.has(rel.target)) return
   const used = new Set<string>()
-  for (const p of pkg.paths()) if (/\.xml$/i.test(p) && p !== rel.target && pkg.changed(p) !== undefined) listsIn(await pkg.text(p), used)
+  // (the text first, then the parts beside it by their names: the order the lists made here are numbered in)
+  const parts = pkg.paths().filter((p) => /\.xml$/i.test(p) && p !== rel.target && pkg.changed(p) !== undefined && p !== mainPath)
+  for (const p of [mainPath, ...parts.sort()]) if (pkg.changed(p) !== undefined) listsIn(await pkg.text(p), used)
   const linked = [...(await file.rels(mainPath)).values()].some((r) => r.id === rel.id)
   const nodes = parseRaw(await pkg.text(rel.target))
   const root = rootEl(nodes)
@@ -76,8 +132,9 @@ async function dropLists(pkg: OpcPackage, file: OpcPackage, mainPath: string) {
   const had = new Map(kidsOf(was, 'abstractNum').map((a) => [id(a, 'abstractNumId'), a]))
   // (a list that follows a list style has its levels in the abstract list that defines the style)
   const abstracts = new Map(kidsOf(root, 'abstractNum').map((a) => [id(a, 'abstractNumId'), a]))
+  const byId = new Map([...nums].reverse().map((n) => [id(n, 'numId'), n]))
   const levelsAt = (num: string) => {
-    const at = nums.find((n) => id(n, 'numId') === num)
+    const at = byId.get(num)
     const a = at && abstracts.get(abstractOf(at))
     const link = a && !kidsOf(a, 'lvl').length ? id(kidOf(a, 'numStyleLink')) : ''
     const from = link ? [...abstracts.values()].find((x) => id(kidOf(x, 'styleLink')) === link) : a
@@ -94,6 +151,7 @@ async function dropLists(pkg: OpcPackage, file: OpcPackage, mainPath: string) {
     const added = [...levels(c)].filter((l) => !known.has(l))
     return added.length && !added.some((l) => inUse.has(`${key}:${l}`)) ? [before] : [c]
   })
+  await idsByPlace(pkg, root, own, had, [...lists], rel.target)
   pkg.setPart(rel.target, serialize(nodes))
   await asItWas(pkg, file, rel.target)
   if (linked || kidsOf(root, 'num').length > own.size) return

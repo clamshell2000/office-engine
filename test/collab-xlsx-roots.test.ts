@@ -56,7 +56,7 @@ describe('rollback and undo put back what an operation changed, not the sheet as
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: 4, c0: 3, r1: 5, c1: 4 } })
     await sleep(10)
     await a.client.call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 0, c1: 0, px: 200 })
@@ -75,7 +75,7 @@ describe('rollback and undo put back what an operation changed, not the sheet as
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 10, c0: 5, r1: 12, c1: 5 }, rule: { values: ['x', 'y', 'z'] } })
     await sleep(10)
     await a.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 10, c0: 7, r1: 12, c1: 7 }, rule: { values: ['p', 'q'] } })
@@ -93,7 +93,7 @@ describe('rollback and undo put back what an operation changed, not the sheet as
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.sheetOp', 0, { op: 'hideRows', a: 20, b: 22, hidden: true })
     await sleep(10)
     // (grows the row it is in: the change records the rows' heights)
@@ -110,7 +110,7 @@ describe('rollback and undo put back what an operation changed, not the sheet as
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.sheetOp', 0, { op: 'colWidth', c0: 0, c1: 0, px: 200 })
     await sleep(100)
     await b.client.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: 4, c0: 3, r1: 5, c1: 4 } })
@@ -133,7 +133,7 @@ describe('rollback and undo put back what an operation changed, not the sheet as
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.sheetOp', 0, { op: 'hideRows', a: 20, b: 22, hidden: true })
     await sleep(100)
     // B gives one of those rows a height (which shows it): that row is B's now, A's undo shows the other two
@@ -155,7 +155,7 @@ describe('shared undo of a validation', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 10, c0: 5, r1: 12, c1: 5 }, rule: { values: ['x', 'y'] } })
     await sleep(100)
     await b.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 10, c0: 5, r1: 12, c1: 5 }, rule: { values: ['mine', 'theirs'] } })
@@ -178,7 +178,7 @@ describe('a cut and paste meets the formulas it rewrites', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.set', 0, [
       { r: 60, c: 25, input: '7' },
       { r: 60, c: 24, input: '=Z61' },
@@ -205,7 +205,7 @@ describe('a cut and paste meets the formulas it rewrites', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 60)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.set', 0, [
       { r: 60, c: 25, input: '7' },
       { r: 60, c: 24, input: '=Z61' },
@@ -256,7 +256,7 @@ describe('undo of inserted rows follows later inserts and deletes', () => {
   test('after a local delete above, undo deletes the rows that were inserted', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
-    await sleep(300)
+    await settle([a.collab])
     await a.client.call('xlsx.set', 0, [
       { r: 50, c: 0, input: 'KEEP-A' },
       { r: 51, c: 0, input: 'KEEP-B' },
@@ -281,7 +281,7 @@ describe('undo of inserted rows follows later inserts and deletes', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.set', 0, [{ r: 50, c: 0, input: 'KEEP' }])
     await a.client.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 50, n: 1 })
     await settle([a.collab, b.collab])
@@ -309,7 +309,7 @@ describe('paint format carries its format as content', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     // A makes a bold format (a new style) and paints it: the index it paints is the one of A's table
     await a.client.call('xlsx.format', 0, { r0: 70, c0: 0, r1: 70, c1: 0 }, { b: true })
     const xf = (await a.client.call('xlsx.block', 0, 70, 71)).rows[0].cells.find((c) => c[0] === 0)![2] as number
@@ -332,7 +332,7 @@ describe('paint format carries its format as content', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     // A makes a bold cell (a new style), copies it and pastes it: the cells carry the index of A's table
     await a.client.call('xlsx.set', 0, [{ r: 80, c: 0, input: 'bold' }])
     await a.client.call('xlsx.format', 0, { r0: 80, c0: 0, r1: 80, c1: 0 }, { b: true })
@@ -380,7 +380,7 @@ describe('paint format carries its format as content', () => {
   test('an op of an older version (a bare index) still applies', async () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
-    await sleep(300)
+    await settle([a.collab])
     await a.client.call('xlsx.format', 0, { r0: 70, c0: 0, r1: 70, c1: 0 }, { b: true })
     const xf = (await a.client.call('xlsx.block', 0, 70, 71)).rows[0].cells.find((c) => c[0] === 0)![2] as number
     const w = new XlsxCollabWorker(editor(a.client), editor(a.client).workbook, () => {})
@@ -423,7 +423,7 @@ describe('comments follow a concurrent sort', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', la)
     const b = await open(hub, 'B', lb)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('comments.set', 'AAAA0001', thread('first', 3))
     await settle([a.collab, b.collab])
     return { a, b }
@@ -469,7 +469,7 @@ describe('xlsxDigest', () => {
     const hub = new CollabHub()
     const a = await open(hub, 'A', 40)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.set', 0, [
       { r: 80, c: 0, input: 'hello' },
       { r: 80, c: 1, input: '=A81&"!"' },
@@ -527,7 +527,7 @@ describe('what a replica saves depends on what it holds, not on what it tried an
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     // B's merge is sequenced first: A takes its sort back to put the merge before it, and the sort is refused then
     await b.client.call('xlsx.sheetOp', 0, { op: 'merge', range: { r0: 5, c0: 0, r1: 5, c1: 2 } })
     await sleep(10)
@@ -542,7 +542,7 @@ describe('what a replica saves depends on what it holds, not on what it tried an
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     // A's list is pending; B's width commutes with it (applied over it), B's list then does not: A takes its list
     // back, and puts it again after B's
     await a.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 20, c0: 7, r1: 22, c1: 7 }, rule: { values: ['p', 'q'] } })
@@ -560,7 +560,7 @@ describe('what a replica saves depends on what it holds, not on what it tried an
     const hub = new CollabHub()
     const a = await open(hub, 'A', 60)
     const b = await open(hub, 'B', 60)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     // each one's own list first here, the other's first there, were they taken as commuting
     await Promise.all([
       a.client.call('xlsx.sheetOp', 0, { op: 'validate', range: { r0: 30, c0: 1, r1: 30, c1: 1 }, rule: { values: ['a1', 'a2'] } }),
@@ -613,7 +613,7 @@ describe('what an edit reads outside its cells is resolved where it is made', ()
     const hub = new CollabHub()
     const a = await open(hub, 'A', 0)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await a.client.call('xlsx.set', 0, [
       { r: 30, c: 24, input: 'b' },
       { r: 31, c: 24, input: 'a' },
@@ -638,7 +638,7 @@ describe('what an edit reads outside its cells is resolved where it is made', ()
     const hub = new CollabHub()
     const a = await open(hub, 'A', 80)
     const b = await open(hub, 'B', 0)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     await b.client.call('xlsx.set', 0, [
       { r: 40, c: 24, input: 'b' },
       { r: 41, c: 24, input: 'a' },
@@ -684,7 +684,7 @@ describe('what a save writes is the document, not the order of its edits nor cha
     const hub = new CollabHub()
     const a = await open(hub, 'A', 60)
     const b = await open(hub, 'B', 60)
-    await sleep(300)
+    await settle([a.collab, b.collab])
     const at = { sheet: SHEET, r: 40, c: 3 }
     // each one's own first here, the other's first there, were they listed in the order they came
     await Promise.all([a.client.call('comments.set', G(1), note(G(1), 'Ann', 'from A', at)), b.client.call('comments.set', G(2), note(G(2), 'Bob', 'from B', at))])

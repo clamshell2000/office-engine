@@ -17,9 +17,9 @@ const mean = (v: readonly number[]) => v.reduce((a, b) => a + b, 0) / v.length
 
 /**
  * The R² Excel's chart writes by a trend line (support.microsoft.com, "Changes to internal calculations of linear
- * trendlines in a chart", Excel 2104 on): the squared correlation of `y` and the values `fitted`, which with a free
- * intercept is the share of the spread explained. A linear one held at zero (`origin`) is measured from zero instead,
- * as LINEST does without a constant: Σfitted² / Σy².
+ * trendlines in a chart", Excel 2104 on), for every kind of line: the squared correlation of `y` and the values
+ * `fitted`, which for a polynomial with a free intercept is the share of the spread explained. A linear one held at zero
+ * (`origin`) is measured from zero instead, as LINEST does without a constant: Σfitted² / Σy².
  */
 function determination(y: readonly number[], fitted: readonly number[], origin: boolean): number {
   const ym = origin ? 0 : mean(y)
@@ -34,7 +34,8 @@ function determination(y: readonly number[], fitted: readonly number[], origin: 
     zz += dz * dz
     yy += dy * dy
   }
-  if (!yy) return 1
+  // (the mean of equal values can miss them by a last digit)
+  if (!yy || (!origin && y.every((v) => v === y[0]))) return 1
   if (origin) return zz / yy
   return zz ? (yz / zz) * (yz / yy) : 0
 }
@@ -138,13 +139,16 @@ export function fitTrend(t: Trendline, x: readonly number[], y: readonly number[
   const b0 = line.at(0)
   const b1 = line.at(1) - b0
   const a = logY ? Math.exp(b0) : b0
+  // Excel measures a curve fitted through logarithms by the values themselves, not by their logarithms. (Next to the
+  // largest value, as the squares of very large or small ones are past what a double holds.)
+  const top = Math.log(y.reduce((a, b) => Math.max(a, b), 0))
+  const r2 = logY ? determination(v.map((w) => Math.exp(w - top)), u.map((w) => Math.exp(line.at(w) - top)), false) : line.r2
   return {
     at: (at) => {
       const got = line.at(logX ? Math.log(Math.max(at, 1e-12)) : at)
       return logY ? Math.exp(got) : got
     },
-    // Excel's R² of a curve fitted through logarithms is that of the logarithms
-    r2: line.r2,
+    r2,
     equation: (num) => {
       const add = (v: number) => `${v < 0 ? '-' : '+'} ${num(Math.abs(v))}`
       if (t.type === 'log') return `y = ${num(b1)}ln(x) ${add(a)}`

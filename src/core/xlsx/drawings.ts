@@ -18,6 +18,7 @@ import { isWebImage, type Rels } from '../opc'
 import { desc, descAll, kid, textOf, type XEl, SHEET_UNDERSTOOD } from '../xml'
 import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } from './limits'
 import { parseFormula, references } from './formula'
+import type { ShownSigns } from './numfmt'
 import { isoToSerial } from './formula/dates'
 import { pointBudget, readChart, type ChartModel, type PointBudget, type RangeReader, type RangeValues } from './chart'
 import { measureOf, type Measure } from './anchors'
@@ -306,8 +307,54 @@ export async function readChartSheet(wb: XlsxWorkbook, path: string): Promise<Sh
 /** a frame that holds no chart (a slicer's, a diagram's): the file's Fallback says what stands there */
 const frameUndrawn = (held: XEl[]) => held.some((e) => e.n === 'graphicFrame' && !desc(e, 'chart'))
 
-/** The pictures, charts and shapes on the workbook's sheet `sheet`, in the order they are drawn */
-export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promise<SheetDrawing[]> {
+/**
+ * What the cell a link of a shape names (`textlink="$A$1"`, `Data!$B$2`) shows; undefined where the link names no cell
+ * of the workbook (a defined name, `#REF!`, another workbook), so that the shape keeps the text the file gives it.
+ */
+async function linkedText(wb: XlsxWorkbook, self: number, link: string, signs?: ShownSigns): Promise<string | undefined> {
+  let ref
+  try {
+    ;[ref] = references(parseFormula(link.replace(/^=/, '')))
+  } catch {
+    return undefined
+  }
+  if (!ref || ref.sheet?.startsWith('[')) return undefined
+  const s = ref.sheet === undefined ? self : wb.sheets.findIndex((x) => x.name.toLowerCase() === ref.sheet!.toLowerCase())
+  if (s < 0) return undefined
+  const [r, c] = 'r' in ref ? [ref.r, ref.c] : [ref.r0, ref.c0]
+  if (!wb.sheetsData.get(s)?.done) await wb.loadSheet(s, () => {})
+  await wb.settled()
+  const d = wb.sheetsData.get(s)
+  if (!d || d.error) return undefined
+  const { rows } = await wb.block(s, r, r + 1, false, signs)
+  return rows.find((x) => x.r === r)?.cells.find((x) => x[0] === c)?.[1] ?? ''
+}
+
+/** `body` (a shape's `txBody`) holding `text`, a paragraph a line, as its first paragraph and run have theirs */
+function retext(body: XEl | undefined, text: string): XEl {
+  const el = (n: string, c: XEl[] = [], t = ''): XEl => ({ n, a: {}, c, t })
+  const paras = body?.c.filter((x) => x.n === 'p') ?? []
+  const run = paras.flatMap((p) => p.c).find((x) => x.n === 'r' || x.n === 'fld')
+  const end = kid(paras[0], 'endParaRPr')
+  const rPr = kid(run, 'rPr') ?? (end && { ...end, n: 'rPr' })
+  const pPr = kid(paras[0], 'pPr')
+  const next = text.split('\n').map((line) => el('p', [...(pPr ? [pPr] : []), el('r', [...(rPr ? [rPr] : []), el('t', [], line)])]))
+  return { ...(body ?? el('txBody', [el('bodyPr')])), c: [...(body?.c.filter((x) => x.n !== 'p') ?? [el('bodyPr')]), ...next] }
+}
+
+/** `node` (a shape or a group) with the text of every shape linked to a cell taken from the cell */
+async function withLinkedText(wb: XlsxWorkbook, sheet: number, node: XEl, signs?: ShownSigns): Promise<XEl> {
+  if (node.n === 'grpSp') return { ...node, c: await Promise.all(node.c.map((x) => (x.n === 'sp' || x.n === 'grpSp' ? withLinkedText(wb, sheet, x, signs) : x))) }
+  const link = node.n === 'sp' ? node.a.textlink : undefined
+  const text = link ? await linkedText(wb, sheet, link, signs) : undefined
+  if (text === undefined) return node
+  const body = kid(node, 'txBody')
+  const next = retext(body, text)
+  return { ...node, c: body ? node.c.map((x) => (x === body ? next : x)) : [...node.c, next] }
+}
+
+/** The pictures, charts and shapes on the workbook's sheet `sheet`, in the order they are drawn; `signs`: those of who reads the cells */
+export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number, signs?: ShownSigns): Promise<SheetDrawing[]> {
   const pkg = wb.pkg
   const sheetPath = wb.sheets[sheet]?.path
   if (!sheetPath) return []
@@ -377,7 +424,7 @@ export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number): Promis
       const hidden = desc(anchor, 'cNvPr')?.a.hidden
       if (hidden === '1' || hidden === 'true') continue
       const shape = anchor.c.find((c) => c.n === 'sp' || c.n === 'cxnSp' || c.n === 'grpSp')
-      const object = shape ? await shapesIn(shape, shapes, place) : await objectIn(anchor, rels, shapes)
+      const object = shape ? await shapesIn(await withLinkedText(wb, sheet, shape, signs), shapes, place) : await objectIn(anchor, rels, shapes)
       // (a button or a form's box says it is not printed with the sheet)
       const noPrint = shape && ['0', 'false'].includes(kid(anchor, 'clientData')?.a.fPrintsWithSheet ?? '')
       if (object) out.push({ ...object, ...place, ...(noPrint ? { noPrint: true } : {}) })
