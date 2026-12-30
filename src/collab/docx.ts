@@ -81,8 +81,8 @@ export type DocxOp =
   | { t: 'image'; key: string; bytes: Uint8Array; ext: string; svg?: Uint8Array }
   | { t: 'link'; key: string; url: string }
   | { t: 'call'; method: string; args: unknown[] }
-  /** accepts (or rejects) tracked moves, or all changes (`all`), in the hub's order: see docx-moves.ts. `rec`: what that did here */
-  | { t: 'review'; moves: string[]; accept: boolean; all?: true; key?: string; rec?: DocxOp[]; settled?: string[] }
+  /** accepts (or rejects) tracked moves, or all changes (`all`, restricted to `changes` when present), in the hub's order: see docx-moves.ts. `rec`: what that did here */
+  | { t: 'review'; moves: string[]; accept: boolean; all?: true; key?: string; changes?: string[]; rest?: boolean; rec?: DocxOp[]; settled?: string[] }
   | CommentOp
 
 /** a point in the document that survives structural edits: paragraph id, page-break part, offset */
@@ -221,7 +221,9 @@ function checkOp(op: DocxOp): void {
       op.moves.length > 10_000 ||
       !op.moves.every((m) => text(m, 10_000)) ||
       (op.all !== undefined && op.all !== true) ||
-      (op.all ? !text(op.key, 60) || !op.key : op.key !== undefined)
+      (op.all ? !text(op.key, 60) || !op.key : op.key !== undefined) ||
+      (op.changes !== undefined && (!op.all || !Array.isArray(op.changes) || op.changes.length > 100_000 || !op.changes.every((c) => text(c, 10_000)))) ||
+      (op.rest !== undefined && (!op.all || typeof op.rest !== 'boolean'))
     )
       throw bad()
   } else if ((op.t === 'paras' || op.t === 'blocks') && !hasIds(op.next)) throw bad()
@@ -617,6 +619,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   submit?: (op: DocxOp) => Promise<unknown>
   /** while a review is applied: what it does, written on it instead of being shared */
   private made?: { ops: DocxOp[]; steps: Step[] }
+  /** while replaying unsent local edits right after our own room-ordered reviewAll: record them anew in undo history */
+  private rerecord = false
   readonly amends = true
 
   /** the comments as this copy has them, and has told who shows them: what a comment set here is compared with */
@@ -651,7 +655,8 @@ export class DocxCollab implements Adapter<DocxOp> {
         this.unbind()
         this.host = h
         h.editor.onCommit = (c) => this.onCommit(c)
-        h.editor.shareReview = (moves, accept, all) => this.submit!(all ? { t: 'review', moves: [], accept, all: true, key: all } : { t: 'review', moves, accept })
+        h.editor.shareReview = (moves, accept, all) =>
+          this.submit!(all ? { t: 'review', moves: [], accept, all: true, key: all.key, changes: all.changes, rest: !!all.rest } : { t: 'review', moves, accept })
         h.editor.withTheirs = withTheirs
         this.allocPids()
         resolve()
@@ -931,13 +936,22 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   /**
+   * What an accept / reject of all changes did in the file is taken back (or that it was taken back), exactly. The engine
+   * knows what that was, and that it was nothing: an op taken over from the session before was not made by this adapter.
+   */
+  private opposite(op: CallOp): Promise<unknown> {
+    this.results.delete(op)
+    return this.client.direct('docx.settle', op.args[0] as string, op.args[1] === null ? true : null, true)
+  }
+
+  /**
    * Prefetches resources and independent calls among `ops`. `docx.settle` (and `review` with `all`) runs in `apply`,
    * after pending local edits and comments have been reverted, so every copy sees the same document and comment state at
-   * that point in the hub's order; when `ops` holds one (e.g. snapshot `init`), `docx.hf` and `docx.page` run in `apply`
-   * too so their relative order with `docx.settle` and `comment` ops is preserved.
+   * that point in the hub's order; when `ops` or `later` holds one (e.g. snapshot `init` or pending offline undo),
+   * `docx.hf` and `docx.page` run in `apply` too so their relative order with `docx.settle` and `comment` ops is preserved.
    */
   private async runCalls(ops: DocxOp[], later: DocxOp[]) {
-    const ordered = ops.some((op) => isSettle(op) || (op?.t === 'review' && op.all))
+    const ordered = ops.some((op) => isSettle(op) || (op?.t === 'review' && op.all)) || later.some(isSettle)
     // (a comment op taken over from the session before: what the comment is has to be known before it is taken back)
     for (const op of later) if (op.t === 'comment') await this.fetchRes(op).catch(() => {})
     // (one that is refused is so again when it is applied, which says it)
@@ -1182,7 +1196,7 @@ export class DocxCollab implements Adapter<DocxOp> {
 
   conflicts(pending: DocxOp[], remote: DocxOp[]): boolean {
     // (which paragraphs or comments a review / settle changes is known only once it is made)
-    if (remote.some((o) => o.t === 'review' || isSettle(o))) return true
+    if (remote.some((o) => o.t === 'review' || isSettle(o)) || pending.some(isSettle)) return true
     const mine = new Set(pending.flatMap((o) => this.touched(o)))
     // (the revert of a change of a table puts back its cells as they were: with those someone added a paragraph to since)
     for (const o of pending) if (o.t === 'blocks' && toldBy(o).cells) for (const b of this.st.blocks) if (b.t === 'tbl' && o.next.some((x) => matches(x, bkey(b)!))) for (const p of parasOf(b)) mine.add('p' + p.pid)
@@ -1198,7 +1212,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   pessimistic(op: DocxOp): boolean {
-    return op.t === 'call' || op.t === 'review'
+    return (op.t === 'call' && !isSettle(op)) || op.t === 'review'
   }
 
   /**
@@ -1223,6 +1237,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   async apply(op: DocxOp, kind: 'local' | 'replay' | 'remote'): Promise<ApplyResult> {
+    if (kind === 'remote') this.rerecord = false
     switch (op.t) {
       case 'comment': {
         if (kind === 'local') {
@@ -1246,7 +1261,7 @@ export class DocxCollab implements Adapter<DocxOp> {
         const result = this.results.get(op)
         this.results.delete(op)
         this.show(op, result)
-        return { result }
+        return isSettle(op) ? { result, undo: op } : { result }
       }
       case 'review':
         return this.applyReview(op, kind === 'local')
@@ -1255,8 +1270,10 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!this.host) throw new Error('Document editor not ready')
     if (kind === 'remote' || kind === 'replay') this.capture()
     this.touchedModel = true
+    const record = kind === 'replay' && this.rerecord
     try {
-      const undo = this.drive(() => this.run(op))
+      const undo = this.drive(() => this.run(op, record))
+      if (record && undo) this.ed.onHistory?.(this.ed.canUndo, this.ed.canRedo)
       // the editor's own undo steps of these paragraphs keep what the collaborator did in them
       if (kind === 'remote' && undo) {
         this.ed.remoteEdit(pidsIn(undo), joinOf(op))
@@ -1288,13 +1305,15 @@ export class DocxCollab implements Adapter<DocxOp> {
     let before: Awaited<ReturnType<DocumentClient['direct']>> | null = null
     let res: DocxSettled | null = null
     if (op.all) {
-      ed.flushHeld()
+      if (op.rest !== false || mine) ed.flushHeld()
       if (mine) before = await this.inTurn(() => this.client.direct('docx.changes', op.accept))
-      res = await this.inTurn(() => this.client.direct('docx.settle', op.key!, op.accept))
-      if (res) {
-        // (what a comment op made next takes for the comment that was)
-        for (const c of res.comments ?? []) if (this.notes.has(c.id)) this.notes.set(c.id, c)
-        ed.settle(res)
+      if (op.rest !== false) {
+        res = await this.inTurn(() => this.client.direct('docx.settle', op.key!, op.accept))
+        if (res) {
+          // (what a comment op made next takes for the comment that was)
+          for (const c of res.comments ?? []) if (this.notes.has(c.id)) this.notes.set(c.id, c)
+          ed.settle(res)
+        }
       }
     }
     this.capture()
@@ -1304,7 +1323,13 @@ export class DocxCollab implements Adapter<DocxOp> {
     const told = ed.onCommit
     ed.onCommit = (c) => this.onCommit(c)
     try {
-      op.settled = op.all ? ed.settleAllSent(op.key!, op.accept, res, mine) : ed.settleSent(op.moves, op.accept, mine)
+      if (op.all) {
+        const done = ed.settleAllSent(op.key!, op.accept, res, mine, op.changes)
+        op.settled = done.settled
+        if (mine) this.rerecord = done.rerecord
+      } else {
+        op.settled = ed.settleSent(op.moves, op.accept, mine)
+      }
     } finally {
       ed.onCommit = told
       this.made = undefined
@@ -1318,7 +1343,6 @@ export class DocxCollab implements Adapter<DocxOp> {
       this.ed.remoteEdit(pidsIn(made.steps))
       this.brought(op, made.steps)
     }
-    this.follow(made.ops)
     return { undo: made.steps }
   }
 
@@ -1399,7 +1423,7 @@ export class DocxCollab implements Adapter<DocxOp> {
    * The sender's was worked out from its own copy at the time (a style or list changed since, or an answer still on
    * its way): taken as it was, one copy showed a paragraph as a list item that the other, and both files, did not.
    */
-  private run(op: DocxOp): Undo {
+  private run(op: DocxOp, record = false): Undo {
     const ed = this.ed
     if (op.t === 'text') {
       const locs = this.locate(op.pid)
@@ -1409,7 +1433,10 @@ export class DocxCollab implements Adapter<DocxOp> {
       const p = locs[0].p
       const next: Paragraph = { ...p, runs: spliceRuns(p.runs, op.at, op.del, op.ins.map((r) => this.remap(r))), edited: true }
       // (converted again: the look of what the op brings is this copy's, see `run`)
-      ed.replace([locs[0].pa], [next], this.sel(), { history: false, label: 'collab', want: true })
+      if (record) {
+        const at = { pa: locs[0].pa, o: op.at + plen(op.ins as RRun[]) }
+        ed.replaying(() => ed.replace([locs[0].pa], [next], { a: at, f: at }, { history: true, label: 'type', want: true, marked: true }))
+      } else ed.replace([locs[0].pa], [next], this.sel(), { history: false, label: 'collab', want: true })
       return [{ t: 'paras', before: [p], next: [next] }]
     }
     if (op.t === 'paras') {
@@ -1439,7 +1466,8 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!region?.length) return steps
       const before = region.map((pa) => ed.para(pa)!).filter(Boolean)
       if (before.length !== region.length) return steps
-      ed.replace(region, next, this.sel(), { history: false, label: 'collab', want: true })
+      if (record) ed.replaying(() => ed.replace(region, next, this.sel(), { history: true, label: 'edit', want: true, marked: true }))
+      else ed.replace(region, next, this.sel(), { history: false, label: 'collab', want: true })
       steps.push({ t: 'paras', before, next })
       return steps
     }
@@ -1484,7 +1512,8 @@ export class DocxCollab implements Adapter<DocxOp> {
       // nor is a block put in twice: one this op brings back may still be there, elsewhere (its removal found another
       // table between its blocks, the collaborator's undo of it then did nothing, their redo does the same)
       next = notElsewhere(this.st.blocks, bi, count, next)
-      ed.replaceBlocks(bi, count, next, null, false, true)
+      if (record) ed.replaying(() => ed.replaceBlocks(bi, count, next, null, true, true))
+      else ed.replaceBlocks(bi, count, next, null, false, true)
       return [{ t: 'blocks', before, next, prev: bi > 0 ? bkey(this.st.blocks[bi - 1]) : null, at: bi }]
     }
     return null
@@ -1500,7 +1529,11 @@ export class DocxCollab implements Adapter<DocxOp> {
     return [{ t: 'paras', before: [p], next }]
   }
 
-  revert(undo: unknown) {
+  revert(undo: unknown): Promise<void> | void {
+    if (isSettle(undo as DocxOp | null)) {
+      const op = undo as CallOp
+      return this.inTurn(async () => this.show(op, await this.opposite(op)))
+    }
     if (isCommentUndo(undo)) return void this.setNote(undo.cid, undo.prev, undo.kept)
     const u = undo as Undo
     if (!u || !this.host) return
@@ -1589,7 +1622,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     })
     if (this.snap) return
     const focused = this.ed.input.focused && !!this.ed.input.readSel()
-    const sel = focused ? this.ed.input.sel() : this.ed.input.lastSel
+    const sel = this.ed.pendingSel ?? (focused ? this.ed.input.sel() : this.ed.input.lastSel)
     const [a, f] = [place(sel?.a), place(sel?.f)]
     if (!a || !f) return
     // a select-all held while a host's control has the focus: lastSel is only the pages shown, the selection is everything
@@ -1600,7 +1633,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   follow(ops: DocxOp[]) {
     // (`prepare` stops at an operation it refuses)
     this.capture()
-    for (const op of ops)
+    const flat = ops.flatMap((o) => (o.t === 'review' ? (o.rec ?? []) : [o]))
+    for (const op of flat)
       for (const h of this.holds ?? []) {
         try {
           h.sel = [caretPast(h.sel[0], op), caretPast(h.sel[1], op)]
@@ -1613,7 +1647,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     if (!s) return
     const sel = this.sel()
     const order = this.ed.cmp(sel.a.pa, sel.f.pa) || sel.a.o - sel.f.o
-    for (const op of ops.flatMap((o) => (o.t === 'review' ? (o.rec ?? []) : [o]))) {
+    for (const op of flat) {
       try {
         ;[s.a, s.f] = [caretPast(s.a, op, order < 0), caretPast(s.f, op, order > 0)]
       } catch {
@@ -1687,7 +1721,12 @@ export class DocxCollab implements Adapter<DocxOp> {
     return first < 0 ? undefined : { pa: String(first), o: 0 }
   }
 
+  sequenced() {
+    this.rerecord = false
+  }
+
   settled() {
+    this.rerecord = false
     const s = this.snap
     const touched = this.touchedModel
     this.touchedModel = false

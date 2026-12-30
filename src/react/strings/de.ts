@@ -414,6 +414,7 @@ export const de: Strings = {
     moveHeld: 'Ein verschobener Text blieb unverändert: Ein Teil davon steht dort, wo Änderungen nicht geprüft werden können',
     moveFirst: 'Jemand anderes hat diesen verschobenen Text zuerst geprüft',
     moveWaits: 'Der verschobene Text wird geprüft, sobald das gemeinsame Dokument antwortet; bis dahin bleibt er markiert',
+    reviewWaits: 'Die Änderungen werden geprüft, sobald das gemeinsame Dokument antwortet; bis dahin bleiben sie markiert',
     columnNotTracked: 'Nichts wurde geändert: Diese Spalte kann nicht nachverfolgt werden (eine verbundene Zelle reicht darüber, oder ein Teil von ihr ist schon eine Änderung). Schalten Sie „Änderungen nachverfolgen“ dafür aus',
     changesLeft: (n: number) => (n === 1 ? '1 Änderung bleibt, über die hier nicht entschieden werden kann' : `${n} Änderungen bleiben, über die hier nicht entschieden werden kann`),
     changesElsewhere: 'Die übrigen Änderungen stehen in Kopfzeilen, Notizen, Textfeldern oder Inhaltsverzeichnissen oder betreffen die Formatierung: „Alle Änderungen annehmen“ und „Alle Änderungen ablehnen“ erfassen auch sie',

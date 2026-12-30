@@ -279,7 +279,7 @@ export function DocxToolbar(props: {
             props.onNotice?.([...(n ? [accept ? t.docx.accepted(n) : t.docx.rejected(n)] : left || held || notes.length ? [] : [t.docx.noChanges]), ...(left ? [t.docx.changesLeft(left)] : []), ...(held ? [t.docx.moveHeld] : []), ...notes].join(' · '))
           if (v.endsWith('All'))
             void editor
-              .reviewAll(accept, (done) => told(done, 0, false, t.docx.moveWaits))
+              .reviewAll(accept, (done, moved) => told(done, 0, false, moved === false ? t.docx.reviewWaits : t.docx.moveWaits))
               .then(({ done, left, lost }) => told(done, left, false, ...(lost ? [t.docx.moveFirst] : [])))
           else told(editor.review(accept), 0, editor.moveHeld)
         }}

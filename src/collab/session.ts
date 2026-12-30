@@ -1596,6 +1596,13 @@ export class CollabSession<Op = unknown> {
   private async merge(ops: Op[]) {
     const pending = this.mine()
     if (!pending.length) {
+      if (this.adapter.amends) {
+        for (const op of ops) {
+          this.adapter.follow?.([])
+          if (await this.applyRemote(op)) this.adapter.follow?.([op])
+        }
+        return
+      }
       this.adapter.follow?.(ops)
       for (const op of ops) await this.applyRemote(op)
       return
@@ -1607,28 +1614,35 @@ export class CollabSession<Op = unknown> {
       true,
       here,
     )
-    this.adapter.follow?.(here)
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const made = pending.map((it) => it.op)
     const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
+    if (!this.adapter.amends || !rebase) this.adapter.follow?.(here)
+    else this.adapter.follow?.([])
     if (rebase) await this.revertAll(pending)
     for (const op of ops) await this.applyRemote(op)
     pending.forEach((it, i) => (it.op = next[i] ?? (it.op && (this.adapter.nothing?.(it.op) ?? null))))
     if (!rebase) return
     // (once more, past what they turned out to do)
-    if (this.adapter.amends) this.over(made, ops, true).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
+    if (this.adapter.amends) {
+      const amended: Op[] = []
+      this.over(made, ops, true, amended).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
+      this.adapter.follow?.(amended)
+    }
     for (const it of pending) {
       if (!it.op || (this.adapter.pessimistic?.(it.op) && !it.applied && it.done)) continue
       await this.replay(it, 'replay')
     }
   }
 
-  private async applyRemote(op: Op) {
+  private async applyRemote(op: Op): Promise<boolean> {
     try {
       await this.adapter.apply(op, 'remote')
+      return true
     } catch (e) {
       console.error('[office-engine collab] remote op failed', e, op)
       this.emit('error', e as Error)
+      return false
     }
   }
 
@@ -1650,6 +1664,7 @@ export class CollabSession<Op = unknown> {
       await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
       const tail = [...items.slice(hole), ...this.buffer, ...this.later()]
+      if (this.adapter.amends) this.adapter.follow?.([])
       await this.revertAll(tail)
       let moved = false
       for (const it of tail) {
@@ -1659,12 +1674,15 @@ export class CollabSession<Op = unknown> {
         if (unsent && !moved) {
           moved = true
           const rest = tail.slice(tail.indexOf(it))
-          this.over(rest.map((x) => x.op), waited, true).forEach((op, i) => (rest[i].op = op))
+          const amended: Op[] = []
+          this.over(rest.map((x) => x.op), waited, true, amended).forEach((op, i) => (rest[i].op = op))
+          if (this.adapter.amends) this.adapter.follow?.(amended)
         }
         const waiting = unsent && it.op && this.adapter.pessimistic?.(it.op) && it.done
         // (one taken up has no caller to show what it did: applied as a replay, which the view is told of)
         if (!waiting) await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
       }
+      if (!moved && this.adapter.amends) this.adapter.follow?.(waited)
     }
     const done = items.filter((it) => it.undo !== undefined && it.undo !== null).map((it) => it.undo)
     if (done.length) {

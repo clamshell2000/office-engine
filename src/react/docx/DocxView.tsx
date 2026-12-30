@@ -268,7 +268,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     editor.onRefused = (why) => setToast(why === 'untracked' ? strNow.current.docx.notTracked : strNow.current.docx.pictureHeld[why])
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
     editor.onMoveLost = () => setToast(str.docx.moveFirst)
-    editor.onMoveWaits = () => setToast(str.docx.moveWaits)
+    editor.onMoveWaits = (all) => setToast(all ? strNow.current.docx.reviewWaits : strNow.current.docx.moveWaits)
     editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {
