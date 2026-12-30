@@ -72,11 +72,11 @@ describe('a date typed into a cell with a number format (#709)', () => {
     expect(((await o.engine.call('xlsx.block', [0, 0, 1])) as any).rows[0].cells.find((c: any[]) => c[0] === 5)[1]).toBe('26/12/2026')
   })
 
-  test('a time and a date with a time as well; what only looks like one in a fraction cell, or a field of a file, does not', async () => {
+  test('a time and a date with a time as well; 1/2 in a fraction cell is a half, and a field of a file no date', async () => {
     const o = await openBook(await grid([[{ s: PERCENT }, { s: PERCENT }, { s: FRACTION }, { s: PERCENT }]]))
     await set(o, [['A1', '12:30'], ['B1', '25/12/2026 06:00'], ['C1', '1/2']], { year: 2026 })
     await set(o, [['D1', '25/12/2026']], { year: 0 })
-    expect([await detail(o, 'A1'), await detail(o, 'B1'), await detail(o, 'C1'), await detail(o, 'D1')]).toEqual([['number', 0.520833], ['number', XMAS + 0.25], ['string', '1/2'], ['string', '25/12/2026']])
+    expect([await detail(o, 'A1'), await detail(o, 'B1'), await detail(o, 'C1'), await detail(o, 'D1')]).toEqual([['number', 0.520833], ['number', XMAS + 0.25], ['number', 0.5], ['string', '25/12/2026']])
   })
 
   test('a value given with its input is written as it is, whatever the cell and the locale; a Text cell holds the text', async () => {
@@ -221,13 +221,14 @@ describe('cells show the signs of the locale (#733)', () => {
     await expect(o.engine.call('xlsx.set', [0, [{ r: 2, c: 2, input: '1.241,60 St' }], { locale: 'de-DE', validate: true }])).rejects.toThrow()
   })
 
-  test('in a number format, two numbers without a year are no day', async () => {
+  test('in a number format, two numbers without a year are no day: with a slash a fraction (#1280)', async () => {
     const texts = ['1/2', '3-4', '12/31', '1-2', '5-Jan', 'Jan 5', '1/2/2026']
     const o = await openBook(await grid([texts.map(() => ({ s: CURRENCY }))]))
     await o.engine.call('xlsx.set', [0, texts.map((input, c) => ({ r: 0, c, input })), { year: 2026 }])
     const got = []
     for (let c = 0; c < texts.length; c++) got.push((await detail(o, `${'ABCDEFG'[c]}1`))![0])
-    expect(got).toEqual(['string', 'string', 'string', 'string', 'number', 'number', 'number'])
+    expect(got).toEqual(['number', 'string', 'number', 'string', 'number', 'number', 'number'])
+    expect([await detail(o, 'A1'), await detail(o, 'C1')]).toEqual([['number', 0.5], ['number', 0.387097]])
   })
 
   test('a space typed finds and replaces the no-break one between thousands', async () => {

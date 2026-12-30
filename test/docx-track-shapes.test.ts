@@ -4,6 +4,7 @@
  * Accept all what the same edits give with Track changes off; also in the file read again.
  */
 import { afterEach, expect, test } from 'bun:test'
+import { markOnly } from '../src/core/docx/sections'
 import type { Paragraph } from '../src/core/docx/types'
 import { isNode, local, parseRaw } from '../src/core/raw'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../src/react/edit/input'
@@ -82,6 +83,8 @@ function lines(d: Doc) {
         if (!cur) out.push((cur = { c: pre, parts: [] }))
         cur.parts.push({ pa, p: b })
         const then = blocks[i + 1]
+        // (a page break put in: it and the paragraph mark after it stand at the end of the line)
+        if (then?.t === 'p' && markOnly(then) && then.pid === b.pid) return
         if (b.end?.k !== 'del' && !(then?.br?.tc?.k === 'del' && then.pid === b.pid)) cur = null
       } else if (b.t !== 'tbl' || b.rows.some((r: any) => r.tc?.k !== 'del')) {
         cur = null
@@ -185,6 +188,23 @@ const decide = async (file: Blob, accept: boolean) => {
  * put in under a merged cell whose last row is deleted is one of that cell's until the deletion is accepted.)
  */
 const textOnly = (s: string[]) => s.filter((l) => l !== '<sdt>').map((l) => (l.startsWith('<') ? l.replace(/restart|continue/, '') : l.slice(l.indexOf('|') + 1).replace(/\*/g, '')))
+/**
+ * The same, with the look of a line saying that a page starts at it where the break is in the text at the end of the one
+ * before: a page break is put in so with Track changes on, as the property of a paragraph is no tracked change. (Put in
+ * right after another one it is a second; without Track changes the property adds nothing to the break before it.)
+ */
+const pages = (s: string[]) => {
+  let next = false
+  return s.map((l) => {
+    if (l.startsWith('<')) return l
+    const [look, ...rest] = l.split('|')
+    const text = rest.join('|')
+    const parts = look.split('/')
+    if (next) parts[3] = 'PBB'
+    next = text.endsWith('[br page]')
+    return `${parts.join('/')}|${text.replace(/(\[br page\])+$/, '')}`
+  })
+}
 /** an object, a note's reference or a field, goes for real when it is deleted: a selection over one is left out */
 const hasObject = (d: Doc) => d.st.blocks.some((b) => b.t === 'p' && b.runs.some((r) => r.t !== 'text'))
 
@@ -236,6 +256,8 @@ async function random(shape: string, runs: number, steps: number) {
         await off.settle()
         continue
       }
+      // (Delete before a page break put in takes the break, and by a second press the paragraph mark after it, as in Word)
+      if (k === 'del' && s[1] === liveLen(L[s[0]]) && lines(on)[s[0]].parts.some((x) => markOnly(x.p))) continue
       // (a key at the edge of a line does nothing where a deleted table is beside it)
       if (shape === 'rows' && ((k === 'back' && !s[1]) || (k === 'del' && s[1] === liveLen(L[s[0]])))) continue
       // (over a table: from a paragraph beside it to another. Over a section break the two stay apart, as the first holds it)
@@ -258,11 +280,13 @@ async function random(shape: string, runs: number, steps: number) {
     expect([where, rejected.left, accepted.left]).toEqual([where, 0, 0])
     expect([where, problems(rejected.xml), problems(accepted.xml)]).toEqual([where, [], []])
     expect([where, sig(rejected.xml)]).toEqual([where, original])
-    expect([where, textOnly(sig(accepted.xml))]).toEqual([where, textOnly(expected)])
+    expect([where, textOnly(pages(sig(accepted.xml)))]).toEqual([where, textOnly(pages(expected))])
+    const starts = (s: string[]) => pages(s).filter((l) => l !== '<sdt>').flatMap((l, i) => (/^[^|<]*PBB/.test(l) ? [i] : []))
+    expect([where, starts(sig(accepted.xml))]).toEqual([where, starts(expected)])
     // The look, of single edits: Accept all of a whole deleted line leaves the next one as that is (Word), where the edit
     // with tracking off gives it the deleted one's look; and after several edits what is typed behind a deleted mark has
     // the look of the paragraph that mark belongs to, as formatting is not tracked
-    if (log.length === 3 && !lineGone) expect([where, sig(accepted.xml).filter((l) => l !== '<sdt>')]).toEqual([where, expected.filter((l) => l !== '<sdt>')])
+    if (log.length === 3 && !lineGone) expect([where, pages(sig(accepted.xml)).filter((l) => l !== '<sdt>')]).toEqual([where, pages(expected).filter((l) => l !== '<sdt>')])
     closeAll()
   }
 }

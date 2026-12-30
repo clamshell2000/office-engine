@@ -536,6 +536,93 @@ describe('the color of a label on a mark', () => {
   })
 })
 
+describe('a point without a fill', () => {
+  const dPt = (k: number, look: string) => `<c:dPt><c:idx val="${k}"/><c:spPr>${look}</c:spPr></c:dPt>`
+  const NONE = '<a:noFill/>'
+  const RED = '<a:ln w="19050"><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill><a:prstDash val="dash"/></a:ln>'
+  const solid = (c: string) => `<a:solidFill><a:srgbClr val="${c}"/></a:solidFill>`
+  /** the third of three points without a fill */
+  const third = (look = NONE, o: Ser = {}) => ser(0, 'S', [3, 1, 4], { cats: str(['Done', 'Left', 'Hidden']), ...o, before: dPt(0, solid('00B894')) + dPt(1, solid('B2BEC3')) + dPt(2, look) + (o.before ?? '') })
+  const round = (kind: string, s = third(), vary = 1, more = '') => `<c:${kind}><c:varyColors val="${vary}"/>${s}${more}</c:${kind}>`
+  /** what is painted: every fill and outline of the picture's shapes, the canvas and the axes' lines left out */
+  const paint = (svg: string) => [...svg.matchAll(/<(?:path|rect|circle|polygon) [^>]*?fill="([^"]+)"(?: stroke="([^"]+)")?/g)].slice(1).flatMap((m) => [m[1], m[2] ?? 'none']).filter((c) => c !== 'none' && c !== '#d9d9d9')
+  const seen = async (plot: string, legend: 'r' | 'none' = 'r') => new Set(paint(await draw(chart(plot, legend === 'r' ? { legend } : {}))))
+
+  test('cannot be seen, and has no key, in every kind of chart that fills its points', async () => {
+    // (the white line between slices goes round those that are seen)
+    for (const kind of ['doughnutChart', 'pieChart']) for (const vary of [0, 1]) expect(await seen(round(kind, third(), vary))).toEqual(new Set(['#00b894', '#ffffff', '#b2bec3', ...(vary ? [] : ['#4472c4'])]))
+    // (without varied colors the key is the series')
+    for (const dir of ['col', 'bar']) expect(await seen(bar(third(), { dir }) + AXES, 'none')).toEqual(new Set(['#00b894', '#b2bec3']))
+    const xy = `<c:bubbleChart>${third().replace('<c:cat>', '<c:xVal>').replace('</c:cat>', '</c:xVal>').replace('<c:val>', '<c:yVal>').replace('</c:val>', `</c:yVal><c:bubbleSize>${nums([1, 2, 3])}</c:bubbleSize>`)}${IDS}</c:bubbleChart>`
+    expect(await seen(xy + axis('valAx', 1, 2, 'b') + axis('valAx', 2, 1, 'l'), 'none')).toEqual(new Set(['#00b894', '#b2bec3']))
+    // in the pie, in the second plot, and the slice the second plot stands for (the point after the last)
+    const of = (type: string, look: string) => `<c:ofPieChart><c:ofPieType val="${type}"/><c:varyColors val="1"/>${third(look, { before: dPt(3, NONE) })}</c:ofPieChart>`
+    for (const type of ['pie', 'bar']) expect(await seen(of(type, NONE), 'none')).toEqual(new Set(['#00b894', '#ffffff', '#b2bec3']))
+    const keys = [...(await draw(chart(round('pieChart'), { legend: 'r' }))).matchAll(/<rect [^>]*fill="([^"]+)"\/><text [^>]*>([^<]+)</g)].map((m) => [m[2], m[1]])
+    expect(keys).toEqual([['Done', '#00b894'], ['Left', '#b2bec3'], ['Hidden', 'none']])
+  })
+
+  test('is not there in 3D either, and nor is a whole series without a fill', async () => {
+    const view = '<c:view3D><c:rotX val="20"/><c:rotY val="20"/></c:view3D>'
+    const blue = (svg: string) => svg.match(/<(?:polygon|stop) [^>]*(?:fill|stop-color)="#[0-9a-f]{6}"/g)?.length ?? 0
+    const shapes = async (s: string, shape = 'box') => blue(await draw(chart(`<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>${s}<c:shape val="${shape}"/>${IDS}</c:bar3DChart>` + AXES).replace('<c:plotArea>', `${view}<c:plotArea>`)))
+    const pie = async (s: string) => blue(await draw(chart(round('pie3DChart', s)).replace('<c:plotArea>', `${view}<c:plotArea>`)))
+    const empty = ser(0, 'S', [0, 0, 0])
+    const all = [0, 1, 2].map((k) => dPt(k, NONE)).join('')
+    for (const s of [ser(0, 'S', [3, 1, 4], { before: all }), ser(0, 'S', [3, 1, 4], { before: `<c:spPr>${NONE}</c:spPr>` })]) {
+      for (const shape of ['box', 'cylinder', 'cone']) expect(await shapes(s, shape)).toBe(await shapes(empty))
+      expect(await pie(s)).toBe(0)
+    }
+    expect(await shapes(third())).toBeGreaterThan(await shapes(empty))
+    expect(await pie(third())).toBeGreaterThan(0)
+    // a round one with an outline is that alone: no gradient of no color
+    const outlined = await draw(chart(`<c:bar3DChart><c:barDir val="col"/><c:grouping val="clustered"/>${third(NONE + RED)}<c:shape val="cylinder"/>${IDS}</c:bar3DChart>` + AXES).replace('<c:plotArea>', `${view}<c:plotArea>`))
+    expect(outlined).not.toContain('stop-color="none"')
+    expect(outlined).toMatch(/fill="none" stroke="#ff0000"/i)
+  })
+
+  test('with an outline of its own is that outline, in its key too', async () => {
+    for (const plot of [round('doughnutChart', third(NONE + RED)), round('pieChart', third(NONE + RED)), bar(third(NONE + RED), { extra: '<c:varyColors val="1"/>' }) + AXES]) {
+      const svg = await draw(chart(plot, { legend: 'r' }))
+      expect(svg.match(/fill="none" stroke="#ff0000" stroke-width="2" stroke-dasharray="[^"]+"/gi)?.length).toBe(2)
+    }
+    // an outline it says it has not is not its series'
+    const s = third(`${NONE}<a:ln>${NONE}</a:ln>`).replace('<c:dPt>', `<c:spPr>${solid('112233')}${RED}</c:spPr><c:dPt>`)
+    expect(((await draw(chart(bar(s) + AXES))).match(/stroke="#ff0000"/gi) ?? []).length).toBe(2)
+  })
+
+  test('its value keeps its place, its label is read on what lies behind it, and it hides nothing', async () => {
+    const LABELS = '<c:dLbls><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>'
+    const dark = `<c:spPr>${solid('101010')}</c:spPr>`
+    const svg = await draw(chart(bar(third(NONE, { before: LABELS }).replace('<c:dPt>', `${dark}<c:dPt>`)) + AXES))
+    const shown = await draw(chart(bar(third('', { before: LABELS }).replace('<c:dPt>', `${dark}<c:dPt>`)) + AXES))
+    // (the label comes after the axis' own 4)
+    const color = (x: string) => [...x.matchAll(/fill="([^"]+)"[^>]*>4</g)].at(-1)![1]
+    expect([color(svg), color(shown)]).toEqual(['#595959', '#ffffff'])
+    expect(bars(svg).map(({ fill: _, ...box }) => box)).toEqual(bars(shown).map(({ fill: _, ...box }) => box))
+    // a negative value that would be white is not there either; nor is that of a series without a fill
+    const invert = '<c:invertIfNegative val="1"/>'
+    for (const before of [invert + dPt(0, NONE), `<c:spPr>${NONE}</c:spPr>${invert}`]) expect(bars(await draw(chart(bar(ser(0, 'S', [-4], { before })) + AXES)))[0].fill).toBe('none')
+    expect(bars(await draw(chart(bar(ser(0, 'S', [-4], { before: invert })) + AXES)))[0].fill).toBe('#ffffff')
+  })
+
+  test('a pie or ring whose series has no fill is not painted; a point of it with a fill is', async () => {
+    const s = ser(0, 'S', [3, 1, 4], { before: `<c:spPr>${NONE}</c:spPr>${dPt(1, solid('B2BEC3'))}` })
+    for (const kind of ['pieChart', 'doughnutChart']) for (const vary of [0, 1]) expect(await seen(round(kind, s, vary))).toEqual(new Set(['#b2bec3', '#ffffff']))
+  })
+
+  test('a marker without a fill is hollow; without a line too it is not there', async () => {
+    const marked = (look: string) => draw(chart(line(ser(0, 'S', [3, 1, 4], { before: `<c:spPr>${RED}</c:spPr><c:marker><c:symbol val="circle"/><c:size val="7"/><c:spPr>${look}</c:spPr></c:marker>` })) + AXES))
+    const circle = (svg: string) => /<circle [^>]*?r="[^"]+"([^>]*)\/>/.exec(svg)![1].trim()
+    expect(circle(await marked(NONE)).toLowerCase()).toBe('fill="none" stroke="#ff0000" stroke-width="1"')
+    expect(circle(await marked(`${NONE}<a:ln>${NONE}</a:ln>`))).toBe('fill="none"')
+    expect(circle(await marked('')).toLowerCase()).toBe('fill="#ff0000" stroke="#ff0000" stroke-width="1"')
+    // a point of a line has no fill to leave out: its key in a legend by points keeps its color
+    const keys = await draw(chart(line(ser(0, 'S', [3, 1, 4], { before: dPt(2, NONE) }), '<c:varyColors val="1"/>') + AXES, { legend: 'r' }))
+    expect(keys).not.toContain('fill="none"/><text')
+  })
+})
+
 describe("the x of a trend line's equation", () => {
   const trend = '<c:trendline><c:trendlineType val="linear"/><c:dispEq val="1"/></c:trendline>'
   const equation = async (axisTag: string, dates: number[], extra = '') => {

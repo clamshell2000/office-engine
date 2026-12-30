@@ -3228,7 +3228,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const fold = (axis: 'rows' | 'cols', asked: FoldAsked) => {
     // the lines of before the sheet was last laid out may not be where they were: done once the outline is read again
     if (s.outlineAt !== s.layouts) return void (foldLater.current = { s, axis, asked })
-    const f = asked(outline[axis])
+    // (as it was read last, which may not be drawn yet)
+    const f = asked(outlineSides(s.outline)[axis])
     if (!f) return
     if (editable) return void sheetOp({ op: 'outline', axis, ...f })
     const o = s.outline

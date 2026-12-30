@@ -566,11 +566,12 @@ class Pass {
     private signs?: ShownSigns,
   ) {}
 
-  /** what formula `f` of `rule` gives for the cell (r, c) */
-  private formula(rule: Rule, f: Formula, r: number, c: number): Value {
+  /** what formula `f` of `rule` gives for the cell (r, c); `empty`: whether that is an empty text, or a cell that holds nothing */
+  private formula(rule: Rule, f: Formula, r: number, c: number, empty = false): Value {
     const first = rule.area.origin
     const a = f.at(r - first.r0, c - first.c0)
-    return a ? this.judge(a, r, c) : new FormulaError('#REF!')
+    if (!a) return new FormulaError('#REF!')
+    return this.judge(empty ? { type: 'binary', op: '=', left: a, right: { type: 'str', value: '' } } : a, r, c)
   }
 
   private stats(rule: Rule): Stats {
@@ -602,7 +603,7 @@ class Pass {
     }
   }
 
-  /** the value of the cell at `k` of a row; null: blank */
+  /** the value of the cell at `k` of a row, as a formula reads it; null: it holds nothing (an empty text, as `=""` gives, is a text) */
   value(row: unknown[], k: number): Value {
     const t = row[k + 1]
     const v = row[k + 2]
@@ -610,9 +611,9 @@ class Pass {
       case T_NUM:
         return v as number
       case T_SST:
-        return this.wb.sst[v as number] || null
+        return this.wb.sst[v as number] ?? ''
       case T_STR:
-        return (v as string) || null
+        return v as string
       case T_BOOL:
         return !!v
       case T_ERR:
@@ -698,9 +699,13 @@ class Pass {
       const times = s.counts.get(countKey(v as number)) ?? 0
       return rule.type === 'duplicateValues' ? times > 1 : times === 1
     }
-    const given = (f: Formula) => this.formula(rule, f, r, c)
     if (rule.type === 'cellIs') {
       if (v instanceof FormulaError) return false
+      // (a cell that holds nothing is 0 as the value of a formula, and an empty text beside one: `A1=B1` holds for "")
+      const given = (f: Formula) => {
+        const x = this.formula(rule, f, r, c)
+        return v === '' && x === 0 && this.formula(rule, f, r, c, true) === true ? '' : x
+      }
       const a = given(rule.formulas[0])
       if (a instanceof FormulaError) return false
       const x = compare(v, a)
@@ -724,7 +729,7 @@ class Pass {
       const inside = compare(v, lo) >= 0 && compare(v, hi) <= 0
       return rule.operator === 'between' ? inside : !inside
     }
-    const out = given(rule.formulas[0])
+    const out = this.formula(rule, rule.formulas[0], r, c)
     return out === true || (typeof out === 'number' && out !== 0)
   }
 

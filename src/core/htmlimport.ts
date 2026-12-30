@@ -74,7 +74,7 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
       if (r.t === 'img' && r.away !== undefined) return [{ text: awayWords({ alt: r.alt, away: r.away }), href: r.href }]
       if (r.t === 'img') {
         const picture = (keep.picture ?? dataPicture)(r.target, r.w, r.h, r.alt)
-        if (picture) return [{ text: '', picture }]
+        if (picture) return [{ text: '', picture, ...(r.href ? { href: r.href } : {}) }]
         // (bytes that are no picture this can draw: what a picture that is not loaded is, its words)
         const alt = cleanAlt(r.alt ?? '').trim()
         return alt ? [{ text: `[${alt}]`, href: r.href, ...(r.href ? { set: { u: 'single', color: '#0563c1' } } : {}) }] : []

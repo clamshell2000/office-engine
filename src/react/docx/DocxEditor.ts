@@ -4257,6 +4257,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
     const [a, b] = this.split(p, l, r, false)
+    if (this.tracking && !this.client.info?.imported) {
+      // (a property of the paragraph cannot say that somebody put the break in: it is written as Word writes one, in the
+      // text before a paragraph mark, both inserted, and any program can take it back)
+      const mark = this.mark()
+      const cut: Paragraph = { ...a, runs: [], marker: undefined, holds: undefined, pb: true, br: { tc: mark }, mark: true, end: mark, edited: true }
+      const after = { a: { pa: shiftPa(sel.f.pa, 2), o: 0 }, f: { pa: shiftPa(sel.f.pa, 2), o: 0 } }
+      return void this.replace([sel.f.pa], [a, cut, { ...b, end: a.end ?? b.end }], after, { label: 'pagebreak', want: true, keep: [o, plen(r)], marked: true })
+    }
     const b2 = { ...b, pb: true, pd: { ...(b.pd ?? {}), pageBreak: true } }
     this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [o, plen(r)] })
   }
@@ -5717,7 +5725,12 @@ export class DocxEditor implements RichHost<Paragraph> {
         turn()
         if (waiting && entry && hasMoves) waiting(0, true)
         await Promise.all(this.sent.map((x) => x.made))
-        const after = await this.client.call('docx.changes', accept)
+        let after: ChangesLeft | null = null
+        try {
+          after = await this.client.call('docx.changes', accept)
+        } catch {
+          return { done: entry?.done ?? 0, left: 0, ...(entry?.lost ? { lost: entry.lost } : {}) }
+        }
         this.emitState(this.input.sel() ?? this.input.lastSel)
         return { done: entry?.done ?? 0, left: after?.all ?? 0, ...(entry?.lost ? { lost: entry.lost } : {}) }
       }

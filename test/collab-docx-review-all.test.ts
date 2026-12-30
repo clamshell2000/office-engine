@@ -48,7 +48,8 @@ async function join(hub: CollabHub, name: string, file: Blob, base = 0, page?: P
   x.ed.input.readSel = () => null
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
   const line = new MemoryTransport(hub, () => 1)
-  return { ...x, line, collab: startCollab(x.client, { transport: line, room: 'd', user: { name }, base, keepUnsent: page ?? false }) }
+  const collab = startCollab(x.client, { transport: line, room: 'd', user: { name }, base, keepUnsent: page ?? false })
+  return { ...x, line, collab, close: () => { collab.close(); x.close() } }
 }
 type Copy = Awaited<ReturnType<typeof join>>
 async function settle(cs: Copy[]) {

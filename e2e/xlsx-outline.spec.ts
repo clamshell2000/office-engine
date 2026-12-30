@@ -1,5 +1,6 @@
 /** Grouped rows and columns (#197): the margin beside the headers, `+` / `−` and the levels */
 import { expect, test } from 'bun:test'
+import type { Page } from 'playwright-core'
 import { book } from '../test/xlsx-builder'
 import { useBrowser, viewer } from './harness'
 
@@ -11,9 +12,12 @@ const cells = Array.from({ length: 8 }, (_, i) => {
   return `<row r="${r}"${attrs}><c r="A${r}"><v>${r}</v></c><c r="B${r}" t="inlineStr"><is><t>b${r}</t></is></c></row>`
 }).join('')
 
-const open = async (editable: boolean) => {
+const open = async (editable: boolean, before?: (page: Page) => Promise<unknown>) => {
   const body = Buffer.from(await (await book({ sheets: [{ name: 'S', head: '<cols><col min="2" max="3" width="10" outlineLevel="1" customWidth="1"/></cols>', rows: cells }] })).arrayBuffer())
-  const v = await viewer({ src: 'gen/outline.xlsx', name: 'outline.xlsx', editable }, { viewport: { width: 1000, height: 600 }, setup: (v) => v.page.route('**/gen/**', (r) => r.fulfill({ body })) })
+  const v = await viewer({ src: 'gen/outline.xlsx', name: 'outline.xlsx', editable }, { viewport: { width: 1000, height: 600 }, setup: async (v) => {
+      await before?.(v.page)
+      await v.page.route('**/gen/**', (r) => r.fulfill({ body }))
+    } })
   await v.page.getByRole('button', { name: 'Outline level 1' }).first().waitFor()
   return v
 }
@@ -93,6 +97,32 @@ test('a button of the margin pressed right after another one, while the outline 
     seen.observe(document.querySelector('.de-grid')!, { subtree: true, childList: true, attributes: true, characterData: true })
     button('Outline level 1')!.click()
   })
+  await rowsAre(v, ['1', '2', '5', '6'])
+  expect(v.errors).toEqual([])
+})
+
+test('a button pressed after the outline was read again and before it is drawn goes by what was read: the group in it stays shut', async () => {
+  const v = await open(true, (page) =>
+    page.addInitScript(() => {
+      // (what the worker answers is handled, then the button is pressed, before anything is drawn)
+      const own = Object.getOwnPropertyDescriptor(Worker.prototype, 'onmessage')!
+      Object.defineProperty(Worker.prototype, 'onmessage', {
+        ...own,
+        set(this: Worker, fn: (e: MessageEvent) => void) {
+          own.set!.call(this, (e: MessageEvent) => {
+            fn.call(this, e)
+            const w = window as unknown as { press?: boolean }
+            const outline = (e.data as { result?: { below?: boolean } } | null)?.result?.below !== undefined
+            const button = document.querySelector<HTMLElement>('.de-ol-btn[aria-label="Show group"]')
+            if (w.press && outline && button) queueMicrotask(() => button.click())
+          })
+        },
+      })
+    }),
+  )
+  await rowsAre(v, ['1', '2', '3', '4', '5', '6'])
+  await v.page.evaluate(() => ((window as unknown as { press?: boolean }).press = true))
+  await btn(v, 'Outline level 1').first().click()
   await rowsAre(v, ['1', '2', '5', '6'])
   expect(v.errors).toEqual([])
 })

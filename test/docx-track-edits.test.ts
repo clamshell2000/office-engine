@@ -460,6 +460,75 @@ describe('what an accepted or rejected mark leaves, page breaks and looks includ
     expect(await decided(d, false)).toEqual(['Alpha', 'B:Gamma'])
   })
 
+  for (const [name, all] of [
+    ['Reject all', true],
+    ['Reject of the selection', false],
+  ] as const) {
+    test(`paragraphs inserted before one that starts a page, ${name}: it still does`, async () => {
+      const mark = (x: string) => p(ins(x), `<w:rPr><w:ins w:id="7" ${BY}/></w:rPr>`)
+      const chapter = '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:pageBreakBefore/></w:pPr></w:style>'
+      for (const pPr of ['<w:pageBreakBefore/><w:jc w:val="center"/>', HEAD]) {
+        const body = p(t('Alpha')) + mark('new') + (all ? mark('more') : '') + p(t('Gamma'), pPr) + p(t('Last'))
+        const d = await open(await bareDocx(body, { styles: chapter }), {}, 'test.docx')
+        const gamma = (await documentXml(d)).match(/<w:p>(?:(?!<w:p>).)*Gamma.*?<\/w:p>/)![0]
+        at(d, '1', 0, '2', 0)
+        d.ed.review(false, all)
+        await d.settle()
+        const xml = await documentXml(d)
+        expect(xml).toContain(gamma)
+        expect(await saved(d)).toHaveLength(3)
+        expect(d.st.blocks.map((b) => !!(b as Paragraph).pb)).toEqual([false, true, false])
+        d.ed.undo()
+        await d.settle()
+        expect(await saved(d)).toHaveLength(all ? 5 : 4)
+        d.ed.redo()
+        await d.settle()
+        expect(await documentXml(d)).toBe(xml)
+      }
+    })
+  }
+
+  for (const [where, pa, o] of [['in a paragraph', '1', 2], ['at the start of one that starts a page', '2', 0], ['at the end of one', '1', 5]] as const) {
+    test(`Insert page break ${where} is a break in the text that a reject takes out`, async () => {
+      const body = p(t('First')) + p(t('Alpha'), '<w:jc w:val="center"/>') + p(t('Gamma'), '<w:pageBreakBefore/>')
+      const d = await file(body)
+      const before = await saved(d)
+      const xml = await documentXml(d)
+      at(d, pa, o)
+      d.ed.insertPageBreak()
+      await d.settle()
+      const written = await documentXml(d)
+      // as Word writes it: the break and the paragraph mark after it inserted, and no property that no change says
+      expect(written).toMatch(/<w:p>(?:(?!<\/w:p>).)*<w:rPr><w:ins [^>]*\/><\/w:rPr><\/w:pPr>(?:(?!<\/w:p>).)*<w:ins [^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:br w:type="page"\/><\/w:r><\/w:ins><\/w:p>/)
+      expect(written.split('<w:pageBreakBefore/>')).toHaveLength(2)
+      expect(d.st.blocks).toHaveLength(5)
+      const again = await d.client.call('save')
+      d.ed.undo()
+      await d.settle()
+      expect(await documentXml(d)).toBe(xml)
+      const r = await open(again, {}, 'again.docx')
+      r.ed.review(false, true)
+      await r.settle()
+      expect(await saved(r)).toEqual(before)
+      expect((await documentXml(r)).split('<w:pageBreakBefore/>')).toHaveLength(2)
+      const a = await open(again, {}, 'again.docx')
+      a.ed.review(true, true)
+      await a.settle()
+      expect(await documentXml(a)).toContain('<w:br w:type="page"/></w:r></w:p>')
+      expect(await documentXml(a)).not.toContain('<w:ins ')
+    })
+  }
+
+  test('a page break just inserted goes without a trace with a deletion over it', async () => {
+    const d = await file(p(t('Alpha')) + p('') + p(t('Gamma')))
+    at(d, '1', 0)
+    d.ed.insertPageBreak()
+    await d.settle()
+    opDelete(d.ed, at(d, '0', 3, '4', 2))
+    await d.settle()
+    expect(await documentXml(d)).not.toMatch(/pageBreakBefore|w:br /)
+  })
+
   test('a download reads a deleted heading line as Accept all does', async () => {
     const d = await file(p(t('Old heading'), HEAD) + p(t('body text')))
     opDelete(d.ed, at(d, '0', 0, '1', 0))

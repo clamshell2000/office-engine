@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -68,6 +68,7 @@ function shade(color: string, n: V3, ref = FRONT): string {
 interface Solid {
   faces: V3[][]
   center: V3
+  /** 'none': only its outline is drawn */
   fill: string
   /** a gradient or pattern for the face turned to the viewer (or upward, for a pie's top) */
   face?: string
@@ -168,7 +169,7 @@ function drawRing(svg: Svg, v: View, s: Solid, ring: NonNullable<Solid['ring']>)
     const t0 = Math.min(...along)
     const t1 = Math.max(...along)
     let fill = colors[r[0]]
-    if (r.length > 1 && t1 - t0 > 0.5) {
+    if (r.length > 1 && t1 - t0 > 0.5 && s.fill !== 'none') {
       const k = (ringIds.get(svg) ?? 0) + 1
       ringIds.set(svg, k)
       const o = (x: number) => Math.round(x * 100) / 100
@@ -491,6 +492,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
     })
   } else if (g.type === 'area') {
     g.series.forEach((s, i) => {
+      if (s.fill === null && !s.line) return
       const r = rows > 1 ? i : 0
       const { z0, z1 } = depthOf(r)
       const tops = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => along(v ?? 0))
@@ -503,7 +505,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
         const back = front.map((p) => [p[0], p[1], z1] as V3)
         const center = mean([...front, ...back])
         // the faces between one stretch and the next lie inside the slab
-        solids.push({ faces: hexa(front, back, { left: k > 0, right: k + 2 < tops.length }), center, fill: s.fill ?? '#4472c4', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+        solids.push({ faces: hexa(front, back, { left: k > 0, right: k + 2 < tops.length }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
       }
     })
   } else if (surface) {
@@ -631,10 +633,10 @@ function barSolids(svg: Svg, g: ChartGroup, geo: BarGeo) {
         r1 = Math.max(0, 1 - (p1 - base) / span)
       }
       const solid = column(P, cc, zc, a, half, p0, p1, sidesOf(shape), r0, r1)
-      const pt = s.points[k]
-      const fill = pt?.color ?? s.fill ?? '#4472c4'
-      const look = pt?.look ?? (pt?.color ? undefined : s.look)
-      solids.push({ ...solid, fill, ...(look ? { face: fillPaint(svg, fill, look) } : {}), line: s.line, key: [...order(solid.center, r), stacked ? Math.abs(p0 - base) : 0] })
+      const { fill, look } = pointFill(s, k)
+      const line = pointLine(s, k)
+      if (fill === null && !line) return
+      solids.push({ ...solid, fill: fill ?? 'none', ...(look ? { face: fillPaint(svg, fill, look) } : {}), line, key: [...order(solid.center, r), stacked ? Math.abs(p0 - base) : 0] })
     })
   }
 }
@@ -696,12 +698,11 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, char
     const mid = a + sweep / 2
     const off = ((s.points[k]?.explosion ?? 0) / 100) * R
     const o: V3 = [Math.sin(mid) * off, 0, Math.cos(mid) * off]
-    const pt = s.points[k]
-    const fill = pt?.color ?? s.fill ?? '#4472c4'
-    const look = pt?.look ?? (pt?.color ? undefined : s.look)
+    const { fill, look } = pointFill(s, k)
+    const line = pointLine(s, k)
     const face = look ? fillPaint(svg, fill, look) : undefined
     // a slice of more than half the pie cut in two: each piece a convex wedge
-    const parts = Math.max(1, Math.ceil(sweep / Math.PI - 1e-9))
+    const parts = fill === null && !line ? 0 : Math.max(1, Math.ceil(sweep / Math.PI - 1e-9))
     for (let q = 0; q < parts; q++) {
       const b0 = a + (sweep * q) / parts
       const b1 = a + (sweep * (q + 1)) / parts
@@ -716,7 +717,7 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, char
       if (q === 0) faces.push([lo[0], lo[1], hi[1], hi[0]])
       if (q === parts - 1) faces.push([lo[0], lo[lo.length - 1], hi[hi.length - 1], hi[0]])
       const center = mean([...lo, ...hi])
-      solids.push({ faces, center, ring: { lo: rimLo, hi: rimHi, closed: false }, fill, ...(face ? { face } : {}), ref: TOP, line: s.line, key: [-view.depth(point((b0 + b1) / 2, R * 0.7, t / 2, o))] })
+      solids.push({ faces, center, ring: { lo: rimLo, hi: rimHi, closed: false }, fill: fill ?? 'none', ...(face ? { face } : {}), ref: TOP, line, key: [-view.depth(point((b0 + b1) / 2, R * 0.7, t / 2, o))] })
     }
     const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
     if (label) {

@@ -52,7 +52,7 @@ function paragraph(p: Paragraph): { said: string; spacing?: string; head?: numbe
         // (and of a space's look only what is drawn without a letter)
         chars.push(space ? ` {${drawn.split(';').filter((x) => /^(?:u|strike|hl|shd)=|^>/.test(x)).join(';')}}` : `${c}{${drawn}}`)
       }
-    } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}]`)
+    } else if (r.t === 'img') chars.push(`[picture ${r.alt ?? ''} ${Math.round(r.w)}x${Math.round(r.h)}${r.href ? `>${r.href}` : ''}]`)
     else chars.push(`[${r.t}]`)
   }
   if (!chars.length) return { said: '' }

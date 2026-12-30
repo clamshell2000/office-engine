@@ -93,10 +93,23 @@ const same = async (a: Peer, b: Peer) => {
 }
 
 test('a change taken back and put again, whose paragraph was cut so: both show the same', async () => {
-  const { ann, bob, drain, close } = await undone()
+  const { ann, bob, quiet, drain, at, page, close } = await room(para('') + `<w:p>${ref('cc')}${ref('aa')}${ref('pp')}</w:p>`)
+  // Ann puts a paragraph mark in the last field, and another over the fields before it, which she takes back; Bob's
+  // stands between the two
+  opEnter(ann.ed, at(['1', 11], ['1', 13]))
+  await quiet()
+  ann.wire.drop()
+  ann.wire.connect()
+  opEnter(bob.ed, at(['1', 6], ['1', 17]))
+  await quiet()
+  page(bob, '0', 0)
+  await quiet()
+  opEnter(ann.ed, at(['0', 0], ['2', 2]))
+  await quiet()
+  ann.ed.undo()
   await drain()
   await same(ann, bob)
-  expect(shown(ann)).toEqual([' ¶{ins Ann}', '--- ', '***cx{ins Ann}c****aa**** ¶{ins Bob}', '--- pp*'])
+  expect(shown(ann)).toEqual(['', '---  ¶{ins Bob}', '', '***cc****aa{del Bob} ¶{ins Ann}', '*', '***pp*'])
   close()
 })
 
@@ -104,12 +117,12 @@ test('what was typed in it without a connection comes to the one who has it cut 
   const { ann, bob, quiet, drain, at, close } = await undone()
   await drain([bob])
   bob.wire.drop()
-  opInsert(bob.ed, at(['2', 0]), 'new ')
+  opInsert(bob.ed, at(['3', 0]), 'new ')
   await quiet()
   await drain([ann])
   expect(cut(ann)).toBe(true)
   await drain()
   await same(ann, bob)
-  expect(shown(ann)[2]).toBe('new {ins Bob}***cx{ins Ann}c****aa**** ¶{ins Bob}')
+  expect(shown(ann)[3]).toBe('new {ins Bob}***cx{ins Ann}c****aa****')
   close()
 })

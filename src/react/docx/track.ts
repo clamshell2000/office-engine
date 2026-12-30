@@ -309,7 +309,8 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     const k = out.findIndex((q) => q.pid === b.pid)
     if (k < 0) {
       homeless.push(...origOf(b).filter((id) => !held.has(id)))
-      page ||= !!b.pb
+      // (a break in the text goes or stays by itself)
+      page ||= !!b.pb && !b.br
       continue
     }
     if (homeless.length) out[k] = { ...out[k], orig: [...new Set([...homeless, ...origOf(out[k])])], edited: true }
@@ -508,20 +509,25 @@ export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') &&
  * every part of each of its paragraphs). Where a mark goes, its paragraph joins the one after it (`join`) and keeps its
  * look, as an edit that joins two does. The look of the one after is the one that stays instead:
  * - an inserted mark rejected, when nothing of its paragraph was there before: the heading typed on a new line above a
- *   paragraph goes, and leaves that one as it was. (But whether a page starts there is said by the first: Enter at the
- *   start of a paragraph leaves the break on the line it made.)
+ *   paragraph goes, and leaves that one as it was. (But a page starts there where one did at either: Enter at the start
+ *   of a paragraph leaves the break on the line it made.)
  * - a deletion accepted of a whole line (`gone`, see `wholeDeleted`).
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
  * one `mayGo` names.
  */
 export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false, verdict: Verdict = verdictOf(accept)): Paragraph[] {
   const out: Paragraph[] = []
-  /** the parts before a page break of a paragraph whose other parts are now of another one */
-  const moved = new Map<number, Paragraph>()
+  /** the parts before a page break of a paragraph whose other parts are now of another one (`page`: which starts a page) */
+  const moved = new Map<number, { of: Paragraph; page: boolean }>()
   for (let i = paras.length - 1; i >= 0; i--) {
     let p = paras[i]
     const to = p.pid === undefined ? undefined : moved.get(p.pid)
-    if (to) p = { ...p, pid: to.pid, from: to.from ?? to.pid, edited: true }
+    if (to) {
+      const { pid, from, sid, ps, pd } = to.of
+      p = { ...p, pid, from: from ?? pid, sid, ps, pd, edited: true }
+      // (what says that a page starts at a paragraph is said of its first part)
+      if (!p.br && (p.pb || to.page)) p = { ...p, pb: true, pd: { ...pd, pageBreak: true } }
+    }
     const left = p.end && chosen(i) ? verdict(p.end) : undefined
     if (!p.end || !chosen(i) || left === p.end) {
       out.unshift(p)
@@ -541,9 +547,10 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
       : paras.every((q) => q.pid !== paras[i].pid || added(q)) && out.some((q) => q.pid === b.pid && !added(q))
     if (!yields) out[0] = joined
     else {
-      out[0] = { ...b, runs: joined.runs, orig: joined.orig, br: p.br, edited: true }
-      if (!accept && !p.br && !!p.pb !== !!b.pb) out[0] = { ...out[0], pb: p.pb, pd: { ...out[0].pd, pageBreak: !!p.pb } }
-      if (p.pid !== undefined && p.pid !== b.pid) moved.set(p.pid, out[0])
+      const page = !!b.pb && !b.br
+      out[0] = { ...b, runs: joined.runs, orig: joined.orig, br: p.br, ...(p.br ? { pb: p.pb } : {}), edited: true }
+      if (!accept && !p.br && p.pb && !b.pb) out[0] = { ...out[0], pb: true, pd: { ...out[0].pd, pageBreak: true } }
+      if (p.pid !== undefined && p.pid !== b.pid) moved.set(p.pid, { of: out[0], page })
     }
     const pid = out[0].pid
     for (let k = 1; k < out.length && out[k].pid === b.pid; k++) out[k] = { ...out[k], pid, from: out[0].from ?? pid, edited: true }

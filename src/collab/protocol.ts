@@ -261,11 +261,15 @@
  *   before would make the cell plain. A sheet that hides the rows its file does not list (`zeroHeight`) hides them, its
  *   digest tells which were shown since, and unhiding all from a row on says so of the sheet
  * - 123: the links of text boxes and form controls on other sheets follow the rows, columns and cells of the one they name
- * - 124: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
+ * - 124: a duration of 24 hours or more typed in a cell is a number (`[h]:mm:ss`, also over a time of day), and one filled
+ *   down goes on by an hour: a copy of before would show the first as a time of day and fill by a day. In a document, a
+ *   paragraph keeps its page break when the insertion before it is rejected in the review of a move. *Replace* leaves
+ *   `0.250` a text where the point groups thousands: a copy of before would make 250 of it
+ * - 125: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions are left untouched, and comment changes converge in every order
  */
-export const OPS_REV = 124
+export const OPS_REV = 125
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

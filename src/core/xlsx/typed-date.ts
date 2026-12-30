@@ -120,12 +120,21 @@ function daySerial(y: number, mo: number, d: number, date1904: boolean): number 
   return !date1904 && serial < 61 ? undefined : serial
 }
 
-/** h:mm, h:mm:ss, with AM / PM (or A / P) after a space: the fraction of the day, and its format */
+/** the format of a duration typed: it counts the hours on, where one of a time of day runs round (40:00 is not 16:00) */
+export const DURATION = '[h]:mm:ss'
+
+/** whether `fmt` counts hours, minutes or seconds on */
+export const countsOn = (fmt: string): boolean => /\[[hms]+\]/i.test(fmt.replace(/"[^"]*"|\\./g, ''))
+
+/**
+ * h:mm, h:mm:ss, with AM / PM (or A / P) after a space: the fraction of the day, and its format. From 24:00 on, up to the
+ * 9999 hours Excel takes, it is a duration: days and a part of one, in a format that counts the hours on.
+ */
 function timeInput(t: string): TypedDate | undefined {
-  const m = /^\d{1,2}:\d{2}(:\d{2})?(\s+[ap]m?)?$/i.exec(t)
+  const m = /^(?:\d{1,2}|[1-9]\d{2,3}):\d{2}(:\d{2})?(\s+[ap]m?)?$/i.exec(t)
   const serial = m && parseTime(t)
-  if (!m || serial === null || serial >= 1) return undefined
-  return { serial, fmt: `h:mm${m[1] ? ':ss' : ''}${m[2] ? ' AM/PM' : ''}` }
+  if (!m || serial === null) return undefined
+  return serial >= 1 ? { serial, fmt: DURATION } : { serial, fmt: `h:mm${m[1] ? ':ss' : ''}${m[2] ? ' AM/PM' : ''}` }
 }
 
 /** a day without its time: the parts, its format, and whether it is one of the forms read in a text file too */
@@ -201,8 +210,8 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
   if (!m) return undefined
   const day = dayInput(m[1], ctx, s)
   const time = timeInput(m[2])
-  // (a day without its year takes no time)
-  if (!day || !time || !/y/.test(day.fmt) || (ctx.year === 0 && /[ap]/i.test(m[2]))) return undefined
+  // (a day without its year takes no time, and no day takes 25 hours)
+  if (!day || !time || time.serial >= 1 || !/y/.test(day.fmt) || (ctx.year === 0 && /[ap]/i.test(m[2]))) return undefined
   const [hm, ampm] = [time.fmt.replace(' AM/PM', ''), time.fmt.endsWith('AM/PM')]
   const local = s !== NONE && ctx.year !== 0 && day.fmt === s.short
   // (counted in milliseconds from the day: the same serial, to the last bit, as was always stored for one)
@@ -215,12 +224,13 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
  * What the editor of a cell holding a date or a time starts with, so that entering it again gives the same value:
  * in a locale the short date with its time, or the time alone, as Excel shows them; without one the text the cell
  * shows. Each is read back before it is given, and where it is not the value again `yyyy-mm-dd` (or `hh:mm:ss`),
- * which is read in every locale, stands instead. Undefined: keep what the cell shows (a number that is no date of the
- * calendar, an elapsed time).
+ * which is read in every locale, stands instead. A duration is its hours, minutes and seconds (`40:00:00`) where the
+ * cell shows it as what would be read as another time: `90:30` for minutes and seconds, 16:00 for 40 hours. Undefined:
+ * keep what the cell shows (a number that is no date of the calendar, a duration that reads back).
  */
 export function dateEditText(serial: number, fmt: string, shown: string, ctx: DateContext): string | undefined {
   const code = fmt.replace(/"[^"]*"|\\.|\[\$[^\]]*\]/g, '')
-  if (serial < 0 || !isDateFormat(fmt) || /\[[hms]+\]/i.test(code)) return undefined
+  if (serial < 0 || !isDateFormat(fmt)) return undefined
   const s = dateSyntax(ctx.locale)
   // (to the second, which is what a time is typed to; a cell reads a number first)
   const total = Math.round(serial * 86400)
@@ -231,11 +241,13 @@ export function dateEditText(serial: number, fmt: string, shown: string, ctx: Da
   const two = (n: number) => String(n).padStart(2, '0')
   const [h, mi, sec] = [Math.floor(secs / 3600), Math.floor(secs / 60) % 60, secs % 60]
   const clock = `${two(h)}:${two(mi)}:${two(sec)}`
+  const hours = `${days * 24 + h}:${two(mi)}:${two(sec)}`
+  if (countsOn(fmt)) return reads(shown) ? undefined : [hours].find(reads)
   const time = s.twelveHour ? `${h % 12 || 12}:${two(mi)}:${two(sec)} ${h < 12 ? 'AM' : 'PM'}` : clock
   if (days === 0 && /[hs]/i.test(code)) return [time, clock].find(reads)
   const at = new Date((days - 25569 + (ctx.date1904 ? 1462 : 0)) * 86400000)
   const [y, mo, d] = [at.getUTCFullYear(), at.getUTCMonth() + 1, at.getUTCDate()]
-  if (daySerial(y, mo, d, ctx.date1904) !== days) return undefined
+  if (daySerial(y, mo, d, ctx.date1904) !== days) return /[hs]/i.test(code) && !/[yd]/i.test(code) ? [hours].find(reads) : undefined
   const part: Record<string, string> = { yyyy: String(y), mm: two(mo), m: String(mo), dd: two(d), d: String(d) }
   const local = s.short.replace(/"([^"]*)"|yyyy|mm|m|dd|d/g, (k, lit: string | undefined) => lit ?? part[k])
   const iso = `${y}-${two(mo)}-${two(d)}`

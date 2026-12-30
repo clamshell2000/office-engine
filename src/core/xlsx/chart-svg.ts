@@ -12,7 +12,7 @@
 import { dict } from '../dict'
 import { lineHeight, pathData, Svg, textWidth, wrap, type Paint, type Pt, type Span } from '../diagram/svg'
 import { cssFont } from '../fonts'
-import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, FillLook, LineLook, OfPie, TextLook, Trendline } from './chart'
+import type { ChartAxis, ChartGroup, ChartModel, ChartSeries, ChartText, ErrorBars, Fill, FillLook, LineLook, OfPie, TextLook, Trendline } from './chart'
 import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
@@ -241,6 +241,19 @@ export function fillPaint(svg: Svg, fill: string | null | undefined, look?: Fill
   return `url(#${id})`
 }
 
+/** the fill point `k` of `s` has: its own (null: none), else its series' */
+export function pointFill(s: ChartSeries, k: number): Fill {
+  const p = s.points[k]
+  if (p?.color === null) return { fill: null }
+  return { fill: p?.color ?? s.fill, look: p?.look ?? (p?.color ? undefined : s.look) }
+}
+
+/** the outline of point `k` of `s`: its series', or its own where it has no fill */
+export function pointLine(s: ChartSeries, k: number): LineLook | null {
+  const p = s.points[k]
+  return p?.color === null && p.line !== undefined ? p.line : s.line
+}
+
 // ---------------------------------------------------------------- markers and lines
 
 function marker(svg: Svg, x: number, y: number, m: NonNullable<ChartSeries['marker']>) {
@@ -307,6 +320,8 @@ interface LegendEntry {
   label: string
   fill?: string | null
   look?: FillLook
+  /** the outline of a point without a fill: its key is that alone */
+  edge?: LineLook | null
   line?: ChartSeries['line']
   marker?: ChartSeries['marker']
 }
@@ -322,7 +337,7 @@ function legendEntries(m: ChartModel): LegendEntry[] {
   if (m.groups.length === 1 && g0.varyColors && (pie || g0.series.length === 1)) {
     const s = g0.series[0]
     for (let k = 0; k < s.cats.length && out.length < MAX_LEGEND; k++)
-      if (!deleted.has(k)) out.push({ label: s.cats[k], fill: s.points[k]?.color ?? s.fill, look: s.points[k]?.look ?? (s.points[k]?.color ? undefined : s.look) })
+      if (!deleted.has(k)) out.push({ label: s.cats[k], ...pointFill(s, k), edge: s.points[k]?.line })
     return out
   }
   let k = 0
@@ -369,7 +384,7 @@ function drawLegend(svg: Svg, entries: LegendEntry[], box: Box, vertical: boolea
       svg.text(x + sw * 1.6 + 4, cy, e.label, { size, color, bold, font })
       x += sw * 1.6 + 4 + textWidth(e.label, size, bold) + 12
     } else {
-      svg.rect(x, cy - sw / 2, sw, sw, { fill: fillPaint(svg, e.fill, e.look) })
+      svg.rect(x, cy - sw / 2, sw, sw, { fill: fillPaint(svg, e.fill, e.look), ...(e.edge && e.fill === null ? linePaint(e.edge) : {}) })
       svg.text(x + sw + 4, cy, e.label, { size, color, bold, font })
       x += w
     }
@@ -473,8 +488,8 @@ function drawOfPie(svg: Svg, m: ChartModel, g: ChartGroup, o: OfPie, box: Box, c
       for (const p of second) {
         if (!size[p]) continue
         const h = (size[p] / sum) * r2 * 2
-        const look = sliceLook(s, p)
-        svg.rect(x2, y, w, h, { fill: fillPaint(svg, look.fill, look.look), stroke: s.line?.color ?? '#ffffff', sw: s.line ? Math.max(0.75, s.line.width * PX) : 1 })
+        const look = pointFill(s, p)
+        svg.rect(x2, y, w, h, slicePaint(svg, s, p, look))
         const label = labelShown(s, p) ? pointLabel(m, s, p, { share: size[p] / total }, outside ? '; ' : '\n') : undefined
         if (label) {
           const out = outside || label.settings.pos === 'outEnd'
@@ -489,10 +504,10 @@ function drawOfPie(svg: Svg, m: ChartModel, g: ChartGroup, o: OfPie, box: Box, c
   for (const l of labels) drawLabel(svg, m, l.label, l.place, chart)
 }
 
-/** how point `k` of a pie is filled */
-const sliceLook = (s: ChartSeries, k: number) => {
-  const pt = s.points[k]
-  return { fill: pt?.color ?? s.fill, look: pt?.look ?? (pt?.color ? undefined : s.look) }
+/** how slice `k` of a pie is filled and outlined: by a white line where the file names none, but not one without a fill */
+function slicePaint(svg: Svg, s: ChartSeries, k: number, own: Fill): Paint {
+  const edge = pointLine(s, k)
+  return { fill: fillPaint(svg, own.fill, own.look), ...(edge ? linePaint(edge) : own.fill === null ? {} : { stroke: '#ffffff', sw: 1 }) }
 }
 
 function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { cx: number; cy: number; rin: number; rout: number; outside: boolean; explode: boolean; labels: { label: PointLabel; place: LabelPlace }[]; order?: number[]; start?: number; total?: number }) {
@@ -513,19 +528,17 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
     const off = o.explode ? ((s.points[k]?.explosion ?? 0) / 100) * r : 0
     const ox = cx + off * Math.cos(mid)
     const oy = cy + off * Math.sin(mid)
-    const slice = sliceLook(s, k)
-    const fill = fillPaint(svg, slice.fill ?? '#4472c4', slice.look)
-    const stroke = s.line?.color ?? '#ffffff'
-    const sw = s.line ? Math.max(0.75, s.line.width * PX) : 1
+    const slice = pointFill(s, k)
+    const paint = slicePaint(svg, s, k, slice)
     const at = (rr: number, ang: number): Pt => ({ x: ox + rr * Math.cos(ang), y: oy + rr * Math.sin(ang) })
     const large = sweep > Math.PI ? 1 : 0
     if (sweep >= Math.PI * 2 - 1e-6) {
-      if (!rin) svg.circle(ox, oy, r, { fill, stroke, sw })
+      if (!rin) svg.circle(ox, oy, r, paint)
       // a whole ring: the outer circle one way round and the inner one the other way, so the inside stays open
       else
         svg.path(
           `M${n(ox + r)} ${n(oy)} A${n(r)} ${n(r)} 0 1 1 ${n(ox - r)} ${n(oy)} A${n(r)} ${n(r)} 0 1 1 ${n(ox + r)} ${n(oy)} Z M${n(ox + rin)} ${n(oy)} A${n(rin)} ${n(rin)} 0 1 0 ${n(ox - rin)} ${n(oy)} A${n(rin)} ${n(rin)} 0 1 0 ${n(ox + rin)} ${n(oy)} Z`,
-          { fill, stroke, sw },
+          paint,
         )
     } else {
       const p1 = at(r, a)
@@ -533,7 +546,7 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
       const d = rin
         ? `M${n(p1.x)} ${n(p1.y)} A${n(r)} ${n(r)} 0 ${large} 1 ${n(p2.x)} ${n(p2.y)} L${n(at(rin, a + sweep).x)} ${n(at(rin, a + sweep).y)} A${n(rin)} ${n(rin)} 0 ${large} 0 ${n(at(rin, a).x)} ${n(at(rin, a).y)} Z`
         : `M${n(ox)} ${n(oy)} L${n(p1.x)} ${n(p1.y)} A${n(r)} ${n(r)} 0 ${large} 1 ${n(p2.x)} ${n(p2.y)} Z`
-      svg.path(d, { fill, stroke, sw })
+      svg.path(d, paint)
     }
     const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / (o.total ?? round) }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
     if (label) {
@@ -1240,8 +1253,12 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const a = valPos(p, from)
       const b = valPos(p, to)
       const pt = s.points[k]
-      const fill = raw < 0 && s.invertIfNegative ? '#ffffff' : pt?.look || pt?.color ? fillPaint(svg, pt.color ?? s.fill, pt.look) : paints[i]
-      const paint: Paint = { fill, stroke: s.line?.color ?? (raw < 0 && s.invertIfNegative ? (s.fill ?? undefined) : undefined), sw: s.line ? Math.max(0.75, s.line.width * PX) : 1, dash: s.line ? dashOf(s.line.dash, s.line.width) : undefined }
+      const own = pointFill(s, k)
+      // (no fill is none for a negative value too)
+      const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
+      const fill = inverted ? '#ffffff' : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
+      const edge = pointLine(s, k)
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
@@ -1254,9 +1271,7 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
         const box = labelSize(l)
         const half = horizontal ? box.w / 2 : box.h / 2
         const at = pos === 'outEnd' ? b + dir * (pad + half) : pos === 'inEnd' ? b - dir * (pad + half) : pos === 'inBase' ? a + dir * (pad + half) : (a + b) / 2
-        const inverted = raw < 0 && s.invertIfNegative
-        const look = inverted ? undefined : (pt?.look ?? (pt?.color ? undefined : s.look))
-        const on = pos === 'outEnd' ? undefined : { fill: inverted ? '#ffffff' : (pt?.color ?? s.fill), look, plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
+        const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: '#ffffff' } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
         const place = horizontal ? { x: at, y: c0 + w / 2, on } : { x: c0 + w / 2, y: at, on }
         drawLabel(labelLayers.get(svg) ?? svg, m, l, place, chartSizes.get(svg)!)
       }
@@ -1390,9 +1405,12 @@ function drawBubbles(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
     })
     pts.sort((a, b) => b.r - a.r)
     for (const pt of pts) {
-      const own = s.points[pt.k]
-      const fill = pt.neg ? 'none' : own?.color || own?.look ? fillPaint(svg, own.color ?? s.fill, own.look) : paint
-      svg.circle(pt.x, pt.y, pt.r, { fill, stroke: pt.neg ? (s.fill ?? m.textColor) : s.line?.color, sw: s.line ? Math.max(0.75, s.line.width * PX) : 1 })
+      const p = s.points[pt.k]
+      const own = pointFill(s, pt.k)
+      const fill = pt.neg ? 'none' : p?.look || p?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paint
+      const edge = pointLine(s, pt.k)
+      const outline = edge ? linePaint(edge) : {}
+      svg.circle(pt.x, pt.y, pt.r, { fill, ...outline, ...(pt.neg && p?.color !== null ? { stroke: s.fill ?? m.textColor } : {}) })
       if (s.labels) pointLabelAt(svg, m, s, pt.k, pt.x, pt.y, pt.r)
     }
   }

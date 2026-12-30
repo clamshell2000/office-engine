@@ -647,7 +647,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const data = (DATA_IMG.test(src) && src.length <= MAX_IMG) || !!read.picture?.(src)
         if (data) {
           const st = el.style
-          const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
+          const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
           // (a file's: only one the document can hold, so what the reading says and what the view shows are one)
           if (!file || dataPicture(src, img.w, img.h)) add(img, el)
         } else if (words) add(toRun(words, c), el)

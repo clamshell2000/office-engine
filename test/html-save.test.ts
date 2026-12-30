@@ -594,3 +594,82 @@ describe('a picture that is changed or moved keeps what else its element says (#
     expect((await changed(`<p>a ${IMG}</p>\n<p>z</p>\n`, table)).lost).toEqual([expect.stringContaining('<img class="c" data-x="1"')])
   })
 })
+
+describe('a link on a picture is saved with it (#1193)', () => {
+  const PIC = 'data:image/gif;base64,R0lGODdhKAAoAIAAAP8AAAAAACwAAAAAKAAoAAACI4SPqcvtD6OctNqLs968+w+G4kiW5omm6sq27gvH8kzXdl0AADs='
+  const pic = `<img src="${PIC}" alt="pic">`
+  /** the pictures of the document, by the part the engine gave each: their data: address, for the save */
+  const imagesOf = (blocks: any[]) => new Map<string, string>(blocks.flatMap((b: any) => (b.t === 'p' ? b.runs : []).filter((r: any) => r.t === 'img').map((r: any) => [r.target, PIC] as [string, string])))
+  const savePics = (src: string, blocks: any[]) => saveHtml(src, blocks, (t) => docxBodyHtml([t]), imagesOf(blocks), (t) => blocksOf(t))
+  const imgOf = (bs: any[]) => bs[0].runs.find((r: any) => r.t === 'img')
+
+  test('a file with a linked picture is saved as it is, when nothing is edited', async () => {
+    const src = `<p>a <a href="https://old.example/" title="t">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    expect(imgOf(blocks).href).toBe('https://old.example/')
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(src)
+  })
+
+  test('a link added on a picture stands in <a href> in the file', async () => {
+    const src = `<p>a ${pic} b</p>`
+    const blocks = await blocksOf(src)
+    imgOf(blocks).href = 'https://example.org/'
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a <a href="https://example.org/">${pic}</a> b</p>`)
+  })
+
+  test('a link added on a picture in an <a name>, a place without an address', async () => {
+    const src = `<p>a <a name="x">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    imgOf(blocks).href = 'https://example.org/'
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a <a name="x"><a href="https://example.org/">${pic}</a></a> b</p>`)
+  })
+
+  test('the address of a picture link is changed where it stands', async () => {
+    const src = `<p>a <a href="https://old.example/" title="t">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    imgOf(blocks).href = 'https://new.example/'
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a <a href="https://new.example/" title="t">${pic}</a> b</p>`)
+  })
+
+  test('a link taken off a picture leaves the picture', async () => {
+    const src = `<p>a <a href="https://old.example/">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    const r = imgOf(blocks)
+    delete r.href
+    delete r.lk
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a ${pic} b</p>`)
+  })
+
+  test('a link changed on a picture beside text typed in the same paragraph', async () => {
+    const src = `<p>a <a href="https://old.example/">${pic}</a> b</p>`
+    const blocks = await blocksOf(src)
+    imgOf(blocks).href = 'https://new.example/'
+    const p = blocks[0]
+    const last = p.runs[p.runs.length - 1]
+    p.runs[p.runs.length - 1] = { ...last, text: last.text + '!' }
+    const { text, lost } = await savePics(src, blocks)
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>a <a href="https://new.example/">${pic}</a> b!</p>`)
+  })
+
+  test('a link a document may not keep is not written, and is named', async () => {
+    for (const href of ['javascript:alert(1)', 'data:text/html,<script>alert(1)</script>']) {
+      const src = `<p>a ${pic} b</p>`
+      const blocks = await blocksOf(src)
+      imgOf(blocks).href = href
+      const { text, lost } = await savePics(src, blocks)
+      expect(text).toBe(src)
+      expect(lost).toHaveLength(1)
+    }
+  })
+})
