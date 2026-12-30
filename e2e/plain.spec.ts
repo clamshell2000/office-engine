@@ -273,3 +273,18 @@ test('Download as the format of the open Markdown or .html file is the file Save
     expect(v.errors).toEqual([])
   }
 })
+
+test('an HTML file: the alternative text of a picture changed, the rest of its element stays (#1162)', async () => {
+  const src = '<p>a <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAIAAAD/gAIDAAAAkUlEQVR4nO3QQQ3AIADAQMDb/GuYB/KkJPcvmpW5z7F3B/6tAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0CrQKtAq0C7QEFXQE/fMS5pwAAAABJRU5ErkJggg==" alt="old" title="T" class="c" id="i" data-x="1"> b</p>\n'
+  const v = await viewer({ onSave: true, editable: true }, { wait: false })
+  await v.page.evaluate((t) => window.__setProps({ src: new Blob([t]), name: 'a.html' }), src)
+  await v.ready('docx')
+  await v.page.locator('.de-page img').click()
+  await v.btn('Alt text').click()
+  await v.page.locator('.de-dialog input, .de-dialog textarea').fill('new')
+  await v.page.locator('.de-dialog button', { hasText: /OK|Save|Apply/ }).click()
+  await v.page.waitForFunction(() => document.querySelector('.de-page img')?.getAttribute('alt') === 'new')
+  await v.menu('Save')
+  expect(Buffer.from((await v.waitEvent('save')).b64 as string, 'base64').toString()).toBe(src.replace('alt="old"', 'alt="new"'))
+  expect(v.errors).toEqual([])
+})

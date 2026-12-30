@@ -45,7 +45,8 @@ interface Ch {
   t: string
   look: Look
   math?: TexMath
-  img?: { url: string; key: string; alt: string; w: number; h: number }
+  /** `id`: the picture of the file it is, when it is one (see `FilePicture`) */
+  img?: { url: string; key: string; alt: string; w: number; h: number; id?: string; replaced?: boolean }
 }
 
 interface Unit {
@@ -95,7 +96,20 @@ const PROPS = ['b', 'i', 'u', 's', 'va', 'href', 'color', 'hl', 'sz', 'font'] as
 const differ = (a: Look, b: Look) => PROPS.reduce((n, p) => n + +(a[p] !== b[p]), 0)
 
 /** a character as the comparison of texts takes it */
-const token = (c: Ch) => (c.math ? 'M' + c.math.delim + c.math.tex : c.img ? `I${c.img.alt}\u0004${c.img.key}` : c.t)
+/** what a picture says: its alternative text and its bytes */
+const shownAs = (img: NonNullable<Ch['img']>) => `I${img.alt}\u0004${img.key}`
+
+/**
+ * What a character is matched by, to tell which of the file's it is: a picture of the file is itself whatever its
+ * alternative text or its bytes are now
+ */
+const token = (c: Ch) => (c.math ? 'M' + c.math.delim + c.math.tex : c.img ? (c.img.id ? `P${c.img.id}` : shownAs(c.img)) : c.t)
+
+/**
+ * What a character says: two paragraphs that say the same are written the same. A picture of the file says which it is
+ * too: a paragraph with another one like it is not the paragraph the file has, whose source would write that one again
+ */
+const content = (c: Ch) => (c.img?.id ? `${token(c)}\u0004${shownAs(c.img)}` : c.img ? shownAs(c.img) : token(c))
 
 function bytesBase64(bytes: Uint8Array): string {
   let s = ''
@@ -119,7 +133,7 @@ function keyed(): (c: Ch) => string {
       const k = lookKey((look = c.look))
       if (k !== last) change = '\u0002' + (last = k)
     }
-    return change + '\u0003' + token(c)
+    return change + '\u0003' + content(c)
   }
 }
 
@@ -176,8 +190,8 @@ interface DocPara {
 /** a table as the comparison takes it: one thing among the paragraphs around it */
 const tableUnit = (n: number): Unit => ({ h: 0, list: 0, al: '', ind: 0, chars: [{ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: `table${n}`, alt: '', w: 0, h: 0 } }] })
 
-/** the paragraphs of the edited document; `table` puts a table among them (without it: written whole) */
-function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Table, out: DocPara[]) => void, out: DocPara[] = []): DocPara[] {
+/** the paragraphs of the edited document; `table` puts a table among them (without it: written whole). `ids`: see `owners` */
+function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Table, out: DocPara[]) => void, out: DocPara[] = [], ids?: Map<Inline, string>): DocPara[] {
   for (const b of blocks) {
     if (b.t === 'tbl') {
       if (table) table(b, out)
@@ -190,7 +204,7 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
       if ((r.t !== 'text' && r.t !== 'ref' && r.t !== 'img') || r.tc?.k === 'del') continue
       if (r.t === 'img') {
         const url = images.get(r.target) ?? ''
-        chars.push({ t: '\uFFFC', look: NO_LOOK, img: { url, key: !url || /^data:image\/svg/.test(url) ? '' : pictureKey(url), alt: r.alt ?? '', w: r.w, h: r.h } })
+        chars.push({ t: '\uFFFC', look: NO_LOOK, img: { url, key: keyOf(url), alt: r.alt ?? '', w: r.w, h: r.h, id: ids?.get(r), replaced: r.repl } })
         continue
       }
       if (r.s.vanish) continue
@@ -221,6 +235,87 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
 }
 
 // ---------------------------------------------------------------- the file
+
+/** a picture of the file, as the document it opens as has it */
+interface FilePicture {
+  el: LElement
+  key: string
+  alt: string
+  w: number
+  h: number
+}
+
+/** `pictureKey` of a picture of the document: '' where its bytes are not compared (none, or a drawing) */
+const keyOf = (url: string) => (!url || /^data:image\/svg/.test(url) ? '' : pictureKey(url))
+
+type Picture = Extract<Inline, { t: 'img' }>
+
+/** the pictures of `blocks`, in the order of the text */
+function picturesOf(blocks: Block[], out: Picture[] = []): Picture[] {
+  for (const b of blocks) {
+    if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) picturesOf(c.blocks, out)
+    else if (b.t === 'p') for (const r of b.runs as Inline[]) if (r.t === 'img') out.push(r)
+  }
+  return out
+}
+
+/**
+ * The pictures of the file by what tells them in the document (`src`: the paragraph and the run they were opened as),
+ * from `opened`, the document the source opens as; the file's characters are given the same ids. A paragraph whose
+ * pictures are not as many there as here names none of them.
+ */
+function filePictures(boxes: Box[], from: Map<Inline, LNode>, opened: Block[]): Map<string, FilePicture> {
+  const out = new Map<string, FilePicture>()
+  const had = new Map<number, Picture[]>()
+  for (const r of picturesOf(opened)) {
+    if (!r.src) continue
+    const list = had.get(r.src[0])
+    if (list) list.push(r)
+    else had.set(r.src[0], [r])
+  }
+  for (const f of boxes.flatMap((box) => box.paras)) {
+    const list = had.get(f.pid)
+    if (!list || f.table || f.atom) continue
+    const els = f.p.runs.filter((r) => r.t === 'img').map((r) => from.get(r) as LElement)
+    const chars = f.unit.chars.filter((c) => c.img)
+    if (els.length !== list.length || chars.length !== list.length || els.some((el) => el?.tagName !== 'IMG')) continue
+    list.forEach((r, k) => {
+      const id = r.src!.join('.')
+      // (as `keyOf` has it of the document's: the bytes of a drawing are not compared)
+      const key = /^\s*data:image\/svg/i.test(els[k].getAttribute('src') ?? '') ? '' : chars[k].img!.key
+      out.set(id, { el: els[k], key, alt: r.alt ?? '', w: r.w, h: r.h })
+      chars[k].img!.id = id
+    })
+  }
+  return out
+}
+
+/**
+ * Which picture of the document is each picture of the file: the one in the paragraph it was opened in, else the first
+ * that was it. A copy of it is a picture of its own, and so is one with other bytes that was not put in its place.
+ */
+function owners(blocks: Block[], pictures: Map<string, FilePicture>, images: Map<string, string>): Map<Inline, string> {
+  const found = new Map<string, Picture>()
+  const home = new Set<string>()
+  const walk = (bs: Block[]) => {
+    for (const b of bs) {
+      if (b.t === 'tbl') for (const r of b.rows) for (const c of r.cells) walk(c.blocks)
+      else if (b.t === 'p') {
+        for (const r of b.runs as Inline[]) {
+          if (r.t !== 'img' || r.tc?.k === 'del' || !r.src) continue
+          const id = r.src.join('.')
+          const was = pictures.get(id)
+          if (!was || home.has(id) || !(r.repl || keyOf(images.get(r.target) ?? '') === was.key)) continue
+          if (b.pid === r.src[0]) home.add(id)
+          else if (found.has(id)) continue
+          found.set(id, r)
+        }
+      }
+    }
+  }
+  walk(blocks)
+  return new Map([...found].map(([id, r]) => [r, id]))
+}
 
 interface Leaf {
   /** what it shows: one character, or nothing */
@@ -287,6 +382,8 @@ interface File {
   body?: LElement
   eol: string
   upper: boolean
+  /** see `filePictures` */
+  pictures: Map<string, FilePicture>
 }
 
 const startOf = (n: LNode) => (n.nodeType === 3 ? (n as LText).segs[0] : (n as LElement).from)
@@ -387,7 +484,7 @@ function readFile(src: string): File {
     }
   }
   const eol = /\r\n/.test(src) ? '\r\n' : /\r/.test(src) && !/\n/.test(src) ? '\r' : '\n'
-  return { src, root, paras: boxes[0].paras, boxes, tables, layout, from, body, eol, upper: /<(?:P|DIV|BODY|LI|BR)[\s/>]/.test(src) && !/<(?:p|div|body|li|br)[\s/>]/.test(src) }
+  return { src, root, paras: boxes[0].paras, boxes, tables, layout, from, body, eol, upper: /<(?:P|DIV|BODY|LI|BR)[\s/>]/.test(src) && !/<(?:p|div|body|li|br)[\s/>]/.test(src), pictures: new Map() }
 }
 
 /** whether the element stands in a `<pre>`, or is one */
@@ -507,6 +604,8 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
 
 const FORMATS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'CODE', 'KBD', 'SPAN', 'FONT', 'A'])
 const ATTR_NAME = /([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g
+/** an attribute with the white space before it, which goes with it */
+const SPACED_ATTR = new RegExp(`(\\s*)${ATTR_NAME.source}`, 'g')
 
 const escText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\u00a0/g, '&nbsp;')
 const escAttr = (s: string) => escText(s).replace(/"/g, '&quot;')
@@ -669,9 +768,45 @@ class Writer {
     return chain
   }
 
-  /** a character typed or pasted, as source */
+  /** the tag of a picture of the file with what was changed in it: the rest of it stays as it was written */
+  private retag(was: FilePicture, now: NonNullable<Ch['img']>): string {
+    const set = new Map<string, string | null>()
+    if (now.alt !== was.alt) set.set('alt', now.alt)
+    const other = !!now.url && (!!now.replaced || now.key !== was.key)
+    // (the other files a browser may show in its place are of the old picture)
+    if (other) set.set('src', now.url).set('srcset', null).set('sizes', null)
+    const px = (pt: number) => Math.round((pt * 96) / 72)
+    // (another picture without a size is shown at its own)
+    if (other || px(now.w) !== px(was.w) || px(now.h) !== px(was.h)) {
+      set.set('width', String(px(now.w))).set('height', String(px(now.h)))
+      // (which a style would overrule)
+      const style = was.el.getAttribute('style')
+      const rest = style?.split(';').filter((d) => d.trim() && !/^\s*(?:width|height)\s*:/i.test(d))
+      if (style !== null && style !== undefined && rest!.length < style.split(';').filter((d) => d.trim()).length) set.set('style', rest!.join(';').trim() || null)
+    }
+    const tag = this.tag(was.el)
+    // (a "/" right after a value without quotes is the value's, not the tag's end)
+    const end = /(?:\s+\/?|(?<=["'])\/)?>$/.exec(tag)![0]
+    const written = new Set<string>()
+    const attrs = tag.slice(was.el.tagName.length + 1, -end.length).replace(SPACED_ATTR, (m, space: string, n: string) => {
+      const name = n.toLowerCase()
+      const value = set.get(name)
+      if (value === undefined) return m
+      // (of an attribute written twice the first counts: the others go)
+      const first = !written.has(name)
+      written.add(name)
+      return first && value !== null ? `${space}${n}="${escAttr(value)}"` : ''
+    })
+    let added = ''
+    for (const [name, value] of set) if (value !== null && !written.has(name)) added += ` ${name}="${escAttr(value)}"`
+    return tag.slice(0, was.el.tagName.length + 1) + attrs + added + end
+  }
+
+  /** a character typed or pasted, or a picture changed, as source */
   char(c: Ch, pre: boolean): string {
     if (c.math) return texMathml(c.math.tex, c.math.delim === '$$')
+    const was = c.img?.id ? this.file.pictures.get(c.img.id) : undefined
+    if (was) return this.retag(was, c.img!)
     if (c.img) return c.img.url ? `<${this.name('img')} src="${escAttr(c.img.url)}" alt="${escAttr(c.img.alt)}" width="${Math.round((c.img.w * 96) / 72)}" height="${Math.round((c.img.h * 96) / 72)}">` : ''
     if (c.t === '\n') return pre ? this.file.eol : `<${this.name('br')}>`
     if (c.t === '\t' && !pre) return '&#9;'
@@ -935,6 +1070,9 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       prev = near[k] ?? (home >= 0 ? home : undefined)
       if (x !== undefined && !all) {
         const leaf: Kept = { ...l, i, k }
+        const now = d.unit.chars[x]
+        // (its alternative text or its bytes are others: the same element, saying so)
+        if (now.img?.id && shownAs(now.img) !== shownAs(paras[i].unit.chars[k].img!)) leaf.raw = w.char(now, pre)
         out.push(leaf)
         at.set(x, leaf)
       } else if (prev === j && (have === undefined || all)) {
@@ -1773,7 +1911,8 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
     }
     return out
   }
-  const list = (bs: Block[]) => joined(docParas(bs.filter((b) => b.t !== 'p' || shows(b)), images, place))
+  const ids = owners(blocks, file.pictures, images)
+  const list = (bs: Block[]) => joined(docParas(bs.filter((b) => b.t !== 'p' || shows(b)), images, place, [], ids))
   const indent = (at: number) => {
     let k = at
     while (k > 0 && (src[k - 1] === ' ' || src[k - 1] === '\t')) k--
@@ -1804,7 +1943,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   }
   /** a cell made in the editor, or typed into where the file had none */
   const newCell = (cell: DocCell, like: LElement | undefined) => {
-    const paras = docParas(cell.blocks, images)
+    const paras = docParas(cell.blocks, images, undefined, [], ids)
     const inner = paras.map((d) => {
       if (d.table) return table(d.table)
       const base = like ? ctxOf(like) : {}
@@ -1915,15 +2054,15 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   }
   const whole: DocPara[] = []
   docParas(blocks, images, (t, out) => t.rows.forEach((r) => r.cells.forEach((c) => {
-    if (!made.has(t)) return void docParas(c.blocks, images, undefined, out)
+    if (!made.has(t)) return void docParas(c.blocks, images, undefined, out, ids)
     // (the paragraphs of a cell of such a table are its lines, and read as one paragraph)
-    const ps = docParas(c.blocks, images)
+    const ps = docParas(c.blocks, images, undefined, [], ids)
     ps.forEach((d, k) => {
       const last = out[out.length - 1]
       if (!k || d.table || last.table) return void out.push(d)
       for (const x of [charOf(last.unit.chars.at(-1)?.look ?? NO_LOOK)('\n'), ...d.unit.chars]) last.unit.chars.push(x)
     })
-  })), whole)
+  })), whole, ids)
   // (the paragraphs named for writing anew are those the boxes hold)
   const held = new Map<Paragraph, DocPara>()
   for (const docs of boxes.values()) for (const d of docs) if (d.p) held.set(d.p, d)
@@ -1935,17 +2074,21 @@ function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out:
   const alive = new Set<number>()
   const items = new Set<number>()
   const links = new Set<string>()
+  const pictures = new Set<number>()
   for (const d of doc) {
     alive.add(d.pid)
     if (d.unit.list) items.add(d.pid)
-    for (const c of d.unit.chars) if (c.look.href) links.add(c.look.href)
+    for (const c of d.unit.chars) {
+      if (c.look.href) links.add(c.look.href)
+      if (c.img?.id) pictures.add(file.pictures.get(c.img.id)!.el.from)
+    }
   }
   const paras: KeptPara[] = []
   for (const box of file.boxes) for (const f of box.paras) if (!f.table) paras.push({ el: f.el, alive: alive.has(f.pid), item: items.has(f.pid) })
   // rows and columns deleted, and tables none of whose text is left
   const removed = [...dropped]
   for (const t of file.tables) if (!t.rows.some((row) => row.some((c) => inOrder(c.box.paras).some((f) => alive.has(f.pid))))) removed.push([t.el.from, t.el.to])
-  return (text, written) => missing(file.src, file.root, text, written, paras, removed, out, links)
+  return (text, written) => missing(file.src, file.root, text, written, paras, removed, out, links, pictures)
 }
 
 export interface SavedHtml {
@@ -1959,10 +2102,12 @@ export const firstWords = (paras: Paragraph[]): string[] => paras.map((p) => wor
 
 /**
  * The text of the HTML file `source` after the document it opened as was edited into `blocks`. `images`: the document's
- * pictures by the part that holds them, as data: URLs; `table`: the elements of a table made in the editor.
+ * pictures by the part that holds them, as data: URLs; `table`: the elements of a table made in the editor. `opened`:
+ * the document `source` opens as, which tells its pictures in `blocks` (without it, a picture changed is written anew).
  */
-export function mergeSource(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string> = new Map()): SavedHtml {
+export function mergeSource(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string> = new Map(), opened: Block[] = []): SavedHtml {
   const file = readFile(source)
+  file.pictures = filePictures(file.boxes, file.from, opened)
   const { boxes, whole, structure, dropped, out } = align(file, blocks, images, table)
   const all = new Set<DocPara>()
   let asItStands = false

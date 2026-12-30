@@ -404,20 +404,20 @@ const unseen = (img: HElement, c: Ctx): boolean =>
 /** an emoji a page draws as a picture: its text is the emoji */
 const EMOJI = /^(?=.*[\p{Extended_Pictographic}\p{Regional_Indicator}])[\p{Extended_Pictographic}\p{Emoji_Component} ]+$/u
 
-/** what a paste has for a picture that is only an address (`Pictures`); null: nothing */
-function pastedPicture(img: HElement, src: string, c: Ctx, how: Pictures): Inline | null {
+/** what a paste has for a picture that is only an address (`Pictures`); null: nothing. `lost`: one that was shown from that address, said to be left out however small */
+function pastedPicture(img: HElement, src: string, c: Ctx, how: Pictures, lost: boolean): Inline | null {
   // (one that is kept from screen readers stands beside what it shows: a formula, drawn)
   if (unseen(img, c) || /^true$/i.test(img.getAttribute('aria-hidden') ?? '')) return null
   const said = img.getAttribute('alt')
   const alt = cleanAlt(said ?? '').trim()
   // (`alt=""` is for a picture that only decorates, and on many a page for any: a small one is not missed)
   const big = [img.getAttribute('width') || img.style.width, img.getAttribute('height') || img.style.height].every((v) => lengthPt(v) >= 48)
-  if (!alt && said !== null && !big) return null
+  if (!lost && !alt && said !== null && !big) return null
   if (EMOJI.test(alt)) return toRun(alt, c)
   const href = webAddress(src)
   const at = how.named && href ? outsidePicture(src, alt) : null
   if (at) return { t: 'img', target: '', w: 0, h: 0, ...at, ...(c.href ? { href: c.href } : {}) } as Inline
-  if (!alt) how.left++
+  if (lost || !alt) how.left++
   // (in a link it is what the link says)
   return alt ? toRun(alt, c.href || !href ? c : { ...c, href, u: 'single', color: '#0563c1' }) : null
 }
@@ -644,17 +644,18 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       if (el.tagName === 'IMG' && rich) {
         const src = (el.getAttribute('src') ?? '').trim()
         const words = c.paste || file ? '' : altWords(el, c)
-        // a picture of the document it is pasted into, by the key its page gave it (see react/docx/own-pictures.ts)
-        const own = c.paste ? el.getAttribute('data-oe-own') : null
         const data = (DATA_IMG.test(src) && src.length <= MAX_IMG) || !!read.picture?.(src)
-        if (data || own) {
+        if (data) {
           const st = el.style
-          const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}), ...(own ? { own } : {}) } as Extract<Inline, { t: 'img' }>
+          const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste && !file ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
           // (a file's: only one the document can hold, so what the reading says and what the view shows are one)
           if (!file || dataPicture(src, img.w, img.h)) add(img, el)
         } else if (words) add(toRun(words, c), el)
         else if (c.paste && read.outside) {
-          const run = pastedPicture(el, src, c, read.outside)
+          // (a picture of a page that is gone or cannot be read from here: ours copied without its bytes, any `blob:`)
+          // (a picture bullet is a mark of the text: its alternative text says it)
+          const lost = el.getAttribute('data-oe-mark') === null && (el.getAttribute('data-oe-own') !== null || /^blob:/i.test(src))
+          const run = pastedPicture(el, src, c, read.outside, lost)
           if (run) add(run, el)
         }
         continue

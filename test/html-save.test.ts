@@ -485,3 +485,112 @@ test('saving takes time in proportion to the file', async () => {
     expect(await time(page(8000))).toBeLessThan(Math.max(small, 20) * 30)
   }
 }, 60_000)
+
+describe('a picture that is changed or moved keeps what else its element says (#1162)', () => {
+  const GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=='
+  const OTHER = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+  const SAID = 'title="T" class="c" id="i" data-x="1"'
+  const IMG = `<img src="${GIF}" alt="old" ${SAID}>`
+  const pictures = (bs: any[]): any[] => bs.flatMap((b) => (b.t === 'tbl' ? b.rows.flatMap((r: any) => r.cells.flatMap((c: any) => pictures(c.blocks))) : b.runs.filter((r: any) => r.t === 'img')))
+  /** the save of the editor, which has the bytes of the document's pictures */
+  async function changed(src: string, change: Change) {
+    const blocks = await blocksOf(src)
+    const images = new Map<string, string>(pictures(blocks).map((r) => [r.target, GIF]))
+    images.set('other', OTHER)
+    change(blocks)
+    return saveHtml(src, blocks, (t) => docxBodyHtml([t], images, 'file'), images, (t) => blocksOf(t))
+  }
+  const alt: Change = (bs) => void Object.assign(pictures(bs).at(-1), { alt: 'new', altSet: true })
+
+  for (const [what, src, change, out] of [
+    ['its alternative text', `<p>a ${IMG} b</p>\n`, alt, `<p>a ${IMG.replace('old', 'new')} b</p>\n`],
+    ['its alternative text, alone in a box', `<div>${IMG}</div>\n`, alt, `<div>${IMG.replace('old', 'new')}</div>\n`],
+    ['its alternative text, in a link in a cell', `<table class="t"><tr><td data-z="3">one <a href="http://a/" class="l">${IMG}</a></td></tr></table>\n`, alt, `<table class="t"><tr><td data-z="3">one <a href="http://a/" class="l">${IMG.replace('old', 'new')}</a></td></tr></table>\n`],
+    ['its alternative text, the second of two alike', `<p><img src="${GIF}" alt="old" id="one"> x <img src="${GIF}" alt="old" id="two"/></p>\n`, alt, `<p><img src="${GIF}" alt="old" id="one"> x <img src="${GIF}" alt="new" id="two"/></p>\n`],
+    ['its alternative text, where it had none', `<p><img src="${GIF}" title=t></p>\n`, alt, `<p><img src="${GIF}" title=t alt="new"></p>\n`],
+    [
+      'another picture in its place',
+      `<p><img src="${GIF}" alt="old" srcset="${GIF} 2x" sizes="1px" style="width:40px; height:40px; border:1px solid" class=c></p>\n`,
+      ((bs) => void Object.assign(pictures(bs)[0], { target: 'other', repl: true, w: 15, h: 15 })) as Change,
+      `<p><img src="${OTHER}" alt="old" style="border:1px solid" class=c width="20" height="20"></p>\n`,
+    ],
+    ['its size along with its text', `<p>a ${IMG}</p>\n`, ((bs) => void Object.assign(pictures(bs)[0], { alt: 'new', w: 3, h: 3 })) as Change, `<p>a <img src="${GIF}" alt="new" ${SAID} width="4" height="4"></p>\n`],
+    ['moved to another paragraph', `<p>a ${IMG}</p>\n<p>second</p>\n`, ((bs) => void bs[1].runs.push(bs[0].runs.pop())) as Change, `<p>a </p>\n<p>second${IMG}</p>\n`],
+    ['moved to the front of its own', `<p>abcdef ${IMG}</p>\n`, ((bs) => void bs[0].runs.unshift(bs[0].runs.pop())) as Change, `<p>${IMG}abcdef </p>\n`],
+    ['moved to a cell', `<p>a ${IMG}</p>\n<table><tr><td>x</td></tr></table>\n`, ((bs) => void bs[1].rows[0].cells[0].blocks[0].runs.push(bs[0].runs.pop())) as Change, `<p>a </p>\n<table><tr><td>x${IMG}</td></tr></table>\n`],
+  ] as [string, string, Change, string][]) {
+    test(what, async () => {
+      expect(await changed(src, change)).toEqual({ text: out, lost: [] })
+    })
+  }
+
+  test('a copy of it is a picture of its own: the attributes, an id among them, stay with the one', async () => {
+    const src = `<p>first</p>\n<p>a ${IMG}</p>\n`
+    const { text } = await changed(src, (bs) => void bs[0].runs.push({ ...pictures(bs)[0] }))
+    expect(text).toBe(`<p>first<img src="${GIF}" alt="old" width="1" height="1"></p>\n<p>a ${IMG}</p>\n`)
+  })
+
+  test('a value without quotes keeps the "/" it ends with', async () => {
+    expect((await changed(`<p>a <img src="${GIF}" data-u=a/> b <img src="${GIF}" data-u="b"/></p>\n`, (bs) => void pictures(bs).forEach((p) => Object.assign(p, { alt: 'new', altSet: true })))).text).toBe(
+      `<p>a <img src="${GIF}" data-u=a/ alt="new"> b <img src="${GIF}" data-u="b" alt="new"/></p>\n`,
+    )
+  })
+
+  test('two alike that change places each stay one element', async () => {
+    const img = (n: string) => `<img id="${n}" src="${GIF}">`
+    const { text, lost } = await changed(`<p>x</p>\n<div>${img('two')} t</div>\n<p>${img('three')}</p>\n`, (bs) => {
+      const two = bs[1].runs.shift()
+      bs[0].runs.push(two)
+      bs[1].runs.unshift(bs[2].runs.pop())
+    })
+    expect(lost).toEqual([])
+    expect(text).toBe(`<p>x${img('two')}</p>\n<div>${img('three')} t</div>\n<p><br></p>\n`)
+  })
+
+  test('random moves and deletions among pictures alike write each element once, and drop none without a word', async () => {
+    let seed = 11
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let it = 0; it < 300; it++) {
+      let n = 0
+      const img = () => `<img data-n="${++n}" src="${GIF}"${rnd(4) ? '' : ' alt="a"'}>`
+      const words = () => ['one ', 't ', '', ''][rnd(4)]!
+      const block = () => [() => `<p>${words()}${img()}</p>`, () => `<div>${img()}${words()}</div>`, () => `<p>${words()}${img()} ${img()}</p>`, () => `<p>x</p>`, () => `<table><tr><td>${img()}</td><td>${words()}${img()}</td></tr></table>`][rnd(5)]!()
+      const src = Array.from({ length: 2 + rnd(4) }, block).join('\n') + '\n'
+      const ops: string[] = []
+      const left: string[] = []
+      const { text, lost } = await changed(src, (bs) => {
+        const paras = (list: any[]): any[] => list.flatMap((b) => (b.t === 'tbl' ? b.rows.flatMap((r: any) => r.cells.flatMap((c: any) => paras(c.blocks))) : [b]))
+        const numbers = [...src.matchAll(/data-n="(\d+)"/g)].map((m) => m[1]!)
+        pictures(bs).forEach((p, k) => (p.n = numbers[k]))
+        for (let k = 1 + rnd(4); k > 0; k--) {
+          const from = paras(bs).flatMap((p) => p.runs.filter((r: any) => r.t === 'img').map((r: any) => [p, r]))
+          if (!from.length) break
+          const [p, r] = from[rnd(from.length)]!
+          p.runs.splice(p.runs.indexOf(r), 1)
+          if (!rnd(4)) {
+            ops.push(`delete ${r.n}`)
+            continue
+          }
+          const to = paras(bs)
+          const at = rnd(to.length)
+          const where = rnd(to[at].runs.length + 1)
+          to[at].runs.splice(where, 0, r)
+          ops.push(`move ${r.n} to ${at}:${where}`)
+        }
+        left.push(...pictures(bs).map((p) => p.n))
+      })
+      const written = [...text.matchAll(/data-n="(\d+)"/g)].map((m) => m[1]!)
+      const unnamed = left.filter((x) => !written.includes(x) && !lost.some((l) => l.includes(`data-n="${x}"`)))
+      expect({ src, ops, twice: written.filter((x, k) => written.indexOf(x) !== k), unnamed }).toEqual({ src, ops, twice: [], unnamed: [] })
+    }
+  }, 60_000)
+
+  test('one deleted is not asked for; one that can only be written anew is named with what it loses', async () => {
+    expect((await changed(`<p>a ${IMG} b</p>\n`, (bs) => void bs[0].runs.splice(1, 1))).lost).toEqual([])
+    const table: Change = (bs) => {
+      const r = bs[0].runs.pop()
+      bs.push({ t: 'tbl', cols: [100], rows: [{ cells: [{ colSpan: 1, rowSpan: 1, blocks: [{ ...bs[1], pid: 999, runs: [r] }] }] }] })
+    }
+    expect((await changed(`<p>a ${IMG}</p>\n<p>z</p>\n`, table)).lost).toEqual([expect.stringContaining('<img class="c" data-x="1"')])
+  })
+})

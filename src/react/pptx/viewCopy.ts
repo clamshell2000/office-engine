@@ -3,6 +3,7 @@
  * edited. The browser's own copy of the page has the look the slide is drawn with (sizes shrunk to fit, what a
  * placeholder gives) as if the text said it, and the bullets as characters of the text.
  */
+import { MAX_COPIED, PICTURES, shownPicture } from '../common/copied-pictures'
 import { getSel } from '../edit/input'
 import { clipHtml } from './clipboard'
 import { copyShown, type TextPoint } from './PptxEditor'
@@ -75,8 +76,27 @@ function cellRows<T extends { cell: HTMLTableCellElement | null }>(table: HTMLTa
   return Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => parts.filter((_, i) => places[i][0] === top + r && places[i][1] === left + c)))
 }
 
-/** Puts the selected text of the slides in `within` on the clipboard; false: it takes other text too, or none of theirs. */
-export function copyText(within: HTMLElement, data: DataTransfer): boolean {
+const escaped = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;')
+
+/** the pictures `range` takes of the slides, as HTML; without their bytes (`carry` false: the host's) they are only named */
+function pictures(within: HTMLElement, range: Range, carry: boolean): { img: Element; html: string }[] {
+  const room = { ...MAX_COPIED }
+  return [...within.querySelectorAll<HTMLImageElement>(PICTURES)]
+    .filter((img) => range.intersectsNode(img))
+    .map((img) => {
+      // (marked as ours, with a document's key where the picture has one: a paste without the bytes says it was left out)
+      const own = img.dataset.oeOwn ?? ''
+      const { data, size = { w: img.offsetWidth, h: img.offsetHeight } } = shownPicture(img, carry ? room : null)
+      // (its size as seen, in px)
+      return { img, html: `<img data-oe-own="${escaped(own)}"${data ? ` src="${data}"` : ''} alt="${escaped(img.alt)}" width="${Math.round(size.w)}" height="${Math.round(size.h)}">` }
+    })
+}
+
+/**
+ * Puts the selected text of the slides in `within` on the clipboard, and in its HTML the pictures selected with it
+ * (`carry`: with their bytes); false: it takes other text too, or none of theirs.
+ */
+export function copyText(within: HTMLElement, data: DataTransfer, carry: boolean): boolean {
   const sel = getSel(within)
   if (!sel?.rangeCount || sel.isCollapsed) return false
   const range = sel.getRangeAt(0)
@@ -98,18 +118,21 @@ export function copyText(within: HTMLElement, data: DataTransfer): boolean {
     })
     if (!from || !to) return []
     const { plain, paras } = copyShown(text, from, to)
-    return [{ plain, html: clipHtml(paras), cell: box.closest('td') }]
+    return [{ plain, html: clipHtml(paras), cell: box.closest('td'), box }]
   })
   if (!parts.some((p) => p.plain)) return false
+  const drawn = pictures(within, range, carry)
   // (cells of one table go as a table: in a sheet each has its cell again)
   const table = parts[0].cell?.closest('table')
   if (parts.length > 1 && table && parts.every((p) => p.cell?.closest('table') === table)) {
     const rows = cellRows(table, parts)
     data.setData('text/plain', rows.map((r) => r.map((c) => c.map((p) => p.plain).join('\n')).join('\t')).join('\n'))
-    data.setData('text/html', `<table>${rows.map((r) => `<tr>${r.map((c) => `<td>${c.map((p) => p.html).join('\n')}</td>`).join('')}</tr>`).join('')}</table>`)
+    data.setData('text/html', `<table>${rows.map((r) => `<tr>${r.map((c) => `<td>${c.map((p) => p.html).join('\n')}</td>`).join('')}</tr>`).join('')}</table>${drawn.map((d) => d.html).join('')}`)
   } else {
     data.setData('text/plain', parts.map((p) => p.plain).join('\n'))
-    data.setData('text/html', parts.map((p) => p.html).join('\n'))
+    // (each where the page has it among the texts)
+    const inOrder = [...parts.map((p) => ({ at: p.box, html: p.html })), ...drawn.map((d) => ({ at: d.img, html: d.html }))].sort((a, b) => (a.at.compareDocumentPosition(b.at) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1))
+    data.setData('text/html', inOrder.map((x) => x.html).join('\n'))
   }
   return true
 }

@@ -2,8 +2,8 @@ import type { Inline } from '../../core/docx/types'
 
 /**
  * A picture of this document on the clipboard. The page shows it from a `blob:` address, which says nothing of what it
- * is in the document, so the `<img>` carries a key: what a copy or cut of it kept (see `DocxEditor.remember`) is what a
- * paste puts in, the same part of the document with all it has (its SVG, its cut, where it floats).
+ * is, so the `<img>` carries a key: a copy that could not give the picture's bytes along is known by it, and a paste
+ * says that the picture was left out (see common/copied-pictures.ts).
  */
 const tokens = new WeakMap<object, string>()
 

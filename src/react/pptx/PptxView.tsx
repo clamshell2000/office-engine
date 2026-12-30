@@ -1337,13 +1337,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   }, [selected, selectedModel]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const slideAt = (part: string) => meta.slides.findIndex((s) => s.path === part)
+  const pictureAt = (slide: number) => (top: number) => slidesRef.current?.querySelector<HTMLImageElement>(`[data-slide="${slide + 1}"] .de-el[data-top="${top}"] img[data-oe-frame]`) ?? null
   const copyShapes = (e: React.ClipboardEvent, cut: boolean): boolean => {
     const sel = editor.active || e.defaultPrevented ? null : targets()
     if (!sel) return false
     const part = meta.slides[sel.slide].path
     const read = clipOf(sel)
     if (!cut || !viewer.editable) {
-      writeShapes(e.clipboardData, `${viewId.current} ${part}`, read.clip, read.value, modelOf(sel.slide), sel.tops)
+      writeShapes(e.clipboardData, `${viewId.current} ${part}`, read.clip, read.value, modelOf(sel.slide), sel.tops, pictureAt(sel.slide))
       e.preventDefault()
       return true
     }
@@ -1360,7 +1361,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const left = new Set(clip.stays?.map(([i]) => i))
     const held = gone.length && left.size ? { ...clip, shapes: clip.shapes.filter((_, i) => !left.has(i)), stays: undefined } : clip
     // (what was cut goes back where it was)
-    writeShapes(e.clipboardData, '', Promise.resolve(held), held, modelOf(sel.slide), gone.length ? gone : sel.tops)
+    writeShapes(e.clipboardData, '', Promise.resolve(held), held, modelOf(sel.slide), gone.length ? gone : sel.tops, pictureAt(sel.slide))
     e.preventDefault()
     if (stays.size) setToast(str.pptx.cutStayed(sel.tops.length - gone.length))
     if (gone.length) {
@@ -2020,7 +2021,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
           tabIndex={0}
           onKeyDown={onKeyDown}
           // (the box being edited has put its own on the clipboard already)
-          onCopy={(e) => !copyShapes(e, false) && !e.defaultPrevented && copyText(e.currentTarget, e.clipboardData) && e.preventDefault()}
+          onCopy={(e) => !copyShapes(e, false) && !e.defaultPrevented && copyText(e.currentTarget, e.clipboardData, viewer.canDownload) && e.preventDefault()}
           onCut={(e) => void copyShapes(e, true)}
           onPaste={pasteShapes}
           style={{ outline: 'none' }}

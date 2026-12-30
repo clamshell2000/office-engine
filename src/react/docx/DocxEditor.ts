@@ -33,6 +33,7 @@ import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
 import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
+import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { added, changeSpans, deletion, hasChanges, moveVerdict, resolveBreaks, resolveMarks, resolveRuns, reviewed, trackEdit, verdictOf, wholeDeleted, type Verdict } from './track'
 import { followedCells, keepCells, mergedInto } from './cells'
@@ -136,6 +137,8 @@ interface Entry {
   keep?: [head: number, tail: number]
   /** see `Splice` (an edit of one paragraph in several places) */
   cuts?: Splice[]
+  /** what a tracked edit removed and put in, for the room when it is undone or redone as it is (see `bring`) */
+  trackedCuts?: Splice[]
   /** paragraphs a page break cuts: which part of its paragraph the first one is (none: the first) */
   part?: number
   /** a part of the review of this move: the parts of one move are undone together or not at all ('': see `settleSent`) */
@@ -1203,8 +1206,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     // where in the paragraph what the edit replaces ends: where the caret was, for a letter typed
     const end = opts.keep && plen(before[before.length - 1].runs as RRun[]) - opts.keep[1] + (opts.after ?? 0)
     // suggesting: what the edit takes out stays (deleted), what it puts in is marked inserted
+    let trackedCuts: Splice[] | undefined
     if (this.tracking && opts.history !== false && !opts.marked && !UNTRACKED.has(opts.label ?? '')) {
       const r = trackEdit(before, next, pas[0], sel, this.input.caret, this.mark(), opts.keep, !this.client.info?.imported, this.tracksOnly || this.cutting)
+      trackedCuts = r.cuts
       next = r.next
       sel = r.sel
       // (what the edit takes out is still there)
@@ -1249,10 +1254,12 @@ export class DocxEditor implements RichHost<Paragraph> {
         last.t = now
         last.at = ++this.tick
         last.keep = last.keep && opts.keep && [Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])]
+        // (the cuts were those of the first letter, not of all that was typed)
+        delete last.trackedCuts
       } else {
         let part = 0
         if (before[0].pb) for (let i = at - 1; i >= 0 && sameBlock(list[i], before[0]); i--) part++
-        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, cuts: opts.cuts, ...(part ? { part } : {}), ...(this.settling !== undefined ? { move: this.settling } : {}) })
+        this.history.push({ pas, before, after: next, selBefore, selAfter: sel, label, t: now, at: ++this.tick, made: this.tick, keep: opts.keep, cuts: opts.cuts, ...(trackedCuts ? { trackedCuts } : {}), ...(part ? { part } : {}), ...(this.settling !== undefined ? { move: this.settling } : {}) })
         if (this.history.length > 500 && !this.batch) this.history.shift()
       }
       this.future = []
@@ -1264,7 +1271,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     // rebase, puts them back as they were, not with the id they took)
     const over = overAlike(before, next, opts.keep)
     const keep = opts.keep && opts.keep[0] >= 0 ? ([opts.keep[0], moved.reduce((n, [p]) => n + plen(p.runs as RRun[]) + 1, opts.keep[1])] as [number, number]) : undefined
-    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts })
+    this.onCommit?.({ kind: 'paras', before: [...before, ...moved.map((m) => m[0])], next: [...next, ...moved.map((m) => m[1])], over, keep, cuts: opts.cuts ?? trackedCuts })
     // a collaborator's paragraphs may come with the look a style had before it changed
     if (opts.label === 'collab') this.catchUp()
     this.pendingSel = sel
@@ -2197,6 +2204,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const list = e[side]
     const now = pas.map((pa) => this.para(pa)!)
     const last = list[list.length - 1]
+    const cuts = e.cuts ?? e.trackedCuts
     const parts = this.partsAfter(pas[0], pas.length, list)
     const back = this.coming(e, list, now)
     if (!back.list.length && list.length) return undefined
@@ -2207,7 +2215,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const end = shiftPa(pas[0], back.list.length - 1)
     const within = (p: Pos): Pos => (back.held.length && this.cmp(p.pa, end) > 0 ? { pa: end, o: plen(back.list[back.list.length - 1].runs as RRun[]) } : p)
     const sel = moveSel(side === 'before' ? e.selBefore : e.selAfter, e.pas[0], pas[0])
-    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && e.cuts ? (side === 'before' ? undone(e.cuts) : e.cuts) : undefined })
+    this.replace([...pas, ...cut.map((_, i) => shiftPa(pas[0], pas.length + i))], back.list, { a: within(sel.a), f: within(sel.f) }, { history: false, label: side === 'before' ? 'undo' : 'redo', want: true, keep: back.list === list && !cut.length ? e.keep : overAll(e), cuts: back.list === list && !cut.length && cuts ? (side === 'before' ? undone(cuts) : cuts) : undefined })
     return this.applied(e, side, back, [...now, ...cut], gone ? parts : undefined)
   }
 
@@ -2290,7 +2298,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.replace(pas, [next], sel, { history: false, label: 'undo', want: true, keep: overAll(e), cuts: back2?.cuts })
     // (from the entry's before to its after, as its cuts are)
     const cuts = back2 && (undo ? undone(back2.cuts) : back2.cuts)
-    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e), ...(cuts ? { cuts } : {}) }
+    return { ...e, pas, selBefore: sel, selAfter: sel, at: ++this.tick, keep: overAll(e), trackedCuts: undefined, ...(cuts ? { cuts } : {}) }
   }
 
   /** after a batch: the caret or selection at `sel`, the state told */
@@ -3345,10 +3353,11 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (r.t === 'text') return { ...r, s: { ...r.s, ...(heading || r.s.sz === (this.defaultSz ?? 11) ? { sz: undefined } : {}), ...(heading || r.s.font === this.defaultFont ? { font: undefined } : {}) } }
           if (r.t !== 'img' || r.away !== undefined) return r
           const own = pictureKey(this.client, r)
-          // (another document takes the picture and not its frame: the turn goes in the pixels, the size is what it takes)
-          const framed = !!(r.look?.rot || r.look?.flipH || r.look?.flipV) && !r.group
-          const data = pictureAddress(shown.get(own), own, room, framed ? r : undefined)
-          return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look!.rot) : {}) } as Inline
+          // (another document takes the picture and not its frame: the turn goes in the pixels, what was cut away
+          // does not, the size is what it takes)
+          const framed = !!(r.crop?.some(Boolean) || r.look?.rot || r.look?.flipH || r.look?.flipV) && !r.group
+          const data = pictureAddress(shown.get(own), own, room, framed ? { w: r.w, h: r.h, crop: r.crop, rot: r.look?.rot, flipH: r.look?.flipH, flipV: r.look?.flipV } : undefined)
+          return { ...r, own, data, ...(framed && data ? turnedSize(r.w, r.h, r.look?.rot) : {}) } as Inline
         })
         return { ...b, runs, copied: { style: styleName } } as Paragraph & Copied
       })
@@ -4751,8 +4760,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (refused.length) this.refusedPictures(refused)
           if (!added) continue
           const dims = r.w && r.h ? { w: r.w / 0.75, h: r.h / 0.75 } : added.dims
-          const { own: _own, ...rest } = r as typeof r & { own?: string }
-          runs.push({ ...rest, target: added.path, rid: added.rid, ...this.fitted(dims, sel.a.pa, room), ...inserted })
+          runs.push({ ...r, target: added.path, rid: added.rid, ...this.fitted(dims, sel.a.pa, room), ...inserted })
         } else runs.push(r)
       }
       p.runs = runs
@@ -6758,48 +6766,6 @@ function cellsOnly(items: PastedPara[]): PastedPara | undefined {
 }
 
 type RichParaLike = Parameters<NonNullable<Parameters<typeof opInsertRuns>[4]>[number]>[0]
-
-/** what the pictures of one copy may take together as `data:` addresses: their characters, and the pixels drawn for them (at the key press, about 50 ms a million) */
-const MAX_COPIED = { chars: 16_000_000, pixels: 1 << 24 }
-
-/**
- * The bytes of a picture shown, as an address another document can read: a `data:` URL, within `room`. `frame`: it is
- * turned or mirrored by its frame, which is drawn into the pixels (with its cut), as they are seen.
- */
-function pictureAddress(img: HTMLImageElement | undefined, own: string, room: { chars: number; pixels: number }, frame?: Extract<Inline, { t: 'img' }>): string | undefined {
-  let url = img?.src
-  if (!img || !url) return undefined
-  if (frame || !url.startsWith('data:')) {
-    const { naturalWidth: w, naturalHeight: h } = img
-    if (!w || !h) return undefined
-    const [l, t, r, b] = frame?.crop ?? [0, 0, 0, 0]
-    const [sw, sh] = [w * Math.max(0.01, 1 - l - r), h * Math.max(0.01, 1 - t - b)]
-    // (the frame in the picture's own pixels: its proportion, not the bitmap's)
-    const fh = frame ? (sw * frame.h) / Math.max(1, frame.w) : sh
-    const rot = frame?.look?.rot ?? 0
-    const size = turnedSize(sw, fh, rot)
-    const [cw, ch] = [Math.max(1, Math.round(size.w)), Math.max(1, Math.round(size.h))]
-    if (cw * ch > room.pixels) return undefined
-    room.pixels -= cw * ch
-    const canvas = document.createElement('canvas')
-    canvas.width = cw
-    canvas.height = ch
-    try {
-      const g = canvas.getContext('2d')!
-      g.translate(cw / 2, ch / 2)
-      g.rotate((rot * Math.PI) / 180)
-      g.scale(frame?.look?.flipH ? -1 : 1, frame?.look?.flipV ? -1 : 1)
-      g.drawImage(img, l * w, t * h, sw, sh, -sw / 2, -fh / 2, sw, fh)
-      // (the corners a turn that is no quarter leaves empty stay see-through)
-      url = canvas.toDataURL(/\.jpe?g$/i.test(own.split('"')[1] ?? '') && rot % 90 === 0 ? 'image/jpeg' : 'image/png')
-    } catch {
-      return undefined
-    }
-  }
-  if (url.length > room.chars) return undefined
-  room.chars -= url.length
-  return url
-}
 
 /** the bytes of a data: URL as a Blob of its type; null when it is not a picture or cannot be read */
 function dataBlob(url: string): Blob | null {

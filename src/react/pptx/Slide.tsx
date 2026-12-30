@@ -9,6 +9,7 @@ import { parsePath } from '../../core/draw/path'
 import { symbolShown, symbolTyped } from '../../core/symbol'
 import { openHref } from '../../core/url'
 import type { DocumentClient } from '../../core/worker/client'
+import type { Framing } from '../common/copied-pictures'
 import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { mathEl } from '../common/math'
@@ -295,7 +296,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
 function BulletPicture({ client, live, target, text }: { client: DocumentClient; live: boolean; target: string; text: string }) {
   const url = useMediaUrl(client, target, live)
   if (url === 'unsupported') return text
-  return url ? <img src={url} alt={text} style={{ display: 'inline-block', verticalAlign: 'baseline', height: '0.7em', maxWidth: '2.1em', objectFit: 'contain' }} /> : null
+  return url ? <img src={url} data-oe-mark="" alt={text} style={{ display: 'inline-block', verticalAlign: 'baseline', height: '0.7em', maxWidth: '2.1em', objectFit: 'contain' }} /> : null
 }
 
 /** the look of a list's mark: as wide as the hanging indent at least */
@@ -713,6 +714,8 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const id = `fx${useId().replace(/:/g, '')}`
   const { box } = el
   let outline = pictureOutline(el, box.w, box.h)
+  // what the frame makes of the bitmap, for a copy of the picture as it is seen (see common/copied-pictures.ts)
+  const framing: Framing = { w: box.w, h: box.h, crop: el.crop, rot: box.rot, flipH: box.flipH, flipV: box.flipV, clip: outline?.areas }
   // Use the same SVG stroke as a cut picture: a CSS outline cannot express the dash lengths.
   // (an effect is of what is drawn inside the outline: a plain box is cut to one too, so that its line is in it)
   if (!outline && (el.stroke?.dash || el.effects)) {
@@ -738,7 +741,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const levels = keyed ? undefined : pictureSteps(el.fx)
   if (levels) img.filter = `url(#${id})`
   if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
-  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} alt={el.alt ?? ''} style={img} draggable={false} /> : null
+  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} data-oe-frame={JSON.stringify(framing)} alt={el.alt ?? ''} style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top} data-de-painting={(file && !url) || undefined}>
       {levels && (

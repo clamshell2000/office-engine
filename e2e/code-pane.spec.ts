@@ -445,6 +445,121 @@ describe('the name of a text file is kept (#839)', () => {
     await v.page.waitForFunction(() => document.querySelector('.de-bar .de-title')?.textContent === 'other.markdown')
     expect((await savedFile(v)).name).toBe('other.markdown')
   })
+
+  for (const [when, first] of [
+    ['before the first preview', false],
+    ['over a preview', true],
+  ] as const) {
+    test(`a new name from the host between a key in the pane and the preview, ${when}, is kept (#1169)`, async () => {
+      const v = await open('hello\n', 'a.md')
+      await pane(v)
+      if (first) await built(v, () => retype(v, 'hello', 'hello one'))
+      // the key and the new name in one task of the page: the preview's time cannot come between them
+      await built(v, () =>
+        input(v).evaluate((el: HTMLTextAreaElement) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(el, 'typed\n')
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          window.__setProps({ name: 'other.markdown' })
+        }),
+      )
+      await v.page.locator('.de-page-inner', { hasText: 'typed' }).waitFor()
+      expect(await v.title()).toBe('other.markdown')
+      expect((await savedFile(v)).name).toBe('other.markdown')
+    })
+  }
+})
+
+describe('the pane says so while the page holds what its source does not (#1177)', () => {
+  const stale = (v: Viewer) => v.page.locator('.de-src-notice', { hasText: 'Changes made in the document are not in this source' })
+  const toggle = (v: Viewer) => v.page.getByTestId('de-code-toggle').click()
+  /** types at the end of the page, which takes keys again once the pane is closed */
+  const typeOnPage = async (v: Viewer, text: string) => {
+    await v.page.locator('.de-page-inner').click({ position: { x: 100, y: 100 } })
+    await v.page.keyboard.press('ControlOrMeta+End')
+    await v.page.keyboard.type(text)
+    await v.page.locator('.de-page-inner', { hasText: text }).waitFor()
+  }
+
+  for (const [name, text, from, to] of [
+    ['a.mmd', 'flowchart LR\n  A --> B\n', '--> B', '--> C'],
+    ['a.dot', 'digraph { a -> b }\n', 'a -> b', 'a -> c'],
+  ]) {
+    test(`${name}: typed on the page after the source was edited, saved, and typed again`, async () => {
+      const v = await open(text!, name!)
+      await pane(v)
+      await built(v, () => retype(v, from!, to!))
+      // the page is built from this source: nothing to lose
+      expect(await stale(v).count()).toBe(0)
+      await toggle(v)
+      await pane(v)
+      expect(await stale(v).count()).toBe(0)
+      await toggle(v)
+      await typeOnPage(v, 'typed here')
+      await pane(v)
+      await stale(v).waitFor()
+      // saved, the page still holds what the source does not
+      await v.menu('Save')
+      await v.waitEvent('save')
+      await toggle(v)
+      await pane(v)
+      await stale(v).waitFor()
+      // the source edited: the page is built from it, and they agree
+      await built(v, () => retype(v, to!, from!))
+      expect(await stale(v).count()).toBe(0)
+      expect(await v.page.locator('.de-page-inner').innerText()).not.toContain('typed here')
+    })
+  }
+
+  test('a comment made beside the source is something to lose too; none is taken while the page is older than it', async () => {
+    // (a text that is not drawn has a page of words, to be commented on)
+    const v = await open('flowchort LR\n  A --> B\n', 'a.mmd', { comments: { user: { name: 'Ann' } } })
+    await pane(v)
+    await hold(v, 'open')
+    await retype(v, '--> B', '--> C')
+    await v.page.waitForFunction(() => (window as any).__held.length === 1)
+    await v.page.getByTestId('de-comments-toggle').click()
+    await v.page.locator('.de-cm-panel').waitFor()
+    expect(await v.page.locator('.de-cm-new').count()).toBe(0)
+    await v.page.evaluate(() => (window as any).__release())
+    await v.page.locator('.de-page-inner', { hasText: 'A --> C' }).waitFor()
+    await v.page.locator('.de-cm-new').waitFor()
+    // (the page takes no typing beside its source: the words are selected as a reader selects them)
+    await v.page.locator('.de-page-inner span', { hasText: 'flowchort' }).first().click({ clickCount: 3 })
+    await v.page.locator('.de-cm-new').click()
+    expect(await stale(v).count()).toBe(0)
+    await v.page.keyboard.type('note')
+    await v.page.keyboard.press('Enter')
+    await v.page.locator('.de-cm-card[data-thread]').waitFor()
+    await stale(v).waitFor()
+  })
+
+  for (const [name, text] of [
+    ['a.md', 'alpha\n'],
+    ['a.html', '<p>alpha</p>\n'],
+  ]) {
+    test(`${name}: where no text can be made of the page, the older one is shown as older, and Save keeps the page`, async () => {
+      const v = await open(text!, name!)
+      await typeOnPage(v, ' typed')
+      // (the text of the page is read again by the worker before it is used: that call cannot be made)
+      await v.page.evaluate((method) => {
+        const post = Worker.prototype.postMessage
+        ;(window as any).__mend = () => void (Worker.prototype.postMessage = post)
+        Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+          if ((args[0] as { method?: string }).method === method) throw new Error('refused')
+          post.apply(this, args as [unknown])
+        }
+      }, 'text.reread')
+      await pane(v)
+      await stale(v).waitFor()
+      expect(await input(v).inputValue()).toBe(text!)
+      await v.page.evaluate(() => (window as any).__mend())
+      await v.menu('Save')
+      expect(Buffer.from((await v.waitEvent('save')).b64 as string, 'base64').toString()).toContain('alpha typed')
+      // the text made of the page is in the pane: they agree again, and nothing is said
+      await v.page.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('[data-testid=de-source-input]')!.value.includes('typed'))
+      expect(await stale(v).count()).toBe(0)
+    })
+  }
 })
 
 describe('a source that cannot be drawn', () => {

@@ -36,6 +36,8 @@ async function type(v: Viewer, text: string) {
 describe('a view that cannot be drawn', () => {
   test('document: said in its place, the edits downloaded, shown again with them and with their Undo', async () => {
     const v = await viewer({ src: 'samples/sample.docx', editable: true })
+    const first = v.page.locator('.de-page-body [data-pa] [data-o]').first()
+    const original = await first.innerText()
     await type(v, 'Kept ')
     await failing(v, 'bold')
     await fault(v).waitFor()
@@ -54,10 +56,11 @@ describe('a view that cannot be drawn', () => {
 
     await failing(v)
     await again(v).click()
-    await v.page.locator('.de-page-inner').first().waitFor()
+    await first.waitFor()
     expect(await v.pagesText()).toContain('Kept ')
     await v.btn('Undo').click()
     await v.page.waitForFunction(() => !document.querySelector('.de-pages')?.textContent?.includes('Kept '))
+    expect(await first.innerText()).toBe(original)
     expect(await fault(v).count()).toBe(0)
     expect(others(v)).toEqual([])
   })

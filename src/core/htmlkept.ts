@@ -20,12 +20,20 @@ const EDITED = new Set(['style', 'align', 'colspan', 'rowspan', 'start', 'value'
 
 const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g
 
+/** of a picture, what its commands change too: its text, its size, and the files it is shown from */
+const PICTURE_EDITED = new Set(['alt', 'src', 'srcset', 'sizes', 'width', 'height'])
+
 /** what tells an element of its kind: its attributes, but those an edit changes. '': nothing to keep */
 function signature(src: string, el: LElement): string {
-  // (a picture and a line break are content, edited as text is; a link goes when it is taken off)
-  if (el.tagName === 'IMG' || el.tagName === 'BR' || el.tagName === 'BODY' || el.tagName === 'HTML') return ''
+  // (a line break is content, edited as text is; a link goes when it is taken off)
+  if (el.tagName === 'BR' || el.tagName === 'BODY' || el.tagName === 'HTML') return ''
+  const picture = el.tagName === 'IMG'
   const attrs: string[] = []
-  for (const m of src.slice(el.from + el.tagName.length + 1, el.inner).matchAll(ATTR)) if (!EDITED.has(m[1].toLowerCase())) attrs.push(m[0])
+  for (const m of src.slice(el.from + el.tagName.length + 1, el.inner).matchAll(ATTR)) {
+    const name = m[1].toLowerCase()
+    if (!EDITED.has(name) && !(picture && PICTURE_EDITED.has(name))) attrs.push(m[0])
+  }
+  if (picture) return attrs.length ? `<img ${attrs.sort().join(' ')}>` : ''
   if (THINGS.has(el.tagName)) return `<${el.tagName.toLowerCase()} ${attrs.sort().join(' ')}>`
   if (!attrs.length) return ''
   // (a link's other attributes are asked for while its address is in the document: see `items`)
@@ -50,7 +58,7 @@ interface Item {
 }
 
 /** the comments, the scripts and hidden parts, and the signatures of the elements of `src` */
-function items(src: string, root: LElement, skip: (from: number) => boolean, paras: Map<LElement, number>, unwrapped: Set<number>, links: Set<string>): Item[] {
+function items(src: string, root: LElement, skip: (from: number) => boolean, paras: Map<LElement, number>, unwrapped: Set<number>, links: Set<string>, pictures: Set<number>): Item[] {
   const out: Item[] = []
   const hidden = hiddenBy(sheetsOf(root))
   for (const m of src.matchAll(/<!--[\s\S]*?(?:-->|$)/g)) if (!skip(m.index)) out.push({ key: m[0], name: cut(m[0]) })
@@ -74,7 +82,10 @@ function items(src: string, root: LElement, skip: (from: number) => boolean, par
       const key = unwrapped.has(child.from) || unlinked ? '' : signature(src, child)
       // (a list none of whose items is one any more goes)
       // (what holds no text goes with no text)
-      if (key && ((!dead && !gone) || CONTROLS.has(child.tagName) || (flags === undefined && !hasText(child))) && !((child.tagName === 'UL' || child.tagName === 'OL') && flags !== undefined && !(flags & ITEM))) out.push({ key, name: cut(src.slice(child.from, child.inner)) })
+      // (a picture is content, deleted as text is: what it says of itself is asked for while it is in the document)
+      const asked = child.tagName === 'IMG' ? pictures.has(child.from) : (!dead && !gone) || CONTROLS.has(child.tagName) || (flags === undefined && !hasText(child))
+      // (a picture's tag begins with its bytes: it is named by what else it says)
+      if (key && asked && !((child.tagName === 'UL' || child.tagName === 'OL') && flags !== undefined && !(flags & ITEM))) out.push({ key, name: cut(child.tagName === 'IMG' ? key : src.slice(child.from, child.inner)) })
       todo.push([child, dead || gone])
     }
   }
@@ -106,9 +117,10 @@ const ITEM = 4
 /**
  * What of `source` is not in `text` (`written`: as it parses), which was written from it: by name. `removed`: the stretches of the source the edit
  * removed on purpose (deleted rows, columns and tables), in any order; `unwrapped`: where rows and cells begin that are
- * taken out, a merge's too: their own tags go; `links`: the addresses the document has.
+ * taken out, a merge's too: their own tags go; `links`: the addresses the document has; `pictures`: where the pictures
+ * of the source that the document still has begin.
  */
-export function missing(source: string, root: LElement, text: string, written: LElement, paras: KeptPara[], removed: [number, number][], unwrapped: Set<number>, links: Set<string>): string[] {
+export function missing(source: string, root: LElement, text: string, written: LElement, paras: KeptPara[], removed: [number, number][], unwrapped: Set<number>, links: Set<string>, pictures: Set<number>): string[] {
   const flags = new Map<LElement, number>()
   for (const p of paras) {
     const bits = HELD | (p.alive ? ALIVE : 0) | (p.item ? ITEM : 0)
@@ -134,7 +146,7 @@ export function missing(source: string, root: LElement, text: string, written: L
     }
     return lo < stretches.length && stretches[lo][0] <= at
   }
-  const want = items(source, root, skip, flags, unwrapped, links)
+  const want = items(source, root, skip, flags, unwrapped, links, pictures)
   if (!want.length) return []
   // (all the written file has, whatever it holds: nothing of it is let off)
   const have = new Map<string, number>()

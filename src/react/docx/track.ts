@@ -106,7 +106,7 @@ function runsOf(toks: Char[]): Inline[] {
  * the file the document is saved as can say that a paragraph mark is a change. `objects`: pictures and other objects are
  * marked too.
  */
-export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true, objects = false): { next: Paragraph[]; sel: Sel } {
+export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, sel: Sel, selBefore: Sel | null, mark: TrackMark, keep?: [head: number, tail: number], marks = true, objects = false): { next: Paragraph[]; sel: Sel; cuts?: [number, number, number][] } {
   const B = flatten(before)
   const N = flatten(next)
   // the same text (a format, a comment): nothing for the marks to say
@@ -335,7 +335,26 @@ export function trackEdit(before: Paragraph[], next: Paragraph[], pa0: string, s
     const g = n - marksIn(n)
     return localOf(lens, pa0, (leads ? g > at - marksIn(at) : g > p || (g === p && fwd)) ? g + kept.length : ahead && n > p ? g + ahead : g)
   }
-  return { next: out, sel: { a: move(sel.a), f: move(sel.f) } }
+  // What was the author's own insertion really goes; the letters that stay are still those letters, though the texts
+  // alone may tell another difference. Say where each went and where the new text came.
+  let cuts: [number, number, number][] | undefined
+  if (!anchors.size && removed.some((t) => !staysIn.has(t) && t.tc?.k === 'ins')) {
+    cuts = []
+    if (leads) cuts.push([p, 0, inserted.length])
+    removed.forEach((t, i) => {
+      if (staysIn.has(t)) return
+      const last = cuts![cuts!.length - 1]
+      if (last && last[0] + last[1] === p + i) last[1]++
+      else cuts!.push([p + i, 1, 0])
+    })
+    if (!leads && inserted.length) {
+      const end = p + removed.length
+      const last = cuts[cuts.length - 1]
+      if (last && last[0] + last[1] === end) last[2] += inserted.length
+      else cuts.push([end, 0, inserted.length])
+    }
+  }
+  return { next: out, sel: { a: move(sel.a), f: move(sel.f) }, ...(cuts ? { cuts } : {}) }
 }
 
 /**

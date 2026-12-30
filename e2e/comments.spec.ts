@@ -175,6 +175,8 @@ describe('a comment makes the file unsaved', () => {
         expect(await dirty()).toBe(true)
         expect(await v.barButton('Save').getAttribute('class')).toContain('de-save-dirty')
         await v.save()
+        // (the host has the file, and the viewer hears of it a moment later)
+        for (let i = 0; i < 50 && (await dirty()); i++) await v.page.waitForTimeout(100)
         expect(await dirty()).toBe(false)
       }
       await select(v)

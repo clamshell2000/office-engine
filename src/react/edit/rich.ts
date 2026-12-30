@@ -299,9 +299,19 @@ export function rebaseCuts<R extends RRun>(cur: R[], from: R[], to: R[], cuts: [
   for (let [at, del, ins] of cuts) {
     let put = at + grown
     grown += ins - del
-    // (only what differs: the letters that stay keep the look they have by now)
-    while (del && ins && base[at] === target[put]) (at++, put++, del--, ins--)
-    while (del && ins && base[at + del - 1] === target[put + ins - 1]) (del--, ins--)
+    // (only what differs: the letters that stay keep the look they have by now. A surrogate pair is one letter)
+    let head = 0
+    while (head < del && head < ins && base[at + head] === target[put + head]) head++
+    if (head > 0 && (head < del || head < ins) && base.charCodeAt(at + head - 1) >= 0xd800 && base.charCodeAt(at + head - 1) <= 0xdbff) head--
+    at += head
+    put += head
+    del -= head
+    ins -= head
+    let tail = 0
+    while (tail < del && tail < ins && base[at + del - 1 - tail] === target[put + ins - 1 - tail]) tail++
+    if (tail > 0 && (tail < del || tail < ins) && base.charCodeAt(at + del - tail) >= 0xdc00 && base.charCodeAt(at + del - tail) <= 0xdfff) tail--
+    del -= tail
+    ins -= tail
     if (!del && !ins) continue
     for (; k < theirs.length && theirs[k].at + theirs[k].del <= at; k++) by += theirs[k].ins - theirs[k].del
     if (k < theirs.length && theirs[k].at < at + del) continue

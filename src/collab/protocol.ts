@@ -248,11 +248,13 @@
  *   (`CellInput.link`), and a sheet has the operation `link`
  * - 117: in a document, lines pasted over one while someone deletes across a table leave the id that line had on one
  *   paragraph, not on two (`ofRow`): a copy of before would go on with both
- * - 118: in a document, Accept all and Reject all are ordered by the hub (`review` with `all` and `key`, and `docx.settle`
+ * - 118: in a document, tracked replacements say which of the author's insertions they removed, and undoing a change
+ *   of case keeps letters outside the Basic Multilingual Plane whole
+ * - 119: in a document, Accept all and Reject all are ordered by the hub (`review` with `all` and `key`, and `docx.settle`
  *   pessimistic), so opposite decisions at the same moment do not both remove text, moves with a half in a nested table
  *   stay whole, and comment changes converge in every order
  */
-export const OPS_REV = 118
+export const OPS_REV = 119
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
