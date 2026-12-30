@@ -63,6 +63,14 @@ const cases: Record<string, { lines: string[]; sel: Sel; others: string[] | null
   'the same letters around it': { lines: ['aaaa'], sel: at(0, 1, 0, 3), others: ['aaaaa'], want: ['aa[aa]a'] },
   'all of it deleted': { lines: ['a TARGET z'], sel: at(0, 2, 0, 8), others: ['a  z'], want: null },
   'written over': { lines: ['a TARGET z'], sel: at(0, 2, 0, 8), others: ['a other z'], want: null },
+  'written over with shared letters': { lines: ['a target z'], sel: at(0, 2, 0, 8), others: ['a other z'], want: null },
+  'written over with shared end letter while both sides change': { lines: ['plan officeengine engine'], sel: at(0, 5, 0, 17), others: ['Zplan endoffice engineZ'], want: null },
+  'written over with shared end letter in short context while both sides change': { lines: ['engine officeice x1'], sel: at(0, 7, 0, 16), others: ['Zengine iceengine x1Z'], want: null },
+  'written over with shared start letter while both sides change': { lines: ['a target z'], sel: at(0, 2, 0, 8), others: ['Za taper zZ'], want: null },
+  'typed at the start and the end': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['Aoffice-engineB'], want: ['Aoff[ice-]engineB'] },
+  'typed at both ends of a single word': { lines: ['officeengine'], sel: at(0, 3, 0, 7), others: ['AofficeengineB'], want: ['Aoff[icee]ngineB'] },
+  'deleted before and typed after': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['ffice-engineB'], want: ['ff[ice-]engineB'] },
+  'typed at start, inside, and end': { lines: ['office-engine'], sel: at(0, 3, 0, 7), others: ['AofficXe-engineB'], want: ['Aoff[icXe-]engineB'] },
   'its paragraph deleted': { lines: ['one', 'TARGET', 'end'], sel: at(1, 0, 1, 6), others: ['one', 'end'], want: null },
   'the box deleted': { lines: ['TARGET'], sel: at(0, 0, 0, 6), others: null, want: null },
 }
@@ -166,3 +174,27 @@ test('held text through random edits: the letters it is of, and none from outsid
     x.editor.end()
   }
 }, 60_000)
+
+test('held text overwritten with another word sharing letters while both sides change closes the dialog', async () => {
+  const words = ['plan', 'office', 'engine', 'ice', 'end', 'x1', 'note', 'tree', 'edge']
+  const rng = new Rng(20261230)
+  const x = await open(['init'])
+  let checked = 0
+  for (let i = 0; i < 300; i++) {
+    const before = words[rng.int(words.length)]
+    const after = words[rng.int(words.length)]
+    const held = words[rng.int(words.length)] + words[rng.int(words.length)]
+    const repl = words[rng.int(words.length)] + words[rng.int(words.length)]
+    if (repl.includes(held) || held.includes(repl)) continue
+    checked++
+    x.others([`${before} ${held} ${after}`])
+    x.editor.input.lastSel = at(0, before.length + 1, 0, before.length + 1 + held.length)
+    expect(x.editor.holdLink()).toBe(true)
+    const goneBefore = x.gone()
+    x.others([`Z${before} ${repl} ${after}Z`])
+    expect(x.gone(), `run ${i}: ${before} [${held}] ${after} -> Z${before} ${repl} ${after}Z`).toBe(goneBefore + 1)
+  }
+  x.editor.end()
+  expect(checked).toBeGreaterThan(200)
+})
+

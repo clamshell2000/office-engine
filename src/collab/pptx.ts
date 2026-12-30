@@ -16,6 +16,9 @@ import { TOO_LARGE } from './protocol'
 /** the bytes a paste may bring in a room whose hub takes no parts: as base64 they are under the 16 MB a message may have on the collab server */
 const MAX_SHARED_PASTE = 11 * 1024 * 1024
 
+/** key of a text target: slide path + shape id, plus row,col for a table cell */
+const textKey = (slide: string, sid: number, cell?: [number, number]) => (cell ? `${slide}\n${sid}\n${cell[0]},${cell[1]}` : `${slide}\n${sid}`)
+
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
 const CALLS: Record<CallsOf<'pptx'>, 'read' | 'op'> = {
   'pptx.slide': 'read',
@@ -136,7 +139,7 @@ export class PptxCollab implements Adapter<POp> {
         if (a[4]) this.since = []
         const id = this.id()
         this.since.push(id)
-        this.text = `${this.path(a[0])}\n${a[1]}`
+        this.text = textKey(this.path(a[0]), a[1], a[3])
         return this.local({ t: 'text', id, slide: this.path(a[0]), sid: a[1], paras: a[2], cell: a[3], ...(a[5] ? { size: a[5] } : {}) }).then((r) => (r as PptxCollabResult).model)
       }
       case 'pptx.shapes': {
@@ -217,9 +220,11 @@ export class PptxCollab implements Adapter<POp> {
     return !!u && !u.kept
   }
 
-  /** whether another wrote the text `text` (slide path, newline, shape id) after `stamp`, or took back on its slide */
+  /** whether another wrote the text `text` (slide path, newline, shape id, optional cell) after `stamp`, or took back on its slide */
   private wroteSince(text: string, stamp: number): boolean {
-    return [text, text.split('\n')[0]].some((k) => (this.others.get(k) ?? 0) > stamp)
+    const parts = text.split('\n')
+    const keys = parts.length > 2 ? [text, `${parts[0]}\n${parts[1]}`, parts[0]] : [text, parts[0]]
+    return keys.some((k) => (this.others.get(k) ?? 0) > stamp)
   }
 
   private local(op: POp): Promise<unknown> {
@@ -320,8 +325,14 @@ export class PptxCollab implements Adapter<POp> {
     }
     if (kind === 'local' && op.t === 'revert' && op.rec === undefined) op.rec = carried?.rec ?? null
     if (kind === 'remote') {
-      if (op.t === 'text' && op.xml?.length) this.others.set(`${op.slide}\n${op.sid}`, ++this.clock)
-      if (op.t === 'revert' && op.rec) this.others.set(op.rec.path, ++this.clock)
+      if (op.t === 'text' && op.xml?.length) this.others.set(textKey(op.slide, op.sid, op.cell), ++this.clock)
+      if (op.t === 'revert' && op.rec) {
+        const rec = op.rec
+        if (rec.cells?.length && !rec.shapes.length && !rec.order && !rec.bg && !rec.layout) {
+          const tick = ++this.clock
+          for (const [key, r, c] of rec.cells) this.others.set(textKey(rec.path, Number(key.split('~')[0]), [r, c]), tick)
+        } else this.others.set(rec.path, ++this.clock)
+      }
     }
     // (applied again on top of another's: that one was made without knowing of it, so it came while this was on its way)
     const undone = kind === 'replay' ? this.undone.get(op.id) : undefined

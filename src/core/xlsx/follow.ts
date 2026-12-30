@@ -17,9 +17,7 @@
  *
  * Left as the file has it, on purpose: the references of other workbooks (`xl/externalLinks`: they name cells of
  * files we do not hold), scenarios' `inputCells` and consolidation `dataRef`s (rare, and a deleted cell cannot be
- * told from a moved one without the scenario's own sheet), and a reference to this sheet written in a form control
- * or a shape of ANOTHER sheet (it names the sheet; only the references a sheet's own controls make are followed when
- * cells move; a sheet renamed or deleted is named by all of them).
+ * told from a moved one without the scenario's own sheet).
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
@@ -1609,8 +1607,9 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, rw.name))))
   parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => chartFormulas(xml, formula))))
   const everywhere = t.kind === 'rename' || t.kind === 'drop'
-  const rels = await Promise.all(own.map(async (s) => ({ name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
-  const of = (type: string) => rels.flatMap((s) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target))
+  const ownPaths = new Set(own.map((s) => s.path))
+  const bookRels = await Promise.all(book.map(async (s) => ({ path: s.path, name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
+  const of = (type: string) => bookRels.filter((s) => ownPaths.has(s.path)).flatMap((s) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target))
   if (t.kind === 'shift') {
     parts.push(...(await editParts(pkg, of('drawing'), (xml) => followDrawing(xml, t.shift, measures))))
     // the pivot tables of the sheet (where they are)
@@ -1638,12 +1637,13 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   // the cells form controls and shapes are linked to
   if (everywhere) parts.push(...(await editParts(pkg, pkg.paths().filter((p) => isCtrlProp(p) || isDrawing(p) || isVml(p)), links(formula))))
   else
-    for (const s of rels) {
+    for (const s of bookRels) {
       const mine = (f: string) => rw.formula(f, s.name)
       const at = (type: string) => s.rels.filter((r) => r.type.endsWith('/' + type) && !r.external).map((r) => r.target)
       const linked = links(mine)
-      // (the VML drawing, one part, takes its links and its places in one edit)
-      const vml = (xml: string, path: string) => linked(t.kind === 'shift' ? followVml(xml, t.shift) : xml, path)
+      // (the VML drawing, one part, takes its links and its places in one edit;
+      // only the shifted sheet's own VML shapes move)
+      const vml = (xml: string, path: string) => linked(t.kind === 'shift' && ownPaths.has(s.path) ? followVml(xml, t.shift) : xml, path)
       parts.push(...(await editParts(pkg, [...at('ctrlProp'), ...at('drawing')], linked)), ...(await editParts(pkg, at('vmlDrawing'), vml)))
     }
   return found

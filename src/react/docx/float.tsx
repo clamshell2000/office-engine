@@ -6,6 +6,7 @@ import { useRef, type CSSProperties, type ReactNode } from 'react'
 import { placeFloat } from '../../core/docx/layout/place'
 import type { Float } from '../../core/docx/types'
 import { useIsoLayoutEffect } from '../common/hooks'
+import { isElement, sizeObserver } from '../common/dom'
 
 const PX = 96 / 72
 
@@ -33,10 +34,10 @@ function watch(page: Element, place: Place): () => void {
     const later = () => (due ||= requestAnimationFrame(() => ((due = 0), run())))
     const changed = new MutationObserver((list) => {
       // (the places written here are no change of the page)
-      if (list.some((m) => !(m.target instanceof Element && m.target.closest('.de-float')))) later()
+      if (list.some((m) => !(isElement(m.target) && m.target.closest('.de-float')))) later()
     })
     changed.observe(page, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['style', 'data-setup'] })
-    const sized = new ResizeObserver(later)
+    const sized = sizeObserver(page, later)
     for (const e of page.querySelectorAll('.de-page-body, .de-hf')) sized.observe(e)
     watched.set(page, (w = { all, later: first, stop: () => (changed.disconnect(), sized.disconnect(), cancelAnimationFrame(due)) }))
   }

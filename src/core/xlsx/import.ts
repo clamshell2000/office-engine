@@ -58,6 +58,8 @@ export const RESIDENT_CELLS = 12_000_000
 export const PAGE_ROWS = 1024
 /** pages that can always be read, whatever the pages with edits hold: what a view, a save or an export take at a time */
 const FREE_PAGES = 4
+/** how many times the cells it may hold a sheet read by pages takes when an operation of a room needs all of it (`RowPages.all`) */
+const WHOLE_TIMES = 4
 /** rows read before the header (column widths) is reported, when the file has that many */
 const HEADER_ROWS = 5000
 /** the widest a column is made for its text, in characters */
@@ -921,10 +923,7 @@ export class RowPages {
       for (const p of fresh) after += cost(p)
       if (after > room) throw new Error(`Edited rows stay in memory, and a sheet of ${rows()} rows has no room for this many more (about ${fit(room - held)} more rows)`)
     }
-    // the pages the file has, of the rows that can be read now (those past them are in memory as they are)
-    const end = this.complete ? Math.ceil(this.fileRows / this.size) : this.starts.length - 1
-    const want = new Set<number>()
-    for (const [r0, r1] of [...spans, ...edited]) for (let p = this.pageOf(Math.max(0, r0)); p < end && p <= this.pageOf(r1); p++) want.add(p)
+    const want = this.wanted([...spans, ...edited])
     // (from here on, before anything is waited for: those in memory must not leave while the others are read)
     this.hold(want, 1)
     try {
@@ -937,25 +936,63 @@ export class RowPages {
     else this.hold(want, -1)
   }
 
+  /** the pages of the rows `spans`: those the file has, of the rows that can be read now (those past them are in memory as they are) */
+  private wanted(spans: [number, number][]): Set<number> {
+    const end = this.complete ? Math.ceil(this.fileRows / this.size) : this.starts.length - 1
+    const want = new Set<number>()
+    for (const [r0, r1] of spans) for (let p = this.pageOf(Math.max(0, r0)); p < end && p <= this.pageOf(r1); p++) want.add(p)
+    return want
+  }
+
+  /** the cells the pages `want` would take, with the pinned ones beside them; `need`: those of them to be read */
+  private taking(want: Set<number>): { need: number[]; cells: number; pinned: number } {
+    const per = this.perPage()
+    const need = [...want].filter((p) => !this.resident.has(p))
+    let pinned = 0
+    for (const p of this.pinned) if (!want.has(p)) pinned += this.resident.get(p) ?? per
+    let cells = pinned + need.length * per
+    for (const p of want) cells += this.resident.get(p) ?? 0
+    return { need, cells, pinned }
+  }
+
+  /** whether the rows of all the runs `spans` can be in memory at once (what `ensureAll` refuses) */
+  fits(spans: [number, number][]): boolean {
+    const want = this.wanted(spans)
+    const { need, cells } = this.taking(want)
+    return !need.length || want.size <= FREE_PAGES || cells <= this.budget
+  }
+
+  /**
+   * Every row in memory, past what the pages may hold: they are not needed any more then, and whoever asks takes them
+   * off the sheet (none leaves before that). Refused for a sheet of many times that: it is somebody else's operation
+   * that asks for it, and a page that runs out of memory loses all.
+   */
+  async all(): Promise<void> {
+    const want = this.wanted([[0, this.d.maxRow]])
+    const { need, cells } = this.taking(want)
+    if (need.length && cells > WHOLE_TIMES * this.budget) throw new Error(`A sheet of ${(this.d.maxRow + 1).toLocaleString()} rows cannot be held in memory as a whole`)
+    this.hold(want, 1)
+    try {
+      await this.read4(need)
+    } catch (e) {
+      this.hold(want, -1)
+      throw e
+    }
+  }
+
+  private async read4(need: number[]): Promise<void> {
+    for (let i = 0; i < need.length; i += 4) await Promise.all(need.slice(i, i + 4).map((p) => this.load(p)))
+  }
+
   /** the pages `want`, which are held, in memory */
   private async bring(want: Set<number>): Promise<void> {
-    const per = this.perPage()
-    const fit = (cells: number) => Math.max(this.size, Math.floor(Math.max(0, cells) / per) * this.size).toLocaleString()
-    const rows = () => (this.d.maxRow + 1).toLocaleString()
-    const cost = (p: number) => this.resident.get(p) ?? per
-    const need: number[] = []
-    let keep = 0
-    for (const p of want) {
-      const c = this.resident.get(p)
-      if (c === undefined) need.push(p)
-      else keep += c
-    }
+    const { need, cells, pinned } = this.taking(want)
     if (need.length) {
-      let pinnedOutside = 0
-      for (const p of this.pinned) if (!want.has(p)) pinnedOutside += cost(p)
-      if (want.size > FREE_PAGES && keep + pinnedOutside + need.length * per > this.budget)
-        throw new Error(`More rows at once than a sheet of ${rows()} rows can hold in memory (about ${fit(this.budget - pinnedOutside)} rows)`)
-      for (let i = 0; i < need.length; i += 4) await Promise.all(need.slice(i, i + 4).map((p) => this.load(p)))
+      if (want.size > FREE_PAGES && cells > this.budget) {
+        const fit = Math.max(this.size, Math.floor(Math.max(0, this.budget - pinned) / this.perPage()) * this.size)
+        throw new Error(`More rows at once than a sheet of ${(this.d.maxRow + 1).toLocaleString()} rows can hold in memory (about ${fit.toLocaleString()} rows)`)
+      }
+      await this.read4(need)
     }
     for (const p of want) this.touch(p)
     this.evict(want)

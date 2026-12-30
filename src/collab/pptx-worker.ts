@@ -10,7 +10,7 @@ import { relOfType } from '../core/opc'
 import { idleLinks } from '../core/pptx/prune'
 import { isCommentRel, unlinkedSlide } from '../core/pptx/comments'
 import { crc32 } from '../core/zipwrite'
-import { isNode, kidOf, local, parseRaw, rootEl, serialize, type RChild, type RNode } from '../core/raw'
+import { isNode, kidOf, kidsOf, local, parseRaw, rootEl, serialize, walkOoxml, type RChild, type RNode } from '../core/raw'
 import { jumps, readableRec, type POp, type PRec } from './pptx-ops'
 
 /** a slide taken apart into what operations change one by one */
@@ -30,6 +30,14 @@ interface Pair<T> {
   after: T
 }
 
+interface CellDiff {
+  key: string
+  r: number
+  c: number
+  before: string
+  after: string
+}
+
 /**
  * What one operation changed, and nothing else: so undoing it (or rolling it back during a rebase) touches only that,
  * and leaves what others changed in the same slide meanwhile as they left it.
@@ -40,6 +48,8 @@ interface Rec {
   op: string
   /** shapes whose XML changed, appeared (before: null) or went (after: null) */
   shapes: Map<string, Pair<string | null>>
+  /** individual table cells (`a:tc`) changed when the rest of their graphic frame stayed the same */
+  cells?: CellDiff[]
   /** the drawing order, when the operation changed it (an insert, a delete, a reorder) */
   order?: Pair<string[]>
   bg?: Pair<string | null>
@@ -90,6 +100,14 @@ function recOf(x: PRec, id: number, op: string): Rec | undefined {
     shapes.set(key, { before, after })
   }
   const rec: Rec = { id, path: x.path, op, shapes }
+  if (x.cells) {
+    const cells: CellDiff[] = []
+    for (const [key, r, c, before, after] of x.cells) {
+      if (!element(before) || !element(after)) return undefined
+      cells.push({ key, r, c, before, after })
+    }
+    if (cells.length) rec.cells = cells
+  }
   if (x.order) rec.order = { before: x.order.before, after: x.order.after }
   if (x.bg) {
     if (!element(x.bg.before) || !element(x.bg.after)) return undefined
@@ -107,7 +125,58 @@ function movesShapes(rec: Rec, from: 'before' | 'after', to: 'before' | 'after')
   return [...rec.shapes].some(([k, s]) => ids(s[to]).some((id) => was.has(id) && was.get(id) !== k))
 }
 
-const wireOf = (r: Rec): PRec => ({ path: r.path, shapes: [...r.shapes].map(([k, s]) => [k, s.before, s.after]), ...(r.order ? { order: r.order } : {}), ...(r.bg ? { bg: r.bg } : {}), ...(r.layout ? { layout: r.layout } : {}) })
+const wireOf = (r: Rec): PRec => ({
+  path: r.path,
+  shapes: [...r.shapes].map(([k, s]) => [k, s.before, s.after]),
+  ...(r.cells?.length ? { cells: r.cells.map((c) => [c.key, c.r, c.c, c.before, c.after]) } : {}),
+  ...(r.order ? { order: r.order } : {}),
+  ...(r.bg ? { bg: r.bg } : {}),
+  ...(r.layout ? { layout: r.layout } : {}),
+})
+
+/** the `a:tbl` element inside a `graphicFrame` shape, if it holds a table */
+function tableOf(frame: RNode): RNode | undefined {
+  if (local(frame.q) !== 'graphicFrame') return undefined
+  let tbl: RNode | undefined
+  walkOoxml(frame, (c) => {
+    if (tbl) return true
+    if (local(c.q) === 'tbl') tbl = c
+    return !!tbl
+  })
+  return tbl
+}
+
+/**
+ * If `beforeXml` and `afterXml` are the same table graphic frame differing only in individual `a:tc` elements,
+ * returns those cell diffs so undoing a cell edit does not conflict with edits in other cells.
+ */
+function diffTableCells(key: string, beforeXml: string, afterXml: string): CellDiff[] | undefined {
+  const aRoot = parseRaw(beforeXml).find(isNode)
+  const bRoot = parseRaw(afterXml).find(isNode)
+  if (!aRoot || !bRoot) return undefined
+  const aTbl = tableOf(aRoot)
+  const bTbl = tableOf(bRoot)
+  if (!aTbl || !bTbl) return undefined
+  const aRows = kidsOf(aTbl, 'tr')
+  const bRows = kidsOf(bTbl, 'tr')
+  if (aRows.length !== bRows.length) return undefined
+  const diffs: CellDiff[] = []
+  for (let r = 0; r < aRows.length; r++) {
+    const aCells = kidsOf(aRows[r], 'tc')
+    const bCells = kidsOf(bRows[r], 'tc')
+    if (aCells.length !== bCells.length) return undefined
+    for (let c = 0; c < aCells.length; c++) {
+      const ax = serialize(aCells[c])
+      const bx = serialize(bCells[c])
+      if (ax === bx) continue
+      diffs.push({ key, r, c, before: ax, after: bx })
+      const idx = aRows[r].c.indexOf(aCells[c])
+      if (idx < 0) return undefined
+      aRows[r].c[idx] = bCells[c]
+    }
+  }
+  return diffs.length && serialize(aRoot) === afterXml ? diffs : undefined
+}
 
 /** an image part of the presentation, as an operation may name one (and nothing else of the package) */
 const MEDIA_RE = /^ppt\/media\/[^/]+$/
@@ -152,11 +221,16 @@ const sameList = (a: string[], b: string[]) => a.length === b.length && a.every(
 /** `Rec` of what changed from `a` to `b` (the slide) */
 function diffFrames(a: Frame, b: Frame, base: Pick<Rec, 'id' | 'path' | 'op'>): Rec {
   const rec: Rec = { ...base, shapes: new Map() }
+  const cells: CellDiff[] = []
   for (const k of new Set([...a.shapes.keys(), ...b.shapes.keys()])) {
     const x = a.shapes.get(k) ?? null
     const y = b.shapes.get(k) ?? null
-    if (x !== y) rec.shapes.set(k, { before: x, after: y })
+    if (x === y) continue
+    const cellDiffs = x !== null && y !== null ? diffTableCells(k, x, y) : undefined
+    if (cellDiffs) cells.push(...cellDiffs)
+    else rec.shapes.set(k, { before: x, after: y })
   }
+  if (cells.length) rec.cells = cells
   if (!sameList(a.order, b.order)) rec.order = { before: a.order, after: b.order }
   if (a.bg !== b.bg) rec.bg = { before: a.bg, after: b.bg }
   if (a.layout !== b.layout) rec.layout = { before: a.layout, after: b.layout }
@@ -240,6 +314,20 @@ export class PptxCollabWorker {
         if (i !== undefined) gone.add(i)
       } else if (i !== undefined) tree.c[i] = parseRaw(s[to]!)[0] as RNode
       else added.set(k, parseRaw(s[to]!)[0] as RNode)
+    }
+    for (const cell of rec.cells ?? []) {
+      const i = at.get(cell.key)
+      if (i === undefined || gone.has(i)) continue
+      const frame = tree.c[i]
+      if (!isNode(frame)) continue
+      const tbl = tableOf(frame)
+      const tr = tbl ? kidsOf(tbl, 'tr')[cell.r] : undefined
+      const tc = tr ? kidsOf(tr, 'tc')[cell.c] : undefined
+      if (!tc || serialize(tc) !== cell[from]) continue
+      const idx = tr!.c.indexOf(tc)
+      if (idx < 0) continue
+      tr!.c[idx] = parseRaw(cell[to])[0] as RNode
+      done.add(cell.key)
     }
     if (gone.size) tree.c = tree.c.filter((_, i) => !gone.has(i))
     // the shapes that are there now, in their order, then what comes back, then the order the operation had when it is

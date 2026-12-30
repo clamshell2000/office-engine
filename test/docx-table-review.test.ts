@@ -162,11 +162,14 @@ describe('an inserted empty paragraph before a table, rejected (#771)', () => {
 test('a comment started on a selection over a long table does not look each paragraph up among all', async () => {
   const time = async (rows: number) => {
     const d = await load(await bareDocx(para('a') + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${`<w:tr><w:tc><w:tcPr/>${para('x')}</w:tc></w:tr>`.repeat(rows)}</w:tbl>` + para('z')))
-    const range = d.ed.commentRange(selectAll(d as Doc))!
     let best = Infinity
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 8; i++) {
       const from = performance.now()
-      expect(d.ed.commentParas(range)).toHaveLength(rows + 2)
+      const range = d.ed.commentRange(selectAll(d as Doc))!
+      expect(range.pids).toHaveLength(rows + 2)
+      // (nor are they once the document changed)
+      d.ed.asked.keep([range])
+      d.ed.asked.settled()
       best = Math.min(best, performance.now() - from)
     }
     d.close()

@@ -4,9 +4,11 @@
  * composition (Vietnamese Telex/VNI, CJK…) is committed on `compositionend`. It cannot be cancelled: the input method
  * writes into the DOM, and is kept to one paragraph element while it does (see `setAside`).
  */
+import { flushSync } from 'react-dom'
 import { collapsed, deleteRange, fieldUnits, firstText, insertText, linkOf, linkOver, lookAt, marksAt, nextBoundary, normalize, plen, prevBoundary, quiet, rlen, runAt, runsText, shiftPa, sliceRuns, staying, splitRuns, outOfField, outOfInstruction, outOfLink, standing, standsAt, textDiff, withMarks, type Pos, type RRun, type Sel } from './rich'
 import { WayOut } from '../common/focus'
 import { cmd, isApple, keyOf, repeatKey } from '../common/keys'
+import { docOf, isShadow, getSel } from '../common/dom'
 
 export interface RichPara {
   runs: RRun[]
@@ -144,6 +146,14 @@ export interface RichHost<P extends RichPara = RichPara> {
   composed?(): void
 }
 
+/**
+ * The edits a reader makes by a command: none is part of what an input method composes. What is composed is put in before
+ * one of them (see `settle`). Not here, and left to the input method while it composes: insertCompositionText,
+ * deleteCompositionText, deleteByComposition and insertFromComposition, and insertText, deleteContent,
+ * deleteContentBackward and deleteContentForward, which some keyboards compose with. A format command is for the text
+ * composed, and needs no end of it.
+ */
+const COMMAND_INPUT = new Set(['insertFromPaste', 'insertFromPasteAsQuotation', 'insertFromDrop', 'insertFromYank', 'insertReplacementText', 'insertParagraph', 'insertLineBreak', 'insertTranspose', 'deleteByCut', 'deleteByDrag', 'deleteWordBackward', 'deleteWordForward', 'deleteSoftLineBackward', 'deleteSoftLineForward', 'deleteHardLineBackward', 'deleteHardLineForward', 'deleteEntireSoftLine', 'historyUndo', 'historyRedo'])
 /** the browser's own commands for a format */
 const FORMAT_INPUT: Record<string, 'b' | 'i' | 'u'> = { formatBold: 'b', formatItalic: 'i', formatUnderline: 'u' }
 const NAV = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
@@ -989,7 +999,7 @@ const elementAt = (root: HTMLElement, x: number, y: number) => (root.getRootNode
 function pointIn(root: HTMLElement, x: number, y: number): [Node, number] | null {
   const scope = root.getRootNode()
   const doc = root.ownerDocument as Document & { caretPositionFromPoint?: (x: number, y: number, o?: { shadowRoots: ShadowRoot[] }) => { offsetNode: Node; offset: number } | null }
-  const at = doc.caretPositionFromPoint?.(x, y, scope instanceof ShadowRoot ? { shadowRoots: [scope] } : undefined)
+  const at = doc.caretPositionFromPoint?.(x, y, isShadow(scope) ? { shadowRoots: [scope] } : undefined)
   if (at) return [at.offsetNode, at.offset]
   const range = doc.caretRangeFromPoint?.(x, y)
   return range ? [range.startContainer, range.startOffset] : null
@@ -1142,12 +1152,7 @@ function domIn(pel: HTMLElement, at: number): [Node, number] {
   return last ? [last, last.textContent?.length ?? 0] : [pick, 0]
 }
 
-/** Selection object that can see into the shadow root containing `node` (web component embeds). */
-export function getSel(node: Node): Selection | null {
-  const rn = node.getRootNode() as (ShadowRoot & { getSelection?: () => Selection | null }) | Document
-  if (typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot && typeof rn.getSelection === 'function') return rn.getSelection()
-  return (node.ownerDocument ?? document).getSelection()
-}
+export { getSel }
 
 interface SelPoints {
   anchorNode: Node | null
@@ -1167,15 +1172,8 @@ export function selIn(root: HTMLElement): Sel | null {
 
 /** both ends of the selection, as nodes inside the shadow root containing `root` when there is one */
 export function selPoints(root: HTMLElement): SelPoints | null {
-  const rn = root.getRootNode()
   const s = getSel(root)
   if (!s) return null
-  if (typeof ShadowRoot !== 'undefined' && rn instanceof ShadowRoot && s.anchorNode && !root.contains(s.anchorNode)) {
-    // standard path for shadow trees (Safari / Firefox / new Chrome)
-    const gc = (s as Selection & { getComposedRanges?: (o: { shadowRoots: ShadowRoot[] }) => StaticRange[] }).getComposedRanges
-    const r = gc?.call(s, { shadowRoots: [rn] })[0]
-    if (r) return { anchorNode: r.startContainer, anchorOffset: r.startOffset, focusNode: r.endContainer, focusOffset: r.endOffset }
-  }
   // Firefox selects the cells of a table dragged over as cells: a range around each one, counted in its row. Read as
   // the selection from the start of the first cell to the end of the last one.
   const row = (n: Node | null) => n?.nodeType === 1 && (n as Element).tagName === 'TR'
@@ -1241,6 +1239,8 @@ export class RichInput {
    */
   private left = false
   private composing: Sel | null = null
+  /** the text composed, as the input method last told it */
+  private composedSoFar = ''
   /** what is composed takes the place of letters the input method took back itself: the reader had a caret there, no selection */
   private takenBack = false
   /** the composition was kept away from a DOM selection: takes its text out of the DOM, selects again what was */
@@ -1260,6 +1260,8 @@ export class RichInput {
   /** A live formatting target remains valid while a focused host control owns DOM focus. */
   private formatTarget: Sel | null = null
   private attachedRoot: HTMLElement | null = null
+  /** the document listened on: the one the root was in when it was attached */
+  private doc: Document | null = null
   private commandSelection: Sel | null = null
   formatting = false
   /** select all: the model selection covers every paragraph, the DOM one only what is rendered (`acts`: when it was made) */
@@ -1321,6 +1323,8 @@ export class RichInput {
     attachedInputs.set(root, this)
     root.addEventListener('beforeinput', this.onBeforeInput)
     root.addEventListener('compositionstart', this.onCompStart)
+    root.addEventListener('compositionupdate', this.onCompUpdate)
+    root.addEventListener('compositionend', this.onTold, true)
     root.addEventListener('compositionend', this.onCompEnd)
     root.addEventListener('keydown', this.onKeyDown)
     root.addEventListener('mousedown', this.onMouseDown)
@@ -1334,6 +1338,7 @@ export class RichInput {
     root.addEventListener('dragstart', this.onDragStart)
     root.addEventListener('drop', this.onDrop)
     // (on the document: the element dragged may be drawn anew before its drag ends)
+    const document = (this.doc = docOf(root))
     document.addEventListener('dragend', this.onDragEnd, true)
     document.addEventListener('selectionchange', this.onSelChange)
     document.addEventListener('pointerup', this.onRelease, true)
@@ -1353,6 +1358,8 @@ export class RichInput {
     if (attachedInputs.get(r) === this) attachedInputs.delete(r)
     r.removeEventListener('beforeinput', this.onBeforeInput)
     r.removeEventListener('compositionstart', this.onCompStart)
+    r.removeEventListener('compositionupdate', this.onCompUpdate)
+    r.removeEventListener('compositionend', this.onTold, true)
     r.removeEventListener('compositionend', this.onCompEnd)
     r.removeEventListener('keydown', this.onKeyDown)
     r.removeEventListener('mousedown', this.onMouseDown)
@@ -1365,6 +1372,7 @@ export class RichInput {
     r.removeEventListener('paste', this.onPaste)
     r.removeEventListener('dragstart', this.onDragStart)
     r.removeEventListener('drop', this.onDrop)
+    const document = this.doc!
     document.removeEventListener('dragend', this.onDragEnd, true)
     document.removeEventListener('selectionchange', this.onSelChange)
     document.removeEventListener('pointerup', this.onRelease, true)
@@ -1562,16 +1570,26 @@ export class RichInput {
 
   /**
    * A key that moves the caret: the start and the end of the document are gone to here (the browser has only the pages
-   * drawn), as is the text of a page not drawn yet; else it is noted, for `keepIn`. True: the caret was moved.
+   * drawn), as is the text of a page not drawn yet, and the start and the end of a line on a Mac; else it is noted, for
+   * `keepIn`. True: the key is done with.
    */
   private stepKey(e: KeyboardEvent, from: Sel | null): boolean {
     this.step = null
     const { host } = this
-    if (!host.goTo || !from || e.altKey && !e.key.startsWith('Arrow')) return false
-    const all = host.all?.()
     const extend = e.shiftKey
     const apple = isApple()
     const mod = e.ctrlKey || e.metaKey
+    // (a Mac's browser scrolls with Home and End, and leaves the caret: here they are those of other platforms)
+    if (apple && !mod && !e.altKey && (e.key === 'Home' || e.key === 'End')) {
+      const s = this.root && this.readSel() && getSel(this.root)
+      if (s) {
+        s.modify(extend ? 'extend' : 'move', e.key === 'Home' ? 'backward' : 'forward', 'lineboundary')
+        this.reveal()
+      } else if (from) host.goTo?.(from)
+      return true
+    }
+    if (!host.goTo || !from || e.altKey && !e.key.startsWith('Arrow')) return false
+    const all = host.all?.()
     const up = e.key === 'Home' || e.key === 'ArrowUp'
     if (all && !e.altKey && mod && (e.key === 'Home' || e.key === 'End' || (apple && e.metaKey && !e.ctrlKey && (up || e.key === 'ArrowDown')))) {
       const f = up ? all.a : all.f
@@ -1682,7 +1700,7 @@ export class RichInput {
     for (;;) {
       if (active.contains(scope)) return null
       const tree = scope.getRootNode()
-      if (!(tree instanceof ShadowRoot)) return active
+      if (!isShadow(tree)) return active
       scope = tree.host
     }
   }
@@ -1828,6 +1846,40 @@ export class RichInput {
     return true
   }
 
+  /**
+   * A place read while an input method composes, found again once the composed text is in the document: paragraphs may
+   * have been joined by then. A paragraph left as it was is looked for; in the one that was written in, or joined on,
+   * what follows the composed text is as far from the paragraph's end as it was. null: the place was composed over.
+   */
+  private carry(sel: Sel | null): () => Sel | null {
+    const root = this.root
+    const composing = this.composing
+    if (!root || !sel || !composing) return () => null
+    const h = this.host
+    const [a, b] = ordered(h, composing)
+    const ends = [sel.a, sel.f].map((at) => {
+      // (the page holds the composed text already, and the document does not yet)
+      const parts = root.querySelectorAll(`[data-pa="${at.pa}"]`)
+      const last = parts[parts.length - 1]
+      const end = last && posFromDom(root, last, last.childNodes.length)
+      return { at, para: h.para(at.pa), fromEnd: end ? end.o - at.o : -1 }
+    })
+    return () => {
+      const caretNow = this.live()?.f
+      const [from, to] = ends.map(({ at, para, fromEnd }): Pos | null => {
+        if (!para) return null
+        const found = h.find?.(para)
+        if (found !== undefined && h.para(found) === para) return { pa: found, o: at.o }
+        if ((h.cmp(at.pa, a.pa) || at.o - a.o) <= 0) return at
+        if (at.pa !== b.pa || (a.pa !== b.pa && at.o < b.o) || fromEnd < 0) return null
+        const pa = found ?? caretNow?.pa
+        const p = pa === undefined ? undefined : h.para(pa)
+        return p && plen(p.runs) >= fromEnd ? { pa: pa!, o: plen(p.runs) - fromEnd } : null
+      })
+      return from && to ? { a: from, f: to } : null
+    }
+  }
+
   private rangeSel(r: StaticRange | Range | undefined): Sel | null {
     if (!r || !this.root) return null
     const a = posFromDom(this.root, r.startContainer, r.startOffset)
@@ -1840,7 +1892,34 @@ export class RichInput {
     this.host.onTyped?.(ordered(this.host, sel)[0], text)
   }
 
-  private onBeforeInput = (e: InputEvent) => {
+  /**
+   * The reader's edits come by these events, and the page is drawn before each handler returns: what comes next, a key in
+   * the same millisecond, finds the caret where the edit left it. React does so by itself for an event it sees in
+   * `window.event`, which is not set for one in a shadow root: in `<office-viewer>` the page was drawn after the keys
+   * that followed, and they acted where the caret had been.
+   */
+  private onBeforeInput = (e: InputEvent) => flushSync(() => this.beforeInput(e))
+  private onKeyDown = (e: KeyboardEvent) => flushSync(() => this.keyPressed(e))
+  private onCopy = (e: ClipboardEvent) => flushSync(() => this.copy(e))
+  private onDrop = (e: DragEvent) => flushSync(() => this.drop(e))
+
+  /**
+   * The end of a composition is also told of from inside a script: as React takes the focused text away or makes it
+   * read-only while it commits, where nothing can be drawn at once, and by a `blur()` or `focus()` of our own or of the
+   * host's. Only an event the browser tells of by itself has the microtask of one listener run before the next one.
+   */
+  private bare = false
+  private onTold = () => {
+    this.bare = false
+    queueMicrotask(() => (this.bare = true))
+  }
+  private onCompEnd = (e: CompositionEvent) => {
+    const end = () => this.endComposition(e.data ?? '')
+    if (this.bare) flushSync(end)
+    else end()
+  }
+
+  private beforeInput(e: InputEvent) {
     const t = e.inputType
     // (the browser tells of a selection a moment after it made it)
     this.keepIn()
@@ -1851,7 +1930,14 @@ export class RichInput {
       else if (t === 'historyRedo') this.host.redo()
       return
     }
-    if (this.composing || t === 'insertCompositionText') {
+    let target: Sel | null | undefined
+    if (this.composing && COMMAND_INPUT.has(t)) {
+      e.preventDefault()
+      // (the command's place is one on the page as it is now; what is composed goes into the document first)
+      const after = this.carry(this.rangeSel(e.getTargetRanges?.()[0]))
+      this.settle()
+      target = after()
+    } else if (this.composing || t === 'insertCompositionText') {
       // (Ctrl+B while composing: for the text composed. Left to the browser it would be written into the page alone)
       const key = FORMAT_INPUT[t]
       if (key) {
@@ -1870,7 +1956,7 @@ export class RichInput {
       return
     }
     e.preventDefault()
-    const target = this.rangeSel(e.getTargetRanges?.()[0])
+    if (target === undefined) target = this.rangeSel(e.getTargetRanges?.()[0])
     const sel = this.live()
     if (!sel) return
     const h = this.host
@@ -1893,12 +1979,10 @@ export class RichInput {
         break
       case 'insertFromPaste':
       case 'insertFromDrop':
-      case 'insertFromYank': {
-        if (e.dataTransfer && h.pasteRich?.(t === 'insertFromDrop' && target ? target : sel, e.dataTransfer)) break
-        const text = e.dataTransfer?.getData('text/plain') ?? e.data ?? ''
-        if (text) opInsert(h, sel, text)
+      case 'insertFromYank':
+        // (what was dropped goes where it was dropped)
+        this.takeIn(t === 'insertFromDrop' && target ? target : sel, e.dataTransfer, e.data)
         break
-      }
       case 'deleteContentBackward':
         del(() => opBackspace(h, sel))
         break
@@ -1942,6 +2026,7 @@ export class RichInput {
     if (this.gone() && this.root) getSel(this.root)?.removeAllRanges()
     const sel = this.live()
     this.composing = sel
+    this.composedSoFar = ''
     const was = this.last
     this.takenBack = !!sel && !!was && !collapsed(sel) && collapsed(was) && holds(sel, was.a)
     this.putBack = this.setAside(sel)
@@ -2001,15 +2086,36 @@ export class RichInput {
     }
   }
 
-  private onCompEnd = (e: CompositionEvent) => {
+  private onCompUpdate = (e: CompositionEvent) => {
+    this.composedSoFar = e.data ?? ''
+  }
+
+  /**
+   * What is composed is put in now, before an edit that is not the input method's (a paste, a cut, Enter): left to the
+   * end of the composition, the paragraph written then would not hold that edit. A browser ends a composition when its
+   * text loses the focus; one that does not tell of it at once has it put in here, and its later end finds nothing.
+   * The page is drawn before the edit goes on: the input method wrote into its elements, and an Undo that follows at once
+   * would give React the paragraph it still believes is there. Taking the focus away and back is the one way a page has
+   * to end a composition, so the host hears a blur and a focus with such an edit.
+   */
+  private settle() {
+    const root = this.root
+    if (!root || !this.composing) return
+    flushSync(() => {
+      root.blur()
+      if (this.composing) this.endComposition(this.composedSoFar)
+    })
+    root.focus({ preventScroll: true })
+  }
+
+  private endComposition(text: string) {
     const sel = this.composing
     this.composing = null
     this.putBack?.()
     this.putBack = null
     if (!sel) return
-    this.justComposed = e.data ?? ''
+    this.justComposed = text
     // always rebuild the paragraph: the IME mutated its DOM
-    const text = e.data ?? ''
     const again = this.takenBack ? newIn(this.host, sel, text) : null
     if (again) {
       opInsert(this.host, again.sel, again.text, { remount: true }, again.again)
@@ -2023,7 +2129,7 @@ export class RichInput {
     this.host.composed?.()
   }
 
-  private onKeyDown = (e: KeyboardEvent) => {
+  private keyPressed(e: KeyboardEvent) {
     this.keepIn()
     if (!MODIFIER_KEYS.has(e.key)) this.press = null
     this.keyDown(e)
@@ -2435,21 +2541,39 @@ export class RichInput {
   /**
    * What was dragged from this text is moved here, in one step. The browser's own way is two edits, a deletion and an
    * insertion, the second at a place read after the first redrew the text, and sometimes only the first: not taken.
-   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point).
+   * A drop from elsewhere is left to it (an `insertFromDrop`, a paste at the point), but in a shadow root: Chrome tells
+   * the host element of that one, not this text, and would write into the page alone.
    */
-  private onDrop = (e: DragEvent) => {
+  private drop(e: DragEvent) {
     const src = this.dragged
     this.dragged = null
     // (a file dropped is not put in here either, but is left to whoever opens files: see `beforeinput`)
     if (this.gone() && !e.dataTransfer?.types.includes('Files')) return e.preventDefault()
-    if (!src || !this.root) return
+    const { root } = this
+    if (!root || (!src && (root.getRootNode() === root.ownerDocument || !e.dataTransfer || e.dataTransfer.types.includes('Files')))) return
     e.preventDefault()
     // (a drop on what is not edited here, a header, a text box, a table in a cell: nothing, as the browser has it)
     const shut = (e.target as Element).closest?.('[contenteditable=false]')
-    if (shut && shut !== this.root && this.root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
-    const to = posAtPoint(this.root, e.clientX, e.clientY)
+    if (shut && shut !== root && root.contains(shut) && (shut.querySelector('p, table') || !shut.closest('[data-pa]'))) return
+    const to = posAtPoint(root, e.clientX, e.clientY)
+    if (!to) return
     const mac = /Mac|iPhone|iPad/.test(navigator.platform)
-    if (to) this.move(src, to, mac ? e.altKey : e.ctrlKey)
+    if (src) return this.move(src, to, mac ? e.altKey : e.ctrlKey)
+    let at: Sel | null = caret(to)
+    if (this.composing) {
+      const after = this.carry(at)
+      this.settle()
+      at = after() ?? this.live()
+    }
+    root.focus({ preventScroll: true })
+    if (at) this.takeIn(at, e.dataTransfer)
+  }
+
+  /** puts in what was pasted, or dropped from elsewhere */
+  private takeIn(at: Sel, data: DataTransfer | null, plain?: string | null) {
+    if (data && this.host.pasteRich?.(at, data)) return
+    const text = data?.getData('text/plain') ?? plain ?? ''
+    if (text) opInsert(this.host, at, text)
   }
 
   /** moves (`copy`: copies) the selection `src` to `to`; into itself, nothing */
@@ -2498,8 +2622,9 @@ export class RichInput {
     if (this.gone()) e.preventDefault()
   }
 
-  private onCopy = (e: ClipboardEvent) => {
+  private copy(e: ClipboardEvent) {
     if (this.gone() && e.type === 'cut') return e.preventDefault()
+    if (e.type === 'cut') this.settle()
     const sel = this.live()
     if (!e.clipboardData || !sel || collapsed(sel)) return
     if (this.host.copy?.(sel, e.clipboardData, e.type === 'cut')) e.preventDefault()

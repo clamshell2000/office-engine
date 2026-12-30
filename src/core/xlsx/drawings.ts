@@ -250,7 +250,7 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
           if ((row![mid * 4] as number) < c0) k = (lo = mid + 1) * 4
           else hi = mid
         }
-        const rowHidden = !!d.rowAttrs.get(rr)?.hidden
+        const rowHidden = d.rowHidden(rr)
         for (let c = c0; c <= c1; c++) {
           while (row && k < row.length && (row[k] as number) < c) k += 4
           const there = !!row && row[k] === c

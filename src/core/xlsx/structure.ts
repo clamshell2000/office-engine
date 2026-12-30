@@ -240,6 +240,8 @@ export function shiftSheet(d: SheetData, sheetName: string, axis: 'row' | 'col',
       const to = r >= at ? r + delta : r
       if (to < maxRows) attrs.set(to, v)
     }
+    // (rows put in are seen, also where a row is seen by having an element)
+    if (d.zeroHeight) for (let r = at; r < Math.min(at + delta, maxRows); r++) attrs.set(r, { shown: true })
     d.rowAttrs = attrs
     const auto = new Map<number, number>()
     for (const [r, px] of d.autoRowH) {
@@ -393,7 +395,7 @@ export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: 
     const ht = like?.auto ? undefined : like?.ht
     const cells: unknown[] = []
     const plain = (c: number) => defaultStyle(d, at, colStyle(c))
-    if (x || ht !== undefined) d.rowAttrs.set(at, { ...(ht !== undefined && { ht }), ...(x && { x }) })
+    if (x || ht !== undefined) d.rowAttrs.set(at, { ...(ht !== undefined && { ht }), ...(x && { x }), ...(d.zeroHeight && { shown: true as const }) })
     const styles = new Map<number, number>()
     const row = d.rows[at - 1]
     if (row) for (let k = 0; k < row.length; k += 4) styles.set(row[k] as number, row[k + 3] as number)
@@ -481,9 +483,7 @@ function shiftFilter(d: SheetData, axis: 'row' | 'col', at: number, delta: numbe
     const [r0, r1] = axis === 'row' ? [at, f.r1 + delta] : [f.r0 + 1, f.r1]
     for (const [r, a] of d.rowAttrs) {
       if (r < r0 || r > r1 || !a.hidden) continue
-      const { hidden: _h, kept: _k, fold: _f, ...rest } = a
-      if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-      else d.rowAttrs.delete(r)
+      d.showRow(r)
     }
     d.filter = undefined
     d.filterCols = new Map()
@@ -588,14 +588,14 @@ export function setColStyle(d: SheetData, c0: number, c1: number, style: (st: nu
 }
 
 /**
- * The rows of r0 to r1 that are shown and have a height of their own to lose. Hidden is what the grid's axis takes for
- * hidden: marked so, or of no height. Where Excel hides the rows the file has no element for (`zeroHeight`), a row that
- * holds nothing but its height keeps it: without it the row would not be written, and Excel would hide it.
+ * The rows of r0 to r1 that are shown (`SheetData.rowHidden`) and have a height of their own to lose. Where the sheet
+ * hides the rows its file has no element for (`zeroHeight`), a row that holds nothing but its height keeps it: the
+ * height is what makes sure the row is written, and so shown by every reader.
  */
 export function rowsWithHeight(d: SheetData, r0: number, r1: number): number[] {
   const out: number[] = []
   for (const [r, a] of d.rowAttrs) {
-    if (r < r0 || r > r1 || a.hidden || a.ht === undefined || Math.round((a.ht * 4) / 3) === 0) continue
+    if (r < r0 || r > r1 || d.rowHidden(r, a) || a.ht === undefined || Math.round((a.ht * 4) / 3) === 0) continue
     if (d.zeroHeight && !d.rows[r]?.length && !a.x && !a.kept) continue
     out.push(r)
   }
@@ -606,8 +606,7 @@ export function rowsWithHeight(d: SheetData, r0: number, r1: number): number[] {
 export function clearRowHeights(d: SheetData, rows: number[]) {
   for (const r of rows) {
     const { ht: _, auto: __, ...rest } = d.rowAttrs.get(r)!
-    if (Object.keys(rest).length) d.rowAttrs.set(r, rest)
-    else d.rowAttrs.delete(r)
+    d.keepRow(r, rest)
     d.dirtyRows.add(r)
   }
 }
@@ -615,7 +614,7 @@ export function clearRowHeights(d: SheetData, rows: number[]) {
 export function setRowHeight(d: SheetData, r0: number, r1: number, px: number) {
   for (let r = r0; r <= r1; r++) {
     const cur = d.rowAttrs.get(r)
-    d.rowAttrs.set(r, px > 0 ? { ht: +(px * 0.75).toFixed(2), ...(cur?.x && { x: cur.x }) } : { ...(cur ?? {}), hidden: true })
+    d.rowAttrs.set(r, px > 0 ? { ht: +(px * 0.75).toFixed(2), ...(cur?.x && { x: cur.x }), ...(d.zeroHeight && { shown: true as const }) } : { ...(cur ?? {}), hidden: true })
     d.dirtyRows.add(r)
   }
 }

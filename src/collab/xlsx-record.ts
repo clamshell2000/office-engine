@@ -120,6 +120,7 @@ const layout = (v: unknown) => {
     opt(v.rows, (l) => list(l, (r) => obj(r) && int(r.r, MAX_TEXT_ROWS) && attrs(r.before) && attrs(r.after))) &&
     opt(v.frozen, (f) => sides(f, panes)) &&
     opt(v.grid, (g) => sides(g, (b) => typeof b === 'boolean')) &&
+    opt(v.zero, (g) => sides(g, (b) => typeof b === 'boolean')) &&
     opt(v.filter, (f) => sides(f, filter))
   )
 }

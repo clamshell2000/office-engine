@@ -560,14 +560,16 @@ function PdfPages({ open, client, initialZoom, notes, onStatus }: { open: Open; 
     const text = ranges.guard(() => texts.range(what.from, what.to)).then(what.join)
     const failed = (x: unknown) => setSaid({ text: `${x instanceof SourceError ? t.pdf.fault[x.fault] : (x as Error).message} ${t.pdf.notCopied}` })
     const again = () => text.then(() => setSaid({ text: t.pdf.copyAgain }), failed)
-    const clipboard = el.ownerDocument.defaultView?.navigator.clipboard
-    if (!clipboard?.write || typeof ClipboardItem === 'undefined') {
+    // (of the window the view is in, and so what is written to it)
+    const view = el.ownerDocument.defaultView
+    const clipboard = view?.navigator.clipboard
+    if (!clipboard?.write || typeof view!.ClipboardItem === 'undefined') {
       setSaid({ text: t.pdf.stillReading })
       return void again()
     }
     setSaid({ text: t.pdf.copying, ms: 60_000 })
     try {
-      const item = new ClipboardItem({ 'text/plain': text.then((s) => new Blob([s], { type: 'text/plain' })) })
+      const item = new view!.ClipboardItem({ 'text/plain': text.then((s) => new view!.Blob([s], { type: 'text/plain' })) })
       void clipboard.write([item]).then(() => setSaid({ text: t.pdf.copied }), again)
     } catch {
       void again()

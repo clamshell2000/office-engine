@@ -53,8 +53,9 @@ import { copySheet } from './sheet-copy'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
 import { declared, dropTableParts, outside, followChange, followParts, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
-import {
+import { rowSays,
   followColumns,
+  followingCells,
   parseRange,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
@@ -63,10 +64,19 @@ import { quoteSheet } from './formula/refs'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER } from './types'
 import { clearedClip, cutFrom, relocationBack, withCleared } from './clip'
+import { replaceInRuns } from './runs'
 
 export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
 
 type Entry = [number, unknown, number]
+/** what *Replace* did to the text of a cell: `places` of `text` say `by`, which makes it `next` */
+interface Replaced {
+  text: string
+  places: [number, number][]
+  by: string
+  next: string
+}
+
 interface CellChange {
   key: number
   prev: Entry | null
@@ -163,6 +173,12 @@ export interface Change {
   rules?: { sheet: number; range?: Range; byRule?: boolean; before: DataValidation[]; after: DataValidation[] }[]
   /** the format (style index) of cells before and after, by cell key; -1: no cell (the change made one to hold a format) */
   restyle?: { keys: Float64Array; before: Int32Array; after: Int32Array }
+  /**
+   * Whole columns formatted: the cells with their column's format go with it, and are not among those of `restyle` (made
+   * where the sheet is read by pages, see `followColumns`); false: each cell is there. A copy that takes the change back
+   * goes by this, not by how it holds the sheet itself.
+   */
+  byColumn?: boolean
   /** rows were hidden or shown by the sheet's filter: the formulas that leave filtered rows out are computed again */
   filtered?: boolean
   /** the change typed the formula that says how the workbook reads the dates such formulas leave open: the day first, or not (it was the other) */
@@ -201,6 +217,7 @@ export interface XRec {
   sort?: { order: number[]; before: [number, string][]; after: [number, string][] }
   cm?: { before: [string, DocComment | null][]; after: [string, DocComment | null][] }
   filtered?: boolean
+  byColumn?: boolean
   dayFirst?: boolean
   styles: Record<number, XfSpec>
 }
@@ -217,6 +234,18 @@ export interface Grown {
   calc: [col: number, prev: string | null, next: string | null][]
   names: [col: number, name: string][]
   cf?: boolean
+}
+
+type Restyle = NonNullable<Change['restyle']>
+
+/** the cells of both, one after the other */
+function restyles(a: Restyle, b: Restyle): Restyle {
+  const keys = new Float64Array(a.keys.length + b.keys.length)
+  const [before, after] = [new Int32Array(keys.length), new Int32Array(keys.length)]
+  keys.set(a.keys), keys.set(b.keys, a.keys.length)
+  before.set(a.before), before.set(b.before, a.keys.length)
+  after.set(a.after), after.set(b.after, a.keys.length)
+  return { keys, before, after }
 }
 
 /** numbers as runs of equal steps: [first, step, count, …] */
@@ -1371,11 +1400,8 @@ export class XlsxEditor {
       const root = t.part ? await this.wb.pkg.xml(t.part, false).catch(() => undefined) : undefined
       kids(kid(root, 'tableColumns'), 'tableColumn').forEach((col, i) => kid(col, 'calculatedColumnFormula') && calculated.add(t.c0 + i))
     }
-    const attrs = d.rowAttrs.get(r)
-    if (attrs?.hidden) {
-      const { hidden: _h, kept: _k, fold: _f, ...rest } = attrs
-      if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-      else d.rowAttrs.delete(r)
+    if (d.rowHidden(r)) {
+      d.showRow(r)
       d.dirtyRows.add(r)
     }
     expandShared(d)
@@ -1532,6 +1558,11 @@ export class XlsxEditor {
    * applied as it was there, whatever this copy holds by now, so that no copy refuses what another applied.
    */
   unchecked = false
+  /**
+   * With `unchecked`: the operation is of a revision (`WHOLE_REV`) at which rows moved in a sheet read by pages went to
+   * the room before anyone was asked, and failed in every copy: in the history of such a room they still do.
+   */
+  asBefore = false
   /** inputs of `setCells` whose edit was asked about as a whole (a clear, a merge) */
   private asked = new WeakSet<CellInput[]>()
 
@@ -1539,6 +1570,12 @@ export class XlsxEditor {
   private denyCut(sheet: number, d: SheetData, edit: CellEdit) {
     const why = !this.unchecked && cutBy(d, this.wb.sheets[sheet].name, edit, this.wb.tables, this.wb.pivots)
     if (why) throw new Error(why)
+  }
+
+  /** rows and columns move in a sheet held whole only: said to who asks for it, done for the room (see `holdWhole`) */
+  private async moving(d: SheetData): Promise<void> {
+    if (this.unchecked && !this.asBefore) return this.holdWhole(d)
+    throw new Error(`Rows and columns cannot be inserted or deleted in a sheet of ${(d.maxRow + 1).toLocaleString()} rows (its rows are read from the file as they are shown)`)
   }
 
   /** `denyCut`, for each operation on a sheet */
@@ -1599,7 +1636,7 @@ export class XlsxEditor {
     const rows: number[] = []
     r1 = lastRowOf({ r0, r1 })
     const filters = this.wb.filters(this.indexOf(d))
-    if (filters.length) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredRow(filters, r, !!d.rowAttrs.get(r)?.hidden)) rows.push(r)
+    if (filters.length) for (const r of d.rowAttrs.keys()) if (r >= r0 && r <= r1 && filteredRow(filters, r, d.rowHidden(r))) rows.push(r)
     return runsOf(rows)
   }
 
@@ -1683,6 +1720,7 @@ export class XlsxEditor {
     for (const given of ops) {
       const op = this.leavingOut(d, given)
       this.guardOp(d, op)
+      if (d.pages && (op.op === 'insertRows' || op.op === 'deleteRows' || op.op === 'insertCols' || op.op === 'deleteCols')) await this.moving(d)
       this.denyCutOp(sheet, d, op)
       await this.denyLinkPart(sheet, d, op)
       if (op.op === 'paste') await this.denyPaste(d, op)
@@ -1976,7 +2014,7 @@ export class XlsxEditor {
       const a = ch.full!.after.rowAttrs.get(r)
       if (!a?.auto) continue
       const { ht: _, auto: __, ...rest } = a
-      if (rest.hidden || rest.x || rest.kept) ch.full!.after.rowAttrs.set(r, rest)
+      if (rowSays(rest)) ch.full!.after.rowAttrs.set(r, rest)
       else ch.full!.after.rowAttrs.delete(r)
     }
     return this.dropHeights(d, { ...ch }, rows)
@@ -2034,11 +2072,10 @@ export class XlsxEditor {
       const a = d.rowAttrs.get(r)
       if (!a?.auto) continue
       const { ht, auto: _, ...rest } = a
-      const after = rest.hidden || rest.x || rest.kept ? rest : null
-      if (after) d.rowAttrs.set(r, after)
-      else d.rowAttrs.delete(r)
+      const after = rowSays(rest) ? rest : null
+      d.keepRow(r, rest)
       d.dirtyRows.add(r)
-      if (ht !== undefined && !a.hidden && Math.round((ht * 4) / 3) !== d.defaultRowH) sized = true
+      if (ht !== undefined && !d.rowHidden(r, a) && Math.round((ht * 4) / 3) !== d.defaultRowH) sized = true
       said ??= new Map(ch.lay?.rows?.map((x) => [x.r, x]))
       const had = said.get(r)
       if (had) had.after = after && { ...after }
@@ -2562,7 +2599,7 @@ export class XlsxEditor {
 
   /** `setCells`; the cells of `asText` take their input as the text it is, not as typing */
   /** `unlink`: cells cleared, which lose their links, also those without a value (`range` of them: the step's, without inputs) */
-  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }): Promise<XlsxEditResult> {
+  private async enter(sheet: number, inputs: CellInput[], opts: EnterOptions, asText?: Set<number>, unlink?: { range: Range; areas: Range[] }, runs?: Map<number, { text: string; is: string }>): Promise<XlsxEditResult> {
     await this.ready()
     const d = this.sheet(sheet)
     const [long] = await this.tooLong(sheet, inputs)
@@ -2629,7 +2666,7 @@ export class XlsxEditor {
         fonts.set(r, font)
         const now = a?.ht !== undefined ? Math.round((a.ht * 4) / 3) : Math.max(d.defaultRowH, font)
         const need = input.split('\n').length * Math.max(d.defaultRowH, Math.round((xfs[st]?.fontPt ?? 11) * 1.6 + 2))
-        if (d.customRowH && need > now && !a?.hidden && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
+        if (d.customRowH && need > now && !d.rowHidden(r, a) && !d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1)) {
           rowsBefore ??= layoutState(d).rowAttrs
           setRowHeight(d, r, r, Math.max(need, font))
         }
@@ -2638,7 +2675,10 @@ export class XlsxEditor {
       if (e && fresh.has(key)) e[2] = (ed ??= await this.styles()).derive(e[2], LINK_LOOK)
       const had = d.xtra.size ? d.xtra.get(key) : undefined
       // (what is typed has the decimal mark of the text file, also where the same number had the other one)
-      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark ? { x: { prev: had } } : {}) })
+      // (the parts of a rich text replaced in go with the text they were made for, and with no other)
+      const rich = runs?.get(key)
+      const made = rich && !f && e?.[0] === T_STR && e[1] === rich.text ? { t: T_STR, v: e[1], is: rich.is } : undefined
+      changes.push({ key, prev, prevF: d.formulas.get(key), next: e, nextF: f, ...(had?.mark || made ? { x: { prev: had, ...(made ? { next: made } : {}) } } : {}) })
       range.r0 = Math.min(range.r0, r)
       range.c0 = Math.min(range.c0, c)
       range.r1 = Math.max(range.r1, r)
@@ -3309,9 +3349,40 @@ export class XlsxEditor {
     }
     for (const [x, list] of spans) {
       const mine = x === d ? edited : []
-      // (an operation of a room is applied as it was where it was made: not refused here for the room it takes)
-      await (this.unchecked ? x.pages!.ensureAll([...list, ...mine], [], lease) : x.pages!.ensureAll(list, mine, lease))
+      if (!this.unchecked) {
+        await x.pages!.ensureAll(list, mine, lease)
+        continue
+      }
+      // An operation of a room is applied as it was where it was made: not refused here for the memory it takes. The rows
+      // it writes are needed, all of the sheet if it must be; those a formula reads are where they fit (`recompute` says
+      // of the others that they do not).
+      const spans = [[...list, ...mine], mine].find((s) => x.pages!.fits(s))
+      if (spans) await x.pages!.ensureAll(spans, [], lease)
+      else await this.holdWhole(x)
     }
+  }
+
+  /** the sheets, read from their files by pages before, that an operation of a room had held whole (see `holdWhole`) */
+  private madeWhole = new Set<SheetData>()
+
+  /**
+   * `d`, whose rows are read from its file by pages, is held whole from here on: for an operation of the room that moves
+   * its rows, or writes more of them than the pages may hold. It was made by someone who has the sheet whole: who joined
+   * from a snapshot, a workbook, has no text file to read pages of. A copy that left it out would hold another document.
+   */
+  private async holdWhole(d: SheetData): Promise<void> {
+    await d.pages?.all()
+    if (!d.pages) return
+    d.pages = undefined
+    this.madeWhole.add(d)
+  }
+
+  /** the sheets that are held whole since this was asked last, their formulas computed again: some read more than there was room for */
+  tookWhole(): { sheets: number[]; recalc: number[] } | undefined {
+    if (!this.madeWhole.size) return
+    const sheets = [...this.madeWhole].map((d) => this.indexOf(d)).filter((i) => i >= 0)
+    this.madeWhole.clear()
+    return { sheets, recalc: this.recalcAll() }
   }
 
   /** what the edit under way has brought into memory, to stay there until it is made */
@@ -3540,6 +3611,7 @@ export class XlsxEditor {
     // (the new formats are read first: the step looks at what they ask of a row's height)
     const added = this.restyled(ed, before)
     const res = this.record(sheet, [], range, lay && layoutDelta(lay, layoutState(d)), restyle)
+    if (wholeCols) this.undoStack[this.undoStack.length - 1].byColumn = follows
     res.styles = added
     return skipping(res, skip)
   }
@@ -3733,10 +3805,16 @@ export class XlsxEditor {
       }
     }
     // (before the cells with a format of their own are given theirs: see `format`)
-    if (d.pages && ch.lay?.cols) {
+    if (ch.lay?.cols && (ch.byColumn ?? !!d.pages)) {
       const cols = layoutState(d).colInfo!
       applyDelta(d, { cols: ch.lay.cols }, which)
-      followColumns(d.rows, cols, d.colInfo)
+      if (d.pages) followColumns(d.rows, cols, d.colInfo)
+      else {
+        // (in a sheet held whole each is a cell given another format: written so, and rolled back so)
+        const cells = followingCells(d.rows, cols, d.colInfo)
+        if (which === 'prev') this.restyle(d, cells, 'next')
+        else [ch.restyle, ch.byColumn] = [ch.restyle ? restyles(cells, ch.restyle) : cells, false]
+      }
     }
     if (ch.restyle) this.restyle(d, ch.restyle, which)
     this.apply(d, ch.cells, which)
@@ -3847,7 +3925,10 @@ export class XlsxEditor {
     // whole column are more than fit. A sort moves every one.)
     if (d.pages) {
       const rows = [...new Set([...ch.cells.map((c) => c.key), ...(ch.restyle?.keys ?? [])].map((k) => Math.floor(k / MAX_COL)))]
-      await this.hold([...rows.map((r) => ({ sheet: ch.sheet, r0: r, r1: r })), ...(ch.sort ? [{ sheet: ch.sheet, r0: ch.range.r0, r1: ch.range.r1 }] : [])])
+      const spans = [...rows.map((r): [number, number] => [r, r]), ...(ch.sort ? [[ch.range.r0, ch.range.r1] as [number, number]] : [])]
+      // (its pages are those of edited rows already: only a step of somebody else's asks for room)
+      if (this.unchecked) await this.hold([], d, spans)
+      else await this.hold(spans.map(([r0, r1]) => ({ sheet: ch.sheet, r0, r1 })))
     }
     // Only the cells that still hold what this change left in them: one somebody changed since is theirs (undoing
     // a change of one's own does not take away what others typed after it).
@@ -3929,6 +4010,7 @@ export class XlsxEditor {
         after: which === 'prev' ? ch.restyle.before : ch.restyle.after,
       },
       filtered: ch.filtered,
+      byColumn: ch.byColumn,
       parts: ch.parts && (which === 'prev' ? ch.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : ch.parts),
       grown: ch.grown,
       book: ch.book && (which === 'prev' ? { before: ch.book.after, after: ch.book.before } : ch.book),
@@ -4042,6 +4124,7 @@ export class XlsxEditor {
     if (ch.moved) out.moved = ch.moved
     if (ch.cm) out.cm = ch.cm
     if (ch.filtered) out.filtered = true
+    if (ch.byColumn !== undefined) out.byColumn = ch.byColumn
     if (ch.dayFirst !== undefined) out.dayFirst = ch.dayFirst
     if (ch.sheetwide) out.sheetwide = true
     return out
@@ -4261,6 +4344,7 @@ export class XlsxEditor {
       ch.cm = { before: was, after: now }
     }
     if (x.filtered) ch.filtered = true
+    if (typeof x.byColumn === 'boolean') ch.byColumn = x.byColumn
     if (typeof x.dayFirst === 'boolean') ch.dayFirst = x.dayFirst
     if (x.sheetwide) ch.sheetwide = true
     if (!ok) return undefined
@@ -4321,7 +4405,7 @@ export class XlsxEditor {
     const d = this.sheet(sheet)
     const rowSizes = rowSizesOf(d)
     return {
-      sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW,
+      sheet, rows: d.maxRow + 1, cols: d.maxCol + 1, rowSizes, done: true, colInfo: d.colInfo, defaultColW: d.defaultColW, ...(d.zeroHeight ? { zeroHeight: true } : {}),
       defaultRowH: d.defaultRowH, frozen: d.frozen, gridLines: d.gridLines, merges: d.merges, filter: sheetFilter(d), tableFilters: this.wb.tableFilters(sheet), tableEnds: this.wb.tableEnds(sheet),
     }
   }
@@ -4406,7 +4490,7 @@ export class XlsxEditor {
       case 'deleteRows':
       case 'insertCols':
       case 'deleteCols': {
-        if (d.pages) throw new Error(`Rows and columns cannot be inserted or deleted in a sheet of ${(d.maxRow + 1).toLocaleString()} rows (its rows are read from the file as they are shown)`)
+        if (d.pages) await this.moving(d)
         const others = await this.allSheets()
         const axis = op.op.endsWith('Rows') ? 'row' : 'col'
         if (op.op.startsWith('insert') && overflows(d, axis, op.at, op.n)) {
@@ -4500,41 +4584,49 @@ export class XlsxEditor {
             : op.mode === 'across'
               ? Array.from({ length: R.r1 - R.r0 + 1 }, (_, i) => ({ r0: R.r0 + i, r1: R.r0 + i, c0: R.c0, c1: R.c1 }))
               : Array.from({ length: R.c1 - R.c0 + 1 }, (_, i) => ({ r0: R.r0, r1: R.r1, c0: R.c0 + i, c1: R.c0 + i }))
-        // (merged, the cells of a block but its first lose their values)
-        if (op.op === 'merge') await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !blocks.some((b) => r === b.r0 && c === b.c0))
+        // like Excel: only the top-left value of each merged block survives
+        const clear: CellInput[] = []
+        if (op.op === 'merge') {
+          const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
+          await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
+          // (read off the file where the rows are not in memory: those that lose nothing need no room there)
+          await this.cellsIn(d, R, [], (r, row, k) => {
+            const c = row[k] as number
+            if (row[k + 2] !== '' && !stays(r, c)) clear.push({ r, c, input: '' })
+          })
+        }
+        const redo = this.redoStack
         const res = lay(() => {
           setMerge(d, R, false)
           if (op.op === 'merge') for (const b of blocks) setMerge(d, b, true)
         }, R)
-        if (op.op === 'merge') {
-          // like Excel: only the top-left value of each merged block survives
-          const clear: CellInput[] = []
-          for (const b of blocks)
-            for (let r = b.r0; r <= b.r1; r++)
-              for (let c = b.c0; c <= b.c1; c++) if ((r !== b.r0 || c !== b.c0) && getEntry(d, r, c) && getEntry(d, r, c)?.[1] !== '') clear.push({ r, c, input: '' })
-          if (clear.length) {
-            this.asked.add(clear)
+        if (clear.length) {
+          this.asked.add(clear)
+          try {
             await this.enter(sheet, clear, {})
-            const last = this.undoStack.pop()!
-            const merged = this.undoStack[this.undoStack.length - 1]
-            merged.cells = last.cells
-            // (and with the values the links of the cells, for Undo too)
-            Object.assign(merged, { links: last.links, relinked: last.relinked })
-            if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
+          } catch (e) {
+            // (refused, for a formula that reads them reads more rows than fit, say: nothing is merged either)
+            this.undoOne()
+            this.redoStack = redo
+            throw e
           }
+          const last = this.undoStack.pop()!
+          const merged = this.undoStack[this.undoStack.length - 1]
+          merged.cells = last.cells
+          // (and with the values the links of the cells, for Undo too)
+          Object.assign(merged, { links: last.links, relinked: last.relinked })
+          if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
         }
         return res
       }
       case 'hideRows':
         return lay(() => {
+          // (rows hidden because the file does not list them, shown to the last one there is: said of the sheet, or
+          // each of its rows would be written)
+          if (!op.hidden && d.zeroHeight && op.b >= d.rowLimit - 1 && op.a < d.rowLimit / 2) return d.showFrom(op.a)
           for (let r = op.a; r <= op.b; r++) {
-            const cur = d.rowAttrs.get(r)
-            if (op.hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
-            else if (cur) {
-              const { hidden: _h, kept: _k, fold: _f, ...rest } = cur
-              if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-              else d.rowAttrs.delete(r)
-            }
+            if (op.hidden) d.rowAttrs.set(r, { ...(d.rowAttrs.get(r) ?? {}), hidden: true })
+            else d.showRow(r)
             d.dirtyRows.add(r)
           }
         })
@@ -4558,7 +4650,7 @@ export class XlsxEditor {
           for (const [a, b] of op.show) {
             if (rows) {
               for (let r = a; r <= b; r++) {
-                if (!d.rowAttrs.get(r)?.hidden || stays(r)) continue
+                if (!d.rowHidden(r) || stays(r)) continue
                 hideRow(d, r, false)
                 back.push(r)
               }
@@ -4575,8 +4667,7 @@ export class XlsxEditor {
             const x = on ? { ...rest, collapsed: '1' } : rest
             const { x: _x, ...bare } = cur ?? {}
             const next = Object.keys(x).length ? { ...bare, x } : bare
-            if (Object.keys(next).length) d.rowAttrs.set(i, next)
-            else d.rowAttrs.delete(i)
+            d.keepRow(i, next)
             d.dirtyRows.add(i)
           }
         })
@@ -4762,7 +4853,7 @@ export class XlsxEditor {
     return pass.map((p, i) => {
       const a = d.rowAttrs.get(f.r0 + 1 + i)
       // (a row that is shown passes them all, whatever its cells hold by now: a filter is not applied again by itself)
-      if (!a?.hidden) return 0
+      if (!d.rowHidden(f.r0 + 1 + i, a)) return 0
       return said && (p || a?.kept) ? 1 : fails[i]
     })
   }
@@ -5040,11 +5131,12 @@ export class XlsxEditor {
       if (!row || inRuns(skip, r)) return
       for (let k = colAt(row, R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) each(r, row, k)
     }
-    if (d.pages) {
+    const { pages } = d
+    if (pages) {
       // a sheet read from its file by pages: each page read for the look
-      const size = d.pages.size
+      const { size } = pages
       for (let p = Math.floor(R.r0 / size); p * size <= R.r1; p++) {
-        const rows = await d.pages.peek(p)
+        const rows = await pages.peek(p)
         for (let k = 0; k < rows.length; k++) if (p * size + k >= R.r0 && p * size + k <= R.r1) scan(p * size + k, rows[k])
       }
     } else for (let r = R.r0; r <= R.r1; r++) scan(r, d.rows[r])
@@ -5344,6 +5436,8 @@ export class XlsxEditor {
     const asText = new Set<number>()
     /** cells that say what they are to say already */
     const same = new Set<number>()
+    /** where in the text of a cell it was replaced, for the parts of a rich text (see `replacedRuns`) */
+    const changedAt = new Map<number, Replaced>()
     const found = at ? [] : (await this.wb.find(sheet, query, opts, { limit: 1e9 })).matches
     const signs = signsOf(opts.shown)
     // (matched as `find` matches: the same spaces count as one)
@@ -5359,13 +5453,15 @@ export class XlsxEditor {
         const t = spaced(text, signs)
         let next = text
         let all = false
+        let places: [number, number][]
         if (opts.whole) {
           if (!q.has(comparable(t, opts.matchCase), true)) continue
           next = by
+          places = [[0, t.length]]
           all = true
         } else {
           // from the last match on, so that the positions of the others stay
-          const places = q.all(t)
+          places = q.all(t)
           if (!places.length) continue
           for (const [from, to] of places.reverse()) next = next.slice(0, from) + by + next.slice(to)
           all = places.length === 1 && places[0][0] === 0 && places[0][1] === t.length
@@ -5381,6 +5477,7 @@ export class XlsxEditor {
         // would be another date, or a text no sum counts; one of which a part is no date any more stays)
         else if (now || (all && !digitsOnly(next))) inputs.push({ r, c, input: now?.input ?? next })
         if (now && 'text' in now && now.text) asText.add(r * MAX_COL + c)
+        if (!f) changedAt.set(r * MAX_COL + c, { text, places, by, next })
         break
       }
     }
@@ -5404,7 +5501,7 @@ export class XlsxEditor {
     /** the numbers the cells hold: one may change with nothing of it shown (1.234 as 1.2) */
     const numbers = () => typed.map(({ r, c }) => [getEntry(d, r, c)].map((e) => (e?.[0] === T_NUM ? e[1] : undefined))[0])
     const were = numbers()
-    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText), skip)
+    const res = skipping(await this.enter(sheet, typed, { year: 0 }, asText, undefined, await this.replacedRuns(d, typed, changedAt)), skip)
     if (at) return res
     // What was found and has the same text as before is left as it is: not a formula that shows the new text with a cell
     // it reads, also where the old one is part of that; and a number typed over by one that reads the same (1 by 01).
@@ -5416,6 +5513,31 @@ export class XlsxEditor {
     // (those left for their length are named, not counted with the rest)
     for (const { r, c } of long) stayed.delete(r * MAX_COL + c)
     return { ...res, replaced: { cells: changed, left: stayed.size, ...(longAt.length ? { long: longAt } : {}) } }
+  }
+
+  /** of the cells `typed` whose text has parts with fonts of their own: those parts once it is replaced in them */
+  private async replacedRuns(d: SheetData, typed: CellInput[], changedAt: Map<number, Replaced>): Promise<Map<number, { text: string; is: string }>> {
+    const inline: [number, string, Replaced][] = []
+    const shared: [number, number, Replaced][] = []
+    for (const { r, c } of typed) {
+      const key = r * MAX_COL + c
+      const was = changedAt.get(key)
+      const e = was && getEntry(d, r, c)
+      if (!was || !e) continue
+      if (e[0] === T_SST && this.wb.rich.has(e[1] as number) && this.wb.sst[e[1] as number] === was.text) shared.push([key, e[1] as number, was])
+      else if (e[0] === T_STR && e[1] === was.text) {
+        const is = xtraOf(d.xtra, key, T_STR, e[1])?.is
+        if (is) inline.push([key, is, was])
+      }
+    }
+    const read = await this.wb.sharedRuns(new Set(shared.map(([, i]) => i)))
+    for (const [key, i, was] of shared) inline.push([key, read.get(i) ?? '', was])
+    const out = new Map<number, { text: string; is: string }>()
+    for (const [key, xml, { text, places, by, next }] of inline) {
+      const is = replaceInRuns(xml, text, places, by)
+      if (is !== undefined) out.set(key, { text: next, is })
+    }
+    return out
   }
 
   private async fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): Promise<XlsxEditResult> {
@@ -5694,7 +5816,7 @@ export class XlsxEditor {
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
     if (!fixed) {
       // (rows hidden by the filter, or by hand, stay where they are)
-      const shown = order.filter((i) => !d.rowAttrs.get(range.r0 + i)?.hidden)
+      const shown = order.filter((i) => !d.rowHidden(range.r0 + i))
       const to = shown.slice()
       shown.sort((x, y) => {
         const a = rank[x]
@@ -5746,7 +5868,7 @@ export class XlsxEditor {
    */
   private sortHidden(d: SheetData, range: Range, order: number[]): Change['lay'] {
     // (the sheet's own filter: a table's is never changed here)
-    const was = order.map((_, i) => filteredRow(d.filter ? [d.filter] : [], range.r0 + i, !!d.rowAttrs.get(range.r0 + i)?.hidden))
+    const was = order.map((_, i) => filteredRow(d.filter ? [d.filter] : [], range.r0 + i, d.rowHidden(range.r0 + i)))
     const f = d.filter
     if (!f || ![...d.filterCols.keys()].some((c) => c >= range.c0 && c <= range.c1) || order.every((x, i) => was[x] === was[i])) return undefined
     const before = layoutState(d)
@@ -5872,7 +5994,8 @@ export class XlsxEditor {
     const cells = (x: SheetData) => x.rows.reduce((n, row) => n + (row ? row.length >> 2 : 0), 0)
     // (what is being made of the copy counts as three times its cells, beside all that are there: copies made before too)
     const room = () => 4 * COPY_CELLS - [...this.wb.sheetsData.values()].reduce((n, x) => n + cells(x), 0)
-    if (d.pages || (d.fromText && 3 * cells(d) > room())) throw new Error(COPY_LARGE)
+    // (somebody else's copy is made here too: they had room for it)
+    if (d.pages || (!this.unchecked && d.fromText && 3 * cells(d) > room())) throw new Error(COPY_LARGE)
     if (this.wb.loaders.has(this.wb.sheets[index].path) || needsWrite(d)) this.wb.denyPartial(index)
   }
 
@@ -5995,6 +6118,8 @@ export class XlsxEditor {
       case 'duplicate': {
         const src = sheets[op.index]
         if (!src) throw new Error(`No sheet #${op.index}`)
+        const paged = this.wb.sheetsData.get(op.index)
+        if (this.unchecked && paged?.pages) await this.holdWhole(paged)
         this.denyCopy(op.index)
         // the sheet as it is now: its XML with the edits made here written in (what a save would write)
         const sd = this.wb.sheetsData.get(op.index)
@@ -6392,8 +6517,22 @@ export class XlsxEditor {
     const res = await this.bookOp({ op: 'add', name: base, after }, async (d, report) => {
       await loadDelimited(d, { ...imp, styles, styleOf }, report)
       restyle()
+      await this.computeImported()
     })
+    // (formulas that read the new sheet by its place wait for its rows: brought in now, shown or not)
+    const at = this.wb.sheets.findIndex((s) => s.path === res.added)
+    if (at >= 0 && this.wb.calc.readsSheetOrder()) void this.wb.loadSheet(at, () => {})
     return added.length ? { ...res, styles: [...added, ...(res.styles ?? [])] } : res
+  }
+
+  /**
+   * The rows of an imported file are in: the formulas that read sheets by their order (a 3-D reference over the new
+   * one) were computed when it was added, without them.
+   */
+  private async computeImported(): Promise<void> {
+    if (!this.wb.calc.readsSheetOrder()) return
+    const { recalc } = await this.recompute({ recalc: [...this.wb.calc.resorted()] } as Partial<XlsxEditResult> as XlsxEditResult)
+    this.wb.valuesChanged(recalc ?? [])
   }
 
   // ---------------------------------------------------------------- save
@@ -7107,17 +7246,12 @@ function blockOf(given: FmtBlock, runs: Range[] | { r0: number; r1: number }[], 
 /** the last row a paste writes */
 
 /** whether a change of the layout hides or shows rows */
-const rehid = (lay: LayoutDelta | undefined) => !!lay?.rows?.some((x) => !!x.before?.hidden !== !!x.after?.hidden)
+const rehid = (lay: LayoutDelta | undefined) => !!lay?.zero || !!lay?.rows?.some((x) => !!x.before?.hidden !== !!x.after?.hidden || !!x.before?.shown !== !!x.after?.shown)
 
 function hideRow(d: SheetData, r: number, hidden: boolean) {
-  const cur = d.rowAttrs.get(r)
-  if (!!cur?.hidden === hidden) return
-  if (hidden) d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true })
-  else {
-    const { hidden: _h, kept: _k, fold: _f, ...rest } = cur!
-    if (rest.ht !== undefined || rest.x) d.rowAttrs.set(r, rest)
-    else d.rowAttrs.delete(r)
-  }
+  if (d.rowHidden(r) === hidden) return
+  if (hidden) d.rowAttrs.set(r, { ...(d.rowAttrs.get(r) ?? {}), hidden: true })
+  else d.showRow(r)
   d.dirtyRows.add(r)
 }
 
@@ -7127,8 +7261,9 @@ function hideRow(d: SheetData, r: number, hidden: boolean) {
  */
 function foldRow(d: SheetData, r: number, shut: RowRuns) {
   const cur = d.rowAttrs.get(r)
-  if (cur?.hidden && (cur.fold || inRuns(shut, r))) return
-  d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true, fold: cur?.hidden ? 'was' : 'hid' })
+  const hidden = d.rowHidden(r, cur)
+  if (hidden && (cur?.fold || inRuns(shut, r))) return
+  d.rowAttrs.set(r, { ...(cur ?? {}), hidden: true, fold: hidden ? 'was' : 'hid' })
   d.dirtyRows.add(r)
 }
 
@@ -7252,14 +7387,21 @@ class RowPatcher {
   private newRow(r: number): string {
     const cols = this.d.rewrite.has(r) ? this.modelCols(r) : [...(this.rowCols.get(r) ?? [])].sort((a, b) => a - b)
     const cells = cols.map((c) => cellXml(this.d, r, c, this.P, this.wb)).join('')
-    const attrs = this.rowAttrXml(r)
-    return cells || attrs ? `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>` : ''
+    const attrs = this.rowAttrXml(r, !!cells)
+    return cells || attrs || this.listed(r) ? `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>` : ''
   }
 
-  private rowAttrXml(r: number): string {
+  /** whether row `r` is shown by having an element (`zeroHeight`): it is written though it says nothing */
+  private listed(r: number): boolean {
+    return this.d.zeroHeight && !this.d.rowHidden(r)
+  }
+
+  /** `held`: the row holds cells */
+  private rowAttrXml(r: number, held: boolean): string {
     const a = this.d.rowAttrs.get(r)
-    if (!a) return ''
-    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (a.hidden ? ' hidden="1"' : '') + attrsXml(a.x)
+    // (where rows without an element are hidden, one written for its cells alone has to say that it is)
+    if (!a) return held && this.d.zeroHeight ? ' hidden="1"' : ''
+    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (this.d.rowHidden(r, a) ? ' hidden="1"' : '') + attrsXml(a.x)
   }
 
   private before(r: number): string {
@@ -7281,8 +7423,8 @@ class RowPatcher {
     for (let r = 0; r <= last; r++) {
       if (d.pages && r % size === 0) await d.pages.ensure(r, r + size - 1)
       const row = d.rows[r]
-      const attrs = this.rowAttrXml(r)
-      if (!row?.length && !attrs) continue
+      const attrs = this.rowAttrXml(r, !!row?.length)
+      if (!row?.length && !attrs && !this.listed(r)) continue
       let cells = ''
       if (row) {
         const cols: number[] = []
@@ -7377,6 +7519,8 @@ class RowPatcher {
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
     }
+    // (shown to its last row, see `SheetData.showFrom`)
+    if (!d.zeroHeight) h = h.replace(new RegExp(`(<${P}sheetFormatPr\\b[^>]*?)\\s+zeroHeight\\s*=\\s*(?:"[^"]*"|'[^']*')`), '$1')
     // (a reader may go by it: what the sheet holds now. A sheet that says none gets none.)
     const dimension = new RegExp(`<${P}dimension\\b[^>]*?(?:/>|>\\s*</${P}dimension>)`)
     return h.replace(dimension, (was) => `<${P}dimension ref="${usedRange(d, /\sref="([^"]*)"/.exec(was)?.[1])}"/>`)
@@ -7599,7 +7743,7 @@ class RowPatcher {
       const a = this.d.rowAttrs.get(r)
       setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
       setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
-      setAttr(row, 'hidden', a?.hidden ? '1' : undefined)
+      setAttr(row, 'hidden', this.d.rowHidden(r, a) ? '1' : undefined)
       setAttr(row, 'collapsed', a?.x?.collapsed)
       // (the format of the row itself, when it has one)
       if (a?.x?.s !== undefined) {
@@ -7614,7 +7758,7 @@ class RowPatcher {
       if (cells) row.c.unshift(cells)
       // (written as a row made here is, `newRow`: with an end tag also when it holds no cell)
       row.self = false
-      return bare(row) ? '' : serialize(nodes)
+      return bare(row) && !this.listed(r) ? '' : serialize(nodes)
     }
     const cols = [...(this.rowCols.get(r) ?? [])].sort((a, b) => a - b)
     // index existing cells by column (the cell read last of a column is the cell, as the reader has it)
@@ -7663,7 +7807,7 @@ class RowPatcher {
       for (const ins of inserts) cells.push([ins.c, ins.node])
       row.c = cells.sort((a, b) => a[0] - b[0]).map((x) => x[1])
       row.self = false
-      return bare(row) ? '' : serialize(nodes)
+      return bare(row) && !this.listed(r) ? '' : serialize(nodes)
     }
     if (inserts.length) {
       // place new cells before the first existing cell with a greater column, in column order (cells out of order are not a workbook)
@@ -7676,7 +7820,7 @@ class RowPatcher {
       }
       row.self = false
     }
-    return bare(row) ? '' : serialize(nodes)
+    return bare(row) && !this.listed(r) ? '' : serialize(nodes)
   }
 }
 

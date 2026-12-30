@@ -4,6 +4,8 @@ import { useBrowser, viewer } from './harness'
 
 useBrowser()
 
+const MODK = process.platform === 'darwin' ? 'Meta' : 'Control'
+
 const LONG = 'Taxi from the airport to the customer office and back again'
 const WRAP =
   '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
@@ -225,6 +227,86 @@ describe('rows and columns are fitted to the last one that is meant (#721)', () 
       await undo()
       expect((await until((h) => !h.size)).size).toBe(0)
       expect(await xml()).not.toContain(' s="1"')
+      expect(v.errors).toEqual([])
+    })
+  }
+})
+
+describe('row heights after Wrap text, and rows a file does not list (#1156)', () => {
+  test('a cell merged over several rows says the height of none', async () => {
+    const rows = `<row r="1">${text('A1', `${LONG} ${LONG} ${LONG}`)}</row><row r="2"/><row r="3"/><row r="4"/><row r="5">${text('A5', LONG)}</row>`
+    const { v, xml, until } = await open(rows, '<sheetFormatPr defaultRowHeight="15" customHeight="1"/>', '', '<mergeCells count="1"><mergeCell ref="A1:A4"/></mergeCells>')
+    await v.page.locator('.de-head-c[data-col="0"]').click()
+    await v.btn('Wrap text').click()
+    // (the row below, not merged, is fitted: the heights are written by then)
+    const h = await until((h) => h.has(5))
+    expect([...h.keys()]).toEqual([5])
+    expect(await xml()).toContain('<mergeCell ref="A1:A4"/>')
+    expect(v.errors).toEqual([])
+  })
+
+  test('a column made wider while rows are fitted: every row is measured for the new width', async () => {
+    const rows = many(20_000, (r) => `<row r="${r}">${text(`A${r}`, `${LONG} ${LONG}`)}</row>`)
+    const { v, heights, until } = await open(rows, '<sheetFormatPr defaultRowHeight="15" customHeight="1"/>')
+    await v.page.locator('.de-head-c[data-col="0"]').click()
+    const grip = (await v.page.locator('.de-grip-c[data-grip-col="0"]').boundingBox())!
+    await v.btn('Wrap text').click()
+    // (once the cells wrap the rows are being measured; a moment of that passes before the column is dragged)
+    await v.page.waitForFunction(() => [...document.querySelectorAll('.de-cell')].some((e) => getComputedStyle(e).whiteSpace === 'pre-wrap'), null, { polling: 20 })
+    await v.page.waitForTimeout(100)
+    await v.page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2)
+    await v.page.mouse.down()
+    await v.page.mouse.move(grip.x + 300, grip.y + grip.height / 2)
+    await v.page.mouse.up()
+    await until((h) => h.has(20_000))
+    const h = await heights()
+    expect(new Set(h.values()).size).toBe(1)
+    expect(h.size).toBe(20_000)
+    // (for the 140 px it had they would be several lines higher)
+    expect(h.get(1)).toBeLessThan(50)
+    expect(v.errors).toEqual([])
+  })
+
+  test('the grid shows the listed rows alone under zeroHeight, and Unhide gives the others back', async () => {
+    const { v, xml } = await open(`<row r="1">${text('A1', 'one')}</row><row r="2"/><row r="4">${text('A4', 'four')}</row>`, '<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/>')
+    const shown = () => v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-head-r')].filter((e) => e.getBoundingClientRect().height > 1).map((e) => Number(e.dataset.row) + 1).sort((a, b) => a - b))
+    expect(await shown()).toEqual([1, 2, 4])
+    await v.page.locator('.de-head-r[data-row="0"]').click()
+    await v.page.locator('.de-head-r[data-row="3"]').click({ modifiers: ['Shift'] })
+    await v.page.locator('.de-head-r[data-row="1"]').click({ button: 'right' })
+    await v.page.getByRole('menuitem', { name: 'Unhide rows' }).click()
+    await v.page.waitForFunction(() => document.querySelector('.de-head-r[data-row="2"]')?.getBoundingClientRect().height === 20)
+    expect(await shown()).toEqual([1, 2, 3, 4])
+    expect(await xml()).toContain('<row r="3"')
+    expect(v.errors).toEqual([])
+  })
+
+  for (const [what, head, cols] of [
+    ['rows a file does not list', '<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/>', ''],
+    ['columns hidden to the end of the sheet', '<sheetFormatPr defaultRowHeight="15" zeroHeight="1"/>', '<col min="3" max="16384" width="9" hidden="1"/>'],
+  ] as const) {
+    test(`no key moves the selection to a cell that does not show: ${what}`, async () => {
+      const { v } = await open(`<row r="1">${text('A1', 'one')}${text('B1', 'b')}</row><row r="2">${text('A2', 'two')}</row>`, head, cols)
+      const at = () => v.page.locator('.de-fx-ref').innerText()
+      const press = async (...keys: string[]) => {
+        for (const k of keys) await v.page.keyboard.press(k)
+        return at()
+      }
+      await v.clickCell('A2')
+      expect(await press('ArrowDown')).toBe('A2')
+      expect(await press('PageDown')).toBe('A2')
+      expect(await press(`${MODK}+ArrowDown`)).toBe('A2')
+      await v.page.keyboard.type('typed')
+      expect(await press('Enter')).toBe('A2')
+      expect(await press('ArrowUp', 'ArrowUp')).toBe('A1')
+      expect(await press('PageDown')).toBe('A2')
+      if (cols) {
+        await v.clickCell('B1')
+        expect(await press('ArrowRight')).toBe('B1')
+        expect(await press('Tab')).toBe('B1')
+        expect(await press(`${MODK}+ArrowRight`)).toBe('B1')
+        expect(await press('Alt+PageDown')).toBe('B1')
+      }
       expect(v.errors).toEqual([])
     })
   }

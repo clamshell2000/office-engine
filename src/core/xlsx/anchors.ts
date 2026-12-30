@@ -56,6 +56,13 @@ export class Lines {
 
   /** the line `at` falls in, and how far into it */
   find(at: number): [number, number] {
+    // (past the last line with a size where the others have none: the line after it, not the last of the sheet)
+    if (!this.def && at >= this.start(this.count - 1)) {
+      let k = this.spans.length - 1
+      while (k >= 0 && !this.spans[k][2]) k--
+      const i = k < 0 ? 0 : Math.min(this.spans[k][1] + 1, this.count - 1)
+      return [i, Math.max(0, at - this.start(i))]
+    }
     let lo = 0
     let hi = this.count - 1
     while (lo < hi) {
@@ -92,10 +99,12 @@ export interface Measure {
  * heights a view works out for wrapped text: those differ from one machine to the next, and so would what is saved.
  */
 export function measureOf(d: SheetData): Measure {
-  const defRow = d.defaultRowH * EMU_PER_PX
+  const usual = d.defaultRowH * EMU_PER_PX
+  // (the size of a row nothing is said of: none where the sheet hides what its file does not list)
+  const defRow = d.zeroHeight ? 0 : usual
   const rows: [number, number, number][] = []
   for (const [r, a] of d.rowAttrs) {
-    const size = a.hidden ? 0 : a.ht !== undefined ? Math.round(a.ht * EMU_PER_PT) : defRow
+    const size = d.rowHidden(r, a) ? 0 : a.ht !== undefined ? Math.round(a.ht * EMU_PER_PT) : usual
     if (size !== defRow) rows.push([r, r, size])
   }
   const cols: [number, number, number][] = []

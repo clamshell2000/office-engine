@@ -1571,7 +1571,7 @@ export class Calc {
       rowHidden: (sheetName, r, filtered) => {
         const s = this.sheetIndex(sheetName, this.cur)
         const d = this.wb.sheetsData.get(s)
-        if (!d?.rowAttrs.get(r)?.hidden) return false
+        if (!d?.rowHidden(r)) return false
         if (!filtered) return true
         return filteredRow(this.wb.filters(s), r, true)
       },
@@ -2167,6 +2167,12 @@ export class Calc {
     this.circle = this.uncomputed = undefined
     this.entered.clear()
     this.computed = []
+  }
+
+  /** whether any formula reads sheets by their order (a 3-D reference, `SHEET`, `SHEETS`) */
+  readsSheetOrder(): boolean {
+    this.index()
+    return this.ordered.size > 0
   }
 
   /**

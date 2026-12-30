@@ -3,6 +3,7 @@ import { focusWithSelection } from '../edit/input'
 import { Icon, type IconName } from '../edit/Toolbar'
 import { activeIn, byKeyboard, deepActive } from './focus'
 import { langOf, useStrings } from '../strings'
+import { docOf, winOf } from './dom'
 
 export interface MenuItem {
   label: string
@@ -118,8 +119,8 @@ function Sub(props: { /** how far the menu is scrolled: the row beside which thi
     if (!el) return
     const a = props.anchor.getBoundingClientRect()
     const f = frame(el)
-    const vw = document.documentElement.clientWidth
-    const vh = document.documentElement.clientHeight
+    const vw = docOf(el).documentElement.clientWidth
+    const vh = docOf(el).documentElement.clientHeight
     const left = a.right + f.w > vw - 4 ? Math.max(4, a.left - f.w) : a.right
     const top = Math.max(4, Math.min(a.top - 6, vh - f.h - 4))
     setPos({ left: (left - f.x) / f.sx, top: (top - f.y) / f.sy })
@@ -189,8 +190,8 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
     const el = ref.current
     if (!el) return
     const f = frame(el)
-    const vw = document.documentElement.clientWidth
-    const vh = document.documentElement.clientHeight
+    const vw = docOf(el).documentElement.clientWidth
+    const vh = docOf(el).documentElement.clientHeight
     const left = x + f.w > vw - 4 ? Math.max(4, x - f.w) : x
     const top = y + f.h > vh - 4 ? Math.max(4, Math.min(y - f.h, vh - f.h - 4)) : y
     setPos({ left: (left - f.x) / f.sx, top: (top - f.y) / f.sy })
@@ -254,15 +255,16 @@ export function ContextMenu({ x, y, items, onClose }: { x: number; y: number; it
       e.stopPropagation()
     }
     const away = () => close.current()
-    window.addEventListener('mousedown', down, true)
-    window.addEventListener('keydown', key, true)
-    window.addEventListener('blur', away)
-    window.addEventListener('resize', away)
+    const win = winOf(ref.current)
+    win.addEventListener('mousedown', down, true)
+    win.addEventListener('keydown', key, true)
+    win.addEventListener('blur', away)
+    win.addEventListener('resize', away)
     return () => {
-      window.removeEventListener('mousedown', down, true)
-      window.removeEventListener('keydown', key, true)
-      window.removeEventListener('blur', away)
-      window.removeEventListener('resize', away)
+      win.removeEventListener('mousedown', down, true)
+      win.removeEventListener('keydown', key, true)
+      win.removeEventListener('blur', away)
+      win.removeEventListener('resize', away)
     }
   })
 

@@ -19,6 +19,8 @@ import type { CommentOp } from './comments'
 export interface PRec {
   path: string
   shapes: [key: string, before: string | null, after: string | null][]
+  /** individual table cells (`a:tc`) changed when the rest of the graphic frame stayed the same */
+  cells?: [key: string, r: number, c: number, before: string, after: string][]
   order?: { before: string[]; after: string[] }
   bg?: { before: string | null; after: string | null }
   /** the part of the slide's layout */
@@ -73,6 +75,7 @@ export function newShapeId(): number {
 export function readableRec(x: unknown): x is PRec {
   const str = (v: unknown) => typeof v === 'string'
   const strOrNull = (v: unknown) => v === null || str(v)
+  const idx = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 0
   // (`every` passes over the holes of a sparse list, which the codec carries: see each entry)
   const list = (v: unknown, is: (v: unknown) => boolean) => Array.isArray(v) && Array.from(v).every(is)
   const sides = (v: unknown, is: (v: unknown) => boolean) => !!v && typeof v === 'object' && is((v as { before?: unknown }).before) && is((v as { after?: unknown }).after)
@@ -82,6 +85,7 @@ export function readableRec(x: unknown): x is PRec {
     typeof r === 'object' &&
     str(r.path) &&
     list(r.shapes, (s) => Array.isArray(s) && str(s[0]) && strOrNull(s[1]) && strOrNull(s[2])) &&
+    (!r.cells || list(r.cells, (c) => Array.isArray(c) && str(c[0]) && idx(c[1]) && idx(c[2]) && str(c[3]) && str(c[4]))) &&
     (!r.order || sides(r.order, (l) => list(l, str))) &&
     (!r.bg || sides(r.bg, strOrNull)) &&
     (!r.layout || sides(r.layout, strOrNull))
@@ -92,7 +96,10 @@ export function readableRec(x: unknown): x is PRec {
  * Whether a record holds a shape or a background that jumps to a slide (a link, a zoom): with a slide deleted it may
  * name one that is no more, and putting it back would leave the file naming nothing.
  */
-export const jumps = (rec: PRec): boolean => [...rec.shapes.flatMap(([, before, after]) => [before, after]), rec.bg?.before, rec.bg?.after].some((x) => !!x && /hlinksldjump|sldZm|sectionZm|summaryZm/.test(x))
+export const jumps = (rec: PRec): boolean =>
+  [...rec.shapes.flatMap(([, before, after]) => [before, after]), ...(rec.cells?.flatMap(([, , , before, after]) => [before, after]) ?? []), rec.bg?.before, rec.bg?.after].some(
+    (x) => !!x && /hlinksldjump|sldZm|sectionZm|summaryZm/.test(x),
+  )
 
 export function transformP(op: POp, prior: POp): POp | null {
   if (prior.t === 'slides' && prior.op.op === 'delete') {

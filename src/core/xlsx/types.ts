@@ -80,6 +80,11 @@ export interface RowAttrs {
    * brings it back; 'was', it was hidden before, so that opening leaves it so
    */
   fold?: 'hid' | 'was'
+  /**
+   * of a sheet that hides the rows its file has no element for (`zeroHeight`): this row has one without `hidden`, or
+   * was shown here (see `SheetData.rowHidden`)
+   */
+  shown?: true
   x?: Record<string, string>
 }
 
@@ -142,6 +147,8 @@ export interface SheetProgress {
   colInfo?: ColInfo[]
   defaultColW?: number
   defaultRowH?: number
+  /** `<sheetFormatPr zeroHeight>`: a row `rowSizes` says nothing of is hidden, not of the default height */
+  zeroHeight?: boolean
   frozen?: FrozenPanes
   gridLines?: boolean
   /** `sheetView showFormulas` */

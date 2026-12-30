@@ -258,3 +258,16 @@ describe('Ctrl/⌘+D and Ctrl/⌘+R on one row or column (#203)', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+test('from a hidden cell, as a sheet with its first row and column hidden opens on, every arrow goes to one that shows', async () => {
+  const hidden: SheetSpec = { ...sheet([['a', 'b', 'c'], ['d', 'e', 'f'], ['g', 'h', 'i']]), head: '<cols><col min="1" max="1" width="9" hidden="1"/></cols>' }
+  hidden.rows = hidden.rows!.replace('<row r="1"', '<row r="1" hidden="1"')
+  for (const key of ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']) {
+    const v = await serve([hidden])
+    await v.waitShown('B2', 'e')
+    await v.page.locator('.de-grid').focus()
+    await keys(v, key)
+    await active(v, 'B2')
+    expect(v.errors).toEqual([])
+  }
+})

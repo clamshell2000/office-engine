@@ -19,21 +19,22 @@ import type { SrcRef, Block, DocxSettled, HFSetResult, Inline, PageSetResult, Pa
 import { moveVerdict, resolveRuns } from '../react/docx/track'
 import type { DocumentClient } from '../core/worker/client'
 import type { CallsOf, Methods } from '../core/worker/protocol'
-import type { DocState, DocxCommit, DocxEditor, LinkHeld } from '../react/docx/DocxEditor'
-import { blocksOverParas, blocksOverText, goesInto, isWithin, movedIn, withoutEmpty, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, type Span } from './docx-blocks'
+import type { DocState, DocxCommit, DocxEditor } from '../react/docx/DocxEditor'
+import { blocksOverParas, blocksOverText, goesInto, isWithin, movedIn, withoutEmpty, parasInBlocks, partsOverBlocks, startsOverBlocks, textOverBlocks, toldBy, writtenIn, type Span } from './docx-blocks'
 import { hadOf } from './docx-brought'
 import { both, isOfBoth, withTheirs } from './docx-both'
-import { caretPast, type Place } from './docx-caret'
+import { caretPast, placeIn, type Place } from './docx-caret'
 import { across, parts, type Kept } from './docx-text'
 import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mapByDiff, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
-import { collapsed, fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, textDiff, type Pos, type RRun, type Sel } from '../react/edit/rich'
+import { partsAt, wholeBlocks, wholeParas, type Part } from '../react/docx/whole'
+import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, isCommentUndo, type CommentOp } from './comments'
 import { withReviews, type ReviewOp } from './docx-moves'
-import { reviewCuts, reviewSteps } from './docx-review'
+import { cutsOf, reviewSteps } from './docx-review'
 import { givenRuns, namesOf } from '../react/docx/given'
 import { keepCells, leftAsIs, mergedInto, type Into } from '../react/docx/cells'
 import { dict } from '../core/dict'
@@ -391,19 +392,14 @@ function parasOp(e: ParaEdit, op?: Paras): Paras {
 
 /** what the op of the edit `c` says of it besides its texts (`before`, `next`: with the other parts of its paragraphs, see `whole`) */
 function replacedBy(before: Paragraph[], next: Paragraph[], c: Extract<DocxCommit, { kind: 'paras' }>): Pick<Paras, 'cuts' | 'look' | 'given'> {
-  const size = (ps: Paragraph[]) => ps.reduce((n, p) => n + plen(p.runs as RRun[]) + 1, 0)
-  const at = before.indexOf(c.before[0])
-  const from = size(before.slice(0, at))
-  let cuts = c.cuts?.map(([x, del, ins]): Cut => [from + x, del, ins]) ?? (c.keep && cutOf(before, next, [c.keep[0] + from, c.keep[1] + size(before.slice(at + c.before.length))]))
-  // (changes accepted or rejected: each is its own)
-  if (!cuts && !c.over) cuts = reviewCuts(before, next)
+  let cuts = cutsOf(before, next, c)
   // (text taken out in several paragraphs, tracked deletions accepted: which of equal characters, their look tells)
   if (!cuts && before.length === next.length) {
     const gone = before.map((p, i) => diffRuns(p.runs, next[i].runs))
     let from = 0
     const each = before.flatMap((p, i): Cut[] => {
       const [d, start] = [gone[i], from]
-      from += size([p])
+      from += plen(p.runs as RRun[]) + 1
       return d ? [[start + d.at, d.del, 0]] : []
     })
     if (gone.every((d) => !d?.ins.length)) cuts = each
@@ -593,8 +589,6 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** worker calls run one after the other */
   private turn: Promise<unknown> = Promise.resolve()
   private snap: { a: Place; f: Place; focused: boolean; all: boolean } | null = null
-  /** and what links are asked for (`DocxEditor.linkHolds`): the ends of the selection and of the text */
-  private holds: { held: LinkHeld; sel: Place[]; text?: Place[]; pids: number[] }[] | null = null
   /** a collaborator's op → the batch it came in, and the ops sequenced before it that its author had not seen */
   private merges = new WeakMap<DocxOp, { ops: DocxOp[]; prior: DocxOp[]; sent: DocxOp[] }>()
   /** the model was changed since the last `settled` */
@@ -758,65 +752,17 @@ export class DocxCollab implements Adapter<DocxOp> {
     return this.host!.editor
   }
 
+  private whole(before: Paragraph[], next: Paragraph[]) {
+    return wholeParas(this.st.blocks, before, next)
+  }
+
+  private wholeBlocks(bi: number, before: Block[], next: Block[]) {
+    return wholeBlocks(this.st.blocks, bi, before, next)
+  }
+
   /** every block of paragraph `pid` (page-break parts) with its address */
-  /**
-   * An edit's paragraphs, whole: a paragraph a page break cuts is parts of one pid, and the editor gives only the parts
-   * it changed. A copy that receives the op replaces every part of its pids (`region`): one part sent made the others
-   * go, the page break with them. The parts of those pids around the edited ones are added, before and after.
-   */
-  private whole(before: Paragraph[], next: Paragraph[]): { before: Paragraph[]; next: Paragraph[] } {
-    if (!next.length || next[0].pid === undefined) return { before, next }
-    const at = this.locate(next[0].pid).find((l) => l.list[l.index] === next[0])
-    if (!at) return { before, next }
-    const list = at.list
-    const end = at.index + next.length - 1
-    if (next.some((p, i) => list[at.index + i] !== p)) return { before, next }
-    const pids = new Set([...before, ...next].flatMap((p) => (p.pid !== undefined ? [p.pid] : [])))
-    const ours = (b: Block | undefined) => b?.t === 'p' && b.pid !== undefined && pids.has(b.pid)
-    let s = at.index
-    let e = end
-    while (s > 0 && ours(list[s - 1])) s--
-    while (e < list.length - 1 && ours(list[e + 1])) e++
-    if (s === at.index && e === end) return { before, next }
-    return {
-      before: [...(list.slice(s, at.index) as Paragraph[]), ...before, ...(list.slice(end + 1, e + 1) as Paragraph[])],
-      next: list.slice(s, e + 1) as Paragraph[],
-    }
-  }
-
-  /**
-   * A change of top-level blocks, its paragraphs whole (see `whole`): a copy that receives it finds them by pid, every
-   * part of one, and a table put after the last part of a paragraph a page break cuts took the first part away there.
-   * The parts of the paragraphs at its two ends that it left out are added, before and after.
-   */
-  private wholeBlocks(bi: number, before: Block[], next: Block[]): { bi: number; before: Block[]; next: Block[] } {
-    const blocks = this.st.blocks
-    const pidOf = (b: Block | undefined) => (b?.t === 'p' ? b.pid : undefined)
-    const first = pidOf(next[0] ?? before[0])
-    const last = pidOf(next[next.length - 1] ?? before[before.length - 1])
-    let s = bi
-    let e = bi + next.length
-    while (first !== undefined && s > 0 && pidOf(blocks[s - 1]) === first) s--
-    while (last !== undefined && e < blocks.length && pidOf(blocks[e]) === last) e++
-    if (s === bi && e === bi + next.length) return { bi, before, next }
-    return { bi: s, before: [...blocks.slice(s, bi), ...before, ...blocks.slice(bi + next.length, e)], next: blocks.slice(s, e) }
-  }
-
-  private locate(pid: number): { list: Block[]; index: number; pa: string; p: Paragraph }[] {
-    const out: { list: Block[]; index: number; pa: string; p: Paragraph }[] = []
-    this.st.blocks.forEach((b, bi) => {
-      if (b.t === 'p') {
-        if (b.pid === pid) out.push({ list: this.st.blocks, index: bi, pa: String(bi), p: b })
-      } else if (b.t === 'tbl')
-        b.rows.forEach((r, ri) =>
-          r.cells.forEach((cell, ci) =>
-            cell.blocks.forEach((x, pi) => {
-              if (x.t === 'p' && x.pid === pid) out.push({ list: cell.blocks, index: pi, pa: `${bi}.${ri}.${ci}.${pi}`, p: x })
-            }),
-          ),
-        )
-    })
-    return out
+  private locate(pid: number): Part[] {
+    return partsAt(this.st.blocks, pid)
   }
 
   private topIndex(k: BKey): number {
@@ -1026,16 +972,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
     const w = this.wholeBlocks(c.bi, c.before, c.next)
     const prev = w.bi > 0 ? bkey(this.st.blocks[w.bi - 1]) : null
-    // (a paragraph that is in both and is another object: the edit wrote it, the others it only kept in place)
-    const [was, now] = [w.before, w.next].map((list) => {
-      const by = new Map<number, Block[]>()
-      for (const b of list) if (b.t === 'p' && b.pid !== undefined) by.set(b.pid, [...(by.get(b.pid) ?? []), b])
-      return by
-    })
-    const set = [...now].flatMap(([pid, now]) => {
-      const had = was.get(pid)
-      return had && (had.length !== now.length || had.some((b, i) => b !== now[i])) ? [pid] : []
-    })
+    const set = writtenIn(w.before, w.next)
     // (what the cells of the tables taken away, or of the rows and columns taken out of one, held)
     const kept = new Set(pidsOf(w.next))
     const gone = pidsOf(w.before.filter((b) => b.t === 'tbl')).filter((pid) => !kept.has(pid))
@@ -1285,12 +1222,18 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
   }
 
-  /** `fn` changes the document through the editor, at once: nobody's own edit comes in between (see `driven`) */
+  /**
+   * `fn` changes the document through the editor, at once: nobody's own edit comes in between (see `driven`). It finds
+   * the paragraphs that cannot be edited too: an op was made while they could be, here or on another copy.
+   */
   private drive<T>(fn: () => T): T {
+    const { editor } = this.host!
     driven.add(this.client)
+    editor.readOnlyToo = true
     try {
       return fn()
     } finally {
+      editor.readOnlyToo = false
       driven.delete(this.client)
     }
   }
@@ -1609,17 +1552,11 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** remembers the selection (by paragraph id + text) before the model changes */
   private capture() {
     if (!this.host) return
+    this.ed.asked.begin()
     const place = (pos: Pos | undefined): Place | null => {
       const d = pos && this.toD(pos)
-      return d ? { ...d, text: runsText(this.ed.para(pos.pa)!.runs as RRun[]) } : null
+      return d ? placeIn(this.locate(d.pid).map((l) => l.p), d.k, d.o) : null
     }
-    this.holds ??= [...this.ed.linkHolds].flatMap((held) => {
-      const [a, f, x, y] = [held.sel.a, held.sel.f, held.text?.a, held.text?.f].map(place)
-      if (!a || !f || (held.text && (!x || !y))) return []
-      const back = held.text && (this.ed.cmp(held.text.a.pa, held.text.f.pa) || held.text.a.o - held.text.f.o) > 0
-      const pids = held.text ? this.ed.pasOf(held.text).flatMap((pa) => this.ed.para(pa)?.pid ?? []) : []
-      return [{ held, sel: [a, f], ...(x && y ? { text: back ? [y, x] : [x, y] } : {}), pids }]
-    })
     if (this.snap) return
     const focused = this.ed.input.focused && !!this.ed.input.readSel()
     const sel = this.ed.pendingSel ?? (focused ? this.ed.input.sel() : this.ed.input.lastSel)
@@ -1633,21 +1570,13 @@ export class DocxCollab implements Adapter<DocxOp> {
   follow(ops: DocxOp[]) {
     // (`prepare` stops at an operation it refuses)
     this.capture()
-    const flat = ops.flatMap((o) => (o.t === 'review' ? (o.rec ?? []) : [o]))
-    for (const op of flat)
-      for (const h of this.holds ?? []) {
-        try {
-          h.sel = [caretPast(h.sel[0], op), caretPast(h.sel[1], op)]
-          if (h.text) h.text = [caretPast(h.text[0], op, true), caretPast(h.text[1], op)]
-        } catch {
-          // (as below)
-        }
-      }
+    const made = ops.flatMap((o) => (o.t === 'review' ? (o.rec ?? []) : [o]))
+    for (const op of made) this.ed.asked.past(op)
     const s = this.snap
     if (!s) return
     const sel = this.sel()
     const order = this.ed.cmp(sel.a.pa, sel.f.pa) || sel.a.o - sel.f.o
-    for (const op of flat) {
+    for (const op of made) {
       try {
         ;[s.a, s.f] = [caretPast(s.a, op, order < 0), caretPast(s.f, op, order > 0)]
       } catch {
@@ -1677,40 +1606,6 @@ export class DocxCollab implements Adapter<DocxOp> {
     return { pa: l.pa, o: Math.min(mapByDiff(d.o, d.text, now), now.length) }
   }
 
-  /** what links are asked for, where it is now; told of where nothing is left of it */
-  private rehold() {
-    const { holds } = this
-    this.holds = null
-    for (const { held, sel, text, pids } of holds ?? []) {
-      if (!this.ed.linkHolds.has(held)) continue
-      const [a, f] = sel.map((d) => this.now(d))
-      if (!text && a && f) {
-        held.sel = { a, f }
-        continue
-      }
-      if (text) {
-        // (a paragraph at an end was deleted: the text is what is left between)
-        const paras = pids.flatMap((pid) => this.locate(pid))
-        const last = paras[paras.length - 1]
-        const from = this.now(text[0]) ?? (paras[0] && { pa: paras[0].pa, o: 0 })
-        const to = this.now(text[1]) ?? (last && { pa: last.pa, o: plen(last.p.runs as RRun[]) })
-        const now = from && to && (this.ed.cmp(from.pa, to.pa) || from.o - to.o) < 0 ? { a: from, f: to } : undefined
-        // (written over as a whole, it is another text)
-        const left = now ? this.ed.textOf(now) : ''
-        const d = textDiff(held.said, left)
-        if (now && left.replaceAll('\n', '') && !(d && d.del === held.said.length)) {
-          held.sel = collapsed(held.sel) && a ? { a, f: a } : now
-          held.text = now
-          held.said = left
-          continue
-        }
-      }
-      held.gone = true
-      this.ed.linkHolds.delete(held)
-      this.ed.onHeldGone?.(held)
-    }
-  }
-
   /** `pos`; is no paragraph there any more (the last row of a table went), the end of the one before it, or the start of the first */
   private near(pos: Pos | undefined): Pos | undefined {
     if (!pos || this.ed.para(pos.pa)) return pos
@@ -1731,7 +1626,7 @@ export class DocxCollab implements Adapter<DocxOp> {
     const touched = this.touchedModel
     this.touchedModel = false
     if (!this.host) return
-    this.rehold()
+    this.ed.asked.settled()
     if (!s) {
       // nobody was editing: don't let the collaborators' edits focus the document, nor give the next key a caret
       if (touched) (this.ed.pendingSel = null), this.ed.input.unexpect()

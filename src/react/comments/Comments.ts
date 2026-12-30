@@ -45,7 +45,7 @@ export interface PendingComment {
   quote: string
   /** XLSX / PPTX: the thread's anchor */
   at?: CommentAnchor
-  /** view-specific: the range to mark (DOCX), which sheet it is (XLSX) */
+  /** view-specific: the text to mark (DOCX), the cells it is on (XLSX), which the view keeps where they are */
   range?: unknown
   /** the place already has a thread (XLSX cell): commenting answers it */
   existing?: string
@@ -65,10 +65,6 @@ export interface NewDraft extends PendingComment, Unsent {
   key: number
   /** its place is no longer certain: it cannot be posted until the writer gives it one again (`start`) */
   unplaced?: boolean
-  /** what the view recognises its place by, taken with the place (DOCX: its paragraphs as they read then) */
-  kept?: unknown
-  /** put away: parked, the panel closed, or no box offered for it (comments cannot be written) */
-  away?: boolean
 }
 
 export interface PlacedThread extends CommentThread {
@@ -86,8 +82,8 @@ export interface CommentHost {
   pending(): PendingComment | null
   /** puts a new thread in place (DOCX marks its text); false when it can't */
   attach?(id: string, p: PendingComment): boolean | Promise<boolean>
-  /** what to recognise a draft's place by once it is put away, asked as the place is taken (DOCX: its paragraphs) */
-  keep?(p: PendingComment): unknown
+  /** the threads being written that have a place, whenever they are others: what the view has to keep the places of */
+  keep?(drafts: NewDraft[]): void
   /** where the places of the threads being written are after a change of the document; null for one that is gone */
   locate?(drafts: NewDraft[]): (PendingComment | null)[]
   /** the threads that have a place in the document, in document order */
@@ -222,6 +218,8 @@ export class CommentsCtl {
   setHost(h: CommentHost | null) {
     this.host = h
     this.set({})
+    // (the document may have changed while no view kept their places)
+    if (h) this.changed()
   }
 
   // ---------------------------------------------------------------- reading
@@ -279,7 +277,6 @@ export class CommentsCtl {
     const moved = this.state.draft?.unplaced ? this.state.draft : null
     const draft = kept ?? moved
     const next: NewDraft = draft ? Object.assign(draft, place, { unplaced: false }) : { ...place, key: ++this.seq, text: '', mentions: [], focus: 0 }
-    next.kept = this.host.keep?.(next)
     this.open(next)
     return true
   }
@@ -315,15 +312,9 @@ export class CommentsCtl {
     return told
   }
 
-  /** notes which drafts are put away; one that has just been is checked there and then */
+  /** tells the view which drafts have a place */
   private tend() {
-    this.ask(
-      this.drafts().filter((d) => {
-        const was = d.away
-        d.away = !this.state.open || !this.canComment || this.state.parked.includes(d)
-        return d.away && !was
-      }),
-    )
+    this.host?.keep?.(this.drafts().filter((d) => !d.unplaced))
   }
 
   private drafts(): NewDraft[] {
@@ -545,14 +536,7 @@ export class CommentsCtl {
 const written = (d: NewDraft | null) => (d?.text.trim() ? d : null)
 
 /** whether two places are the same: the same words (DOCX), the same cell or point of a slide */
-function samePlace(a: PendingComment, b: PendingComment): boolean {
-  const key = (p: PendingComment) => {
-    // (XLSX: the sheet's id; DOCX: the range's two ends)
-    const r = p.range as { a?: unknown; f?: unknown } | string | undefined
-    return JSON.stringify([p.at, typeof r === 'object' ? [r.a, r.f] : r])
-  }
-  return key(a) === key(b)
-}
+const samePlace = (a: PendingComment, b: PendingComment) => JSON.stringify([a.at, a.range]) === JSON.stringify([b.at, b.range])
 
 export const CommentsContext = createContext<CommentsCtl | null>(null)
 

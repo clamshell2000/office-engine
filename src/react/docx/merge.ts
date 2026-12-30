@@ -193,6 +193,43 @@ export function editPos(op: { before: unknown; base?: unknown; next: Paragraph[]
   return [i, to - now[i]]
 }
 
+/** what a change replaced in a text, and what it put in there */
+export interface Written {
+  at: number
+  was: string
+  put: string
+}
+
+/**
+ * Whether `cuts`, in order and apart from each other, took out all that `text` says from `from` to `to`. The same words
+ * in capitals now are there still; a break between two lines is no word.
+ */
+export function takesAll(text: string, cuts: Written[], from: number, to: number): boolean {
+  let at = from
+  let left = ''
+  for (const c of cuts) {
+    if (c.put.toUpperCase() === c.was.toUpperCase()) continue
+    left += text.slice(at, Math.max(at, Math.min(c.at, to)))
+    at = Math.max(at, c.at + c.was.length)
+  }
+  return !(left + text.slice(at, Math.max(at, to))).replaceAll('\n', '').replaceAll(SEP, '')
+}
+
+/** whether a change took out all of the text from one place (as `editPos` takes them) to another after it */
+export function editTakes(op: Parameters<typeof editPos>[0], [row, o]: [row: number, o: number], [last, end]: [row: number, o: number]): boolean {
+  const e = paraEdit(op.before, op.base, op.next, op.cuts)
+  if (!e || row > last) return false
+  const [starts, texts] = [startsOf(e.base), e.next.map(textOf)]
+  const now = startsOf(texts)
+  let shift = 0
+  const cuts = e.cuts.map(([at, del, ins]): Written => {
+    const c = { at, was: textIn(e.base, starts, at, at + del), put: textIn(texts, now, at + shift, at + shift + ins) }
+    shift += ins - del
+    return c
+  })
+  return takesAll(e.base.join(SEP), cuts, starts[row] + o, starts[last] + end)
+}
+
 /** whether what a change replaced has to be said: the paragraphs and their texts tell another thing */
 export function untold(e: ParaEdit): boolean {
   return JSON.stringify(tidy(told(e.before, e.base, e.next.map((p) => p.pid!), e.next.map(textOf)))) !== JSON.stringify(e.cuts)

@@ -142,3 +142,98 @@ test('in a room: a cell filled down shows its parts on every copy', async () => 
     x.client.destroy()
   }
 })
+
+/** *Replace* keeps the parts of the words it did not replace, the new text in the part of what it replaces (#1154) */
+describe('replaced in', () => {
+  const bold = { own: true, b: true }
+  const italic = { own: true, i: true }
+  const SOURCE = '<r><rPr><b/></rPr><t>Total</t></r><r><t xml:space="preserve"> </t></r><r><rPr><i/></rPr><t>cost</t></r>'
+  const WAS: TextRun[] = [{ t: 'Total', ...bold }, { t: ' ' }, { t: 'cost', ...italic }]
+  const cell = (form: 'inline' | 'shared') =>
+    book(
+      form === 'inline'
+        ? { sheets: [{ name: 'S', rows: `<row r="1"><c r="A1" t="inlineStr"><is>${SOURCE}</is></c></row>` }] }
+        : {
+            sheets: [{ name: 'S', rows: '<row r="1"><c r="A1" t="s"><v>0</v></c></row>' }],
+            parts: { 'xl/sharedStrings.xml': `<sst xmlns="${NS}"><si>${SOURCE}</si></sst>` },
+            types: '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>',
+            rels: `<Relationship Id="rIdSst" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`,
+          },
+    )
+  const shown = async (o: Opened) => (await drawn(o))[0]
+  const cases: [string, string, object, [string, TextRun[] | undefined]][] = [
+    ['a whole part', 'cost', {}, ['0:0 Total price', [{ t: 'Total', ...bold }, { t: ' ' }, { t: 'price', ...italic }]]],
+    ['a match over two parts and a third', 'al co', {}, ['0:0 Totpricest', [{ t: 'Totprice', ...bold }, { t: 'st', ...italic }]]],
+    ['each of several matches', 't', {}, ['0:0 priceopriceal cosprice', [{ t: 'priceopriceal', ...bold }, { t: ' ' }, { t: 'cosprice', ...italic }]]],
+    ['the whole text', 'total cost', {}, ['0:0 price', [{ t: 'price', ...bold }]]],
+    ['the whole cell', '*cost', { whole: true }, ['0:0 price', [{ t: 'price', ...bold }]]],
+  ]
+  for (const form of ['inline', 'shared'] as const) {
+    test(`${form}: on screen, taken back and made again, and in the saved file`, async () => {
+      for (const [name, query, opts, want] of cases) {
+        const o = await openBook(await cell(form))
+        const call = (method: any, args: unknown[] = []) => o.engine.call(method, args as never)
+        await call('xlsx.replace', [0, query, 'price', opts])
+        expect([name, await shown(o)]).toEqual([name, want])
+        await call('xlsx.undo')
+        expect([name, await shown(o)]).toEqual([name, ['0:0 Total cost', WAS]])
+        await call('xlsx.redo')
+        expect([name, await shown(o)]).toEqual([name, want])
+        expect([name, await shown(await openBook((await o.save()).blob))]).toEqual([name, want])
+      }
+    })
+  }
+
+  test('one cell alone; and again in what was replaced', async () => {
+    const o = await openBook(await cell('shared'))
+    await o.engine.call('xlsx.replace', [0, 'cost', 'a < b & _x0041_', {}, { r: 0, c: 0 }])
+    await o.engine.call('xlsx.replace', [0, 'Total', 'Sum', {}, { r: 0, c: 0 }])
+    const want = ['0:0 Sum a < b & _x0041_', [{ t: 'Sum', ...bold }, { t: ' ' }, { t: 'a < b & _x0041_', ...italic }]]
+    expect(await shown(o)).toEqual(want as never)
+    expect(await shown(await openBook((await o.save()).blob))).toEqual(want as never)
+  })
+
+  test('a text that becomes a number, or is left to the cell, has no parts', async () => {
+    const o = await openBook(await cell('inline'))
+    await o.engine.call('xlsx.replace', [0, 'Total cost', '12', {}])
+    expect(((await o.engine.call('xlsx.cell', [0, 0, 0])) as any).type).toBe('number')
+    await o.engine.call('xlsx.undo', [])
+    // only the part without a font of its own is left
+    await o.engine.call('xlsx.replace', [0, 'Total', '', {}])
+    await o.engine.call('xlsx.replace', [0, 'cost', '', {}])
+    expect((await shown(o))[1]).toBeUndefined()
+  })
+
+  test('in a room: the same parts on every copy, also after Undo and Redo', async () => {
+    const file = await cell('shared')
+    const hub = new CollabHub()
+    const join = async (name: string) => {
+      const client = await DocumentClient.open(file, { worker: false })
+      await client.call('xlsx.load', 0)
+      return { client, collab: startCollab(client, { transport: new MemoryTransport(hub, () => 0), room: 'replace', user: { name } }) }
+    }
+    const [a, b] = [await join('Ann'), await join('Bo')]
+    const settled = async () => {
+      for (let i = 0; i < 300; i++) {
+        await new Promise((r) => setTimeout(r, 10))
+        if ([a, b].every((x) => x.collab.pending === 0 && x.collab.status === 'live') && a.collab.session.rev === b.collab.session.rev) return
+      }
+    }
+    const both = () => Promise.all([a, b].map(async (x) => (await x.client.call('xlsx.block', 0, 0, 5)).rows[0].cells[0][5]))
+    await settled()
+    const want = cases[0][3][1]
+    await a.client.call('xlsx.replace', 0, 'cost', 'price', {})
+    await settled()
+    expect(await both()).toEqual([want, want])
+    await a.client.call('xlsx.undo')
+    await settled()
+    expect(await both()).toEqual([WAS, WAS])
+    await a.client.call('xlsx.redo')
+    await settled()
+    expect(await both()).toEqual([want, want])
+    for (const x of [a, b]) {
+      x.collab.close()
+      x.client.destroy()
+    }
+  })
+})

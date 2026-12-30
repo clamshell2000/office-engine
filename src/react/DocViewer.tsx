@@ -42,7 +42,7 @@ import { CommentsContext, CommentsCtl, useCommentsState, type CommentOptions } f
 import { commentKeys, CommentsPanel } from './comments/CommentsPanel'
 import { formatBytes, langOf, StringsProvider, useStrings, type Locale, type StringsOverride } from './strings'
 import type { FontSource } from '../core/fonts'
-import { FontsContext, useHostFonts } from './common/fonts'
+import { FontsContext, useFontsThere, useHostFonts } from './common/fonts'
 import { cmd, isApple, keyOf, shortcut } from './common/keys'
 import { activeIn, cycleRegion, focusDocument, focusToolbar, noteFocus, toolbarKey, watchInput } from './common/focus'
 import { cleanName } from '../core/names'
@@ -932,6 +932,7 @@ function Viewer(props: DocViewerProps) {
   }
   const rootRef = useRef<HTMLDivElement>(null)
   useCopiedPictures(rootRef, allowDownload)
+  useFontsThere(rootRef, fonts)
   /**
    * A click on Save leaves the focus in the field it is in. What that field writes as it loses the focus is written
    * first, as when the button took the focus: a cell or a sheet's name being typed, a font size, the word an IME is

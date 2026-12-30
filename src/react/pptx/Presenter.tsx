@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { PresentationMeta, ShowJump } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { SlideSlot } from './PptxView'
+import { docOf, winOf } from '../common/dom'
 import { keyOf } from '../common/keys'
 import { Icon } from '../edit/Toolbar'
 import { langOf, useStrings } from '../strings'
@@ -98,36 +99,43 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   const fullScreen = () => {
     const el = ref.current
     if (leaving) return void leaving.then(fullScreen)
-    if (el?.isConnected && document.fullscreenElement !== el) el.requestFullscreen?.().catch(() => {})
+    if (el?.isConnected && el.ownerDocument.fullscreenElement !== el) el.requestFullscreen?.().catch(() => {})
   }
   // (while the show is still in the page: the browser takes a moment to leave, and would take the next show along)
-  useLayoutEffect(() => () => {
-    if (!document.fullscreenElement) return
-    const out = (leaving = document.exitFullscreen().catch(() => {}).then(() => {
-      if (leaving === out) leaving = undefined
-    }))
+  useLayoutEffect(() => {
+    const doc = docOf(ref.current)
+    return () => {
+      if (!doc.fullscreenElement) return
+      const out = (leaving = doc.exitFullscreen().catch(() => {}).then(() => {
+        if (leaving === out) leaving = undefined
+      }))
+    }
   }, [])
   useEffect(() => {
     ref.current?.focus()
     fullScreen()
-    const resize = () => setVw({ w: window.innerWidth, h: window.innerHeight })
+    // (the window and the document the show is in: a frame's, when the host moved the viewer into one)
+    const doc = docOf(ref.current)
+    const win = winOf(ref.current)
+    const resize = () => setVw({ w: win.innerWidth, h: win.innerHeight })
+    resize()
     // (a browser leaves full screen to open a link in a new tab: the show goes on, as PowerPoint's does)
     // (no time limit: the event may come only when the user is back from the new tab and this one is drawn again)
     // (the event of the show before this one: it left full screen, this one was not in it yet)
     let full = false
     const exitFs = () => {
-      if (document.fullscreenElement) full = true
-      if (document.fullscreenElement || !full) return
+      if (doc.fullscreenElement) full = true
+      if (doc.fullscreenElement || !full) return
       full = false
       if (left.current) left.current = false
       else closeRef.current()
     }
-    window.addEventListener('resize', resize)
-    document.addEventListener('fullscreenchange', exitFs)
+    win.addEventListener('resize', resize)
+    doc.addEventListener('fullscreenchange', exitFs)
     return () => {
       clearTimeout(sleep.current)
-      window.removeEventListener('resize', resize)
-      document.removeEventListener('fullscreenchange', exitFs)
+      win.removeEventListener('resize', resize)
+      doc.removeEventListener('fullscreenchange', exitFs)
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -161,7 +169,7 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
   const unblank = () => setShow((s) => ({ ...s, blank: null }))
   // the keys go on being the show's when what had them (a link reached by Tab) left with its slide
   useEffect(() => {
-    if (!ref.current?.contains(document.activeElement)) ref.current?.focus()
+    if (!ref.current?.contains(docOf(ref.current).activeElement)) ref.current?.focus()
   }, [at, show.end])
 
   const act = (name: ShowJump | undefined, jump: number) => {
@@ -193,7 +201,7 @@ export function Presenter({ client, meta, start, onClose }: { client: DocumentCl
       return
     }
     // by touch, the left third goes back: there is no key for it on a phone
-    if (tap && e.clientX < window.innerWidth / 3) previous()
+    if (tap && e.clientX < vw.w / 3) previous()
     else next()
   }
 

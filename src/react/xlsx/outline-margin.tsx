@@ -106,9 +106,8 @@ export function outlineAlong(side: OutlineSide, dir: 'rows' | 'cols', axis: Axis
   /** a box `across` into the margin and `along` the axis */
   const box = (across: number, along: number, width: number, height: number): CSSProperties => (rows ? { [start]: across, top: along, width, height } : { top: across, [start]: along, height: width, width: height })
   const out: ReactNode[] = [<div key="olm" className={rows ? 'de-ol-margin' : 'de-ol-margin de-ol-above'} style={rows ? { [start]: 0, top: 0, width: side.size, bottom: 0 } : { left: 0, top: 0, height: side.size, right: 0 }} onMouseDown={quiet} />]
-  for (let i = from; i <= to; i++) {
+  for (const i of axis.shown(from, to)) {
     const size = axis.size(i)
-    if (!size) continue
     const start = axis.pos(i) - origin
     for (let l = side.level.get(i) ?? 0; l > 0; l--) out.push(<div key={`ol${l}-${i}`} className={rows ? 'de-ol-line' : 'de-ol-line de-ol-above'} style={box((l - 1) * LANE, start, LANE, size)} />)
     for (const g of side.at.get(i) ?? []) {

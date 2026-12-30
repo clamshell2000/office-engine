@@ -28,6 +28,7 @@ import { useLocale } from '../common/locale'
 import { cleanName } from '../../core/names'
 import { activeIn, focusDocument, watchInput } from '../common/focus'
 import { useRoving } from '../common/roving'
+import { docOf, isElement, sizeObserver, winOf } from '../common/dom'
 
 export { useDismiss }
 
@@ -233,7 +234,7 @@ function PopBox(props: { className?: string; title: string; children: ReactNode;
     const el = ref.current
     if (!el) return
     const r = el.getBoundingClientRect()
-    const vw = document.documentElement.clientWidth
+    const vw = docOf(el).documentElement.clientWidth
     if (r.right > vw - 8) setDx(-Math.min(r.left - 8, r.right - vw + 8))
     else if (r.left < 8) setDx(8 - r.left)
   }, [])
@@ -428,8 +429,9 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
       e.preventDefault()
       e.stopPropagation()
     }
-    window.addEventListener('keydown', on, true)
-    return () => window.removeEventListener('keydown', on, true)
+    const win = winOf(ref.current)
+    win.addEventListener('keydown', on, true)
+    return () => win.removeEventListener('keydown', on, true)
   }, [open, hi, options]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep the popup inside the viewport, highlighted option visible
@@ -439,13 +441,13 @@ function DefaultSelect<T extends string | number>(props: SelectProps<T>) {
     // the viewer clips its content: keep the list inside of it, and above its bottom edge (scrolls when longer)
     const root = el.closest('.de-root')?.getBoundingClientRect()
     const left = Math.max(0, root?.left ?? 0) + 8
-    const right = Math.min(document.documentElement.clientWidth, root?.right ?? Infinity) - 8
+    const right = Math.min(docOf(el).documentElement.clientWidth, root?.right ?? Infinity) - 8
     if (el.getBoundingClientRect().width > right - left) el.style.maxWidth = `${Math.max(120, right - left)}px`
     const r = el.getBoundingClientRect()
     // (from where it is drawn: the same however often React runs this)
     if (r.right > right) setShift(shift - (r.right - right))
     else if (r.left < left) setShift(shift + (left - r.left))
-    const bottom = Math.min(document.documentElement.clientHeight, root?.bottom ?? Infinity)
+    const bottom = Math.min(docOf(el).documentElement.clientHeight, root?.bottom ?? Infinity)
     const cssMax = parseFloat(getComputedStyle(el).maxHeight)
     const room = bottom - r.top - 8
     if (room > 0) el.style.maxHeight = `${Math.max(120, Math.min(Number.isFinite(cssMax) ? cssMax : room, room))}px`
@@ -630,7 +632,7 @@ export function SizeBox(props: { value?: number; placeholder?: number; sizes?: n
         placeholder={shown(props.placeholder)}
         onFocus={(e) => {
           // (reached by the arrows of the toolbar, or by Tab: the way back is to the document, not to a button)
-          back.current = e.relatedTarget instanceof HTMLElement && !e.relatedTarget.closest('.de-root [role="toolbar"]') ? e.relatedTarget : null
+          back.current = isElement(e.relatedTarget) && !e.relatedTarget.closest('.de-root [role="toolbar"]') ? (e.relatedTarget as HTMLElement) : null
           e.currentTarget.select()
           setOpen(true)
         }}
@@ -750,7 +752,7 @@ export function ToolbarRow({ children }: { children: ReactNode }) {
   useEffect(() => {
     const el = rowRef.current
     if (!el) return
-    const ro = new ResizeObserver(() => relayout.current())
+    const ro = sizeObserver(el, () => relayout.current())
     ro.observe(el)
     return () => ro.disconnect()
   }, [])

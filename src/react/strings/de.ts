@@ -810,6 +810,7 @@ export const de: Strings = {
     sortPaged: 'Dieses Blatt ist zu groß, um als Ganzes sortiert zu werden: Markieren Sie die Zeilen, die sortiert werden sollen (zum Beispiel A10:D200)',
     filterPaged: 'Dieses Blatt ist zu groß, um als Ganzes gefiltert zu werden: Markieren Sie die Zeilen, die gefiltert werden sollen (zum Beispiel A10:D200)',
     cellGone: 'Die Zelle, in der Sie geschrieben haben, wurde von jemand anderem gelöscht',
+    cellsGone: 'Es wurde nichts geändert: Die ausgewählten Zellen sind nicht mehr da',
     notUndone: 'Rückgängig wurde nicht ausgeführt',
     notEntered: (text: string) => `Nicht eingegeben: ${text}`,
     sheetGone: (text: string) => `Das Blatt, in das Sie geschrieben haben, wurde von jemand anderem gelöscht. Nicht eingegeben: ${text}`,

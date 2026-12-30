@@ -14,7 +14,7 @@ import type { Adapter, ApplyResult } from './session'
 import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type XOp } from './xlsx-ops'
 import { applyComment, revertComment, type CommentOp } from './comments'
 import { checkSheetName } from '../core/names'
-import { TOO_LARGE } from './protocol'
+import { OPS_REV, TOO_LARGE, WHOLE_REV } from './protocol'
 
 /** what each call of this format is to a room, `op`: the session takes it. A method without an entry does not compile (see `DOCX_CALLS`) */
 const CALLS: Record<CallsOf<'xlsx'>, 'read' | 'op'> = {
@@ -160,6 +160,8 @@ export class XlsxCollab implements Adapter<XOp> {
   submitAll?: (ops: XOp[]) => Promise<unknown[]>
   nextId?: () => string
   onPresence?: (p: XlsxPresence) => void
+  /** the revision of the editor that made what is applied (see `Adapter.madeAt`) */
+  private rev = OPS_REV
   private undoStack: UndoEntry[] = []
   private redoStack: UndoEntry[] = []
   /** counts what was done here: a step left out goes on to the one before it only when nothing was done meanwhile */
@@ -765,7 +767,7 @@ export class XlsxCollab implements Adapter<XOp> {
     // (the columns it renames are what this application renames, not what another made of it; so for what it found)
     delete op.renamed
     delete op.did
-    const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind)
+    const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind, this.rev < WHOLE_REV || undefined)
     if (op.t === 'book') {
       if (op.op.op === 'delete') this.born.delete(op.op.path)
       if (res?.added) this.born.set(res.added, op.id)
@@ -868,6 +870,10 @@ export class XlsxCollab implements Adapter<XOp> {
     this.undoStack.splice(at < 0 ? this.undoStack.length : at + 1, 0, { kind: 'op', id: next.id })
     this.publishHistory()
     return next
+  }
+
+  madeAt(rev: number) {
+    this.rev = rev
   }
 
   /** the workbook's fingerprint, for the divergence check (see `Adapter.digest`) */

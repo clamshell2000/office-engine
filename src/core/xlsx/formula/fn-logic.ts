@@ -2,7 +2,7 @@
 import { A, guard, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
 import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
-import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
+import { bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
 
 /** N and T take a reference: in the older formula language a range gives them its first cell (not the one of the formula's row). */
 function firstCell(def: FnDef): FnDef {
@@ -31,23 +31,18 @@ function logicals(args: Val[], ev: Ev): boolean[] {
 }
 
 /**
- * Each element of `picked` names the argument its own element of the result is taken from (or is the error it is).
- * An argument is computed once, and only when an element names it.
+ * Each element of `picked` names the argument its own element of the result is taken from (else it is the element: an
+ * error, say). An argument is computed once, and only when an element names it, unless `vals` has it already. The
+ * result has the common shape of `picked` and those arguments, a single row or column repeated.
  */
-function chosen(a: Ast[], picked: Value[][], ev: Ev): Val {
-  const vals = new Map<number, Value | Value[][]>()
+function chosen(a: Ast[], picked: Value[][], ev: Ev, vals = new Map<number, Value | Value[][]>()): Val {
+  for (const row of picked) for (const k of row) if (typeof k === 'number' && !vals.has(k)) vals.set(k, ev.operand(arg(a[k], ev, false), false))
   let h = picked.length
   let w = picked[0].length
-  for (const row of picked) {
-    for (const k of row) {
-      if (typeof k !== 'number' || vals.has(k)) continue
-      const v = ev.operand(arg(a[k], ev, false), false)
-      vals.set(k, v)
-      if (Array.isArray(v)) {
-        h = Math.max(h, v.length)
-        w = Math.max(w, v[0].length)
-      }
-    }
+  for (const v of vals.values()) {
+    if (!Array.isArray(v)) continue
+    h = Math.max(h, v.length)
+    w = Math.max(w, v[0].length)
   }
   return spread(ev, h, w, (i, j) => {
     const k = pick(picked, i, j)
@@ -89,17 +84,15 @@ const IF = L(2, 3, (a, ev, top) => {
     if (b) return arg(thenA, ev, top)
     return elseA ? arg(elseA, ev, top) : false
   }
-  const t = ev.operand(arg(thenA, ev, false), false)
-  const f = elseA ? ev.operand(arg(elseA, ev, false), false) : false
-  const out = cond.map((row, i) =>
-    row.map((c, j): Value => {
+  // (the condition and both values are spread over one shape, so both are computed, the one no element takes too)
+  const picked = cond.map((row) =>
+    row.map((c): Value => {
       const b = toBool(c)
-      if (b instanceof FormulaError) return b
-      const src = b ? t : f
-      return Array.isArray(src) ? pick(src, i, j) : src
+      return b instanceof FormulaError ? b : b ? 1 : elseA ? 2 : false
     }),
   )
-  return new ArrayV(out)
+  const both = (elseA ? [1, 2] : [1]).map((k): [number, Value | Value[][]] => [k, ev.operand(arg(a[k], ev, false), false)])
+  return chosen(a, picked, ev, new Map(both))
 })
 
 /** IFERROR / IFNA; element-wise over arrays. */
@@ -110,8 +103,12 @@ function iferror(naOnly: boolean) {
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
     if (Array.isArray(v)) {
       if (!v.some((row) => row.some(hit))) return raw
-      const alt = ev.scalar(arg(a[1], ev, false))
-      return new ArrayV(v.map((row) => row.map((x) => (hit(x) ? alt : x))))
+      // the value and the other one are spread over one shape, as by IF (past the value's own cells is #N/A)
+      const alt = ev.single(arg(a[1], ev, false), false)
+      const h = Math.max(v.length, Array.isArray(alt) ? alt.length : 1)
+      const w = Math.max(v[0].length, Array.isArray(alt) ? alt[0].length : 1)
+      const picked = Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j): Value => (hit(pick(v, i, j)) ? 1 : 0)))
+      return chosen(a, picked, ev, new Map([[0, v], [1, alt]]))
     }
     return hit(v) ? arg(a[1], ev, top) : v
   })

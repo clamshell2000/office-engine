@@ -839,6 +839,7 @@ export const en = {
     sortPaged: 'This sheet is too large to be sorted whole: select the rows to sort (A10:D200, for example)',
     filterPaged: 'This sheet is too large to be filtered whole: select the rows to filter (A10:D200, for example)',
     cellGone: 'The cell you were typing in was deleted by someone else',
+    cellsGone: 'Nothing was changed: the cells that were selected are no longer there',
     notUndone: 'Undo was not done',
     notEntered: (text: string) => `Not entered: ${text}`,
     sheetGone: (text: string) => `The sheet you were typing in was deleted by someone else. Not entered: ${text}`,

@@ -18,6 +18,8 @@ export interface LayoutState {
   rowAttrs?: [number, RowAttrs][]
   frozen?: FrozenPanes
   gridLines?: boolean
+  /** whether the sheet hides the rows its file does not list (`zeroHeight`) */
+  zero?: boolean
   /** the sheet's filter: its cells and the criteria of its columns (null: none) */
   filter?: { range: Merge; cols: [number, FilterCol][] } | null
 }
@@ -36,6 +38,7 @@ export interface LayoutDelta {
   rows?: { r: number; before: RowAttrs | null; after: RowAttrs | null }[]
   frozen?: { before: FrozenPanes; after: FrozenPanes }
   grid?: { before: boolean; after: boolean }
+  zero?: { before: boolean; after: boolean }
   filter?: { before: FilterState; after: FilterState }
 }
 
@@ -52,6 +55,7 @@ export function layoutState(d: SheetData): LayoutState {
     rowAttrs: [...d.rowAttrs].map(([k, v]) => [k, { ...v }]),
     frozen: { ...d.frozen },
     gridLines: d.gridLines,
+    zero: d.zeroHeight,
     filter: filterState(d),
   }
 }
@@ -73,7 +77,7 @@ export function rowKey(a: RowAttrs | null | undefined): string {
   if (!a) return ''
   const x = stable(a.x)
   // (a row that says nothing is as no row: one read from a file has an entry where a copy that edited it may have none)
-  return a.ht === undefined && !a.auto && !a.hidden && !a.kept && !x?.length ? '' : JSON.stringify([a.ht, a.auto, a.hidden, a.kept, x])
+  return a.ht === undefined && !a.auto && !a.hidden && !a.kept && !a.shown && !x?.length ? '' : JSON.stringify([a.ht, a.auto, a.hidden, a.kept, x, ...(a.shown ? [true] : [])])
 }
 
 const withKept = ({ kept: _k, ...a }: RowAttrs, kept?: boolean): RowAttrs => (kept ? { ...a, kept } : a)
@@ -152,6 +156,7 @@ export function layoutDelta(before: LayoutState, after: LayoutState): LayoutDelt
   }
   if (before.frozen && after.frozen && !samePanes(before.frozen, after.frozen)) out.frozen = { before: { ...before.frozen }, after: { ...after.frozen } }
   if (before.gridLines !== undefined && after.gridLines !== undefined && before.gridLines !== after.gridLines) out.grid = { before: before.gridLines, after: after.gridLines }
+  if (before.zero !== undefined && after.zero !== undefined && before.zero !== after.zero) out.zero = { before: before.zero, after: after.zero }
   if (before.filter !== undefined && after.filter !== undefined && JSON.stringify(before.filter) !== JSON.stringify(after.filter)) out.filter = { before: before.filter, after: after.filter }
   return Object.keys(out).length ? out : undefined
 }
@@ -213,6 +218,10 @@ export function applyDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | 'ne
   }
   if (delta.grid) {
     d.gridLines = next ? delta.grid.after : delta.grid.before
+    d.dirtyView = true
+  }
+  if (delta.zero) {
+    d.zeroHeight = next ? delta.zero.after : delta.zero.before
     d.dirtyView = true
   }
   if (delta.filter) {
@@ -285,6 +294,10 @@ export function restoreDelta(d: SheetData, delta: LayoutDelta, which: 'prev' | '
   if (delta.grid) {
     const [left, to] = next ? [delta.grid.before, delta.grid.after] : [delta.grid.after, delta.grid.before]
     if (d.gridLines === left && left !== to) out.grid = { before: d.gridLines, after: to }
+  }
+  if (delta.zero) {
+    const [left, to] = next ? [delta.zero.before, delta.zero.after] : [delta.zero.after, delta.zero.before]
+    if (d.zeroHeight === left && left !== to) out.zero = { before: left, after: to }
   }
   if (delta.filter) {
     const [left, to] = next ? [delta.filter.before, delta.filter.after] : [delta.filter.after, delta.filter.before]

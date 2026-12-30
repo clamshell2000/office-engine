@@ -65,6 +65,11 @@ export interface Adapter<Op> {
   prepare?(ops: Op[], later: Op[]): Promise<void> | void
   /** ops are about to be applied one after the other: until what it returns is called */
   hold?(): (() => void) | undefined
+  /**
+   * What is applied from now on comes from an editor of revision `rev` (`Batch.rev`): a room's history may hold an
+   * operation that meant something else then.
+   */
+  madeAt?(rev: number): void
   /** applies `op` to the local document */
   apply(op: Op, kind: ApplyKind): Promise<ApplyResult> | ApplyResult
   /**
@@ -1103,6 +1108,7 @@ export class CollabSession<Op = unknown> {
             console.error('[office-engine collab] unsent changes cannot be applied', e)
             why = 'failed'
             await this.revertAll(live)
+            this.adapter.settled?.()
           }
           if (!why) {
             this.buffer.unshift(...live)
@@ -1163,16 +1169,29 @@ export class CollabSession<Op = unknown> {
     return e && e.seq === this.rev ? e.id : undefined
   }
 
+  /**
+   * An operation of the room could not be applied here, and no fingerprint was reported since. It may be one that comes
+   * to nothing in every copy, which is no fault; or this copy is not the room's document any more. The fingerprint
+   * tells: it is reported at the next moment there is one, not once things are quiet, with what happened (`failed`).
+   */
+  private failed = false
+  /** it was so once: said again where the connection broke, since a report on its way then may not have come through */
+  private failedOnce = false
+  /** no such report before this time: a large document takes a while to go through, and is not held up by it again and again */
+  private failedNext = 0
+
   /** after the document changed: its fingerprint is reported once things are quiet (see `Adapter.digest`) */
   private scheduleDigest() {
     if (!this.adapter.digest || !this.hubDigests || this.closed) return
     clearTimeout(this.digestTimer)
-    this.digestTimer = setTimeout(() => this.enqueue(() => this.reportDigest()), this.opts.digestDelay ?? 1500)
+    const quiet = this.opts.digestDelay ?? 1500
+    this.digestTimer = setTimeout(() => this.enqueue(() => this.reportDigest()), this.failed ? Math.min(quiet, Math.max(0, this.failedNext - Date.now())) : quiet)
   }
 
   private async reportDigest() {
     if (this.closed || this.status !== 'live' || !this.online || this.pending > 0 || this.rev === this.digested) return
-    const rev = this.rev
+    const { rev, failed } = this
+    const from = Date.now()
     let d: string | undefined
     try {
       d = await this.adapter.digest!()
@@ -1180,10 +1199,12 @@ export class CollabSession<Op = unknown> {
       console.error('[office-engine collab] digest failed', e)
       return
     }
+    if (failed) this.failedNext = Date.now() + 10 * (Date.now() - from)
     // (a local op registered meanwhile, `push`, is in the document: the fingerprint is not the room's)
     if (!d || this.closed || this.rev !== rev || this.pending > 0) return
     this.digested = rev
-    this.transport.send({ t: 'digest', seq: rev, d })
+    this.failed = false
+    this.transport.send({ t: 'digest', seq: rev, d, ...(failed ? { failed } : {}) })
   }
 
   private emit<K extends keyof SessionEvents>(event: K, data: SessionEvents[K]) {
@@ -1292,6 +1313,7 @@ export class CollabSession<Op = unknown> {
           await this.look(m.seq, m.origin)
         } else if (this.relook) await this.look(m.seq, m.origin, true)
         this.relook = false
+        if (this.failedOnce) [this.failed, this.digested] = [true, -1]
         this.peers.clear()
         for (const p of m.peers) this.peers.set(p.site, checkedPeer(p))
         this.emit('peers', [...this.peers.values()])
@@ -1386,6 +1408,7 @@ export class CollabSession<Op = unknown> {
   private async onBatch(b: Batch) {
     if (b.seq <= this.rev) return
     if (b.seq !== this.rev + 1) return this.fail(`Missed operations (${this.rev + 1}…${b.seq - 1})`)
+    this.adapter.madeAt?.(b.rev ?? 0)
     // (a batch a page before had sent, sequenced only now: ours by its id, taken up, and not sent from here yet or cut)
     const waiting = [...(this.inflight?.items ?? []), ...this.buffer]
     if (b.id !== undefined && b.id !== this.inflight?.id && waiting[0]?.taken) {
@@ -1529,8 +1552,9 @@ export class CollabSession<Op = unknown> {
         else done(res.result)
       }
     } catch (e) {
-      // keep the op in the batch: other clients run it too and fail the same way
+      // keep the op in the batch: other clients run it too and fail the same way (or do not: see `failed`)
       console.error('[office-engine collab] replay failed', e)
+      this.failed = this.failedOnce = true
     }
   }
 
@@ -1641,6 +1665,7 @@ export class CollabSession<Op = unknown> {
       return true
     } catch (e) {
       console.error('[office-engine collab] remote op failed', e, op)
+      this.failed = this.failedOnce = true
       this.emit('error', e as Error)
       return false
     }

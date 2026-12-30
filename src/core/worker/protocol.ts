@@ -415,7 +415,7 @@ export interface Methods {
   /** a PDF file's bytes from `start` to `end` (excluded), as pdf.js asks for them */
   'pdf.read'(start: number, end: number): Uint8Array
   /** collaboration (src/collab): a shared XLSX operation, outside the undo history; `rec` reverts it */
-  'collab.xlsx.apply'(op: XOp, kind?: ApplyKind): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
+  'collab.xlsx.apply'(op: XOp, kind?: ApplyKind, before?: boolean): { res: XlsxEditResult | null; rec: number | null; carried?: Carried }
   'collab.xlsx.vet'(op: XOp): void
   /** what `xlsx.import` would put in the new sheet, for the room; nothing is changed */
   'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string }): FileFields

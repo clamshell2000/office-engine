@@ -1,7 +1,8 @@
 /** Tracked changes accepted or rejected, told as what was taken out and what was only marked: see `DocxCollab.onCommit`. */
 
 import type { Inline, Paragraph } from '../core/docx/types'
-import type { Cut } from '../react/docx/merge'
+import type { DocxCommit } from '../react/docx/DocxEditor'
+import { cutOf, type Cut } from '../react/docx/merge'
 import { goesWith } from '../core/docx/spec'
 import { normalize, plen, type RRun } from '../react/edit/rich'
 import { asOne, pieces, type Splice } from './docx-text'
@@ -152,4 +153,16 @@ export function reviewSteps(before: Paragraph, next: Paragraph): { splice: Splic
       runs = after
     }
   return out
+}
+
+/**
+ * What the edit `c` says it replaced, in its paragraphs as one text (`before`, `next`: with the other parts of them, see
+ * `wholeParas`); of changes accepted or rejected each is its own. Undefined: the texts tell.
+ */
+export function cutsOf(before: Paragraph[], next: Paragraph[], c: Extract<DocxCommit, { kind: 'paras' }>): Cut[] | undefined {
+  const size = (ps: Paragraph[]) => ps.reduce((n, p) => n + plen(p.runs as RRun[]) + 1, 0)
+  const at = before.indexOf(c.before[0])
+  const from = size(before.slice(0, at))
+  const cuts = c.cuts?.map(([x, del, ins]): Cut => [from + x, del, ins]) ?? (c.keep && cutOf(before, next, [c.keep[0] + from, c.keep[1] + size(before.slice(at + c.before.length))]))
+  return cuts ?? (c.over ? undefined : reviewCuts(before, next))
 }

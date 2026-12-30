@@ -250,11 +250,29 @@
  *   paragraph, not on two (`ofRow`): a copy of before would go on with both
  * - 118: in a document, tracked replacements say which of the author's insertions they removed, and undoing a change
  *   of case keeps letters outside the Basic Multilingual Plane whole
- * - 119: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
+ * - 119: in a presentation, taking back a change made only in cells of a table carries those cells (`PRec.cells`), not the
+ *   whole table: a copy of before does not read `cells`
+ * - 120: in a document, an operation on a paragraph that a merge left with half a field (a page break of somebody else in
+ *   it) is made: it was left out by a copy that knew already that such a paragraph cannot be edited
+ * - 121: a copy that reads a very large CSV in pages applies what only a sheet held whole can do (rows and columns
+ *   inserted or deleted, rows sorted or written past what it may hold), and nobody asks for the first while their own
+ *   copy reads it so: see `WHOLE_REV`
+ * - 122: *Replace* in a cell whose text has parts with fonts of their own keeps those parts (`replaceInRuns`): a copy of
+ *   before would make the cell plain. A sheet that hides the rows its file does not list (`zeroHeight`) hides them, its
+ *   digest tells which were shown since, and unhiding all from a row on says so of the sheet
+ * - 123: the links of text boxes and form controls on other sheets follow the rows, columns and cells of the one they name
+ * - 124: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions are left untouched, and comment changes converge in every order
  */
-export const OPS_REV = 119
+export const OPS_REV = 124
+
+/**
+ * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
+ * the room. An operation of before may have come from such a copy, and then came to nothing in it and in every other
+ * that read the file so: it does so still in one that reads it in pages. (Who had the sheet whole moved the rows.)
+ */
+export const WHOLE_REV = 121
 
 /**
  * The lowest revision whose operations apply to the document a Markdown file opens as now. A client editing one says so
@@ -379,8 +397,10 @@ export type ClientMsg =
   /**
    * A fingerprint of the document as the client holds it after batch `seq`, with no change of its own pending (see
    * `Adapter.digest`): the hub compares those of the same `seq` and tells a client whose copy differs (`diverged`).
+   * `failed`: an operation could not be applied to it since the last one: the hub asks what the document should be
+   * (`HubOptions.arbiter`) without waiting for the others. (One from before that takes it as any other.)
    */
-  | { t: 'digest'; seq: number; d: string }
+  | { t: 'digest'; seq: number; d: string; failed?: boolean }
 
 /** the characters of one part: at three bytes each still under 1 MB, which is what the strictest servers take */
 export const PART = 256 * 1024
@@ -458,7 +478,7 @@ export function checkClientMsg(raw: unknown): ClientMsg | null {
       ...(m.needs ? { needs: m.needs } : {}),
     }
   }
-  if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d } : null
+  if (m.t === 'digest') return count(m.seq) && typeof m.d === 'string' && m.d && m.d.length <= 200 ? { t: 'digest', seq: m.seq, d: m.d, ...(m.failed === true ? { failed: true } : {}) } : null
   if (m.t === 'ops') {
     const ops = Array.isArray(m.ops) ? m.ops : checkPart(m.ops)
     return typeof m.id === 'string' && m.id && m.id.length <= 200 && count(m.base) && ops ? { t: 'ops', id: m.id, base: m.base, ops } : null

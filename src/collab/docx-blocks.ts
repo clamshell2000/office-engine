@@ -82,6 +82,19 @@ function movedOf(op: BlocksOp): Span[] {
 export const looksOnly = (op: TextOp): boolean => op.look === true
 export const goesInto = (op: TextOp | ParasOp): number | undefined => (isId(op.into) ? op.into : undefined)
 
+/** the paragraphs a change of blocks wrote, of those it found: in both, and another object (the others it only kept in place) */
+export function writtenIn(before: Block[], next: Block[]): number[] {
+  const [was, now] = [before, next].map((list) => {
+    const by = new Map<number, Block[]>()
+    for (const b of list) if (isPara(b) && b.pid !== undefined) by.set(b.pid, [...(by.get(b.pid) ?? []), b])
+    return by
+  })
+  return [...now].flatMap(([pid, now]) => {
+    const had = was.get(pid)
+    return had && (had.length !== now.length || had.some((b, i) => b !== now[i])) ? [pid] : []
+  })
+}
+
 /** Where a change of `before` to `next` that moved text between paragraphs left it; undefined: that is not known. `set`: see `DocxOp` */
 export function movedIn(before: Block[], next: Block[], m: Moved, set: number[]): Span[] | undefined {
   // (a paragraph a page break cuts is several: one text, with a character for the break)

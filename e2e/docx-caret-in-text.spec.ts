@@ -327,3 +327,114 @@ describe('the pointer (#186)', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('Home and End on a Mac (#1163)', () => {
+  const LONG = Array.from({ length: 40 }, (_, i) => `word${i}`).join(' ')
+  const body =
+    para('Heading', '<w:outlineLvl w:val="0"/>') + para(LONG) + para('') + table([['cell one', 'cell two']]) + para('אבג דהו זחט', '<w:bidi/>') + Array.from({ length: 60 }, (_, i) => para(`Line ${i}`)).join('')
+
+  /** presses the key and tells whether the editor did it itself: a Linux browser would move the caret without that */
+  const key = async (v: Viewer, keys: string) => {
+    await v.page.evaluate(() => {
+      const seen = (e: KeyboardEvent) => {
+        if (e.key !== 'Home' && e.key !== 'End') return
+        ;(window as any).__ours = e.defaultPrevented
+        removeEventListener('keydown', seen)
+      }
+      addEventListener('keydown', seen)
+    })
+    await v.page.keyboard.press(keys)
+    return v.page.evaluate(() => (window as any).__ours as boolean)
+  }
+  /** the offsets at which the lines of paragraph `pa` begin, then its length */
+  const starts = (v: Viewer, pa: string) =>
+    v.page.evaluate((pa) => {
+      const p = document.querySelector<HTMLElement>(`.de-page-inner [data-pa="${pa}"]`)!
+      const n = document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode() as Text
+      const r = document.createRange()
+      const out: number[] = []
+      let top = -1
+      for (let i = 0; i < n.length; i++) {
+        r.setStart(n, i)
+        r.setEnd(n, i + 1)
+        const t = r.getBoundingClientRect().top
+        if (t > top + 2) out.push(i), (top = t)
+      }
+      return [...out, n.length]
+    }, pa)
+  const put = async (v: Viewer, pa: string, o: number) => {
+    await v.page.evaluate(
+      ([pa, o]) => {
+        document.querySelector<HTMLElement>('.de-pages')!.focus()
+        const n = document.createTreeWalker(document.querySelector(`.de-page-inner [data-pa="${pa}"]`)!, NodeFilter.SHOW_TEXT).nextNode()!
+        getSelection()!.collapse(n, o as number)
+      },
+      [pa, o] as const,
+    )
+    await v.page.waitForTimeout(100)
+  }
+  const scrolled = (v: Viewer) => v.page.locator('.de-scroll').evaluate((e) => e.scrollTop)
+
+  test('they go to the start and the end of the line, select to it with Shift, and nothing scrolls', async () => {
+    const v = await open(body, {}, {}, true)
+    const at = await starts(v, '1')
+    expect(at.length).toBeGreaterThan(3)
+    const mid = at[1] + 8
+    await put(v, '1', mid)
+    expect(await key(v, 'Home')).toBe(true)
+    await shows(v, `1:${at[1]}`)
+    expect(await key(v, 'End')).toBe(true)
+    // (the space the line ends with is before the caret or after it)
+    const end = Number((await shown(v)).split(':')[1])
+    expect([at[2] - 1, at[2]]).toContain(end)
+    await put(v, '1', mid)
+    expect(await key(v, 'Shift+Home')).toBe(true)
+    await shows(v, `1:${mid} 1:${at[1]}`)
+    await put(v, '1', mid)
+    expect(await key(v, 'Shift+End')).toBe(true)
+    await shows(v, `1:${mid} 1:${end}`)
+    await put(v, '1', mid)
+    await v.page.keyboard.press('Home')
+    await v.page.keyboard.type('A')
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.type('B')
+    const now = (await texts(v))[1]
+    expect(now.indexOf('A')).toBe(at[1])
+    expect(now.indexOf('B')).toBeGreaterThan(at[1] + 20)
+    expect(now.indexOf('B')).toBeLessThanOrEqual(at[2] + 1)
+    expect(await scrolled(v)).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a heading, an empty paragraph, a table cell and right-to-left text', async () => {
+    const v = await open(body, {}, {}, true)
+    const paragraph = (text: string) => v.page.evaluate((t) => [...document.querySelectorAll<HTMLElement>('.de-page-inner [data-pa]')].find((e) => e.textContent!.replace(/\u200b/g, '') === t)!.dataset.pa!, text)
+    for (const [text, o] of [['Heading', 3], ['cell two', 4], ['אבג דהו זחט', 5]] as const) {
+      const pa = await paragraph(text)
+      await put(v, pa, o)
+      expect(await key(v, 'Home')).toBe(true)
+      await shows(v, `${pa}:0`)
+      expect(await key(v, 'End')).toBe(true)
+      await shows(v, `${pa}:${text.length}`)
+    }
+    const empty = await paragraph('')
+    await v.page.locator(`.de-page-inner [data-pa="${empty}"]`).click()
+    for (const k of ['Home', 'End', 'Shift+End', 'Shift+Home']) expect(await key(v, k)).toBe(true)
+    await v.page.keyboard.type('X')
+    expect(await texts(v)).toContain('X')
+    expect(await scrolled(v)).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('with ⌘ or Ctrl they go to the ends of the document, and pages not edited keep them for the browser', async () => {
+    const v = await open(body, {}, {}, true)
+    await put(v, '0', 3)
+    await v.page.keyboard.press('Control+End')
+    await v.page.waitForFunction(() => document.querySelector('.de-scroll')!.scrollTop > 300)
+    await press(v, 'Meta+Home', '0:0')
+    const view = await open(body, {}, { editable: false }, true)
+    expect(await key(view, 'End')).toBe(false)
+    expect(view.errors).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+})

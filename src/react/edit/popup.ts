@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type FocusEvent as ReactFocusEvent, type MouseEvent as ReactMouseEvent, type RefObject } from 'react'
 import { isTextEntry } from '../common/hooks'
 import { focusWithSelection } from './input'
+import { docOf, isElement, winOf } from '../common/dom'
 
 /** Closes on outside mousedown; attach the returned capture handler to the popup's wrapper for React portals. */
 export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void) {
@@ -22,10 +23,11 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, cl
         insideEvents.current.delete(e)
       }, 0)
     }
-    window.addEventListener('mousedown', on, true)
+    const win = winOf(ref.current)
+    win.addEventListener('mousedown', on, true)
     return () => {
       active = false
-      window.removeEventListener('mousedown', on, true)
+      win.removeEventListener('mousedown', on, true)
     }
   }, [open, ref])
   return onMouseDownCapture
@@ -54,13 +56,14 @@ export function useOnlyPopup(ref: RefObject<HTMLElement | null>, open: boolean, 
     const had = (ref.current?.getRootNode() as Document | ShadowRoot | undefined)?.activeElement
     const on = (e: FocusEvent) => {
       const to = e.composedPath()[0]
-      if (!(to instanceof Element) || to === had || ref.current?.contains(to) || !ref.current?.closest('.de-root')?.contains(to)) return
+      if (!isElement(to) || to === had || ref.current?.contains(to) || !ref.current?.closest('.de-root')?.contains(to)) return
       if ((isOtherField(to) && !to.matches('.de-cell-edit')) || to.closest('dialog, [role="dialog"], [role="alertdialog"]')) cb.current()
     }
-    window.addEventListener('focusin', on, true)
+    const win = winOf(ref.current)
+    win.addEventListener('focusin', on, true)
     return () => {
       shown.delete(me)
-      window.removeEventListener('focusin', on, true)
+      win.removeEventListener('focusin', on, true)
     }
   }, [open, ref])
 }
@@ -147,7 +150,7 @@ export function usePopup(ref: RefObject<HTMLElement | null>, open: boolean, setC
       const target = e.composedPath()[0] as HTMLElement
       // (the keys of the host page, and of a list that is open in the popup)
       const root = box.closest('.de-root')
-      if ((root && target !== document.body && !root.contains(target)) || box.querySelector(INNER)) return
+      if ((root && target !== docOf(box).body && !root.contains(target)) || box.querySelector(INNER)) return
       const inside = box.contains(target)
       if (e.key === 'Tab') {
         // within the popup Tab is the browser's; past its last stop (Shift: its first) it closes it, and the focus is
@@ -181,8 +184,9 @@ export function usePopup(ref: RefObject<HTMLElement | null>, open: boolean, setC
       e.preventDefault()
       e.stopPropagation()
     }
-    window.addEventListener('keydown', on, true)
-    return () => window.removeEventListener('keydown', on, true)
+    const win = winOf(ref.current)
+    win.addEventListener('keydown', on, true)
+    return () => win.removeEventListener('keydown', on, true)
   }, [open, disabled]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const wrap = {

@@ -33,6 +33,7 @@ import { en, type Strings } from '../strings/en'
 import { gapsOf, gridOf, type Gap, type GridCell } from './tables'
 import { drawnKey } from './walk'
 import { highlight, languageOf, type Token } from '../../core/syntax'
+import { sizeObserver } from '../common/dom'
 
 export interface RenderCtx {
   client: DocumentClient
@@ -488,7 +489,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
     if (!el || !watched) return
     const read = () => setTall(el.offsetHeight)
     read()
-    const seen = new ResizeObserver(read)
+    const seen = sizeObserver(el, read)
     seen.observe(el)
     return () => seen.disconnect()
   }, [watched])

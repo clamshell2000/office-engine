@@ -7,7 +7,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import type { OpenParams } from '../src/core/worker/protocol'
 import { Engine } from '../src/core/worker/engine'
 import { COPY_LARGE, COPY_LONG } from '../src/core/xlsx/types'
-import { openBook } from './xlsx-builder'
+import { book as xlsx, openBook } from './xlsx-builder'
 
 const FILE = ['name,qty,code', 'Ann,1,007', '"a, ""b""",2.5,=1+1', 'TRUE,43.46666666666667,"two', 'lines"', 'a text wide enough for a column of its own,50%,2024-01-05'].join('\n')
 const csv = (text = FILE, name = 'a.csv') => new File([text], name)
@@ -166,5 +166,37 @@ describe('in a room', () => {
     await settled(a)
     await expect(a.client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })).rejects.toThrow(COPY_LARGE)
     a.collab.close()
+  })
+})
+
+/** a sum over sheets reads a CSV imported between them (#1153) */
+describe('a CSV imported between the sheets of a 3-D reference', () => {
+  const book = async () =>
+    openBook(
+      await xlsx({
+        sheets: [
+          { name: 'Sheet1', rows: '<row r="1"><c r="A1"><v>1</v></c><c r="B1"><f>SUM(Sheet1:Sheet3!A1)</f><v>4</v></c></row>' },
+          { name: 'Sheet3', rows: '<row r="1"><c r="A1"><v>3</v></c></row>' },
+        ],
+      }),
+    )
+
+  test('is in the sum once its rows are in, also in the file saved, shown or not', async () => {
+    for (const show of [true, false]) {
+      const o = await book()
+      await o.engine.call('xlsx.import', [0, csv('100\n', 'b.csv'), {}])
+      if (show) await o.load(1)
+      const again = await openBook((await o.engine.call('save', [])) as Blob)
+      expect(await again.shown(0, 0, 1)).toBe('104')
+      expect(await o.shown(0, 0, 1)).toBe('104')
+    }
+  })
+
+  test('also a file read by pages', async () => {
+    const o = await book()
+    const lines = Array.from({ length: 5000 }, () => '100').join('\n')
+    await o.engine.call('xlsx.import', [0, csv(lines, 'b.csv'), { residentCells: 1000, pageRows: 500 }])
+    await o.load(1)
+    expect(await o.shown(0, 0, 1)).toBe('104')
   })
 })

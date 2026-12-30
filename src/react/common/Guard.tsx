@@ -1,5 +1,6 @@
 import { Component, createRef, type ReactNode, type RefObject } from 'react'
 import { langOf, useStrings } from '../strings'
+import { focused as keyboardAt } from './dom'
 
 export interface GuardProps {
   /** what is drawn: another value (another document, another mode) is drawn anew, though the one before failed */
@@ -13,7 +14,7 @@ export interface GuardProps {
 
 /** the element that has the keyboard, in a shadow root too */
 function focused(): Element | null {
-  let el = document.activeElement
+  let el = keyboardAt()
   while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement
   return el
 }

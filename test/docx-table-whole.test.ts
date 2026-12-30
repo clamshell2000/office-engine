@@ -270,11 +270,17 @@ describe('Select all takes the tables that begin and end the document (#748)', (
     for (const body of [letter, form]) {
       const d = await open(body)
       const range = d.ed.commentRange(selectAll(d))!
-      const kept = d.ed.commentParas(range)!
-      expect(d.ed.parasUntouched([kept])).toEqual([true])
-      opInsert(d.ed, caret(d.ed.textStart()!.pa), 'x')
-      expect(d.ed.parasUntouched([kept])).toEqual([false])
+      d.ed.asked.keep([range])
+      const { said, pids } = range
+      // (typed before all of it: it is not the whole document any more)
+      const { pa } = d.ed.all()!.a
+      opInsert(d.ed, caret(pa), 'x')
+      expect([range.said, range.pids]).toEqual([said, pids])
+      opInsert(d.ed, caret(pa, 2), 'y')
+      expect([range.said.length, range.pids]).toEqual([said.length + 1, pids])
       d.ed.undo()
+      d.ed.undo()
+      expect([range.said, range.pids]).toEqual([said, pids])
       expect(d.ed.markComment('c1', range)).toBe(true)
       const marked = d.st.blocks.flatMap((b: Block) => (b.t === 'tbl' ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)) : [b])).flatMap((b: Block) => (b.t === 'p' ? b.runs.flatMap((r) => (r.t === 'text' && r.text ? [r.cm] : [])) : []))
       expect(marked.map(String)).toEqual(marked.map(() => 'c1'))

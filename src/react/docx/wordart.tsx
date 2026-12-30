@@ -3,6 +3,7 @@ import { useRef, type CSSProperties } from 'react'
 import { ART_COLOR, artLines } from '../../core/docx/wordart'
 import type { WordArt } from '../../core/docx/types'
 import { useIsoLayoutEffect } from '../common/hooks'
+import { sizeObserver } from '../common/dom'
 
 const PX = 96 / 72
 
@@ -31,7 +32,7 @@ function Line({ text, w, size, base }: { text: string; w: number; size: number; 
     const fit = () => void (el.style.transform = el.offsetWidth ? `translateY(${base - size}px) scale(${w / el.offsetWidth}, ${size / 100})` : 'scale(0)')
     fit()
     // (its own width changes when its font comes, and when it is shown)
-    const sized = new ResizeObserver(fit)
+    const sized = sizeObserver(el, fit)
     sized.observe(el)
     return () => sized.disconnect()
   }, [text, w, size, base])

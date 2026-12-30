@@ -862,3 +862,30 @@ describe('another document from the host while an edited preview is shown', () =
     expect([file.name, file.text, await wc.locator('.de-title').innerText()]).toEqual(['b.md', 'beta\n', 'b.md'])
   })
 })
+
+test('Home and End on a Mac go to the ends of the line, and the pane does not leave it (#1163)', async () => {
+  const v = await viewer({ src: 'samples/sample.docx', editable: true }, { setup: (x) => x.ctx.addInitScript(() => Object.defineProperty(Navigator.prototype, 'platform', { get: () => 'MacIntel' })) })
+  const lines = Array.from({ length: 300 }, (_, i) => `// line ${i} ` + 'word '.repeat(i === 150 ? 200 : 3))
+  await v.page.evaluate((t) => window.__setProps({ src: new Blob([t]), name: 'long.ts' }), lines.join('\n'))
+  await input(v).waitFor()
+  const start = lines.slice(0, 150).join('\n').length + 1
+  const end = start + lines[150].length
+  await input(v).evaluate((el: HTMLTextAreaElement, at) => {
+    el.focus()
+    el.setSelectionRange(at, at)
+    el.closest('.de-src-scroll')!.scrollTop = 2400
+  }, start + 20)
+  await v.page.waitForTimeout(200)
+  const at = () => input(v).evaluate((el: HTMLTextAreaElement) => [el.selectionStart, el.selectionEnd, el.closest('.de-src-scroll')!.scrollTop, el.closest('.de-src-scroll')!.scrollLeft > 0])
+  for (const [key, from, to, across] of [
+    ['End', end, end, true],
+    ['Home', start, start, false],
+    ['Shift+End', start, end, true],
+    ['Shift+Home', start, start, false],
+  ] as const) {
+    await v.page.keyboard.press(key)
+    await v.page.waitForTimeout(100)
+    expect([key, ...(await at())]).toEqual([key, from, to, 2400, across])
+  }
+  expect(v.errors).toEqual([])
+})

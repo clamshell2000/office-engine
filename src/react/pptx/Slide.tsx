@@ -21,6 +21,7 @@ import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
 import { getSel } from '../edit/input'
 import { photoTurn } from '../edit/picture'
+import { sizeObserver } from '../common/dom'
 
 /**
  * A click on a field or an equation (one thing, not editable) puts the caret beside it, on the side clicked: inside it
@@ -266,7 +267,7 @@ function useTabStops(model: SlideModel, edited: TextBody | undefined) {
       if (laid) cols.forEach(fitColumns)
     }
     lay()
-    const sized = new ResizeObserver(() => laid || lay())
+    const sized = sizeObserver(el, () => laid || lay())
     sized.observe(el)
     const fonts = el.ownerDocument.fonts
     fonts?.addEventListener('loadingdone', lay)
@@ -461,10 +462,10 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
     if (e.target !== e.currentTarget || !inner) return
     e.preventDefault()
     e.stopPropagation()
-    const range = document.createRange()
+    const range = inner.ownerDocument.createRange()
     range.selectNodeContents(inner)
     range.collapse(e.clientY < inner.getBoundingClientRect().top)
-    const sel = window.getSelection()
+    const sel = getSel(inner)
     sel?.removeAllRanges()
     sel?.addRange(range)
     inner.focus({ preventScroll: true })

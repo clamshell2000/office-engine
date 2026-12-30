@@ -26,7 +26,8 @@ import { download, Icon, pickFiles } from '../edit/Toolbar'
 import { collapsed, runsText, type RRun, type Sel } from '../edit/rich'
 import { readsAs, sameBlock, type Place } from './place'
 import { movedBy, placeAt, scrolledFrom, TRIES, type ZoomPlace } from './zoom-place'
-import type { CommentParas, CommentRange, DocxEditor, FormatState } from './DocxEditor'
+import type { DocxEditor, FormatState } from './DocxEditor'
+import type { CommentRange } from './held'
 import { takesTrackedOnly, useOpenDocx, type DocxWatch, type OpenDocx } from './open'
 import { markCss, useCommentsCtl, useCommentsState, type CommentHost, type CommentsCtl, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
@@ -63,6 +64,7 @@ import { useDocFonts } from '../common/fonts'
 import { tally, uncounted, withNotes, type Count } from './count'
 import { cmd, keyOf, shortcut } from '../common/keys'
 import { textCommand, type TextCommand } from '../edit/text-keys'
+import { docOf, isElement, winOf } from '../common/dom'
 
 const PX = 4 / 3
 const GAP = 16
@@ -598,7 +600,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const jumpFrom = (stamp: string) => ({ active: focused(), stamp })
   const jumpLands = (from: ReturnType<typeof jumpFrom>, stamp: string) => {
     const now = focused()
-    return isEditing && stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === document.body)))
+    return isEditing && stamp === from.stamp && (now === from.active || (!!from.active && !from.active.isConnected && (!now || now === docOf(pagesRef.current).body)))
   }
   const stampOf = (b: Block | undefined, text = true) => (!b ? '' : b.t === 'p' ? `${b.pid}` + (text ? `\n${runsText(b.runs as RRun[])}` : '') : b.t === 'tbl' ? `t${b.tid}` : b.t)
   const totalW = Math.max(size.w, pageW * z + PAD * 2)
@@ -728,7 +730,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const view = sc?.parentElement
     if (!sc || !view) return
     const active = (sc.getRootNode() as Document | ShadowRoot).activeElement
-    const field = active instanceof HTMLInputElement && view.contains(active) && active.closest('.de-find') ? active : null
+    const field = active?.tagName === 'INPUT' && view.contains(active) && active.closest('.de-find') ? (active as HTMLInputElement) : null
     const { zoom, outline, find } = shown.current
     viewer.kept.current = {
       focused: !!active && view.contains(active),
@@ -1087,11 +1089,12 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     }
     const later = () => void (id ||= window.setTimeout(read, 150))
     later()
-    document.addEventListener('selectionchange', later)
+    const doc = docOf(pagesRef.current)
+    doc.addEventListener('selectionchange', later)
     const off = editor.subscribeState(later)
     return () => {
       clearTimeout(id)
-      document.removeEventListener('selectionchange', later)
+      doc.removeEventListener('selectionchange', later)
       off()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1105,7 +1108,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   // A selection within one cell of a row cut by a page end goes, in the DOM, through the other cells of that row (the
   // parts of the row stand one after the other): they are not part of it, and are not shown as selected
   const unmarked = (root: HTMLElement, s: ReturnType<typeof selPoints>) => {
-    const cellOf = (n: Node | null | undefined) => (n && root.contains(n) ? (n instanceof Element ? n : n.parentElement)?.closest<HTMLTableCellElement>('tr[data-tr] > td[data-ci]') : null)
+    const cellOf = (n: Node | null | undefined) => (n && root.contains(n) ? (isElement(n) ? n : n.parentElement)?.closest<HTMLTableCellElement>('tr[data-tr] > td[data-ci]') : null)
     const a = cellOf(s?.anchorNode)
     const b = cellOf(s?.focusNode)
     const row = (td: HTMLTableCellElement) => (td.parentElement as HTMLElement).dataset.tr!
@@ -1118,7 +1121,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   // the pages holding the ends of a ranged DOM selection (viewing has no model selection to tell them)
   useEffect(() => {
     const pageOf = (root: HTMLElement, n: Node | null) => {
-      const el = n && root.contains(n) ? (n instanceof Element ? n : n.parentElement)?.closest<HTMLElement>('.de-page') : null
+      const el = n && root.contains(n) ? (isElement(n) ? n : n.parentElement)?.closest<HTMLElement>('.de-page') : null
       return el ? Number(el.dataset.page) - 1 : -1
     }
     const onSel = () => {
@@ -1129,8 +1132,9 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       const next = root && ranged ? [pageOf(root, s.anchorNode), pageOf(root, s.focusNode)].filter((i) => i >= 0) : []
       setDomSel((cur) => (next.length === cur.length && next.every((x, i) => x === cur[i]) ? cur : next))
     }
-    document.addEventListener('selectionchange', onSel)
-    return () => document.removeEventListener('selectionchange', onSel)
+    const doc = docOf(pagesRef.current)
+    doc.addEventListener('selectionchange', onSel)
+    return () => doc.removeEventListener('selectionchange', onSel)
   }, [])
 
   // ---- editing wiring ----
@@ -1604,17 +1608,18 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
 
   // ---- dialogs / clipboard ----
   const askLink = () => {
-    // the selection now, which goes with what others write from here on: the dialog takes the focus
+    // the selection now, which goes with what is written from here on: the dialog takes the focus
     const held = editor.holdLink()
     if (!held) return
-    const cur = editor.state(held.sel)?.link
+    const sel = editor.asked.selOf(held)
+    const cur = editor.state(sel)?.link
     const set = (url: string | null) =>
       void editor
-        .setLink(url, held.sel, held)
+        .setLink(url, sel, held)
         .catch((e: Error) => setToast(e.message))
-        .finally(() => editor.linkHolds.delete(held))
-    const drop = () => void editor.linkHolds.delete(held)
-    editor.onHeldGone = (gone) => {
+        .finally(() => editor.asked.drop(held))
+    const drop = () => editor.asked.drop(held)
+    editor.asked.onLinkGone = (gone) => {
       if (gone === held) setPrompt((p) => (p === spec ? null : p))
       setToast(str.edit.linkGone)
     }
@@ -1665,7 +1670,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     }
   }
   const copyCut = (cmd: 'copy' | 'cut') => {
-    if (!document.execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x', str)))
+    if (!docOf(pagesRef.current).execCommand(cmd)) setToast(str.edit.useKeys(shortcut(cmd === 'copy' ? 'mod+c' : 'mod+x', str)))
   }
   // (a picker or the clipboard answers later: the document may be read-only by then)
   const editingNow = useLatest(isEditing)
@@ -1764,6 +1769,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     let h = h0
     resizing.current = true
     resizeRatio.current = ptPerPx
+    const win = winOf(el)
     const move = (ev: MouseEvent) => {
       const [px, py] = [ev.clientX - sx, ev.clientY - sy]
       const dx = px * cos + py * sin
@@ -1784,15 +1790,15 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       setImgBox({ x: x0, y: y0, ...took })
     }
     const up = () => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
+      win.removeEventListener('mousemove', move)
+      win.removeEventListener('mouseup', up)
       resizing.current = false
       resizeRatio.current = null
       if (w !== w0 || h !== h0) editor.setImageSize(w * ptPerPx, h * ptPerPx)
       else setImgBox(null)
     }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up)
+    win.addEventListener('mousemove', move)
+    win.addEventListener('mouseup', up)
   }
 
   // ---- context menu ----
@@ -1970,14 +1976,12 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         return r ? { quote: r.quote, range: r } : null
       },
       attach: (id, p) => editor.markComment(id, p.range as CommentRange),
-      keep: (p) => editor.commentParas(p.range as CommentRange),
-      // (a draft in the open box is not looked at: it is posted by the range taken when it was started. One put away has
-      // a place only while its paragraphs read as they did then)
-      locate: (drafts) => {
-        const away = drafts.filter((d) => d.away && d.kept)
-        const same = away.length ? editor.parasUntouched(away.map((d) => d.kept as CommentParas)) : []
-        return drafts.map((d) => (!d.away || same[away.indexOf(d)] ? d : null))
-      },
+      keep: (drafts) => editor.asked.keep(drafts.map((d) => d.range as CommentRange)),
+      locate: (drafts) =>
+        drafts.map((d) => {
+          const range = d.range as CommentRange
+          return range.gone ? null : { quote: range.quote, range }
+        }),
       placed: (threads) => {
         const places = editor.commentPlaces(storiesRef.current())
         if (threads.some((t) => !places.has(t.root.id))) void askNotes.current()
@@ -1993,6 +1997,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       },
       reveal: (id) => revealRef.current(id),
     }
+    editor.asked.onDrafts = () => cm.changed()
     cm.setHost(host)
     return () => cm.setHost(null)
   }, [cm, editor])
@@ -2004,13 +2009,12 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const draft = cmState.open && cm?.canComment && !cmState.draft?.unplaced ? cmState.draft : null
     const range = draft?.range as CommentRange | undefined
     const root = pagesRef.current
-    const a = range && editor.posOf(range.a)
-    const f = range && editor.posOf(range.f)
-    const da = root && a && domFromPos(root, a)
-    const df = root && f && domFromPos(root, f)
+    const at = range && editor.asked.at(range)
+    const da = root && at && domFromPos(root, at.a)
+    const df = root && at && domFromPos(root, at.f)
     if (!da || !df) return showRanges('de-cm-draft', [])
     // within one paragraph, a range on each page it is on
-    if (a!.pa === f!.pa) return showRanges('de-cm-draft', paraRanges(root!, a!.pa, Math.min(a!.o, f!.o), Math.max(a!.o, f!.o)))
+    if (at!.a.pa === at!.f.pa) return showRanges('de-cm-draft', paraRanges(root!, at!.a.pa, at!.a.o, at!.f.o))
     const r = document.createRange()
     r.setStart(da[0], da[1])
     r.setEnd(df[0], df[1])
@@ -2214,7 +2218,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       const range = document.createRange()
       range.setStart(caret[0], caret[1])
       // (none in an empty paragraph)
-      at = seen(range.getClientRects()[0] ?? (caret[0] instanceof Element ? caret[0] : caret[0].parentElement)?.closest('[data-pa]')?.getBoundingClientRect())
+      at = seen(range.getClientRects()[0] ?? (isElement(caret[0]) ? caret[0] : caret[0].parentElement)?.closest('[data-pa]')?.getBoundingClientRect())
     }
     if (find.open) at ??= seen(shownRanges.current['de-find-cur']?.[0]?.getBoundingClientRect())
     let y = at && (at.top + at.bottom) / 2

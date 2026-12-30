@@ -492,7 +492,7 @@ export class Engine {
       case 'xlsx.redo':
         return this.withHistory(this.xed().recompute(this.xed().redo()))
       case 'collab.xlsx.apply':
-        return this.xc().apply(args[0] as XOp, args[1] as ApplyKind | undefined)
+        return this.xc().apply(args[0] as XOp, args[1] as ApplyKind | undefined, args[2] as boolean | undefined)
       case 'collab.xlsx.vet':
         return this.xc().vet(args[0] as XOp)
       case 'collab.xlsx.fields': {

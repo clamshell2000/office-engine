@@ -33,6 +33,7 @@ import { commentKeys } from '../comments/CommentsPanel'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
+import { docOf, winOf } from '../common/dom'
 
 interface SlideCache {
   models: Map<number, SlideModel>
@@ -766,13 +767,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const press = (e: React.PointerEvent) => {
     const at = { x: e.clientX, y: e.clientY, down: true as boolean }
     pressed.current = at
+    const win = winOf(e.currentTarget)
     const lifted = () => {
       at.down = false
-      window.removeEventListener('pointerup', lifted, true)
-      window.removeEventListener('pointercancel', lifted, true)
+      win.removeEventListener('pointerup', lifted, true)
+      win.removeEventListener('pointercancel', lifted, true)
     }
-    window.addEventListener('pointerup', lifted, true)
-    window.addEventListener('pointercancel', lifted, true)
+    win.addEventListener('pointerup', lifted, true)
+    win.addEventListener('pointercancel', lifted, true)
   }
   const onSlideMouseDown = (index: number, e: React.MouseEvent) => {
     // (Ctrl+click on a Mac is the click that opens the menu)
@@ -959,16 +961,17 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       e.stopPropagation()
       setDrag(null)
     }
-    window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', up, { once: true })
+    const win = winOf(scrollRef.current)
+    win.addEventListener('pointermove', move)
+    win.addEventListener('pointerup', up, { once: true })
     // (a touch the browser takes over to scroll)
-    window.addEventListener('pointercancel', cancel)
-    window.addEventListener('keydown', key, true)
+    win.addEventListener('pointercancel', cancel)
+    win.addEventListener('keydown', key, true)
     return () => {
-      window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', up)
-      window.removeEventListener('pointercancel', cancel)
-      window.removeEventListener('keydown', key, true)
+      win.removeEventListener('pointermove', move)
+      win.removeEventListener('pointerup', up)
+      win.removeEventListener('pointercancel', cancel)
+      win.removeEventListener('keydown', key, true)
     }
   })
 
@@ -992,13 +995,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       e.stopPropagation()
       setBand(null)
     }
-    window.addEventListener('mousemove', move)
-    window.addEventListener('mouseup', up, { once: true })
-    window.addEventListener('keydown', key, true)
+    const win = winOf(scrollRef.current)
+    win.addEventListener('mousemove', move)
+    win.addEventListener('mouseup', up, { once: true })
+    win.addEventListener('keydown', key, true)
     return () => {
-      window.removeEventListener('mousemove', move)
-      window.removeEventListener('mouseup', up)
-      window.removeEventListener('keydown', key, true)
+      win.removeEventListener('mousemove', move)
+      win.removeEventListener('mouseup', up)
+      win.removeEventListener('keydown', key, true)
     }
   })
 
@@ -1399,7 +1403,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   /** Cut and Copy of a menu: as the keys do, by the events of the slides */
   const clipCommand = (what: 'cut' | 'copy') => {
     scrollRef.current?.focus({ preventScroll: true })
-    document.execCommand(what)
+    docOf(scrollRef.current).execCommand(what)
   }
 
   // ---- the slide list ----
@@ -1690,7 +1694,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const hadField = useRef(false)
   useLayoutEffect(() => {
     const at = focused()
-    if (hadField.current && !typeRef.current && !editor.active && (!at || at === document.body)) scrollRef.current?.focus({ preventScroll: true })
+    if (hadField.current && !typeRef.current && !editor.active && (!at || at === docOf(scrollRef.current).body)) scrollRef.current?.focus({ preventScroll: true })
     hadField.current = !!typeRef.current
   })
 

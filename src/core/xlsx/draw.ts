@@ -151,16 +151,20 @@ class SizeAxis {
   private cum: number[] = []
   private dirty = false
 
-  constructor(readonly def: number) {}
+  /** `rest`: the size of an index none was set for (0 where unlisted rows are hidden); `def`: that of one shown */
+  constructor(
+    readonly def: number,
+    private rest = def,
+  ) {}
 
   set(i: number, size: number) {
-    if (size === this.def) this.custom.delete(i)
+    if (size === this.rest) this.custom.delete(i)
     else this.custom.set(i, size)
     this.dirty = true
   }
 
   size(i: number): number {
-    return this.custom.get(i) ?? this.def
+    return this.custom.get(i) ?? this.rest
   }
 
   /** where index `i` starts */
@@ -168,7 +172,7 @@ class SizeAxis {
     if (this.dirty) {
       this.keys = [...this.custom.keys()].sort((a, b) => a - b)
       let acc = 0
-      this.cum = this.keys.map((k) => (acc += this.custom.get(k)! - this.def))
+      this.cum = this.keys.map((k) => (acc += this.custom.get(k)! - this.rest))
       this.dirty = false
     }
     let lo = 0
@@ -181,7 +185,7 @@ class SizeAxis {
         lo = mid + 1
       } else hi = mid - 1
     }
-    return i * this.def + (k >= 0 ? this.cum[k] : 0)
+    return i * this.rest + (k >= 0 ? this.cum[k] : 0)
   }
 
   /** the indexes of [a, b] with a size, in order */
@@ -410,7 +414,7 @@ export class SheetDrawer {
     this.formats = wb.styles.xfs.map((x) => x.numFmt)
     this.base = wb.styles.baseFont
     this.basePx = fontPx(this.base.fontSize, 14.67)
-    this.rowAxis = new SizeAxis(d.defaultRowH)
+    this.rowAxis = new SizeAxis(d.defaultRowH, d.zeroHeight ? 0 : d.defaultRowH)
     this.colAxis = new SizeAxis(d.defaultColW * wide)
     // the last <col> that covers a column gives its width and style: they are read from the last to the first, each
     // column once (`next`: the first column from i on that none has covered), so a file's <col> elements cost no more
@@ -431,8 +435,9 @@ export class SheetDrawer {
       }
     }
     for (const [r, a] of d.rowAttrs) {
-      if (a.hidden) this.rowAxis.set(r, 0)
+      if (d.rowHidden(r, a)) this.rowAxis.set(r, 0)
       else if (a.ht !== undefined) this.rowAxis.set(r, Math.round((a.ht * 4) / 3))
+      else if (a.shown) this.rowAxis.set(r, d.defaultRowH)
     }
     this.merges = d.merges
   }
@@ -675,7 +680,7 @@ export class SheetDrawer {
   /** a row that says no height grows for its fonts (they need `need` px) and to show its turned and wrapped text, as the grid does (see `rowfit.ts`) */
   private async fitRow(r: number, need: number, cells: CellOut[], merged: MergeSweep): Promise<void> {
     const base = this.d.defaultRowH
-    if (!base || rowKeepsHeight(this.d.rowAttrs.get(r))) return
+    if (!base || this.d.rowHidden(r) || rowKeepsHeight(this.d.rowAttrs.get(r))) return
     for (const cell of cells) {
       const css = this.styles[cell[2]] ?? {}
       const fit = cellFit(css, cell[3], cell[1])!

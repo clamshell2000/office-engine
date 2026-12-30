@@ -4,6 +4,7 @@
  * to the next. So a copy of all pages, or of a selection over more than one, is put together here.
  */
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
+import { getSel } from '../common/dom'
 
 /** the text of a page as lines */
 async function pageText(page: PDFPageProxy): Promise<string> {
@@ -47,15 +48,9 @@ export class PageTexts {
 export const BETWEEN_PAGES = '\n\n'
 
 /** the selection's range, also for one inside a shadow root (where the document only names its host) */
-export function selectedRange(el: Element): StaticRange | null {
-  const root = el.getRootNode() as Document | (ShadowRoot & { getSelection?: () => Selection | null })
-  const sel = ('host' in root && root.getSelection?.()) || el.ownerDocument.getSelection()
-  if (!sel) return null
-  if (root !== el.ownerDocument && 'getComposedRanges' in sel) {
-    const composed = (sel as unknown as { getComposedRanges: (o: { shadowRoots: Node[] }) => StaticRange[] }).getComposedRanges({ shadowRoots: [root] })[0]
-    if (composed) return composed
-  }
-  return sel.rangeCount ? sel.getRangeAt(0) : null
+export function selectedRange(el: Element): Range | null {
+  const sel = getSel(el)
+  return sel?.rangeCount ? sel.getRangeAt(0) : null
 }
 
 /** what of a text layer is inside `range`, its line ends kept */

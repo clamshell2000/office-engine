@@ -190,6 +190,16 @@ export function heldAfter(list: Range[], res: Pick<XlsxEditResult, 'relocated' |
   return out.length ? out : undefined
 }
 
+/**
+ * Cells something is asked for (a dialog, a menu, a comment being written), while the document goes on changing:
+ * `XlsxStore.hold` keeps them where they are. No `cells`: none is left.
+ */
+export interface CellsHeld {
+  /** the sheet, by its id (`XlsxStore.idOf`): a new sheet may be given the file name of a deleted one */
+  sheet: string
+  cells?: Range[]
+}
+
 /** the rows (or columns) of these ranges, as runs */
 export const linesOf = (ranges: Range[], axis: 'row' | 'col') => joinRuns(ranges.map((g): [number, number] => (axis === 'row' ? [g.r0, g.r1] : [g.c0, g.c1])))
 

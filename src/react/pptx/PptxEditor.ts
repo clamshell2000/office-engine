@@ -11,7 +11,7 @@ import { symbolShown, symbolTyped } from '../../core/symbol'
 import { clipHtml, clipRead, type ClipPara, type ClipRun } from './clipboard'
 import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
 import { Repeat } from '../edit/repeat'
-import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, rlen, runAt, sliceRuns, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { collapsed, formatted, linkOf as linked, mapRange, normalize, plen, rlen, runAt, sliceRuns, splitRuns, textDiffs, type RRun, type Sel } from '../edit/rich'
 
 /** clipboard type of what was copied, for pasting into the same text (see `copy`) */
 const CLIP = 'application/x-office-engine-slide-text'
@@ -342,9 +342,54 @@ function movedText({ a, f }: Sel, was: EPara[], now: EPara[]): Sel | undefined {
   let tail = 0
   while (tail < most && x[x.length - 1 - tail] === y[y.length - 1 - tail]) tail++
   const by = y.length - x.length
-  // (written over as a whole, it is another text)
   const kept = Math.min(tail, most - head)
-  if (from >= head && to <= x.length - kept) return undefined
+  if (from >= head && to <= x.length - kept) {
+    // Two or more edits (e.g. one before and one after the selection) shrink head and tail past the selection even
+    // though the selected text is still there; trace the range through each word/character diff instead.
+    const cuts: { at: number; del: number; ins: number }[] = []
+    let rawShift = 0
+    for (const c of textDiffs(x, y)) {
+      if (c.del > 0 && c.ins > 0) {
+        const aCut = x.slice(c.at, c.at + c.del)
+        const bCut = y.slice(c.at + rawShift, c.at + rawShift + c.ins)
+        const inB = bCut.indexOf(aCut)
+        const inA = aCut.indexOf(bCut)
+        if (inB >= 0 && bCut.indexOf(aCut, inB + 1) < 0) {
+          if (inB > 0) cuts.push({ at: c.at, del: 0, ins: inB })
+          const after = c.ins - c.del - inB
+          if (after > 0) cuts.push({ at: c.at + c.del, del: 0, ins: after })
+        } else if (inA >= 0 && aCut.indexOf(bCut, inA + 1) < 0) {
+          if (inA > 0) cuts.push({ at: c.at, del: inA, ins: 0 })
+          const after = c.del - c.ins - inA
+          if (after > 0) cuts.push({ at: c.at + inA + c.ins, del: after, ins: 0 })
+        } else cuts.push(c)
+      } else cuts.push(c)
+      rawShift += c.ins - c.del
+    }
+    let start = from
+    let end = to
+    let shift = 0
+    for (const { at, del, ins } of cuts) {
+      if (at + del <= from) {
+        start += ins - del
+        end += ins - del
+      } else if (at >= to) {
+        break
+      } else if ((at <= from && at + del >= to) || (del > 0 && ins > 0)) {
+        // Written over (whole held text deleted, or letters taken out and others put in inside it)
+        return undefined
+      } else if (at <= from) {
+        start = at + shift + ins
+        end += ins - del
+      } else if (at + del >= to) {
+        end = at + shift
+      } else {
+        end += ins - del
+      }
+      shift += ins - del
+    }
+    return start < end && y.slice(start, end).replaceAll('\n', '') ? { a: pointAt(now, start), f: pointAt(now, end) } : undefined
+  }
   // what reads the same from there to the end, or from the start to there, is the same text
   const start = from >= x.length - tail ? from + by : from <= head ? from : y.length - kept
   // (all of it reads the same both ways, among equal letters: one of the two, for both ends)

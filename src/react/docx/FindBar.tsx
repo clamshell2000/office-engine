@@ -23,7 +23,8 @@ export function FindBar(props: {
   /** goes to the first match, which a new search shows but has not yet selected */
   onFirst: () => void
   onClose: () => void
-  onReplace: (text: string, all: boolean) => void
+  /** `back`: the matches were last gone through upward (the previous one asked for) */
+  onReplace: (text: string, all: boolean, back: boolean) => void
   /** Ctrl/⌘+Z and its opposite after a replace: the document's, not a field's own */
   onUndo: (redo: boolean) => void
   placeholder?: string
@@ -39,7 +40,10 @@ export function FindBar(props: {
   const replaced = useRef(false)
   /** a new search: forward navigation starts at its first match (#287) */
   const pendingFirst = useRef(false)
+  /** the way the matches were gone through last: Replace goes on that way */
+  const back = useRef(false)
   const nav = (d: 1 | -1) => {
+    back.current = d === -1
     if (pendingFirst.current && props.count > 0) {
       pendingFirst.current = false
       if (d === 1 && props.index === 0) return props.onFirst()
@@ -63,7 +67,7 @@ export function FindBar(props: {
   const replace = (all: boolean) => {
     replaced.current = true
     pendingFirst.current = false
-    props.onReplace(rep, all)
+    props.onReplace(rep, all, back.current)
   }
   return (
     <div
@@ -89,6 +93,7 @@ export function FindBar(props: {
           aria-label={t.find.label}
           onChange={(e) => {
             pendingFirst.current = true
+            back.current = false
             props.onQuery(e.target.value)
           }}
           onKeyDown={(e) => {
