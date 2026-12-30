@@ -45,9 +45,9 @@ type Method = NonNullable<{ [K in keyof DocxEditor]: DocxEditor[K] extends (...a
 /** what is no command: it asks something, or is a step of one, or what a room and the view call when something was done */
 type NoCommand =
   | 'all' | 'allSelected' | 'arrow' | 'author' | 'beyond' | 'cameBack' | 'carry' | 'cellRange' | 'changeCount' | 'changesElsewhere' | 'clearPending' | 'cmp' | 'commentParas' | 'commentPlaces' | 'commentRange' | 'composed' | 'count' | 'onTyped' | 'paraShape' | 'seen' | 'unseen'
-  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'forgetCommand' | 'goTo' | 'heightAt' | 'hfed' | 'hold' | 'holdLink' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast'
+  | 'backspaceAtStart' | 'defaultRun' | 'deleteAcross' | 'deleteAtEnd' | 'deleting' | 'drag' | 'dropRedo' | 'enterAtEmpty' | 'enterAtStart' | 'find' | 'finishAllSent' | 'flushHeld' | 'forgetCommand' | 'goTo' | 'heightAt' | 'hfed' | 'hold' | 'holdLink' | 'inHistory' | 'join' | 'joined' | 'keepsLines' | 'leaveLines' | 'linkPast'
   | 'moved' | 'moveOf' | 'movesRead' | 'next' | 'noteMarks' | 'onSelection' | 'paged' | 'para' | 'parasUntouched' | 'pasOf' | 'pendingStyle' | 'posOf' | 'prev' | 'refused' | 'refusedPictures' | 'remoteEdit' | 'removable' | 'remove' | 'replace'
-  | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'settleSent' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textOf' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
+  | 'replaceBlocks' | 'restartable' | 'restore' | 'sameNow' | 'selectAll' | 'selectObject' | 'settle' | 'settleAllSent' | 'settleSent' | 'span' | 'split' | 'state' | 'styleKey' | 'styled' | 'subscribeState' | 'taskBox' | 'textOf' | 'textStart' | 'together' | 'tookAway' | 'touchedBy'
   | 'tracks' | 'unnumbered' | 'widthAt' | 'withRuns' | 'within'
 const PIC = () => new File([PNG], 'p.png', { type: 'image/png' })
 const HTML = [

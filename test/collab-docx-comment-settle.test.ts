@@ -99,7 +99,8 @@ describe('a decision over the file while a comment of it is set', () => {
               off.transport.close()
               ;(off === a ? decide : comment)()
               ;(on === a ? decide : comment)()
-              await Promise.all([done, done2])
+              await (off === a ? done2 : done)
+              if (off === a) while (!a.collab.pending) await Bun.sleep(2)
               await settle(on)
               off.transport.connect()
             }
@@ -121,6 +122,48 @@ describe('a decision over the file while a comment of it is set', () => {
             // (a comment nobody rewrote is written as the file has it, with its changes as long as they are not decided)
             if (act === 'resolve' || act === 'reply') expect(xml.includes('<w:ins ')).toBe(undone === 'the decision')
           }, 30_000)
+
+  test('#1176: editing a comment and setting it back to the file text while another rejects all converges in all 24 orders', async () => {
+    const perms = <T,>(xs: T[]): T[][] =>
+      xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest]))
+    const src = await file()
+    type Step = 'edit' | 'back' | 'reject' | 'sync'
+    for (const order of perms<Step>(['edit', 'back', 'reject', 'sync'])) {
+      const { hub, copies, late } = await room(src)
+      const [a, b] = copies as [Copy, Copy]
+      const orig = (await root(a))!
+      a.transport.close()
+      b.transport.close()
+      let rejected: Promise<unknown> | undefined
+      let edited = false
+      for (const step of order) {
+        if (step === 'edit') {
+          await put(a, orig.id, { ...orig, text: 'typed' })
+          edited = true
+        } else if (step === 'back') {
+          await put(a, orig.id, { ...orig, text: edited ? 'new' : 'typed' })
+        } else if (step === 'reject') {
+          rejected = b.ed.reviewAll(false)
+          while (!b.collab.pending) await Bun.sleep(2)
+        } else {
+          a.transport.connect()
+          await settle(a)
+          a.transport.close()
+        }
+      }
+      a.transport.connect()
+      b.transport.connect()
+      await rejected
+      const res = await same(copies, late)
+      const taken = await DocumentClient.open(src, { worker: false })
+      hub.snapshot('d', decode<Snapshot>(encode(await compact(taken, { batches: hub.rooms.get('d')!.log }))))
+      taken.destroy()
+      const from = await join(hub, 'D', src)
+      await settle(a, b, from)
+      expect((await same([a, b, from], late)).said).toEqual(res.said)
+      closeAll()
+    }
+  }, 60_000)
 })
 
 describe('the text a comment op gives', () => {
