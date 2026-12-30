@@ -615,6 +615,10 @@ export class DocxCollab implements Adapter<DocxOp> {
   private made?: { ops: DocxOp[]; steps: Step[] }
   /** while replaying unsent local edits right after our own room-ordered reviewAll: record them anew in undo history */
   private rerecord = false
+  /** accepts / rejects of all changes kept in the worker across a synchronous rebase when remote ops have no calls/reviews */
+  private loose = new Set<CallOp>()
+  /** true during a task whose remote ops include a call or reviewAll that must observe pre-settle file state */
+  private orderedCalls = false
   readonly amends = true
 
   /** the comments as this copy has them, and has told who shows them: what a comment set here is compared with */
@@ -897,11 +901,22 @@ export class DocxCollab implements Adapter<DocxOp> {
    * `docx.hf` and `docx.page` run in `apply` too so their relative order with `docx.settle` and `comment` ops is preserved.
    */
   private async runCalls(ops: DocxOp[], later: DocxOp[]) {
-    const ordered = ops.some((op) => isSettle(op) || (op?.t === 'review' && op.all)) || later.some(isSettle)
+    const orderedOps = ops.some(
+      (op) =>
+        (op?.t === 'review' && op.all) ||
+        (op?.t === 'call' && op.method !== 'docx.style' && op.method !== 'docx.styleSet'),
+    )
+    const ordered = orderedOps || later.some(isSettle)
+    this.orderedCalls = orderedOps
     // (one taken over from the session before: what the comment is, or which link or picture of the file it stands for, has
     // to be known before it is taken back; what is asked in the middle of a merge lets a key in, see `prepare`)
     for (const op of later) {
       if (op.t === 'comment' || op.t === 'link' || op.t === 'image') await this.fetchRes(op).catch(() => {})
+      else if (isSettle(op) && !orderedOps && !this.results.has(op)) {
+        await this.fetchRes(op).catch(() => {})
+        // (it is done already, and stays so where nothing is taken back)
+        this.loose.delete(op)
+      }
     }
     // (one that is refused is so again when it is applied, which says it)
     for (const op of ops) {
@@ -1201,7 +1216,9 @@ export class DocxCollab implements Adapter<DocxOp> {
         const result = this.results.get(op)
         this.results.delete(op)
         this.show(op, result)
-        return isSettle(op) ? { result, undo: op } : { result }
+        if (!isSettle(op)) return { result }
+        this.loose.delete(op)
+        return { result, undo: op }
       }
       case 'review':
         return this.applyReview(op, kind === 'local')
@@ -1475,9 +1492,21 @@ export class DocxCollab implements Adapter<DocxOp> {
     return [{ t: 'paras', before: [p], next }]
   }
 
+  /** what was done in the file ahead of time, or taken off, and was not put (back) in the document after all */
+  taskDone() {
+    this.orderedCalls = false
+    if (!this.loose.size) return
+    const ops = [...this.loose].reverse()
+    this.loose.clear()
+    void this.inTurn(async () => {
+      for (const op of ops) this.show(op, await this.opposite(op))
+    })
+  }
+
   revert(undo: unknown): Promise<void> | void {
     if (isSettle(undo as DocxOp | null)) {
       const op = undo as CallOp
+      if (!this.orderedCalls) return void this.loose.add(op)
       return this.inTurn(async () => this.show(op, await this.opposite(op)))
     }
     if (isCommentUndo(undo)) return void this.setNote(undo.cid, undo.prev, undo.kept)
