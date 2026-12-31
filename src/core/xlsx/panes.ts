@@ -25,8 +25,12 @@ export function panesRead(ySplit: string | undefined, xSplit: string | undefined
   return panesOf(Math.min(MAX_ROWS - 1, top + rows), Math.min(MAX_COL - 1, left + cols), top, left)
 }
 
-/** the frozen panes after rows / columns moved */
+/**
+ * The frozen panes after rows / columns moved. Of the frozen ones, one is left also when all of them are deleted, as in
+ * Excel: the first one that comes after them (a heading below a title that is deleted).
+ */
 export function shiftPanes(f: FrozenPanes, axis: 'row' | 'col', at: number, delta: number): FrozenPanes {
   const by = (n = 0) => (n > at ? Math.max(0, n + (delta > 0 ? delta : Math.max(delta, at - n))) : n)
-  return axis === 'row' ? panesOf(by(f.rows), f.cols, by(f.top), f.left) : panesOf(f.rows, by(f.cols), f.top, by(f.left))
+  const kept = (n: number, before = 0) => (n ? Math.max(by(n), by(before) + 1) : 0)
+  return axis === 'row' ? panesOf(kept(f.rows, f.top), f.cols, by(f.top), f.left) : panesOf(f.rows, kept(f.cols, f.left), f.top, by(f.left))
 }
