@@ -286,11 +286,14 @@ function numberField(r: RtfReader, f: Field, instr: string) {
   if (f.result) story.items.splice(f.mark, 0, story.items.pop()!)
 }
 
-/** A field whose result the file leaves empty: what it shows is made from its instruction or its form field. */
+/**
+ * A field whose result the file leaves empty: what it shows is made from its instruction or its form field. One of which
+ * nothing can be made stays a field, as Word may show it (a fraction, `EQ \f(1,2)`, is only an instruction).
+ */
 function fieldValue(r: RtfReader, f: Field, instr: string) {
-  const name = /^[A-Za-z]+/.exec(instr)?.[0].toUpperCase()
+  const name = /^(?:[A-Za-z]+|=)/.exec(instr)?.[0].toUpperCase()
+  if (!name || name === 'HYPERLINK') return
   const button = name === 'GOTOBUTTON' || name === 'MACROBUTTON'
-  if (!button && name !== 'EQ' && name !== 'SYMBOL' && name !== 'FORMCHECKBOX' && name !== 'FORMDROPDOWN') return
   // (the button's text follows the name of its bookmark or macro; a field inside one gave its result to it)
   const target = button ? /^\S+\s+("[^"]*"|\S+)\s?([\s\S]*)$/.exec(instr) : null
   const label = target?.[2].replace(/\\\*\s*(MERGEFORMAT|CHARFORMAT)\s*$/i, '').trim()
@@ -301,25 +304,34 @@ function fieldValue(r: RtfReader, f: Field, instr: string) {
   const st = r.st
   if (st.dest !== D_STORY) return
   r.flushRun()
-  if (f.result && !(f.story === st.story && f.para === st.story.paras && f.mark === st.story.items.length)) return
-  const ch = (button || name === 'EQ' ? f.instr.ch : f.rch ?? f.instr.ch) ?? st.ch
+  const { items } = st.story
+  if (f.result && !(f.story === st.story && f.para === st.story.paras && f.mark <= items.length)) return
+  // (a result that shows nothing may hold a bookmark's end: it stays after what is shown here)
+  if (f.result && items.slice(f.mark).some((i) => !/^<w:(bookmark|commentRange)\w+ [^>]*\/>$/.test(i.xml))) return
+  const put = (xml: string, link?: string) => {
+    r.item(xml, link ?? st.link)
+    if (f.result) items.splice(f.mark, 0, items.pop()!)
+  }
+  const form = name === 'FORMCHECKBOX' || name === 'FORMDROPDOWN'
+  const ch = (form || name === 'SYMBOL' ? f.rch ?? f.instr.ch : f.instr.ch) ?? st.ch
   const rPr = (c: Chp) => r.rPrOf({ ...st, ch: c })
-  if (button) {
-    if (!label) return
+  if (button && label) {
     const to = name === 'GOTOBUTTON' ? markName(target![1].replace(/"/g, '')) : ''
-    r.item(runXml(label, rPr(ch)), to && (to.startsWith('_') || r.marks.has(to)) ? 'a:' + to : st.link)
-  } else if (name === 'EQ') {
-    const xml = rubyXml(r, instr, ch, rPr)
-    if (xml) r.item(xml)
-  } else if (name === 'SYMBOL') {
-    const xml = symbolXml(r, instr, ch, rPr)
-    if (xml) r.item(xml)
-  } else if (f.form) {
-    const { res, def, items } = f.form
+    put(runXml(label, rPr(ch)), to && (to.startsWith('_') || r.marks.has(to)) ? 'a:' + to : st.link)
+    return
+  }
+  const made = name === 'EQ' ? rubyXml(r, instr, ch, rPr) : name === 'SYMBOL' ? symbolXml(r, instr, ch, rPr) : undefined
+  if (made) put(made)
+  else if (form && f.form) {
+    const { res, def, items: entries } = f.form
     // (25: the field has no value of its own yet)
     const value = res !== undefined && res !== 25 ? res : (def ?? 0)
-    const text = name === 'FORMCHECKBOX' ? (value ? '\u2612' : '\u2610') : (items[value] ?? '')
-    if (text) r.item(runXml(text, rPr(ch)))
+    const text = name === 'FORMCHECKBOX' ? (value ? '\u2612' : '\u2610') : (entries[value] ?? '')
+    if (text) put(runXml(text, rPr(ch)))
+  } else {
+    const mark = (type: string) => `<w:fldChar w:fldCharType="${type}"/>`
+    const code = runXml(` ${instr.replace(/\s+/g, ' ')} `, '').replace(/<(\/?)w:t\b/g, '<$1w:instrText').slice('<w:r>'.length, -'</w:r>'.length)
+    put(`<w:r>${rPr(ch)}${mark('begin')}${code}${mark('separate')}${mark('end')}</w:r>`)
   }
 }
 

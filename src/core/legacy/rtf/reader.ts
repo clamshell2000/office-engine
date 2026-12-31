@@ -693,7 +693,7 @@ export class RtfReader {
     const [own, around] = rev.split('\n')
     const del = own.startsWith('d')
     // (the text of a text box keeps its own marks)
-    if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<w:t(?=[ >])/g, '<w:delText').replace(/<\/w:t>/g, '</w:delText>')
+    if (del && !xml.includes('<w:drawing>')) xml = xml.replace(/<(\/?)w:t(?=[ >])/g, '<$1w:delText').replace(/<(\/?)w:instrText\b/g, '<$1w:delInstrText')
     const wrap = (tag: string, r: string, inner: string) => `<w:${tag} w:id="${this.annId++}"${r.slice(1)}>${inner}</w:${tag}>`
     const out = wrap(del ? 'del' : 'ins', own, xml)
     return around ? wrap('ins', around, out) : out

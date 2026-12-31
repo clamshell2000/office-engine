@@ -40,3 +40,37 @@ describe('RTF: the code page of complex script text (#1552)', () => {
     expect(await text(String.raw`{${thai}\f1 \'c0\'d2}`, 932)).toBe('ภา')
   })
 })
+
+describe('RTF: a field without a result stays a field (#1639)', () => {
+  const open = (body: string) => openDoc(bytesOf(String.raw`{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}{\*\revtbl{Unknown;}{Ann;}}\pard ` + body + String.raw`\par}`), 'a.rtf')
+  const field = (instr: string, result = String.raw`{\fldrslt }`, look = '') => String.raw`{\field{\*\fldinst {${look} ${instr}}}${result}}`
+  const kept = (instr: string) => `<w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve"> ${instr} </w:instrText><w:fldChar w:fldCharType="separate"/><w:fldChar w:fldCharType="end"/>`
+
+  test('a fraction, with the look of its instruction', async () => {
+    const d = await open(String.raw`Sugar: ${field(String.raw`EQ \\f(1,2) `, undefined, String.raw`\b `)} cup`)
+    expect(d.xml).toContain(`<w:r><w:rPr><w:b/><w:bCs/></w:rPr>${kept(String.raw`EQ \f(1,2)`)}</w:r>`)
+    expect(textOf(d.paras[0])).toBe('Sugar:  cup')
+  })
+
+  test('other instructions the file stores no result for, with or without a place for it', async () => {
+    const d = await open(field('MERGEFIELD "A & B"') + field('REF place', '') + field('= 1 + 2'))
+    for (const instr of ['MERGEFIELD "A &amp; B"', 'REF place', '= 1 + 2']) expect(d.xml).toContain(kept(instr))
+  })
+
+  test('before a bookmark that ends in the empty result', async () => {
+    const d = await open(String.raw`{\*\bkmkstart m}` + field('REF a', String.raw`{\fldrslt {\*\bkmkend m}}`) + 'z')
+    expect(d.xml).toMatch(/<w:bookmarkStart [^>]*\/><w:r><w:fldChar.*?<\/w:r><w:bookmarkEnd [^>]*\/><w:r>/)
+  })
+
+  test('one that was deleted is deleted', async () => {
+    const d = await open(String.raw`a{\deleted\revauthdel1 ${field(String.raw`EQ \\f(1,2)`)}}b`)
+    expect(d.xml).toMatch(/<w:del [^>]*><w:r><w:fldChar w:fldCharType="begin"\/><w:delInstrText [^>]*> EQ \\f\(1,2\) <\/w:delInstrText>/)
+    expect(d.xml).not.toContain('<w:instrText')
+  })
+
+  test('a result that is there is all there is; a phonetic guide is one; a link to nothing is none', async () => {
+    const d = await open(field('REF a', String.raw`{\fldrslt here}`) + field(String.raw`EQ \\o\\ad(\\s\\up 9(ka),X)`) + field('HYPERLINK "https://example.com"'))
+    expect(d.xml).toContain('<w:ruby>')
+    expect(d.xml).not.toContain('w:instrText')
+  })
+})
