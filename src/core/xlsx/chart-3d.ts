@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { axisScale, catLabels, cumulative, extent, fillPaint, gridPaint, highest, invertFill, inverts, isStacked, labelShown, linePaint, pointFill, pointLine, PX, surfaceBands, surfaceScale, textOf, tickLabels, type Box } from './chart-svg'
+import { axisScale, catLabels, cumulative, extent, fillPaint, gapsAt, gridPaint, highest, invertFill, inverts, isStacked, labelShown, linePaint, pointFill, pointLine, PX, surfaceBands, surfaceScale, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -414,6 +414,9 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   }
   const catReverse = catAxis?.reverse ?? false
   const catAt = (k: number) => (catReverse ? n - 1 - k : k) * band
+  // the middle of category `k`; on tick marks ribbons, areas and surfaces go from one end of the box to the other
+  const onTicks = !!valAxis?.onTicks && n > 1 && g.type !== 'bar'
+  const catMid = (k: number) => (onTicks ? ((catReverse ? n - 1 - k : k) * catLen) / (n - 1) : catAt(k) + band / 2)
   const P = (c: number, v: number, z: number): V3 => (horizontal ? [v, c, z] : [c, v, z])
   const rowDepth = D / rows
   // where columns stand: zero, or the bound nearest it
@@ -455,7 +458,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
     const every = Math.max(1, Math.ceil(room / Math.max(1e-6, band))) || 1
     cats.forEach((c, k) => {
       if (k % every || k >= n) return
-      const p = view.at(P(catAt(k) + band / 2, 0, 0))
+      const p = view.at(P(catMid(k), 0, 0))
       if (horizontal) svg.text(p.x - 6, p.y, c, { ...o(catT), anchor: 'end' })
       else svg.text(p.x, p.y + 4 + lineHeight(catT.size) / 2, c, { ...o(catT), anchor: 'middle' })
     })
@@ -486,8 +489,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
         const a = s.values[k]
         const b = s.values[k + 1]
         if (a === null || b === null) continue
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
+        const c0 = catMid(k)
+        const c1 = catMid(k + 1)
         const ya = along(a)
         const yb = along(b)
         const front = [P(c0, ya - th, z0), P(c1, yb - th, z0), P(c1, yb, z0), P(c0, ya, z0)]
@@ -504,14 +507,20 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       const tops = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => along(v ?? 0))
       const below = isStacked(g) && i > 0 ? cumulative(g, g.series[i - 1]).map((v) => along(v ?? 0)) : tops.map(() => base)
       const face = s.look ? fillPaint(svg, s.fill, s.look) : undefined
-      for (let k = 0; k + 1 < tops.length; k++) {
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
-        const front = [P(c0, below[k], z0), P(c1, below[k + 1], z0), P(c1, tops[k + 1], z0), P(c0, tops[k], z0)]
+      // (an area ends at an empty cell, `gapsAt`)
+      const empty = (k: number) => gapsAt(m, g) && (s.values[k] ?? null) === null
+      const drawn = (k: number) => k >= 0 && k + 1 < tops.length && !empty(k) && !empty(k + 1)
+      const slab = (k: number, l: number, c0: number, c1: number) => {
+        const front = [P(c0, below[k], z0), P(c1, below[l], z0), P(c1, tops[l], z0), P(c0, tops[k], z0)]
         const back = front.map((p) => [p[0], p[1], z1] as V3)
         const center = mean([...front, ...back])
         // the faces between one stretch and the next lie inside the slab
-        solids.push({ faces: hexa(front, back, { left: k > 0, right: k + 2 < tops.length }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+        solids.push({ faces: hexa(front, back, { left: drawn(k - 1), right: drawn(l) }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+      }
+      for (let k = 0; k < tops.length; k++) {
+        if (drawn(k)) slab(k, k + 1, catMid(k), catMid(k + 1))
+        // (one value between two empty cells: a sheet of it, as it has no width)
+        else if (gapsAt(m, g) && !empty(k) && !drawn(k - 1)) slab(k, k, catMid(k) - 0.5, catMid(k) + 0.5)
       }
     })
   } else if (surface) {
@@ -529,7 +538,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       for (let k = 0; k + 1 < n; k++) {
         const vs = [ra.values[k], ra.values[k + 1], rb.values[k + 1], rb.values[k]].map((v) => clampV(v ?? 0))
         const zs = [z(r), z(r), z(Math.min(rows - 1, r + 1)), z(Math.min(rows - 1, r + 1))]
-        const cs = [catAt(k), catAt(k + 1), catAt(k + 1), catAt(k)].map((c) => c + band / 2)
+        const cs = [catMid(k), catMid(k + 1), catMid(k + 1), catMid(k)]
         const corners = vs.map((v, j) => ({ p: P(cs[j], along(v), zs[j]), v }))
         const center = mean(corners.map((c) => c.p))
         if (g.wireframe) {
