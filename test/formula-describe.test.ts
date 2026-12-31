@@ -167,7 +167,9 @@ describe('paired data', () => {
     near(ev('CORREL(A1:A4,B1:B4)', [1, 2, 'x', 3], [2, 4, 100, 6]), 1)
     expect(ev('CORREL(A1:A3,B1:B2)', [1, 2, 3], [1, 2])).toEqual(E('#N/A'))
     expect(ev('CORREL(A1:A3,B1:B3)', [1, 1, 1], [1, 2, 3])).toEqual(E('#DIV/0!'))
-    expect(ev('PEARSON(A1:A2,B1:B2)', ['a', 'b'], [1, 2])).toEqual(E('#N/A'))
+    // no pair at all
+    expect(ev('PEARSON(A1:A2,B1:B2)', ['a', 'b'], [1, 2])).toEqual(E('#DIV/0!'))
+    expect(ev('CORREL(A1:A2,B1:B2)', [1, null], [null, 2])).toEqual(E('#DIV/0!'))
     expect(ev('CORREL(A1:A2,B1:B2)', [1, E('#NUM!')], [1, 2])).toEqual(E('#NUM!'))
   })
 
@@ -190,7 +192,7 @@ describe('paired data', () => {
     near(ev('STEYX(A1:A7,B1:B7)', YX_Y, YX_X), 3.305719)
     near(ev('INTERCEPT(A1:A5,B1:B5)', [2, 3, 9, 1, 8], [6, 5, 11, 7, 5]), 0.0483871, 7)
     expect(ev('SLOPE(A1:A3,B1:B2)', [1, 2, 3], [1, 2])).toEqual(E('#N/A'))
-    expect(ev('SLOPE(A1:A2,B1:B2)', ['a', 'b'], ['c', 'd'])).toEqual(E('#N/A'))
+    expect(ev('SLOPE(A1:A2,B1:B2)', ['a', 'b'], ['c', 'd'])).toEqual(E('#DIV/0!'))
     expect(ev('SLOPE(A1:A3,B1:B3)', [1, 2, 3], [4, 4, 4])).toEqual(E('#DIV/0!'))
     expect(ev('INTERCEPT(A1:A3,B1:B3)', [1, 2, 3], [4, 4, 4])).toEqual(E('#DIV/0!'))
     expect(ev('RSQ(A1:A1,B1:B1)', [1], [2])).toEqual(E('#DIV/0!'))

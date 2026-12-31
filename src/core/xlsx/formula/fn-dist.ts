@@ -1,8 +1,9 @@
 /** Statistical distributions and their tests: normal, t, chi-square, F, beta, gamma, and the discrete ones. */
-import { A, INF, nums, opt, S, type Ev, type FnDef } from './fn'
+import { A, flat, grid, INF, nums, opt, S, type Ev, type FnDef } from './fn'
+import { pairs } from './fn-describe'
 import { betaI, choose, erf, factorial, gamma, gammaln, gammaP, gammaQ, invert, lnBeta, lnChoose, normCdf, normInv, normPdf } from './special'
-import { ERR, type Value } from './types'
-import { bool, int, num, whole, type Val } from './values'
+import { ERR, FormulaError, type Value } from './types'
+import { bool, int, num, RangeV, whole, type Val } from './values'
 
 /** A result that is not a finite number is out of range (overflow, 0/0 at an edge): #NUM! */
 function fin(x: number): number {
@@ -353,16 +354,15 @@ function zTest(a: Val[], ev: Ev): number {
 }
 
 function tTest(a: Val[], ev: Ev): number {
-  const xs = nums([a[0]], ev)
-  const ys = nums([a[1]], ev)
   const tails = whole(ev.scalar(a[2]))
   const type = whole(ev.scalar(a[3]))
   if (tails !== 1 && tails !== 2) throw ERR.NUM
   if (type < 1 || type > 3) throw ERR.NUM
+  // two measurements of the same persons: one without a value is left out in both, or the rest would be compared across
+  const [xs, ys] = type === 1 ? pairs(a[0], a[1], ev) : [nums([a[0]], ev), nums([a[1]], ev)]
   let t: number
   let v: number
   if (type === 1) {
-    if (xs.length !== ys.length) throw ERR.NA
     const n = xs.length
     if (n < 2) throw ERR.DIV0
     const d = xs.map((x, i) => x - ys[i])
@@ -412,29 +412,32 @@ function fTest(a: Val[], ev: Ev): number {
 }
 
 function chiTest(a: Val[], ev: Ev): number {
-  const act = ev.toArray(a[0])
-  const exp = ev.toArray(a[1])
-  const r = act.length
-  const c = act[0]?.length ?? 0
-  if (r !== exp.length || c !== (exp[0]?.length ?? 0)) throw ERR.NA
-  let chi = 0
-  for (let i = 0; i < r; i++)
-    for (let j = 0; j < c; j++) {
-      const x = act[i][j]
-      const e = exp[i][j]
-      if (typeof x !== 'number' || typeof e !== 'number') throw ERR.VALUE
-      if (e === 0) throw ERR.DIV0
-      chi += ((x - e) * (x - e)) / e
-    }
+  const act = grid(a[0], ev)
+  const xs = flat(act)
+  const es = flat(grid(a[1], ev))
+  if (xs.length !== es.length) throw ERR.NA
+  // the degrees of freedom are those of the whole table, also when some of its cells have no number (and of the whole
+  // column, which is read down to its last used cell only)
+  const { h: r, w: c } = a[0] instanceof RangeV ? a[0] : { h: act.length, w: act[0].length }
   const k = r > 1 && c > 1 ? (r - 1) * (c - 1) : r * c - 1
   if (k < 1) throw ERR.NA
+  for (const v of [...xs, ...es]) if (v instanceof FormulaError) throw v
+  if (![xs, es].every((d) => d.some((v) => typeof v === 'number'))) throw ERR.DIV0
+  let chi = 0
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i]
+    const e = es[i]
+    if (typeof x !== 'number' || typeof e !== 'number') continue
+    if (e === 0) throw ERR.DIV0
+    chi += ((x - e) * (x - e)) / e
+  }
+  // (an expected count below 0)
+  if (chi < 0) throw ERR.NUM
   return chiSf(chi, k)
 }
 
 function probFn(a: Val[], ev: Ev): number {
-  const xs = nums([a[0]], ev)
-  const ps = nums([a[1]], ev)
-  if (xs.length !== ps.length) throw ERR.NA
+  const [xs, ps] = pairs(a[0], a[1], ev)
   let total = 0
   for (const p of ps) {
     if (p < 0 || p > 1) throw ERR.NUM

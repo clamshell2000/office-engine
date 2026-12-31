@@ -67,6 +67,21 @@ const DATA: Sheets = {
     S1: 1, S2: 2, S3: 3,
     T1: 5, T2: 5, T3: 5,
   },
+  // two measurements of ten persons; in the later columns the ones without a value have a text or a boolean
+  Gaps: {
+    A1: 5, A2: 7, /* A3 empty */ A4: 9, A5: 4, A6: 6, A7: 8, A8: 3, A9: 10, A10: 12,
+    B1: 6, /* B2 empty */ B3: 8, B4: 11, B5: 5, B6: 5, B7: 9, B8: 4, B9: 12, B10: 11,
+    C1: 5, C2: 7, C3: 'absent', C4: 9, C5: 4, C6: 6, C7: 8, C8: 3, C9: 10, C10: 12,
+    D1: 6, D2: true, D3: 8, D4: 11, D5: 5, D6: 5, D7: 9, D8: 4, D9: 12, D10: 11,
+    E1: 6, E2: 2, E3: 8, E4: 11, E5: 5, E6: 5, E7: 9, E8: 4, E9: 12, E10: 11,
+    F1: 'a', F2: 'b', F3: 'c',
+    // tables with gaps: observed, expected
+    G1: 58, G2: 11, G3: 10, H1: 35, /* H2 empty */ H3: 23, I1: 20, I2: 25, I3: 12,
+    J1: 45, J2: 17, J3: 16, K1: 47, K2: 18, K3: 17, L1: 22, L2: 'x', L3: 14,
+    // probabilities, one of them missing
+    M1: 1, M2: 2, M3: 3, M4: 4, M5: 5,
+    N1: 0.1, N2: 0.2, /* N3 empty */ N4: 0.3, N5: 0.4,
+  },
 }
 const P = makeProvider(DATA)
 
@@ -327,6 +342,25 @@ describe('Student t family', () => {
       ['T.TEST(T1:T3,T1:T3,2,1)', '#DIV/0!'],
     ]))
 
+  test('T.TEST of pairs: a pair with a missing value is left out, the others stay together', () => {
+    for (const [a, b] of [['A', 'B'], ['C', 'D'], ['A', 'D'], ['C', 'B'], ['B', 'A']]) {
+      rel(`T.TEST(Gaps!${a}1:${a}10,Gaps!${b}1:${b}10,2,1)`, 0.11141646787533993, 1e-12)
+      rel(`TTEST(Gaps!${a}1:${a}10,Gaps!${b}1:${b}10,1,1)`, 0.055708233937669965, 1e-12)
+    }
+    // a gap in one of the columns only
+    rel('T.TEST(Gaps!A1:A10,Gaps!E1:E10,2,1)', 0.8835719694960482, 1e-12)
+    rel('T.TEST(Gaps!E1:E10,Gaps!C1:C10,2,1)', 0.8835719694960482, 1e-12)
+    // the other types take the numbers of each column on its own
+    rel('T.TEST(Gaps!A1:A10,Gaps!B1:B10,2,2)', 0.5870615369663554, 1e-12)
+    rel('T.TEST(Gaps!A1:A10,Gaps!B1:B10,1,3)', 0.29353378460473645, 1e-12)
+    errors([
+      // no pair, one pair
+      ['T.TEST(Gaps!A1:A3,Gaps!F1:F3,2,1)', '#DIV/0!'],
+      ['T.TEST(Gaps!A1:A3,Gaps!B1:B3,2,1)', '#DIV/0!'],
+      ['T.TEST(Gaps!A1:A10,Gaps!B1:B9,2,1)', '#N/A'],
+    ])
+  })
+
   test('unpaired tests accept different sizes', () => {
     expect(typeof ev('T.TEST(C1:C9,D1:D5,2,2)')).toBe('number')
     expect(typeof ev('T.TEST(C1:C9,D1:D5,2,3)')).toBe('number')
@@ -378,6 +412,29 @@ describe('chi-square family', () => {
     rel('CHISQ.TEST({10,20,30},{20,20,20})', ev('CHISQ.DIST.RT(10,2)') as number, 1e-13)
   })
 
+  test('CHISQ.TEST: a pair without a number is left out', () => {
+    rel('CHISQ.TEST(Gaps!A1:A10,Gaps!B1:B10)', 0.9952085123023728, 1e-12)
+    rel('CHITEST(Gaps!C1:C10,Gaps!D1:D10)', 0.9952085123023728, 1e-12)
+    rel('CHISQ.TEST(Gaps!A1:A10,Gaps!E1:E10)', 0.11485804763295576, 1e-12)
+    rel('CHISQ.TEST({5,7,"x",9},{6,8,8,11})', 0.8836632791636799, 1e-12)
+    rel('CHISQ.TEST({"x",7,8},{0,1,8})', 1.522997974471263e-8, 1e-12)
+    // the degrees of freedom are those of the whole table
+    rel('CHISQ.TEST(Gaps!G1:I3,Gaps!J1:L3)', 0.008058696245858907, 1e-12)
+    rel('CHISQ.TEST(Gaps!J1:L3,Gaps!G1:I3)', 0.0030200268305517154, 1e-12)
+    rel('CHISQ.TEST({5,7;8,9},{6,"z";"y","x"})', 0.6830913983096087, 1e-12)
+    // as many cells in another shape: the first table counts
+    rel('CHISQ.TEST({5,7;8,9},{6,8,8,9})', 0.5891544654500582, 1e-12)
+    rel('CHISQ.TEST({5,7,8,9},{6,8;8,9})', 0.9615880600352535, 1e-12)
+    // numbers in both, never side by side: nothing speaks against it
+    expect(ev('CHISQ.TEST({1,"a"},{"b",2})')).toBe(1)
+    errors([
+      ['CHISQ.TEST(Gaps!A1:A3,Gaps!F1:F3)', '#DIV/0!'],
+      ['CHISQ.TEST({5,7,8},{-6,8,8})', '#NUM!'],
+      ['CHISQ.TEST({5,#N/A,8},{0,8,8})', '#N/A'],
+      ['CHISQ.TEST({5,7},{6})', '#N/A'],
+    ])
+  })
+
   test('degrees of freedom are truncated', () => {
     expect(ev('CHISQ.DIST(2,3.9,TRUE)')).toBe(ev('CHISQ.DIST(2,3,TRUE)'))
     expect(ev('CHIINV(0.1,4.5)')).toBe(ev('CHIINV(0.1,4)'))
@@ -404,7 +461,6 @@ describe('chi-square family', () => {
       ['CHITEST(H1:I3,K1:L2)', '#N/A'],
       ['CHISQ.TEST(S1:S1,S1:S1)', '#N/A'],
       ['CHISQ.TEST({1,2},{0,1})', '#DIV/0!'],
-      ['CHISQ.TEST({1,"a"},{1,2})', '#VALUE!'],
     ]))
 })
 
@@ -615,6 +671,9 @@ describe('discrete distributions', () => {
     expect(ev('PROB({1,2,3},{0.2,0.5,0.3},2,3)')).toBeCloseTo(0.8, 12)
     // a probability may be 0
     expect(ev('PROB({1,2},{0,1},2)')).toBe(1)
+    // a value without a probability is left out
+    expect(ev('PROB(Gaps!M1:M5,Gaps!N1:N5,2,4)')).toBeCloseTo(0.5, 12)
+    expect(ev('PROB(Gaps!M1:M5,Gaps!N1:N5,5)')).toBeCloseTo(0.4, 12)
     errors([
       ['PROB(M1:M4,N1:N3,2)', '#N/A'],
       ['PROB(M1:M4,{0.2,0.3,0.1,0.5},2)', '#NUM!'],

@@ -35,7 +35,7 @@ function numsA(args: Val[], ev: Ev): number[] {
 }
 
 /** Pairs of numbers from two data arrays: same number of points, a pair with a non-number is dropped. */
-function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
+export function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
   const p = flat(grid(a, ev))
   const q = flat(grid(b, ev))
   if (p.length !== q.length) throw ERR.NA
@@ -80,10 +80,10 @@ function moments(xs: number[], ys: number[]): Moments {
   return { n, mx, my, sxx, syy, sxy }
 }
 
-/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no data points at all is #N/A. */
+/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no pair of numbers at all is #DIV/0!. */
 function paired(a: Val[], ev: Ev): Moments {
   const [ys, xs] = pairs(a[0], a[1], ev)
-  if (!ys.length) throw ERR.NA
+  if (!ys.length) throw ERR.DIV0
   return moments(xs, ys)
 }
 
