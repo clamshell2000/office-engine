@@ -399,8 +399,11 @@
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
  *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
+ * - 150: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
+ *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
+ *   compares it
  */
-export const OPS_REV = 149
+export const OPS_REV = 150
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

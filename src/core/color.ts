@@ -110,17 +110,20 @@ const toLinear = (v: number) => {
   const c = v / 255
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)
 }
-const toSrgb = (v: number) => {
-  const c = clamp01(v)
-  return (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255
-}
+const toSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055) * 255
+
+/** the channels of a color cut to what can be shown */
+const cut = (rgb: RGB): RGB => rgb.map((c) => (c > 0 ? Math.min(255, c) : 0)) as RGB
 
 /**
  * DrawingML's `tint` (towards white) and `shade` (towards black), of which `v` is what stays of the color. Office mixes
  * them in linear light: 4F81BD shaded to half is 385D8A. (SpreadsheetML's `tint` and Word's are other rules.)
  */
-export const tintRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v + (1 - v))) as RGB
-export const shadeRgb = (rgb: RGB, v: number): RGB => rgb.map((c) => toSrgb(toLinear(c) * v)) as RGB
+export const tintRgb = (rgb: RGB, v: number): RGB => cut(rgb.map((c) => toSrgb(toLinear(c) * v + (1 - v))) as RGB)
+export const shadeRgb = (rgb: RGB, v: number): RGB => cut(rgb.map((c) => toSrgb(toLinear(c) * v)) as RGB)
+
+/** the weights of red, green and blue in a gray */
+export const LUMA = [0.2126, 0.7152, 0.0722] as const
 
 export const WHITE_INK = '#ffffff'
 export const BLACK_INK = '#000000'
@@ -209,6 +212,13 @@ const DEFAULT_MAP: Record<string, string> = dict({ bg1: 'lt1', tx1: 'dk1', bg2: 
 
 export const COLOR_TAGS = new Set(['srgbClr', 'schemeClr', 'sysClr', 'prstClr', 'scrgbClr', 'hslClr'])
 
+/** a percentage of DrawingML as a part of 1: in thousandths of a percent, or with its sign ("50%", as a strict file has it) */
+export const fraction = (v: string | undefined): number | undefined => {
+  const signed = v?.endsWith('%')
+  const n = num(signed ? v!.slice(0, -1) : v)
+  return n === undefined ? undefined : n / (signed ? 100 : 100000)
+}
+
 /** Resolves a DrawingML color element (srgbClr, schemeClr, …) to a CSS color. */
 export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
   let hex: string | undefined
@@ -222,16 +232,13 @@ export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
     case 'prstClr':
       hex = presetColor(el.a.val)
       break
-    case 'scrgbClr':
-      hex = rgbToHex([
-        ((num(el.a.r) ?? 0) / 100000) * 255,
-        ((num(el.a.g) ?? 0) / 100000) * 255,
-        ((num(el.a.b) ?? 0) / 100000) * 255,
-      ])
-      break
+    case 'scrgbClr': {
+      // (the percentages are of linear light: half of it is BCBCBC)
+      const part = (v: string | undefined) => toSrgb(fraction(v) ?? 0)
+      return applyMods([part(el.a.r), part(el.a.g), part(el.a.b)], 1, el)
+    }
     case 'hslClr':
-      hex = rgbToHex(hslToRgb([(num(el.a.hue) ?? 0) / 21600000, (num(el.a.sat) ?? 0) / 100000, (num(el.a.lum) ?? 0) / 100000]))
-      break
+      return applyMods(cut(hslToRgb([(num(el.a.hue) ?? 0) / 21600000, fraction(el.a.sat) ?? 0, fraction(el.a.lum) ?? 0])), 1, el)
     case 'schemeClr': {
       const v = el.a.val
       if (v === 'phClr') hex = ctx.phClr
@@ -244,26 +251,26 @@ export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
   }
   // a theme or placeholder color comes from elsewhere: it is a color too, or it is not used
   if (!hex || cssColor(hex) === undefined) return undefined
-  return applyMods(hex, el)
+  if (!el.c.length) return hex
+  // (a placeholder color that is see-through, as `applyMods` writes one)
+  const clear = /^rgba\((\d+),(\d+),(\d+),([\d.]+)\)$/.exec(hex)
+  return clear ? applyMods([+clear[1], +clear[2], +clear[3]], +clear[4], el) : applyMods(hexToRgb(hex), 1, el)
 }
 
 /**
  * The changes a color element holds (`a:tint`, `a:hueMod`, `a:redOff`…), made one after the other in the order of the
  * file. Hue, saturation and luminance are those of HSL; the red, green and blue of a color are in linear light, as
- * its tint and shade are.
+ * its tint, its shade and its inverse are. What a change makes of the color is cut to what can be shown before the
+ * next one.
  */
-function applyMods(hex: string, el: XEl): string {
-  if (!el.c.length) return hex
-  let rgb = hexToRgb(hex)
-  let alpha = 1
+function applyMods(rgb: RGB, alpha: number, el: XEl): string {
   const CHANNELS: Record<string, number> = dict({ red: 0, green: 1, blue: 2 })
   for (const m of el.c) {
-    const val = num(m.a.val) ?? 0
-    const v = val / 100000
+    const v = fraction(m.a.val) ?? 0
     // (an angle: sixty-thousandths of a degree, as parts of a turn)
-    const turn = val / 21600000
+    const turn = (num(m.a.val) ?? 0) / 21600000
     const hsl = (change: (x: [number, number, number]) => void) => {
-      const x = rgbToHsl(rgb)
+      const x = rgbToHsl(cut(rgb))
       change(x)
       // (a hue goes round, the other two stop at their ends)
       rgb = hslToRgb([x[0] - Math.floor(x[0]), clamp01(x[1]), clamp01(x[2])])
@@ -271,13 +278,13 @@ function applyMods(hex: string, el: XEl): string {
     switch (m.n) {
       case 'alpha':
         alpha = v
-        break
+        continue
       case 'alphaMod':
         alpha *= v
-        break
+        continue
       case 'alphaOff':
         alpha += v
-        break
+        continue
       case 'hue':
         hsl((x) => (x[0] = turn))
         break
@@ -315,11 +322,12 @@ function applyMods(hex: string, el: XEl): string {
         rgb = shadeRgb(rgb, v)
         break
       case 'inv':
-        rgb = rgb.map((c) => 255 - c) as RGB
+        rgb = rgb.map((c) => toSrgb(1 - toLinear(c))) as RGB
         break
       case 'gray': {
-        const g = rgb[0] * 0.3 + rgb[1] * 0.59 + rgb[2] * 0.11
-        rgb = [g, g, g]
+        const [r, g, b] = cut(rgb)
+        const y = r * LUMA[0] + g * LUMA[1] + b * LUMA[2]
+        rgb = [y, y, y]
         break
       }
       case 'gamma':
@@ -337,6 +345,7 @@ function applyMods(hex: string, el: XEl): string {
         rgb[i] = toSrgb(how === 'Mod' ? was * v : how === 'Off' ? was + v : v)
       }
     }
+    rgb = cut(rgb)
   }
   const out = rgbToHex(rgb)
   alpha = clamp01(alpha)

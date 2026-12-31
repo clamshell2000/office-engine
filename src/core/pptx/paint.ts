@@ -2,7 +2,7 @@
  * What the two painters of a slide (`Slide.tsx` for the screen, `draw.ts` for pages) make of a paint the parser has
  * resolved: a path's lighter or darker fill, and a picture's recoloring.
  */
-import { hexToRgb, rgbToHex } from '../color'
+import { hexToRgb, LUMA, rgbToHex } from '../color'
 import { parseColor } from '../draw/path'
 import type { Rgba, Stop } from '../draw/types'
 import { patternCover } from '../pattern'
@@ -108,9 +108,6 @@ export interface Levels {
   slope: [number, number, number]
   intercept: [number, number, number]
 }
-
-/** the weights of red, green and blue in a gray */
-export const LUMA = [0.2126, 0.7152, 0.0722] as const
 
 /** a picture's recoloring as both painters carry it out, in this order */
 export interface PictureSteps {
