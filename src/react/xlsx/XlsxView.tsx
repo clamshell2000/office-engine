@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
+import { cloneElement, Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { boxSize, CellBox } from './checkbox'
 import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, CondRun, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, TextFollows, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
@@ -54,7 +54,8 @@ import { fitsItsBox, NoteCard, NoteOnSheet, NoteSaid, shownNotes, useNoteBoxes, 
 import { fitCell, fontPx, forgetWidths } from './fit'
 import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
-import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
+import { edgeBorder, facingBorder, lineOf, parseBorder, type BorderLine, type Side } from '../../core/xlsx/borders'
+import { leanBy, leanOf, tiltOf } from '../../core/xlsx/slant'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { ownColor } from '../../core/xlsx/styles'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
@@ -70,7 +71,7 @@ import { MAX_FIT_ROW, cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, o
 import { fontOf, forgetHeights, rotatedHeight, textWidth, wrapHeight, wrapHeights, type Wrapped } from './measure'
 import { sheetPaper, sheetPrintable } from './print'
 import { FormatCellsDialog } from './FormatCellsDialog'
-import { rotated, tilted } from './turned'
+import { leaned, rotated, tilted } from './turned'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
 import { commentKeys } from '../comments/CommentsPanel'
 import type { CommentThread } from '../../core/comments'
@@ -2552,6 +2553,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   // (a workbook without a border has no edges to look for)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const bordered = useMemo(() => styles.some((x) => x && PADS.some(([side]) => x[side] !== undefined)), [styles.length])
+  // how far a tilted text or box may reach past its cell, to the right and to the left as seen, in heights of its row
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const tilts = useMemo(() => {
+    const cot = (rot: number) => leanBy(Math.abs(rot), 1)
+    const rots = styles.map((x) => tiltOf(x)).filter((x) => x)
+    return rots.length ? { right: Math.max(...rots.map(cot)), left: Math.max(0, ...rots.filter((x) => x < 0).map(cot)) } : undefined
+  }, [styles.length])
   const fontsKey = `${fonts.ready(stacks)}|${fonts.gen}`
   const lastFonts = useRef(fontsKey)
   if (lastFonts.current !== fontsKey) {
@@ -2917,6 +2925,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return (row && rowIndex(row).at.get(c)?.[2]) ?? store.placeStyle(sheet, r, c)
   }
 
+  /** the degrees the box of a place leans by: one with a text, not merged (`slant.ts`) */
+  const leans = (r: number, c: number): number => {
+    const row = tilts && store.drawnRow(sheet, r)
+    const cell = row && rowIndex(row).at.get(c)
+    if (!cell || cell[1] === '' || !tiltOf(styles[cell[2]])) return 0
+    const rot = leanOf(lookCss(styles[cell[2]], store.look(sheet, r, c)))
+    return rot && !s.merges.some((m) => m.r0 <= r && m.r1 >= r && m.c0 <= c && m.c1 >= c) ? rot : 0
+  }
+
   /** the lines of the borders about the cells [rr0, rr1] × [cc0, cc1] */
   function edges(rr0: number, rr1: number, cc0: number, cc1: number, rowSide: [number, number], colSide: [number, number], ox: number, oy: number): Line[] {
     // the shown rows / columns, with the one before and the one after
@@ -2930,7 +2947,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         for (const c of colAxis.shown(Math.max(m.c0, cols[0]), Math.min(m.c1, cols[cols.length - 1]))) merged.set(r * 16384 + c, m)
     const own = (r: number, c: number, side: Side) => {
       const said = store.look(sheet, r, c)?.css
-      return lineOf(said?.[side] !== undefined ? said : styles[styleAt(r, c)], side)
+      const line = lineOf(said?.[side] !== undefined ? said : styles[styleAt(r, c)], side)
+      // (of a box that leans, only the bottom is on the edge of its place)
+      return line && tilts && side !== 'borderBottom' && leans(r, c) ? undefined : line
     }
     const held = (r: number, c: number) => {
       const row = store.row(sheet, r)
@@ -2982,10 +3001,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const crossed = new Map<number, Set<number>>()
     const covered = new Set<number>()
     const anchors: Merge[] = []
-    // tilted text runs to the right, as seen, into the pane from the columns past its left: those before its first one,
-    // or, in a sheet from the right, those after its last
-    const before = s.rtl ? 0 : 8
-    const after = s.rtl ? 8 : 0
+    /** the boxes that lean with their text: their fills, over those of the cells, their lines, over all, and their rows */
+    const leanFills: ReactNode[] = []
+    const leanLines: ReactNode[] = []
+    const leanRows = new Set<number>()
     for (const m of visMerges) {
       if (m.r1 < rr0 || m.r0 > rr1 || m.c1 < cc0 || m.c0 > cc1) continue
       anchors.push(m)
@@ -3081,7 +3100,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             }
         }
       }
-      if (!over && (c < cc0 || c > cc1) && !merged && room && !(rot && c >= cc0 - before && c <= cc1 + after)) return null
+      if (!over && (c < cc0 || c > cc1) && !merged && room && !tiltOf(css)) return null
+      const lean = text ? leans(r, c) : 0
       const style: CSSProperties = {
         ...boxOf(css),
         [start]: colAxis.pos(c) - ox,
@@ -3103,8 +3123,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
       if (merged && (!css.background || css.background === 'transparent')) style.background = `linear-gradient(#fff, #fff) ${s.rtl ? '100%' : '0'} 0 / calc(100% - 1px) calc(100% - 1px) no-repeat`
       if (over) Object.assign(style, { overflow: 'visible', clipPath: over.clipPath })
+      if (lean) leanBox(r, c, css, lean, cw, ch, style)
       // tilted text goes out over the cells to the right, not over the rows above and below
-      const tilt = !!text && rot !== 0 && Math.abs(rot) < 90 && !whiteSpace && justify === 'flex-start'
+      const tilt = !lean && !!text && rot !== 0 && Math.abs(rot) < 90 && !whiteSpace && justify === 'flex-start'
       if (tilt) Object.assign(style, { overflow: 'visible', clipPath: 'inset(0 -4000px 0 0)' })
       // shrink to fit: the text scaled down until it fits the cell
       let shrink: CSSProperties | undefined
@@ -3152,7 +3173,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       return (
         <div
           key={`${r}:${c}`}
-          className={over ? 'de-cell de-ov' : 'de-cell'}
+          className={over || lean ? 'de-cell de-ov' : 'de-cell'}
           style={style}
           id={visible ? cellId(r, c) : undefined}
           role="gridcell"
@@ -3173,12 +3194,51 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
               <span>{text.slice(spread[0])}</span>
             </span>
           ) : text && (
-            <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (block ?? shrink ?? anchored)}>
+            <span style={lean ? leaned(lean, cw, ch, textW(), fontPx(css.fontSize, basePx) * 1.2, style.justifyContent, alignItems as string | undefined, pads) : tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (block ?? shrink ?? anchored)}>
               {times > 1 ? (runs ? Array.from({ length: times }, (_, n) => runs.map((x, i) => <span key={`${n}:${i}`} style={runCss(x)}>{oneLine(x.t)}</span>)) : text.repeat(times)) : runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, ownColor(css) || !!color) : text}
             </span>
           )}
         </div>
       )
+    }
+    /** draws the box of a cell that leans by `rot` degrees; `style` keeps what is the text's */
+    const leanBox = (r: number, c: number, css: Record<string, string | number>, rot: number, w: number, h: number, style: CSSProperties) => {
+      const by = leanBy(rot, h)
+      const at = { [start]: colAxis.pos(c) - ox, top: rowAxis.pos(r) - oy, width: w, height: h }
+      if (style.background !== undefined) leanFills.push(<div key={`lf${r}:${c}`} className="de-lean" style={{ ...at, background: style.background, transform: `skewX(${-Math.atan(by / h)}rad)` }} aria-hidden />)
+      // (Excel shows no diagonal line in such a cell)
+      delete style.background
+      delete style.backgroundImage
+      // the text goes as far as the box does: not over the rows above and below
+      Object.assign(style, { overflow: 'visible', clipPath: 'inset(0 -4000px)' })
+      leanRows.add(r)
+      // the line between two that lean the same way is one, of the right one of them
+      const side = (mine: 'borderLeft' | 'borderRight') => {
+        const own = lineOf(css, mine)
+        const next = mine === 'borderLeft' ? colAxis.prev(c - 1) : colAxis.next(c + 1)
+        if (next < 0 || next < colSide[0] || next > colSide[1] || leans(r, next) !== rot) return own
+        return mine === 'borderRight' ? undefined : edgeBorder(lineOf(lookCss(styles[styleAt(r, next)], store.look(sheet, r, next)), 'borderRight'), own)
+      }
+      const drawn = (b: BorderLine) => `${b.w}px ${b.style} ${b.color}`
+      const slope = (b: BorderLine | undefined, x: number, key: string) => b && <div key={key} className="de-bd" style={{ left: x - 0.5, bottom: -b.w / 2, width: Math.hypot(by, h), borderTop: drawn(b), transformOrigin: '0 50%', transform: `rotate(${Math.atan2(-h, by)}rad)` }} />
+      const top = lineOf(css, 'borderTop')
+      const [left, right] = s.rtl ? [w, 0] : [0, w]
+      leanLines.push(
+        <div key={`ll${r}:${c}`} className="de-bd" style={at}>
+          {slope(side('borderLeft'), left, 'l')}
+          {slope(side('borderRight'), right, 'r')}
+          {/* (not before the pane's first px, as `borderLines`) */}
+          {top && <div className="de-bd" style={{ left: by - 1, width: w + 1, top: rowAxis.pos(r) === oy ? 0 : -1 - Math.floor((top.w - 1) / 2), borderTop: drawn(top) }} />}
+        </div>,
+      )
+      if (!s.gridLines) return
+      const x = colAxis.pos(c) + Math.min(0, s.rtl ? -by : by)
+      const end = x + w + Math.abs(by)
+      for (const cc of crossedColumns(colAxis.index(x), colAxis.index(end), x, end, (i) => colAxis.pos(i))) {
+        let rows = crossed.get(cc - 1)
+        if (!rows) crossed.set(cc - 1, (rows = new Set()))
+        rows.add(r)
+      }
     }
     for (const m of anchors) {
       const row = store.drawnRow(sheet, m.r0)
@@ -3214,6 +3274,13 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         out.push(<div key={`f${r0}:${c0}`} className="de-cell-fill" style={{ [start]: x - ox, top: y - oy, width: colAxis.pos(c1 + 1) - x, height: rowAxis.pos(r1 + 1) - y, background: color }} aria-hidden />)
       }
     }
+    /** the columns from which what is tilted in row `r` may reach into the pane */
+    const reaching = (r: number): [number, number] => {
+      const h = rowAxis.size(r)
+      const [before, after] = s.rtl ? [tilts!.left, tilts!.right] : [tilts!.right, tilts!.left]
+      // (at least 8: a text longer than its row has room for reaches further than its row says)
+      return [before ? Math.max(0, Math.min(cc0 - 8, colAxis.index(colAxis.pos(cc0) - before * h))) : cc0, after ? Math.max(cc1 + 8, colAxis.index(colAxis.pos(cc1 + 1) + after * h)) : cc1]
+    }
     const near = s.merges.filter((m) => m.r1 >= rr0 && m.r0 <= rr1)
     for (const r of rowAxis.shown(rr0, rr1)) {
       const row = store.drawnRow(sheet, r)
@@ -3224,7 +3291,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const c = cell[0]
         if (c < colSide[0] || c > colSide[1] || covered.has(r * 16384 + c) || anchors.some((m) => m.r0 === r && m.c0 === c)) return
         // (off the view, only a text can reach it)
-        if ((c < cc0 || c > cc1) && (!cell[1] || cell[3] === 1)) return
+        if ((c < cc0 || c > cc1) && (!cell[1] || (cell[3] === 1 && !leanOf(styles[cell[2]])))) return
         // the text's room: up to the next cell that stops it, or a merged cell (`textrun.ts`)
         const room = textRoom(c, stops, merged)
         // (a cell under a merged one shows nothing)
@@ -3235,9 +3302,11 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // the cells left and right of the view whose text may run into it: the nearest that stops text on each side
       const left = stops[firstFrom(stops, cc0, (x) => x) - 1]
       const right = stops[firstFrom(stops, cc1 + 1, (x) => x)]
-      if (left !== undefined && left < cc0 - before) draw(at.get(left)!)
-      for (let k = firstFrom(cells, cc0 - before, (x) => x[0]); k < cells.length && cells[k][0] <= cc1 + after; k++) draw(cells[k])
-      if (right !== undefined && right > cc1 + after) draw(at.get(right)!)
+      // (and those further off whose tilted text or box may)
+      const [from, to] = tilts ? reaching(r) : [cc0, cc1]
+      if (left !== undefined && left < from) draw(at.get(left)!)
+      for (let k = firstFrom(cells, from, (x) => x[0]); k < cells.length && cells[k][0] <= to; k++) if ((cells[k][0] >= cc0 && cells[k][0] <= cc1) || cells[k][0] === left || cells[k][0] === right || tiltOf(styles[cells[k][2]])) draw(cells[k])
+      if (right !== undefined && right > to) draw(at.get(right)!)
     }
     // a cell that holds nothing but its sparkline is painted for it, under the texts that run over it
     for (const r of sparks.rows.size ? rowAxis.shown(rr0, rr1) : []) {
@@ -3245,6 +3314,23 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         if (c < cc0 || c > cc1 || covered.has(r * 16384 + c) || painted.get(r)?.includes(c)) continue
         out.push(cellEl(r, [c, '', store.placeStyle(sheet, r, c), 0]))
       }
+    }
+    if (leanRows.size) {
+      // a box that leans lies over the fill of a cell beside it, not over its text: in such rows the two are apart
+      const under: ReactNode[] = []
+      const texts: ReactNode[] = []
+      for (const el of out as ReactElement<{ className?: string; style: CSSProperties; 'aria-rowindex': number; 'aria-rowspan'?: number }>[]) {
+        if (!el) continue
+        const { className, style, 'aria-rowindex': row, 'aria-rowspan': span = 1 } = el.props
+        if (className !== 'de-cell') under.push(el)
+        else if (style.background === undefined || ![...leanRows].some((r) => r >= row - 2 && r < row - 2 + span)) texts.push(el)
+        else {
+          const { background, ...rest } = style
+          under.push(<div key={`bg${el.key}`} className="de-cell-fill" style={{ [start]: style[start], top: style.top, width: style.width, height: style.height, background }} aria-hidden />)
+          texts.push(cloneElement(el, { style: rest }))
+        }
+      }
+      out.splice(0, out.length, ...under, ...leanFills, ...texts)
     }
     out.push(...running)
     if (s.gridLines) {
@@ -3268,6 +3354,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       out.unshift(...lines)
     }
     if (bordered || s.condBorders) for (const line of edges(rr0, rr1, cc0, cc1, rowSide, colSide, ox, oy)) out.push(borderEl(line, ox, oy, start))
+    out.push(...leanLines)
     return out
   }
 

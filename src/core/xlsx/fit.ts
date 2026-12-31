@@ -12,6 +12,7 @@
  */
 import { columnPad, DIGIT_PX } from './digits'
 import { formatGeneral } from './numfmt'
+import { leanOf } from './slant'
 
 /** px at the sides of a cell that a number leaves free on the page: it may use one of the three of each side */
 export const NUMBER_PAD = 4
@@ -51,8 +52,8 @@ export function numberRoom(w: number, h: number, rot: number, line: number, out 
   return out || Math.abs(rot) >= 90 ? up : Math.min(up, (w - columnPad(digit) - line * sin) / cos)
 }
 
-/** whether a cell's tilted number goes out over the cells beside it, as its text does: one that starts at the left, on one line. The others are cut at the cell's edges. */
-export const tiltsOut = (css: Record<string, string | number>): boolean => (css.textAlign === 'left' || css.textAlign === 'justify') && !css.whiteSpace
+/** whether a cell's tilted number goes out over the cells beside it, as its text does: one that starts at the left, on one line, or in a box that leans with it. The others are cut at the cell's edges. */
+export const tiltsOut = (css: Record<string, string | number>): boolean => ((css.textAlign === 'left' || css.textAlign === 'justify') && !css.whiteSpace) || leanOf(css) !== 0
 
 /** px an indented text has less than the width of its cell */
 export function indentOf(css: Record<string, string | number>): number {

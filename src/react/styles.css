@@ -836,6 +836,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-gl-v { width: 1px; top: 0; bottom: 0; }
 .de-bd { position: absolute; pointer-events: none; }
 .de-cell-fill { position: absolute; }
+/* the fill of a cell whose box leans with its text: over the columns beside it, which take the clicks */
+.de-lean { position: absolute; pointer-events: none; transform-origin: 0 100%; }
 .de-cell {
   position: absolute;
   display: flex;

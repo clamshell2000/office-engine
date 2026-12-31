@@ -31,7 +31,8 @@ import { fitNumber, indentOf, isGeneral, NUMBER_PAD, numberRoom, tiltsOut, type 
 import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, printNames, type HfParts, type HfRun, type PageSetup } from './pagesetup'
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
-import { facingBorder, givenBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
+import { edgeBorder, facingBorder, givenBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
+import { leanBy, leanOf, leanText } from './slant'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span, boxState } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
@@ -622,6 +623,7 @@ export class SheetDrawer {
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
+        let leaning: number[] | undefined
         let font = 0
         for (const c of row.drawn ?? row.cells) {
           const size = this.styles[c[2]]?.fontSize
@@ -630,9 +632,18 @@ export class SheetDrawer {
           if (c[1] !== '') {
             tail = c
             if (cellFit(this.styles[c[2]], c[3], c[1])) (fit ??= []).push(c)
+            if (leanOf(this.styles[c[2]])) (leaning ??= []).push(c[0])
           }
         }
         if (fit || font) await this.fitRow(row.r, font, fit ?? [], turned)
+        // (a box that leans out over the columns past the last one needs them)
+        for (const c of leaning ?? []) {
+          const w = this.colAxis.size(c)
+          const h = this.rowAxis.size(row.r)
+          if (!w || !h || this.mergesOver(row.r, row.r).some((m) => m.c0 <= c && m.c1 >= c)) continue
+          const by = leanBy(leanOf(this.styles[row.cells.find((x) => x[0] === c)?.[2] ?? -1]), h) * (this.d.rtl ? -1 : 1)
+          if (by > 0) c1 = Math.max(c1, Math.min(c + SPILL_COLS, this.colAt(this.colAxis.pos(c) + w + by - 0.5)))
+        }
         // (text not shown, in a hidden row or column, runs over nothing)
         if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail, stops: stopsOf(row.cells, tail[0]) })
         // (and a text centred across, or repeated over, the empty cells past the last one needs them)
@@ -1101,11 +1112,13 @@ export class SheetDrawer {
     // the items drawn so far, as `MAX_PAGE_ITEMS` counts them: past the room the page has, the cells left are not drawn
     let spent = 0
     let nf = 0
+    let nl = 0
     let nb = 0
     let nt = 0
     const over = (): boolean => {
-      spent += fills.length - nf + (borders.length - nb) + weigh(texts.slice(nt))
+      spent += fills.length - nf + (leaning.length - nl) + (borders.length - nb) + weigh(texts.slice(nt))
       nf = fills.length
+      nl = leaning.length
       nb = borders.length
       nt = texts.length
       if (spent < room.left) return false
@@ -1113,9 +1126,39 @@ export class SheetDrawer {
       return true
     }
 
+    /** the degrees the box of a place leans by: one with a text, not merged (`slant.ts`) */
+    const leans = (r: number, c: number): number => {
+      const cell = this.rowCache.get(r)?.cells.get(c)
+      const rot = cell && cell[1] !== '' ? leanOf(this.styles[cell[2]]) : 0
+      return rot && !covered.has(key(r, c)) ? rot : 0
+    }
     const sideAt = (r: number, c: number, side: Side): BorderLine | undefined => {
       const rr = r >= 0 && c >= 0 ? this.rowCache.get(r) : undefined
-      return rr && lineOf(this.styles[styleAt(c, rr)], side)
+      const line = rr && lineOf(this.styles[styleAt(c, rr)], side)
+      // (of a box that leans, only the bottom is on the edge of its place)
+      return line && side !== 'borderBottom' && leans(r, c) ? undefined : line
+    }
+    const leaning: DrawItem[] = []
+    /**
+     * The box of a cell that leans by `rot` degrees: its fill, and its lines but the bottom one. The line between two
+     * that lean the same way is one, of the right one of them.
+     */
+    const leaningBox = (r: number, c: number, css: CellCss, rot: number, y: number, w: number, h: number) => {
+      const x = at(X(c), w)
+      const by = leanBy(rot, h)
+      const box: Seg[] = [{ k: 'M', x, y: y + h }, { k: 'L', x: x + by, y }, { k: 'L', x: x + by + w, y }, { k: 'L', x: x + w, y: y + h }, { k: 'Z' }]
+      for (const it of this.fill(css, Math.min(x, x + by), y, w + Math.abs(by), h)) if (it.t === 'path') leaning.push({ ...it, d: box })
+      const side = (mine: 'borderLeft' | 'borderRight', step: -1 | 1) => {
+        const next = beside(this.colAxis, c, step)
+        const same = next >= 0 && leans(r, next) === rot
+        const own = lineOf(css, mine)
+        if (same && step > 0) return undefined
+        return same ? edgeBorder(lineOf(this.styles[styleAt(next, this.row(r))], FACING[mine]), own) : own
+      }
+      const slope = (line: BorderLine | undefined, from: number) => this.slope(borders, line, from, y + h, from + by, y)
+      slope(side('borderLeft', -1), at(X(c)))
+      slope(side('borderRight', 1), at(X(c) + w))
+      this.edge(borders, lineOf(css, 'borderTop'), x + by, y, x + by + w, y)
     }
     const held = (r: number, c: number) => {
       const rr = this.rowCache.get(r)
@@ -1247,6 +1290,11 @@ export class SheetDrawer {
         if (!css) continue
         const x = X(c)
         const w = this.colAxis.size(c)
+        // (one that leans is drawn with the texts below: one beside the region may lean into it)
+        if (leans(r, c)) {
+          edge(lineAt(lineOf(css, 'borderBottom'), r, c, 'borderBottom'), x, y + h, x + w, y + h)
+          continue
+        }
         fills.push(...this.fill(css, at(x, w), y, w, h))
         await this.decorate(texts, key(r, c), css, at(x, w), y, w, h)
         texts.push(...this.checkbox(row.cells.get(c), css, at(x, w), y, w, h))
@@ -1275,6 +1323,22 @@ export class SheetDrawer {
         const right = Math.min(hi, room.right)
         const own = c >= b.c0 && c <= b.c1
         if (own && !cell[6]) await formulaLinkAt(r, c, { r0: r, c0: c, r1: r, c1: c })
+        const rot = leans(r, c)
+        if (rot) {
+          const x = at(X(c), w)
+          const by = leanBy(rot, h)
+          if (!own && (Math.max(x, x + by) + w <= 0 || Math.min(x, x + by) >= X(b.c1 + 1))) continue
+          leaningBox(r, c, css, rot, y, w, h)
+          await this.decorate(texts, key(r, c), css, x, y, w, h)
+          texts.push(...(await this.cellText(cell, css, x, y, w, h, null, undefined, undefined, rot)).items)
+          if (grid) {
+            let set = hiddenLines.get(r)
+            if (!set) hiddenLines.set(r, (set = new Set()))
+            const from = at(Math.min(x, x + by), w + Math.abs(by))
+            for (const cc of crossedColumns(lo - 1, hi + 1, from, from + w + Math.abs(by), X)) set.add(cc)
+          }
+          continue
+        }
         // a cell off the region matters only when its text can reach it
         if (!own && (c < b.c0 ? right < b.c0 : left > b.c1)) continue
         // (tilted text runs on over the cells to the right, but not over one with a fill: the grid draws it after)
@@ -1366,7 +1430,7 @@ export class SheetDrawer {
       }
     }
     room.left -= spent + links.length + sparks.length
-    return [...fills, ...lines, ...sparks, ...texts, ...borders, ...links]
+    return [...fills, ...leaning, ...lines, ...sparks, ...texts, ...borders, ...links]
   }
 
   private sparkline(s: Sparkline, x: number, y: number, w: number, h: number): DrawItem[] {
@@ -1423,6 +1487,16 @@ export class SheetDrawer {
   }
 
   /** the diagonal lines of a cell (styles.ts writes them as gradients with a hard stripe) */
+  /** a side of a box that leans, from its foot (x0, y0) to its top */
+  private slope(out: DrawItem[], b: BorderLine | undefined, x0: number, y0: number, x1: number, y1: number) {
+    if (!b) return
+    const paint = { t: 'color' as const, color: this.setup.blackAndWhite ? BLACK : (parseColor(b.color) ?? BLACK) }
+    const line = (dx: number, stroke: StrokeStyle) => out.push({ t: 'path', d: [{ k: 'M', x: x0 + dx, y: y0 }, { k: 'L', x: x1 + dx, y: y1 }], stroke })
+    // (two lines a line apart, along the slant)
+    if (b.style === 'double') for (const off of [-1, 1]) line((off * Math.hypot(x1 - x0, y1 - y0)) / Math.abs(y1 - y0), { paint, width: 1 })
+    else line(0, { paint, width: b.w, ...(b.style === 'dashed' ? { dash: [3 * b.w, b.w] } : b.style === 'dotted' ? { dash: [b.w, b.w] } : {}) })
+  }
+
   private diagonals(css: CellCss, x: number, y: number, w: number, h: number): DrawItem[] {
     const img = css.backgroundImage
     if (typeof img !== 'string') return []
@@ -1517,7 +1591,7 @@ export class SheetDrawer {
    * A cell's text in its box (x, y, w, h): aligned, wrapped, shrunk or turned as its format says, clipped to the cell,
    * or to the empty cells around it it may run over (`run`): then `reach` is how far it goes.
    */
-  private async cellText(cell: CellOut, css: CellCss, x: number, y: number, w: number, h: number, run: { x0: number; x1: number } | null, covers?: () => [number, number][], span?: number): Promise<{ items: DrawItem[]; reach?: [number, number] }> {
+  private async cellText(cell: CellOut, css: CellCss, x: number, y: number, w: number, h: number, run: { x0: number; x1: number } | null, covers?: () => [number, number][], span?: number, lean?: number): Promise<{ items: DrawItem[]; reach?: [number, number] }> {
     const [, raw, , kind, color] = cell
     // (a format of nothing but a fill, `**`, has no text and still shows)
     if (!raw && !cell[7]?.[1].trim()) return { items: [] }
@@ -1551,6 +1625,12 @@ export class SheetDrawer {
       const a = (rot * Math.PI) / 180
       const cos = Math.cos(a)
       const sin = Math.sin(a)
+      if (lean) {
+        // (in a box that leans with it: along its bottom edge and its slant, up to the top of the row)
+        const { x: mid, up } = leanText(lean, w, h, out.width, out.height, align === 'right' || align === 'center' ? align : 'left', valign, padL, padR)
+        const turn: Matrix = [cos, -sin, sin, cos, x + mid - (out.width * cos + out.height * sin) / 2, y + h - up + (out.width * sin - out.height * cos) / 2]
+        return { items: [{ t: 'group', clip: rectPath(x - 4000, y, w + 8000, h), items: [{ t: 'group', transform: turn, items: out.items }] }] }
+      }
       const pts = [
         [0, 0],
         [out.width, 0],
