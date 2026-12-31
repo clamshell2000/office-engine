@@ -5413,10 +5413,16 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the one a pasted heading gets, if the document has it */
   private headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
 
-  /** the paragraph with the alignment the pasted text has in its page (a Markdown file has none to give) */
+  /** the paragraph running the way the pasted text does in its page, and aligned as that is (a Markdown file has none of it to give) */
   private aligned(p: Paragraph, align: PastedPara['align'], bidi?: boolean): Paragraph {
     if (this.client.info?.imported === 'markdown') return p
-    if (bidi !== undefined) p = { ...p, pd: { ...p.pd, bidi }, ps: { ...p.ps, bidi } }
+    if (bidi !== undefined && bidi !== !!p.ps.bidi) {
+      p = { ...p, pd: { ...p.pd, bidi }, ps: { ...p.ps, bidi } }
+      // (at a side of the page, text that runs the other way begins at the other one. A side is said again also where it is
+      // the one it was: a file says it as the start or the end of the line, which change sides)
+      if (p.ps.align === 'left' || p.ps.align === 'right') align ??= bidi ? 'right' : 'left'
+      if (align) return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
+    }
     if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left'))) return p
     return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
   }
@@ -5463,7 +5469,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
       // (what our own copy says of it is said below)
-      const bidi = same(i) ? undefined : p.bidi
+      const bidi = same(i) || p.bidi === !!((!i && at) || base).ps.bidi ? undefined : p.bidi
       const align = own || same(i) ? undefined : p.align
       const says = !!style || !!p.list || !!own || under !== undefined
       if (!i && !says && !align && bidi === undefined && !(listed && listOf(at))) return undefined
@@ -5555,7 +5561,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         .filter((q) => !q.table)
         .map((q) => {
           const e = mk()
-          if (!kept) return { ...e, runs: q.runs, edited: true }
+          // (which way the text of a cell runs an HTML file says)
+          if (!kept) return this.aligned({ ...e, runs: q.runs, edited: true }, undefined, q.bidi)
           const h = this.headingOf(q)
           const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined, mark: { bare: true } } : { ...e.pd }
           if (q.list) Object.assign(pd, { list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) })

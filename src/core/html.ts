@@ -15,7 +15,7 @@ import { titleMarks } from './markdown/titles'
 import { dataPicture } from './htmlimport'
 import { namedEntity } from './entities'
 import { mathmlTex } from './math/mathml-tex'
-import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, type Align, type Place } from './htmlcss'
+import { functionColor, hiddenBy, NOWHERE, placeOf, rulesFor, runsLeft, type Align, type Place } from './htmlcss'
 
 /** elements inside one another, at most (as in browsers); the code that reads the tree walks it by calling itself */
 const MAX_HTML_DEPTH = 512
@@ -48,6 +48,7 @@ export interface PastedPara {
   place?: Place
   /** of a paste, a mail or HTML in a document: how its lines are aligned, where the page says it (a file's: `place`) */
   align?: Align
+  /** whether it runs right to left, where the page says it */
   bidi?: boolean
   /** a paragraph that is not read from text: a diagram's drawing (see `htmlParas`) */
   atom?: ImportPara
@@ -77,6 +78,7 @@ export interface Read {
   cells?: boolean
   /** how the page aligns the text of the table cell being read (a file's: `place`) */
   align?: Align
+  /** whether that text runs right to left (a file's: `place`) */
   bidi?: boolean
   /** a mail's or that of HTML in a document, which has a doctype: a table goes on as the text around it is aligned */
   standard?: boolean
@@ -245,20 +247,16 @@ function pastedLook(page: HNode): (el: HElement) => HStyle {
   }
 }
 
-/** CSS takes precedence over dir. An explicit ltr can end an inherited rtl. */
-function bidiOf(el: HElement, look = el.style): boolean | undefined {
-  const css = look.direction?.toLowerCase()
-  const dir = css === 'rtl' || css === 'ltr' ? css : el.getAttribute('dir')?.toLowerCase()
-  return dir === 'rtl' ? true : dir === 'ltr' ? false : undefined
-}
+/** which way an element of a paste or a mail says its text runs (a file's: `place`); an explicit ltr ends an inherited rtl */
+const bidiOf = (el: HElement, look = el.style): boolean | undefined => runsLeft(look.direction, el.getAttribute('dir'))
 
-/** how an element of a paste or a mail aligns the text in it: '' as it comes, undefined when it does not say */
-function alignIn(el: HElement, look: HStyle, standard?: boolean): Align | '' | undefined {
+/** how an element of a paste or a mail aligns the text in it, which runs right to left when `bidi` says so: '' as it comes, undefined when it does not say */
+function alignIn(el: HElement, look: HStyle, standard?: boolean, bidi?: boolean): Align | '' | undefined {
   const attr = el.tagName === 'CENTER' ? 'center' : el.tagName === 'TABLE' ? '' : el.getAttribute('align')
   const said = (/^(?:-\w+-)?(?:left|center|right|justify|start|end|initial)$/i.test(look.textAlign ?? '') ? look.textAlign! : (attr ?? '')).toLowerCase().replace(/^-\w+-/, '')
   if (said === 'left' || said === 'center' || said === 'right' || said === 'justify') return said
   if (said === 'middle') return 'center'
-  if (said === 'end') return 'right'
+  if (said === 'end') return bidi ? 'left' : 'right'
   // (a table starts anew in a page of no doctype, which what the clipboard holds is)
   return said === 'start' || said === 'initial' || (el.tagName === 'TABLE' && !standard) ? '' : undefined
 }
@@ -665,10 +663,11 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   let place: Place = read.place ?? NOWHERE
   /** of a paste: the list item being read, once its own paragraph is there */
   let host: PastedPara | null = null
-  /** how the text being read is aligned (a file's: `place`) */
-  let bidi = read.bidi
+  /** whether the text being read runs right to left, where the page says it, and how it is aligned (a file's: `place`) */
+  let bidi = file ? place.rtl : read.bidi
   let align: Align | '' = read.align ?? ''
-  const says = (el: HElement, c: Ctx) => (rich && !file ? alignIn(el, c.look?.(el) ?? el.style, read.standard) : undefined)
+  const turns = (el: HElement, c: Ctx) => (file ? place.rtl : (bidiOf(el, c.look?.(el)) ?? bidi))
+  const says = (el: HElement, c: Ctx) => (rich && !file ? alignIn(el, c.look?.(el) ?? el.style, read.standard, bidi) : undefined)
   const para = (props: Partial<PastedPara> = {}) => {
     cur = { runs: [], ...(bidi !== undefined ? { bidi } : {}), ...(file && place !== NOWHERE ? { place } : {}), ...(align ? { align } : {}), ...(host && !props.list && !props.heading ? { under: host } : {}), ...props }
     out.push(cur)
@@ -845,9 +844,12 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             const part = within.get(tr)
             for (const cell of cellsOf(tr)) {
               const outerAlign = align
+              const outerBidi = bidi
+              for (const x of [el, part, tr, cell]) if (x) bidi = turns(x, c)
               align = says(cell, c) ?? says(tr, c) ?? (part && says(part, c)) ?? says(el, c) ?? align
               walk(cell, styleIn(cell, styleIn(tr, part ? styleIn(part, tc, true) : tc, true), true), list, depth, pre, listId)
               align = outerAlign
+              bidi = outerBidi
               cur = null
             }
           }
@@ -866,10 +868,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       }
       const st = styleIn(el, c, layout)
       if (file ? isBlock(el as LElement) : PASTED_BLOCK.has(el.tagName)) {
-        const outerBidi = bidi
-        bidi = bidiOf(el, c.look?.(el)) ?? bidi
         const outer = place
         if (file) place = placeOf(el, place)
+        const outerBidi = bidi
+        bidi = turns(el, c)
         const outerAlign = align
         // (a row read as a line of text is of no cell's alignment)
         if (el.tagName !== 'TR') align = says(el, c) ?? align
@@ -938,12 +940,15 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       const part = (file ? PARTS : PASTED_PARTS).has(el.tagName) && !INLINE.test(cssOf(el).display ?? '')
       const outerAlign = align
       const outerBidi = bidi
+      const outer = place
       if (part) {
-        bidi = bidiOf(el, c.look?.(el)) ?? bidi
+        if (file) place = placeOf(el, place)
+        bidi = turns(el, c)
         endText()
         align = says(el, c) ?? align
       }
       walk(el, st, list, depth, pre, listId)
+      place = outer
       bidi = outerBidi
       if (part) endText()
       align = outerAlign
@@ -1240,23 +1245,25 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
   // (those of a file are as written: a save goes back to its cells)
   return shownRows(table, shown, !c.paste).map(({ tr, part, cells }) => {
     const of = partOf(part)
-    const direction = (x: HElement) => bidiOf(x, c.look?.(x))
-    const rowBidi = direction(tr) ?? (part && direction(part)) ?? direction(table) ?? outerBidi
+    /** (a file's: `place`) */
+    const turns = (x: HElement | undefined) => (x && !file ? bidiOf(x, c.look?.(x)) : undefined)
+    const rowBidi = turns(tr) ?? turns(part) ?? turns(table) ?? outerBidi
     const rc = within(tr, of.look)
     const around = back(tr) ?? of.fill
     const place = of.place && placeOf(tr, of.place)
     return cells.map(({ el, colSpan, rowSpan }) => {
-      const says = (x: HElement | undefined) => x && !file && rich ? alignIn(x, c.look?.(x) ?? x.style, read.standard) : undefined
+      const bidi = turns(el) ?? rowBidi
+      const says = (x: HElement | undefined) => x && !file && rich ? alignIn(x, c.look?.(x) ?? x.style, read.standard, bidi) : undefined
       // (a header cell is in the middle where nothing says how it is aligned)
       const align = (says(el) ?? says(tr) ?? says(part) ?? read.align) || (!file && rich && el.tagName === 'TH' ? 'center' : undefined)
       const fill = back(el) ?? around
       const cc = within(el, rc)
       if (fill) cc.box = bare ? fill : undefined
       // a table inside a cell comes out as lines of text
-      const bidi = direction(el) ?? rowBidi
-      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, file ? { ...read, bidi, place: placeOf(el, place!) } : { bidi, hidden: read.hidden, picture: read.picture, outside: read.outside, standard: read.standard, ...(align ? { align } : {}) })
+      const own = file ? placeOf(el, place!) : undefined
+      const paras = c.paste && read.hidden!(el) ? [] : convert(el, cc, rich, false, layout, own ? { ...read, place: own } : { bidi, hidden: read.hidden, picture: read.picture, outside: read.outside, standard: read.standard, ...(align ? { align } : {}) })
       if (file) {
-        if (!paras.length) paras.push({ runs: [], el: el as LElement })
+        if (!paras.length) paras.push({ runs: [], el: el as LElement, ...(own!.rtl ? { bidi: true } : {}) })
         // (what is typed in it, or in a cell made like it, has the look the cell gives its text)
         const look = (toRun('', cc) as { d?: RunSet }).d
         if (look) for (const p of paras) p.blank ??= look

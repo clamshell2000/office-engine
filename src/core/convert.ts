@@ -788,6 +788,7 @@ export interface ImportPara {
   listId?: object
   /** an item of a numbered list: the kind of its number, where it is not the one its level has by itself (a `w:numFmt`) */
   fmt?: string
+  /** its text runs right to left (`align` is the side of the page all the same) */
   bidi?: boolean
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */

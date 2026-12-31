@@ -5,10 +5,10 @@
  */
 import { headingRun } from './convert'
 import { latinLook } from './docx/scripts'
-import type { Block, Inline, Paragraph, RunStyle, Table } from './docx/types'
+import type { Block, Inline, Paragraph, ParaStyle, RunStyle } from './docx/types'
 import { rulesApart } from './markdown/rules'
 import { saveMarkdown, type Lost } from './markdown/save'
-import { firstWords, mergeSource, type SavedHtml } from './plainmerge'
+import { firstWords, mergeSource, type MadeTable, type SavedHtml } from './plainmerge'
 import { matchItems } from './textfile'
 
 /** what is not of the paragraph's look: where it is from, the editor's notes, the name of its style, its mark */
@@ -21,10 +21,13 @@ const value = (k: string, v: unknown) => (typeof v !== 'string' ? JSON.stringify
 /** a value without what says nothing: unset, off, the default */
 function plain(o: object, skip: (k: string, v: unknown) => boolean): string {
   const out = Object.entries(o)
-    .filter(([k, v]) => v !== undefined && v !== null && v !== false && v !== '' && v !== 'none' && v !== 'auto' && !(k === 'align' && v === 'left') && !skip(k, v))
+    .filter(([k, v]) => v !== undefined && v !== null && v !== false && v !== '' && v !== 'none' && v !== 'auto' && !skip(k, v))
     .map(([k, v]) => `${k}=${value(k, v)}`)
   return out.sort().join(';')
 }
+
+/** a paragraph's look; the side its text begins at is where it comes anyway */
+const placed = (ps: ParaStyle): ParaStyle => (ps.align === (ps.bidi ? 'right' : 'left') ? { ...ps, align: undefined } : ps)
 
 /** a run's look as a web page has it: one font and size, and one background (highlighting covers shading) */
 function shownLook(s: RunStyle): RunStyle {
@@ -70,7 +73,7 @@ function paragraph(p: Paragraph): Omit<Said, 'p'> {
   const thin = p.ps.lineRule === 'exact' && p.ps.line === 6
   /** (the line height a page is opened with) */
   const single = thin || (p.ps.lineRule === 'auto' && Math.abs((p.ps.line ?? 0) - 259 / 240) < 1e-6)
-  const ps = plain(p.ps, (k) => k === 'contextual' || SPACING.has(k) || (single && (k === 'line' || k === 'lineRule')) || (!!p.lst && (k === 'indL' || k === 'indFirst')))
+  const ps = plain(placed(p.ps), (k) => k === 'contextual' || SPACING.has(k) || (single && (k === 'line' || k === 'lineRule')) || (!!p.lst && (k === 'indL' || k === 'indFirst')))
   // (how deep a list item is)
   const rest = plain(p, (k) => PARA.has(k) || k === 'ps') + (p.ilvl ? `;level=${p.ilvl}` : '')
   // (spaces a browser would not show)
@@ -115,7 +118,7 @@ function paragraphs(blocks: Block[]): Said[] {
 }
 
 /** what Markdown has no form for and its save does not name (see markdown/save.ts) */
-const UNNAMED = new Set(['font', 'sz', 'line', 'before', 'after', 'pageBreakBefore'])
+const UNNAMED = new Set(['font', 'sz', 'line', 'before', 'after', 'pageBreakBefore', 'bidi'])
 
 /**
  * The paragraphs of a Markdown file saved and opened again whose words are there, but not in their font, size or
@@ -187,7 +190,7 @@ function emptyLines(blocks: Block[]): string {
  * `mergeSource`, checked: `reopen` opens the file written, and what it does not have as the document does is named with
  * the rest of what is lost.
  */
-export async function saveHtml(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string>, reopen: (text: string) => Promise<Block[]>): Promise<SavedHtml> {
+export async function saveHtml(source: string, blocks: Block[], table: MadeTable, images: Map<string, string>, reopen: (text: string) => Promise<Block[]>): Promise<SavedHtml> {
   // (which pictures of the file are which of the document: by the file opened again)
   const opened = /<img[\s/]/i.test(source) ? await reopen(source) : []
   const { text, lost } = mergeSource(source, blocks, table, images, opened)
@@ -202,7 +205,7 @@ export async function saveHtml(source: string, blocks: Block[], table: (t: Table
  * `saveMarkdown`, checked the same way. `opened`: the document `source` opens as (undefined: it could not be read again).
  * A font, a size, a spacing that Markdown has no form for is said, and in a block of HTML any look its writer left out.
  */
-export async function saveMarkdownFile(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string>, opened: Block[] | undefined, reopen: (text: string) => Promise<Block[]>): Promise<{ text: string; lost: Lost[] }> {
+export async function saveMarkdownFile(source: string, blocks: Block[], table: MadeTable, images: Map<string, string>, opened: Block[] | undefined, reopen: (text: string) => Promise<Block[]>): Promise<{ text: string; lost: Lost[] }> {
   const { text, lost, html } = saveMarkdown(source, blocks, images, table, opened)
   if (text) {
     const dropped = firstWords(unlooked(blocks, await reopen(text), html))
