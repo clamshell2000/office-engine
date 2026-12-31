@@ -140,3 +140,79 @@ test('twelve weeks of hours, more than sums are quick for: the week is found, an
   expect(Math.abs((f('FORECAST.ETS(2017,VALUES,TIMES)') as number) - values[2016 - 168] - 168 / 50)).toBeLessThan(12)
   expect(performance.now() - start).toBeLessThan(1500)
 })
+
+// Numbers of Excel that were published with the values they were made from, and that none of the sources of the rules had.
+describe('as Excel in published examples', () => {
+  test('three weeks of days: the week is found; forecasts, intervals and all the measures', () => {
+    const visits = [118488, 140502, 141652, 144538, 122812, 42171, 40437, 133362, 147998, 148258, 147562, 134396, 47386, 44434, 141173, 152409, 157249, 154527, 130636, 45896, 43801]
+    const f = sheetOf(count(21, 43514), visits)
+    const week = [137663.40962059228, 152752.87501221875, 152873.97597469675, 153826.79987087427, 136360.84623981369, 52361.22058444799, 49606.963864468838]
+    const around = [6441.2164989691337, 7207.2693844682508, 7902.0181403443421, 8542.8817793087383, 9141.2050722853783, 9704.8635695646462, 10239.587504613972]
+    week.forEach((want, i) => same(f(`FORECAST.ETS(${43535 + i},VALUES,TIMES)`), want))
+    around.forEach((want, i) => same(f(`FORECAST.ETS.CONFINT(${43535 + i},VALUES,TIMES)`), want))
+    const measures = [0.501, 0.001, 0.001, 0.11158326632721841, 0.034257648772962605, 3150.776691281666, 3699.194210095442, 1]
+    measures.forEach((want, i) => same(f(`FORECAST.ETS.STAT(VALUES,TIMES,${i + 1})`), want))
+    expect(f('FORECAST.ETS.SEASONALITY(VALUES,TIMES)')).toBe(7)
+  })
+
+  test('three years of quarters: the measures', () => {
+    const f = sheetOf(count(12, 0).map((i) => ymdToSerial(2020, 1 + 3 * i, 1)), [125, 175, 245, 225, 110, 225, 290, 220, 140, 250, 325, 225])
+    const measures = count(8).map((k) => Number((f(`FORECAST.ETS.STAT(VALUES,TIMES,${k})`) as number).toPrecision(7)))
+    expect(measures.map((v, i) => (i === 3 || i === 4 ? Number(v.toFixed(6)) : Number(v.toFixed(5))))).toEqual([0.501, 0.001, 0.001, 0.395707, 0.131403, 28.54741, 33.75738, 90])
+  })
+
+  test('a range that goes on into the months to come: an empty value is no value', () => {
+    const sales = [5672, 4793, 9742, 1379, 3843, 1379, 7389, 34872, 78943, 34792, 98492, 47923, null, null]
+    // (the formula filled down, its ranges moving with it)
+    const got = [0, 1, 2].map((k) => {
+      const f = sheetOf(count(12, k).map((i) => ymdToSerial(2022, 1 + i, 1)), sales.slice(k, k + 12))
+      return Number((f(`FORECAST.ETS.CONFINT(${ymdToSerial(2023, 1 + k, 1)},VALUES,TIMES,85%)`) as number).toFixed(2))
+    })
+    expect(got).toEqual([49795.46, 83084.58, 36063.48])
+  })
+})
+
+describe('the rarer rules, each in a case of its own', () => {
+  test('trends that are all over the place are given up for the one of the line', () => {
+    same(sheetOf([1, 2, 2, 3, 4, 5, 6, 7], [2, 3, 5, 7, 11, 13, 17, 19])('FORECAST.ETS(8,VALUES,TIMES,0,1,2)'), 0.9285714285714287)
+  })
+
+  test('three intervals; times that drift away at the end; one interval much longer than the others', () => {
+    expect(sheetOf([0, 1, 110.99, 231.95], [1, -5, 13, 4])('FORECAST.ETS.SEASONALITY(VALUES,TIMES)')).toBe(0)
+    same(sheetOf([0, 98, 201, 304, 351, 397], [0, 1, 2, 3, 4, 4])('FORECAST.ETS(1400,VALUES,TIMES,0,1)'), 13.737864077669903)
+    same(sheetOf([1, 1.25, 1178.45, 2219.4, 5218.4, 6417.599999999999], count(6))('FORECAST.ETS.STAT(VALUES,TIMES,8)'), 1089.8391363787928)
+  })
+
+  test('a short season: by its second hill, and before a longer one with less power', () => {
+    const season = (values: number[]) => sheetOf(count(values.length), values)('FORECAST.ETS.SEASONALITY(VALUES,TIMES)')
+    expect(season([1622, 1610, 1845, 1553, 1199, 1721, 1714, 1897, 1716, 1274, 1821, 1785, 1815, 1764, 1464, 1798, 1745])).toBe(5)
+    expect(season([763.8, 688.5, 778.1, 1057.6, 1013.9, 744.1, 947.9, 1161.8, 988.9, 652.4, 672.4, 915.8, 1090.5, 894.4, 865.8, 1052.2, 1082.5, 935.3, 659.5, 834.6, 1075.1, 988.2, 855.9, 1018.1, 1113.4, 1039.7, 752, 712, 1035.6, 1097.7])).toBe(4)
+  })
+
+  test('what rounding leaves of a 0 is 0, and an empty value is one where missing ones are', () => {
+    expect(sheetOf(count(3), [0.3, 0.2, 0.1])('FORECAST.ETS(4,VALUES,TIMES,0)')).toBe(0)
+    const f = (v: Value) => sheetOf(count(10), [1, 4, 2, 2, 4, 1, 0, 1, 4, v])
+    same(f(null)('FORECAST.ETS(12,VALUES,TIMES,1,0)'), f(0)('FORECAST.ETS(12,VALUES,TIMES,1,0)') as number)
+    expect(f(null)('FORECAST.ETS(12,VALUES,TIMES,1,1)')).not.toBe(f(0)('FORECAST.ETS(12,VALUES,TIMES,1,1)'))
+  })
+})
+
+test('an array of dates, or of kinds of statistic, gives a result for each: the values are fitted once', () => {
+  const f = sheetOf([], [])
+  const [values, times] = ['{3;1;4;1;5;9}', '{1;2;3;4;5;6}']
+  // (the two results of Excel, recorded by ClosedXML)
+  same(f(`SUM(FORECAST.ETS({7;8},${values},${times}))`), 8.845371484715333 + 10.16470092894023)
+  same(f(`INDEX(FORECAST.ETS({7,8},${values},${times}),1,2)`), 10.16470092894023)
+  const one = (formula: string) => f(formula) as number
+  same(f(`SUM(FORECAST.ETS.CONFINT({7;8},${values},${times}))`), one(`FORECAST.ETS.CONFINT(7,${values},${times})`) + one(`FORECAST.ETS.CONFINT(8,${values},${times})`))
+  same(f(`SUM(FORECAST.ETS.STAT(${values},${times},{1;4;8}))`), [1, 4, 8].reduce((n, k) => n + one(`FORECAST.ETS.STAT(${values},${times},${k})`), 0))
+  // one that has no result is an error by itself
+  expect(f(`IFERROR(INDEX(FORECAST.ETS({7;"x"},${values},${times}),2),"none")`)).toBe('none')
+  same(f(`INDEX(FORECAST.ETS({7;"x"},${values},${times}),1)`), 8.845371484715333)
+  expect(f(`INDEX(FORECAST.ETS.STAT(${values},${times},{0;1}),1)`)).toBe('#NUM!')
+  // ten thousand dates over a thousand values
+  const many = sheetOf(count(1000), count(1000).map((i) => 100 + i + 20 * Math.sin(i / 2)))
+  const t = performance.now()
+  expect(many('COUNT(FORECAST.ETS(SEQUENCE(10000,1,1001),VALUES,TIMES))')).toBe(10000)
+  expect(performance.now() - t).toBeLessThan(3000)
+})

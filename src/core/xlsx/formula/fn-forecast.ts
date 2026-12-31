@@ -6,7 +6,7 @@
 import { type EtsLine, etsLine, stepsTo } from './ets-line'
 import { fitEts, type Fit, forecastEts, intervalEts, measuresEts } from './ets-fit'
 import { MAX_SEASON, seasonEts } from './ets-season'
-import { A, type Ev, type FnDef } from './fn'
+import { A, type EagerFn, type Ev, type FnDef, lift } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { maxOf, minOf, num, UnionV, type Val } from './values'
 
@@ -73,38 +73,69 @@ const finite = (x: number) => {
   return x
 }
 
+/**
+ * A result for each value of argument `k`, the date or the kind of statistic, an array of them too
+ * (`SUM(FORECAST.ETS({7;8},…))`): `fit` reads the others and fits the values, once for all.
+ */
+function forEach(k: number, fit: (a: Val[], ev: Ev) => (x: number) => number, known: (x: number) => boolean = () => true): EagerFn {
+  const single = (i: number) => i === k
+  const each: EagerFn = (args, ev, top) => {
+    let of: ((x: number) => number) | undefined
+    let error: unknown
+    const one: EagerFn = (a) => {
+      const x = scalar(a[k], ev)
+      if (typeof x === 'number' && !known(x)) throw ERR.NUM
+      if (error) throw error
+      try {
+        of ??= fit(a, ev)
+      } catch (e) {
+        throw (error = e)
+      }
+      return of(num(x))
+    }
+    return lift(single, one)(args, ev, top)
+  }
+  return Object.assign(each, { single })
+}
+
 export const FORECAST: Record<string, FnDef> = {
-  'FORECAST.ETS': A(3, 6, (a, ev) => {
+  'FORECAST.ETS': A(3, 6, forEach(0, (a, ev) => {
     const line = series(a[1], a[2], ev, arg(a, 4, ev, 1), arg(a, 5, ev, 1))
     const f = model(line, arg(a, 3, ev, 1))
-    const h = stepsTo(line, num(scalar(a[0], ev)))
-    // (a date among those known has the forecast made for it, up to a step before the first)
-    if (!(h <= MAX_STEPS && h > -line.y.length)) throw ERR.NUM
-    const v = finite(forecastEts(f, h))
-    // (what the rounding leaves of a 0)
-    return Math.abs(v) < 3e-7 && Math.abs(v) * 1000 < line.y.reduce((m, y) => Math.max(m, Math.abs(y)), 0) ? 0 : v
-  }),
-  'FORECAST.ETS.CONFINT': A(3, 7, (a, ev) => {
+    const largest = line.y.reduce((m, y) => Math.max(m, Math.abs(y)), 0)
+    return (date) => {
+      const h = stepsTo(line, date)
+      // (a date among those known has the forecast made for it, up to a step before the first)
+      if (!(h <= MAX_STEPS && h > -line.y.length)) throw ERR.NUM
+      const v = finite(forecastEts(f, h))
+      // (what the rounding leaves of a 0)
+      return Math.abs(v) < 3e-7 && Math.abs(v) * 1000 < largest ? 0 : v
+    }
+  })),
+  'FORECAST.ETS.CONFINT': A(3, 7, forEach(0, (a, ev) => {
     const level = arg(a, 3, ev, 0.95)
     if (!(level >= 0 && level < 1)) throw ERR.NUM
     const line = series(a[1], a[2], ev, arg(a, 5, ev, 1), arg(a, 6, ev, 1))
     const f = model(line, arg(a, 4, ev, 1))
-    const h = stepsTo(line, num(scalar(a[0], ev)))
-    if (h > -1 && h < 0) return 0
-    if (!(h > 0 && h <= MAX_STEPS)) throw ERR.NUM
-    return finite(intervalEts(f, h, level))
-  }),
+    return (date) => {
+      const h = stepsTo(line, date)
+      if (h > -1 && h < 0) return 0
+      if (!(h > 0 && h <= MAX_STEPS)) throw ERR.NUM
+      return finite(intervalEts(f, h, level))
+    }
+  })),
   'FORECAST.ETS.SEASONALITY': A(2, 4, (a, ev) => seasonEts(series(a[0], a[1], ev, arg(a, 2, ev, 1), arg(a, 3, ev, 1)).y)),
-  'FORECAST.ETS.STAT': A(3, 6, (a, ev) => {
-    const type = Math.trunc(num(scalar(a[2], ev)))
-    if (!(type >= 1 && type <= 8)) throw ERR.NUM
+  'FORECAST.ETS.STAT': A(3, 6, forEach(2, (a, ev) => {
     const line = series(a[0], a[1], ev, arg(a, 4, ev, 1), arg(a, 5, ev, 1))
     const f = model(line, arg(a, 3, ev, 1))
-    if (type === 8) return line.step
-    // (what Excel gives for the constant of a season there is not)
-    if (type === 3 && f.m === 1) return Number.EPSILON
-    if (type <= 3) return f.weights[type - 1]
-    const { mase, smape, mae, rmse } = measuresEts(f)
-    return finite([mase, smape, mae, rmse][type - 4])
-  }),
+    return (kind) => {
+      const type = Math.trunc(kind)
+      if (type === 8) return line.step
+      // (what Excel gives for the constant of a season there is not)
+      if (type === 3 && f.m === 1) return Number.EPSILON
+      if (type <= 3) return f.weights[type - 1]
+      const { mase, smape, mae, rmse } = measuresEts(f)
+      return finite([mase, smape, mae, rmse][type - 4])
+    }
+  }, (kind) => kind >= 1 && kind < 9)),
 }
