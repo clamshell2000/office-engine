@@ -366,9 +366,10 @@ test('a room a release leaves that this build does not open is named by the scri
 
 /**
  * A checkout that stands in for an older release: this build, except that it applies what this build refuses (a
- * Markdown history of an earlier revision), and that an .odt is converted otherwise than by this build.
+ * Markdown history of an earlier revision), and that an .odt is converted otherwise than by this build. `typed`: it
+ * shows the HTML of a Markdown file as typed, as releases before revision 138 did.
  */
-function olderRelease() {
+function olderRelease(typed = false) {
   const root = folder()
   const put = (path: string, text: string) => {
     mkdirSync(join(root, 'src', path, '..'), { recursive: true })
@@ -376,6 +377,32 @@ function olderRelease() {
   }
   const real = (path: string) => `export * from ${JSON.stringify(`${REPO}/src/${path}`)}\n`
   for (const path of ['collab/store.ts', 'collab/hub.ts', 'collab/docx-host.ts', 'core/worker/client.ts', 'core/markdown/save.ts', 'react/file/text.ts']) put(path, real(path))
+  if (typed) {
+    put(
+      'core/worker/client.ts',
+      `import { DocumentClient as Real } from ${JSON.stringify(`${REPO}/src/core/worker/client.ts`)}
+export const DocumentClient = {
+  async open(source, opts) {
+    if (!source.name?.endsWith('.md')) return Real.open(source, opts)
+    const text = await source.text()
+    const client = await Real.open(new File([text.replaceAll('<', '&lt;')], source.name), opts)
+    const call = client.call.bind(client)
+    client.call = (method, ...args) => (method === 'plain.source' ? Promise.resolve(text) : call(method, ...args))
+    return client
+  },
+}
+`,
+    )
+    put(
+      'core/markdown/save.ts',
+      `import { saveMarkdown as real } from ${JSON.stringify(`${REPO}/src/core/markdown/save.ts`)}
+export function saveMarkdown(source, blocks, images) {
+  const saved = real(source.replaceAll('<', '&lt;'), blocks, images)
+  return { ...saved, text: saved.text.replaceAll('&lt;', '<') }
+}
+`,
+    )
+  }
   put('core/worker/worker.ts', `import ${JSON.stringify(`${REPO}/src/core/worker/worker.ts`)}\n`)
   put(
     'collab/compact.ts',
@@ -469,6 +496,27 @@ test('the script rebuilds, with the old release, what the new one cannot open', 
     b.client.destroy()
   }
 }, 120_000)
+
+test('a Markdown room with HTML in it, which the old release showed as typed, goes over as Markdown', async () => {
+  const DATA = folder()
+  const first = await start(DATA)
+  const release = olderRelease(true)
+  const html = '\n<p align="center"><img src="https://a.example/x.png" width="80"></p>\n\nsome <b>bold</b> words<br>and <!-- hidden --> more\n'
+  await fetch(`${url(first.http, 'readme')}/file`, { method: 'PUT', body: new Blob([`# Title\n${html}`]), headers: { 'X-File-Name': 'a.md' } })
+  const a = await enterDocument(first.http, 'readme')
+  await a.type('one ')
+  await stop(first, 'SIGKILL')
+  a.collab.close()
+  a.client.destroy()
+  age(DATA, 'readme')
+  const out = folder()
+  const done = Bun.spawnSync(['bun', 'scripts/snapshot-rooms.ts', release, out], { cwd: REPO, env: { ...process.env, DATA } })
+  const said = done.stderr.toString()
+  expect(said).toContain(`${join(out, 'readme', 'a.md')}. PUT it`)
+  expect(said).toContain('with every word that release showed. The new release reads the HTML in it as HTML')
+  expect(readdirSync(join(out, 'readme')).sort()).toEqual(['a.docx', 'a.md'])
+  expect(readFileSync(join(out, 'readme', 'a.md'), 'utf8')).toBe(`# one Title\n${html}`)
+}, 60_000)
 
 test('rooms whose names differ only in case are written apart, never over a file, and PUT as printed', async () => {
   // (a bucket holds both rooms on any disk; the script runs beside this process, which answers for the bucket)

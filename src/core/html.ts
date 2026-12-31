@@ -2,7 +2,7 @@
  * HTML → paragraphs of formatted runs: clipboard HTML (main thread, parsed by the browser's DOMParser) and HTML files
  * (also in the worker, where a small DOM-free parser reads them).
  */
-import { awayWords, cleanAlt, outsidePicture, webAddress } from './docx/away'
+import { awayWords, cleanAddress, cleanAlt, outsidePicture, refusedAddress, webAddress } from './docx/away'
 import { markerNumber } from './docx/list-starts'
 import { readOwnPara, type OwnPara } from './docx/own-para'
 import type { ImportPara } from './convert'
@@ -70,6 +70,8 @@ export interface Read {
   picture?: (src: string) => boolean
   /** a paste's: see `Pictures` */
   outside?: Pictures
+  /** of HTML in a Markdown file: a picture that is only an address is a box with its words, as one Markdown names (see docx/away.ts) */
+  away?: boolean
   /** a paste's, whose tables are made as tables: a cell has its background itself, not its text, and the columns their widths */
   cells?: boolean
   /** how the page aligns the text of the table cell being read (a file's: `place`) */
@@ -147,6 +149,8 @@ const ITEM_HEAD = /^(?:H[1-6]|PRE)$/
 /** how such an element says that it is part of the sentence it is in */
 const INLINE = /^(?:inline|contents)/i
 const SKIP = new Set(['SCRIPT', 'STYLE', 'HEAD', 'TITLE', 'META', 'LINK', 'NOSCRIPT', 'TEMPLATE'])
+/** what of HTML in a Markdown file is not shown besides: frames and fields of a form (GitHub shows none of them) */
+const FRAMED = new Set(['TEXTAREA', 'SELECT', 'IFRAME', 'XMP', 'NOEMBED', 'NOFRAMES', 'OBJECT', 'EMBED', 'BUTTON'])
 /**
  * A paragraph or `div`, first in a list item, holds the item's own text (`<li><p>`): no paragraph of its own. Not a
  * heading: the item would be a heading and a list item at once, and a web page written from it keeps only the item.
@@ -693,6 +697,8 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const boxes = new Set<PastedPara>()
   /** the runs of a paste whose spaces count, at the edges of a paragraph too */
   const kept = new Set<Inline>()
+  /** the line breaks that are `<br>` elements, outside preformatted text */
+  const breaks = new Set<Inline>()
   const block = (n: HNode | undefined) => n?.nodeType === 1 && PASTED_BLOCK.has((n as HElement).tagName)
   const cell = /^T[DH]$/.test((root as HElement).tagName ?? '')
   /** the last `<br>` of a paste, not of a cell in it. `alone`: no paragraph was open. `mark`: the browser's, for "copied up to the end of the paragraph" */
@@ -741,7 +747,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
       // (what a browser does not show is left out of a file's view, where a save keeps it, and of a paste: rows hidden in
       // a spreadsheet, hidden text of Word. A mail shows it)
       // (Wikipedia hides the MathML and shows its picture: the formula is read, the picture is not)
-      if (SKIP.has(el.tagName) || ((file || c.paste) && child !== twice?.formula && hidden(el))) continue
+      if (SKIP.has(el.tagName) || (read.away && FRAMED.has(el.tagName)) || ((file || c.paste) && child !== twice?.formula && hidden(el))) continue
       const whole = read.special?.(el as LElement)
       if (whole) {
         out.push(...whole)
@@ -768,6 +774,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const alone = !cur
         const br = toRun('\n', c)
         add(br, el)
+        if (!pre) breaks.add(br)
         if (c.paste && !cell) lastBr = { br, alone, mark: /\bApple-interchange-newline\b/.test(el.getAttribute('class') ?? '') }
         continue
       }
@@ -798,6 +805,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           const img = { t: 'img', target: data ? src : '', w: lengthPt(el.getAttribute('width') ?? st.width), h: lengthPt(el.getAttribute('height') ?? st.height), alt: el.getAttribute('alt') || undefined, ...(c.href && !c.paste ? { href: c.href } : {}) } as Extract<Inline, { t: 'img' }>
           // (a file's: only one the document can hold, so what the reading says and what the view shows are one)
           if (!file || dataPicture(src, img.w, img.h)) add(img, el)
+        } else if (file && read.away && src && !refusedAddress(src)) {
+          const at = cleanAddress(src)
+          const alt = cleanAlt(el.getAttribute('alt') ?? '')
+          add({ t: 'img', target: '', w: 0, h: 0, away: at, ...(alt ? { alt } : {}), ...(c.href ? { href: c.href } : {}) } as Inline, el)
         } else if (words) add(toRun(words, c), el)
         else if (c.paste && read.outside) {
           // (a picture of a page that is gone or cannot be read from here: ours copied without its bytes, any `blob:`)
@@ -952,6 +963,14 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   for (const p of out) {
     const first = p.runs[0]
     if (first?.t === 'text' && !kept.has(first)) first.text = first.text.replace(/^ +/, '')
+    // (in a block of HTML of a Markdown file, as a browser shows it: no space beside a `<br>`)
+    if (read.away)
+      p.runs.forEach((r, i) => {
+        if (!breaks.has(r)) return
+        const [before, after] = [p.runs[i - 1], p.runs[i + 1]]
+        if (before?.t === 'text' && !kept.has(before)) before.text = before.text.replace(/ +$/, '')
+        if (after?.t === 'text' && !kept.has(after)) after.text = after.text.replace(/^ +/, '')
+      })
     trimEnd(p)
     // A line break that ends a block ends its last line, and no line comes after it (in a document one does): `a<br>` is
     // one line, `<p><br></p>` an empty one.

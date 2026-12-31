@@ -2,7 +2,7 @@
  * The paragraphs the HTML reader finds (`htmlToParas`) as the paragraphs a document is built from: the one mapping of
  * them, for HTML and Markdown files and mail bodies; each caller says what it can keep (`Keep`).
  */
-import { awayWords, cleanAlt } from './docx/away'
+import { awayWords, cleanAlt, webAddress } from './docx/away'
 import type { RunSet } from './docx/types'
 import type { ImportPara, ImportPicture, ImportRun } from './convert'
 import type { PastedPara } from './html'
@@ -54,6 +54,8 @@ export interface Keep {
   picture?: typeof dataPicture
   /** the look all text has that says nothing of its own (the *Normal* style): not said at a paragraph again */
   look?: RunSet
+  /** a picture that is not in the document is its box, as in a Markdown file (else: a new document's words) */
+  away?: boolean
 }
 
 /** an indent in a file in the steps a document is indented by here, half an inch */
@@ -75,6 +77,11 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
     }
     const runs = p.runs.flatMap((r): ImportRun[] => {
       if (r.t === 'text') return [{ text: r.text, set: r.d, href: r.href }]
+      if (r.t === 'img' && r.away !== undefined && keep.away) {
+        const away = { at: r.away, ...(r.alt ? { alt: r.alt } : {}), ...(r.href ? { linked: true } : {}) }
+        const to = r.href ?? webAddress(r.away)
+        return [{ text: awayWords({ alt: r.alt, away: r.away }), away, ...(to ? { href: to, set: { u: 'single', color: '#0563c1' } } : {}) }]
+      }
       // (into a new document: a picture that is not in one is its words)
       if (r.t === 'img' && r.away !== undefined) return [{ text: awayWords({ alt: r.alt, away: r.away }), href: r.href }]
       if (r.t === 'img') {

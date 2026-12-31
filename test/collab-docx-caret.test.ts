@@ -255,6 +255,24 @@ describe('collab docx: the caret when somebody else changes its paragraph (#430)
       })
   })
 
+  test('a copy that comes back is told which changes others follow', async () => {
+    await room(body('abc', 'def'), async (a, b) => {
+      const told: boolean[] = []
+      b.ed.drawChanges = (more) => void told.push(!!more)
+      const wire = (b.collab.session as unknown as { transport: MemoryTransport }).transport
+      wire.drop()
+      for (const t of ['x', 'y', 'z']) {
+        put(0, 0, t)(a)
+        await settle([a])
+      }
+      wire.connect()
+      await settle([a, b])
+      expect(said(b.st.blocks)).toEqual(['zyxabc', 'def'])
+      // (more to come after all but the last, which draws them)
+      expect(told).toEqual([true, true, false])
+    })
+  })
+
   test('random changes of both: what Bob types letter by letter is one word', async () => {
     const seeds = Number(process.env.CARET_SEEDS ?? 40)
     for (let seed = 1; seed <= seeds; seed++) {

@@ -803,7 +803,9 @@ async function spare<T>(src: Sources, read: (from: Sources) => T | Promise<T>): 
 /** a cache's points by index (`c:pt idx`), `ptCount` long */
 function cacheOf(cache: XEl | undefined, src: Sources): { values: (string | null)[]; format?: string } | null {
   if (!cache) return null
-  const count = num(val(kid(cache, 'ptCount')), 0)!
+  // (the count may be left out: then there are as many as the last point says)
+  const said = kid(cache, 'ptCount')
+  const count = said ? num(val(said), 0)! : kids(cache, 'pt').reduce((n, pt) => Math.max(n, num(pt.a.idx, -1)! + 1), 0)
   const n = Number.isFinite(count) ? Math.min(Math.max(0, Math.floor(count)), MAX_CACHED) : 0
   take(src, n)
   const values: (string | null)[] = new Array(n).fill(null)

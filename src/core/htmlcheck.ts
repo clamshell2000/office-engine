@@ -6,6 +6,8 @@
 import { headingRun } from './convert'
 import { latinLook } from './docx/scripts'
 import type { Block, Inline, Paragraph, RunStyle, Table } from './docx/types'
+import { rulesApart } from './markdown/rules'
+import { saveMarkdown, type Lost } from './markdown/save'
 import { firstWords, mergeSource, type SavedHtml } from './plainmerge'
 import { matchItems } from './textfile'
 
@@ -139,6 +141,17 @@ export function plainer(edited: Block[], reopened: Block[]): Paragraph[] {
   return want.filter((p, k) => m[k] >= 0 && looks(p) !== looks(have[m[k]]))
 }
 
+/**
+ * The paragraphs of a saved Markdown file that do not look as the document does once it is opened again. A block of HTML
+ * can say any look, so what its writer left out of one is found by everything the paragraph shows, as for an HTML file
+ * (`unsaved`); `html`: the ids of those paragraphs. For the rest, see `plainer`: its save names what else it cannot keep.
+ */
+export function unlooked(edited: Block[], reopened: Block[], html: Set<number> = new Set()): Paragraph[] {
+  const out = plainer(edited, reopened)
+  if (!html.size) return out
+  return [...new Set([...out, ...unsaved(rulesApart(edited), reopened).filter((p) => p.pid !== undefined && html.has(p.pid))])]
+}
+
 /** the paragraphs of `edited` that `reopened` does not have as they are */
 export function unsaved(edited: Block[], reopened: Block[]): Paragraph[] {
   const want = paragraphs(edited)
@@ -182,5 +195,18 @@ export async function saveHtml(source: string, blocks: Block[], table: (t: Table
   for (const said of firstWords(unsaved(blocks, reopened))) if (!lost.includes(said)) lost.push(said)
   // (nothing else to name: an empty line more, less, or elsewhere)
   if (!lost.length && emptyLines(blocks) !== emptyLines(reopened)) lost.push('¶')
+  return { text, lost }
+}
+
+/**
+ * `saveMarkdown`, checked the same way. `opened`: the document `source` opens as (undefined: it could not be read again).
+ * A font, a size, a spacing that Markdown has no form for is said, and in a block of HTML any look its writer left out.
+ */
+export async function saveMarkdownFile(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string>, opened: Block[] | undefined, reopen: (text: string) => Promise<Block[]>): Promise<{ text: string; lost: Lost[] }> {
+  const { text, lost, html } = saveMarkdown(source, blocks, images, table, opened)
+  if (text) {
+    const dropped = firstWords(unlooked(blocks, await reopen(text), html))
+    for (const at of dropped) if (!lost.some((l) => at.startsWith(l.at.replace('…', '')))) lost.push({ what: 'format', at })
+  }
   return { text, lost }
 }

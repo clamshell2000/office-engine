@@ -12,6 +12,8 @@ export type Inline =
    */
   | { t: 'text'; text: string; tag?: boolean; made?: Construct }
   | { t: 'br' }
+  /** a piece of raw HTML (the viewer's reading only): what it does is told once the whole text is read, see held.ts */
+  | { t: 'html'; lit: string; made: Construct }
   | { t: 'code'; text: string }
   | { t: 'math'; tex: string; display: boolean }
   | { t: 'em' | 'strong' | 'del'; children: Inline[] }
@@ -35,7 +37,21 @@ export type Inline =
  * parseSource): what a save must neither add nor drop unseen
  */
 export interface Construct {
-  kind: 'html' | 'tag' | 'link' | 'reference' | 'picture' | 'footnote' | 'math' | 'charref'
+  /**
+   * `html`: shown as typed. Of HTML that is read: `wrap`, an element around text (`lit` its start tag, `end` its end
+   * tag); `point`, what shows nothing (a comment, an empty element); `br`, a line break; `end`, a part of one of those
+   */
+  kind: 'html' | 'tag' | 'link' | 'reference' | 'picture' | 'footnote' | 'math' | 'charref' | 'wrap' | 'point' | 'br' | 'end'
+  /** of a `wrap`: its end tag, the marks it gives its text, and the address of a link */
+  end?: string
+  bits?: number
+  href?: string
+  /** of a `point`: the same one as the text after it has it (its `id` is the text before's) */
+  twin?: Construct
+  /** of a `point`: it stands against the text behind it, not the one before */
+  leans?: boolean
+  /** and it had a space on each side */
+  spaced?: boolean
   /** as it is written */
   lit: string
   /** what of it is read as text */
@@ -70,6 +86,8 @@ export type Block =
   | { t: 'paragraph'; children: Inline[] }
   | { t: 'heading'; level: number; children: Inline[] }
   | { t: 'rule' }
+  /** a block of HTML, its lines without the marks of quotes and items (the viewer's reading only) */
+  | { t: 'html'; text: string }
   /** `lang`: the first word after the fence, lower-cased ('' for none and for indented code); each line ends in `\n` */
   | { t: 'code'; lang: string; text: string; fenced: boolean }
   | { t: 'quote'; children: Block[] }

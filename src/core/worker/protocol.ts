@@ -164,6 +164,8 @@ export interface OpenResult {
   imported?: PlainFormat
   /** a CSV / TSV file that opens as another table than before revision 107 of the shared operations (see `CSV_REV`) */
   readAnew?: true
+  /** a Markdown file with HTML in it, read as another document before revision 138 (see `MARKDOWN_HTML_REV`) */
+  readHtml?: true
   /**
    * A CSV / TSV file with columns read as dates: 'file' where the file itself says how, 'order' where
    * `OpenParams.dateOrder` decided for one of them (see `DATES_REV`)

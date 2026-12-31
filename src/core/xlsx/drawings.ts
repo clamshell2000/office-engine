@@ -427,7 +427,7 @@ export async function readSheetDrawings(wb: XlsxWorkbook, sheet: number, signs?:
     for (const { el, target } of shapes.charts.slice(met)) {
       const chart = pkg.has(target) ? await chartFor(target) : undefined
       const at = els.indexOf(el)
-      if (chart?.model && at >= 0) els[at] = { t: 'chart', box: el.box, model: { ...chart.model }, alt: el.alt || chart.title || undefined }
+      if (chart?.model && at >= 0) els[at] = { t: 'chart', box: el.box, model: { ...chart.model }, alt: el.alt || chart.title || undefined, ...(el.grpFx ? { grpFx: el.grpFx } : {}) }
     }
     if (!els.length) return undefined
     return { kind: 'shapes', title: desc(node, 'cNvPr')?.a.descr ?? '', els, w, h, ...(flat ? { flat } : {}) }

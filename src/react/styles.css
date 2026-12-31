@@ -1059,6 +1059,9 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   vertical-align: top;
 }
 .de-stbl .de-diag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+/* (lines of merged cells that no cell can have as a border: see GridLines) */
+.de-stbl-lines { position: absolute; inset: 0; pointer-events: none; }
+.de-stbl-lines > * { position: absolute; }
 .de-hidden-slide { opacity: 0.55; }
 
 /* ---------------------------------------------------------------- pdf */
@@ -1486,6 +1489,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-tb-hint { margin-left: 8px; color: var(--de-muted); font-size: 12px; }
 .de-slide-editable [data-sid] { cursor: text; }
 .de-slide-editable [data-sid]:hover { outline: 1px dashed var(--de-accent); outline: 1px dashed color-mix(in srgb, var(--de-accent) 60%, transparent); }
+/* (the effects of a group are of all that is drawn in it: this line is not to have them) */
+.de-slide-editable .de-grpfx [data-sid]:hover { outline: none; }
 .de-txt-edit { outline: 2px solid var(--de-accent); outline-offset: 0; caret-color: var(--de-page-ink); cursor: text; z-index: 2; }
 .de-gridpick { display: grid; grid-template-columns: repeat(8, 16px); gap: 3px; }
 .de-gridpick button { width: 16px; height: 16px; padding: 0; border: 1px solid var(--de-border); border-radius: 2px; background: var(--de-pop); cursor: pointer; }

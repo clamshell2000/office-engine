@@ -5,7 +5,8 @@
  */
 import { cleanAddress, cleanAlt } from '../docx/away'
 import { safeHref } from '../url'
-import { CODE, type Run, type Unit } from './held'
+import { BOLD, CODE, grantedBits, HIGHLIGHT, ITALIC, SMALL, UNDER } from './inlinehtml'
+import type { Run, Unit } from './held'
 import { titleIn } from './titles'
 import type { Construct } from './tree'
 
@@ -80,7 +81,8 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
     for (const id of idsOf(r)) {
       const c = constructOf(table, id)
       // (code shows what it holds: nothing is written into it; a link is a link only with its address)
-      if (!c || (isLink(c) ? safeHref(c.target) !== r.href || !titledAs(r, c) : r.m & CODE || r.pic !== undefined)) continue
+      // (what HTML says is put on the runs after all of this: see `elements`)
+      if (!c || ofHtml(c) || (isLink(c) ? safeHref(c.target) !== r.href || !titledAs(r, c) : r.m & CODE & ~grantedBits(r.mk) || r.pic !== undefined)) continue
       const list = stretches.get(id) ?? stretches.set(id, []).get(id)!
       const last = list[list.length - 1]
       if (last && last[1] === from) last[1] = from + n
@@ -122,8 +124,11 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
   /** the pictures that are those of the file their mark names: written as it has them */
   const pictured = new Map<Run, Construct>()
   for (const r of runs) {
-    if (r.at === undefined) continue
-    const c = idsOf(r).map((id) => constructOf(table, id)).find((c) => c?.kind === 'picture' && cleanAddress(c.target ?? '') === r.at && c.alt === (r.alt ?? '') && titledAs(r, c))
+    if (r.pic === undefined) continue
+    const c = idsOf(r)
+      .map((id) => constructOf(table, id))
+      // (a data: picture only as its tag, which says more than the document does)
+      .find((c) => c?.kind === 'picture' && (r.at === undefined ? c.lit[0] === '<' : cleanAddress(c.target ?? '') === r.at) && c.alt === (r.alt ?? '') && titledAs(r, c))
     if (c) pictured.set(r, c), out.shown.push(c)
   }
   places.sort((a, b) => b.c.lit.length - a.c.lit.length)
@@ -171,10 +176,96 @@ function resolveRuns(runs: Run[], table: Table, out: Omit<Resolved<unknown>, 'un
   return next
 }
 
+const ofHtml = (c: Construct) => c.kind === 'wrap' || c.kind === 'point' || c.kind === 'br' || c.kind === 'end'
+
+/**
+ * The runs with what their marks say of HTML: the elements around each, which go on while the text has the marks and
+ * the address they give; what shows nothing before or behind its character, once; a `<br>` for a break that was one.
+ * `style`: the marks the paragraph's style gives all of its text.
+ */
+function elements(runs: Run[], table: Table, style: number, out: Omit<Resolved<unknown>, 'unit' | 'from'>, placed: Set<Construct>): Run[] {
+  if (!runs.some((r) => r.mk)) return runs
+  /** for each mark of a point: the first run that has it, and the last */
+  const at = new Map<string, [number, number]>()
+  runs.forEach((r, i) => {
+    for (const id of idsOf(r)) {
+      if (constructOf(table, id)?.kind !== 'point') continue
+      const seen = at.get(id)
+      if (seen) seen[1] = i
+      else at.set(id, [i, i])
+    }
+  })
+  const pre: string[] = []
+  const post: string[] = []
+  const spaced: string[][] = []
+  // (behind the text before it, else before the text behind it)
+  for (const second of [false, true]) {
+    for (const [id, [first, last]] of at) {
+      const c = constructOf(table, id)!
+      const point = c.twin ?? c
+      const before = !!c.twin
+      if (before !== (second !== !!point.leans) || placed.has(point)) continue
+      placed.add(point)
+      out.shown.push(point)
+      const i = before ? first : last
+      const list = before ? pre : post
+      list[i] = (list[i] ?? '') + point.lit
+      if (point.spaced) (spaced[i] ??= []).push(point.lit)
+    }
+  }
+  /** a formula and a footnote's mark, of which the document does not say what they are in: in what the text on both sides is */
+  const unsaid = (r: Run) => !!r.math || !!r.note
+  const around: Construct[][] = []
+  /** the elements that stand in a link here, by its id: what is typed beside them, out of the link, is out of them too */
+  const inLink = new Map<string, Set<string>>()
+  for (const r of runs) {
+    let within: Set<string> | undefined
+    for (const id of r.href ? idsOf(r) : []) {
+      within?.add(id)
+      if (constructOf(table, id)?.href === r.href) within = inLink.get(id) ?? inLink.set(id, new Set()).get(id)!
+    }
+  }
+  const read = runs.map((r, i) => {
+    let next = r
+    const wraps: Construct[] = (around[i] = [])
+    let beside: Set<string> | undefined
+    for (const id of idsOf(r)) {
+      const c = constructOf(table, id)
+      if (!c) continue
+      // (but one of which the look is known by its mark alone: Markdown has no other way to say it)
+      if (beside?.has(id) && !((c.bits ?? 0) & (UNDER | HIGHLIGHT | SMALL))) continue
+      if (c.kind === 'wrap' && c.href && r.href !== c.href && r.t !== '\n') beside = inLink.get(id)
+      if (c.kind === 'br' && r.t === '\n') {
+        next = { ...next, raw: c.lit }
+        out.shown.push(c)
+      } else if (c.kind === 'wrap' && ((r.m | style | (r.pic !== undefined || r.t === '\n' ? c.bits! : 0)) & c.bits!) === c.bits && (!c.href || r.href === c.href || r.t === '\n')) wraps.push(c)
+    }
+    if (pre[i] || post[i]) next = { ...next, ...(pre[i] ? { pre: pre[i] } : {}), ...(post[i] ? { post: post[i] } : {}), ...(spaced[i] ? { spaced: spaced[i] } : {}) }
+    return next
+  })
+  // (a space beside one says it as little)
+  const blank = (r: Run) => unsaid(r) || (r.pic === undefined && r.t !== '\n' && !r.t.trim())
+  for (let i = 0; i < runs.length; i++) {
+    let j = i
+    while (j < runs.length && blank(runs[j])) j++
+    if (j === i || !runs.slice(i, j).some(unsaid)) continue
+    const both = (around[i - 1] ?? []).filter((c) => around[j]?.includes(c))
+    for (; i < j; i++) around[i] = both
+  }
+  let open: Construct[] = []
+  return read.map((r, i) => {
+    // (one element for all the text it goes on over)
+    for (const c of around[i]) if (!open.includes(c)) out.shown.push(c)
+    open = around[i]
+    return around[i].length ? { ...r, wraps: around[i] } : r
+  })
+}
+
 export function resolve<U extends Unit>(u: U, table: Table): Resolved<U> {
   const out: Resolved<U> = { from: u, unit: u, shown: [], altered: [], pieces: [] }
-  const of = (runs: Run[]) => resolveRuns(runs, table, out)
-  out.unit = (u.k === 'text' ? { ...u, runs: of(u.runs) } : u.k === 'table' ? { ...u, rows: u.rows.map((r) => r.map(of)) } : u) as U
+  const placed = new Set<Construct>()
+  const of = (runs: Run[], style: number) => elements(resolveRuns(runs, table, out), table, style, out, placed)
+  out.unit = (u.k === 'text' ? { ...u, runs: of(u.runs, u.h >= 5 ? ITALIC : u.h ? BOLD : 0) } : u.k === 'table' ? { ...u, rows: u.rows.map((r, y) => r.map((c) => of(c, y ? 0 : BOLD))) } : u) as U
   return out
 }
 

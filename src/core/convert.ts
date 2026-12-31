@@ -1015,7 +1015,7 @@ class BodyWriter {
   }
 
   /** told of each `<w:p>` written, in order: the paragraph it is of, null for one the layout of a table needs */
-  onPara?: (p: ImportPara | null) => void
+  onPara?: (p: ImportPara | null, covered?: boolean) => void
 
   /** an item of the numbered list `num` at `level` (see `ListNum`) */
   private counts(num: number, level: number, fmt?: string) {
@@ -1175,7 +1175,7 @@ class BodyWriter {
         let tcPr = `<w:tcW w:w="${w}" w:type="dxa"/>${span > 1 ? `<w:gridSpan w:val="${span}"/>` : ''}`
         // a cell of a row above, spanning down: its continuation
         if (!cell) {
-          this.onPara?.(null)
+          this.onPara?.(null, true)
           x += `<w:tc><w:tcPr>${tcPr}<w:vMerge/></w:tcPr><w:p/></w:tc>`
         } else {
           if ((cell.rowSpan ?? 1) > 1 && r + 1 < placed.length) tcPr += '<w:vMerge w:val="restart"/>'
@@ -1199,12 +1199,13 @@ class BodyWriter {
 
 /**
  * The paragraphs of the document `parasToDocx` builds, in order (the order their ids count in): which of `paras` each
- * is of, null for one of no paragraph of the source.
+ * is of, null for one of no paragraph of the source. `seen`: without those under a cell that spans down, which the
+ * document counts and does not have.
  */
-export function paragraphOrder(paras: ImportPara[]): (ImportPara | null)[] {
+export function paragraphOrder(paras: ImportPara[], seen = false): (ImportPara | null)[] {
   const out: (ImportPara | null)[] = []
   const writer = new BodyWriter(624, 840, false)
-  writer.onPara = (p) => out.push(p)
+  writer.onPara = (p, covered) => void (seen && covered ? 0 : out.push(p))
   writer.blocks(paras)
   return out
 }

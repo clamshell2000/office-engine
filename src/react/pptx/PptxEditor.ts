@@ -5,6 +5,7 @@ import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, spaceAbove, typ
 import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
+import { Behind } from '../common/behind'
 import { getSel, holdsParas, lookTyped, opDelete, opInsertRuns, ordered, RichInput, typedOver, type ReplaceOpts, type RichHost, type RichPara } from '../edit/input'
 import { stepSize } from '../edit/format-values'
 import { symbolShown, symbolTyped } from '../../core/symbol'
@@ -592,6 +593,7 @@ export class PptxEditor implements RichHost<EPara> {
   /** when the text was entered, as a room tells it (see `pptx.stamp`): asked then, given back with what is said of it since */
   private stamp: Promise<number> = Promise.resolve(0)
   onChange?: () => void
+  private readonly drawing = new Behind(() => this.onChange?.())
   onCommitted?: (slide: number, model: SlideModel) => void
   onDirty?: () => void
   /** Undo (or Redo) with nothing typed here to take back (or bring back): the presentation's own history is next */
@@ -801,7 +803,7 @@ export class PptxEditor implements RichHost<EPara> {
       if (text && !now) this.letGo(true)
       else this.held = { sel: collapsed(was0) || !now ? movedSel(was0, was, this.paras) : now, text: now }
     }
-    this.onChange?.()
+    this.drawing.changed()
     this.emitState(this.state())
   }
 

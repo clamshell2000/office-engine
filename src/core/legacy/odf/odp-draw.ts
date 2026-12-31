@@ -504,6 +504,35 @@ export class Drawer {
         for (let i = 0; i < rs; i++) for (let j = 0; j < cs; j++) if (!anchor[r + i][k + j]) anchor[r + i][k + j] = [r, k]
       }),
     )
+    // (a row may have fewer cells than the table has columns: an empty one stands there)
+    anchor.forEach((row, r) => row.forEach((a, k) => (row[k] = a ?? [r, k])))
+    // the template's style for the position, the column's and row's default cell style, the cell's own
+    const looks = grid.map((cells, r) =>
+      cols.map((col, c) => {
+        let props = overlay(styles.defaults('table-cell'), styles.props('table-cell', tplStyle(r, c), master))
+        for (const name of [col.cell, rowEls[r].attrs['table:default-cell-style-name'], cells[c]?.attrs['table:style-name']]) {
+          if (name) props = overlay(props, styles.props('table-cell', name, master))
+        }
+        return props
+      }),
+    )
+    const span = (r: number, c: number, of: 'columns' | 'rows') => Math.max(1, Number(grid[r][c]?.attrs[`table:number-${of}-spanned`] ?? 1) || 1)
+    const colSpan = (r: number, c: number) => Math.min(nCols - c, span(r, c, 'columns'))
+    const rowSpan = (r: number, c: number) => Math.min(rowEls.length - r, span(r, c, 'rows'))
+    /**
+     * The line on one side of the cell at `r`, `c`. Here both cells can say the line between them: the wider one is
+     * drawn, of two as wide that of the cell below or in the next column. In the converted table one of the two is
+     * asked, whatever the other says, so both get the same. (Which one goes by where merged cells start, and it is asked
+     * for its first row or column at least: that is the place looked at.)
+     */
+    const lineOf = (r: number, c: number, side: Side): Line => {
+      const own = lineAt(looks[r][c], side)
+      const later = side === 'bottom' || side === 'right'
+      const [y, x] = [side === 'top' ? r - 1 : side === 'bottom' ? r + rowSpan(r, c) : r, side === 'left' ? c - 1 : side === 'right' ? c + colSpan(r, c) : c]
+      const other = anchor[y]?.[x]
+      const its = other && lineAt(looks[other[0]][other[1]], ACROSS[side])
+      return its && (later ? its.w >= own.w : its.w > own.w) ? its : own
+    }
     let rows = ''
     for (let r = 0; r < rowEls.length; r++) {
       rows += `<a:tr h="${Math.max(0, emu(heights[r] ?? (restH || box.h / Math.max(1, rowEls.length))))}">`
@@ -512,22 +541,19 @@ export class Drawer {
         const a = anchor[r][c]
         let attrs = ''
         let content: ONode | undefined
-        if (a && a[0] === r && a[1] === c && cell) {
-          const cs = Number(cell.attrs['table:number-columns-spanned'] ?? 1) || 1
-          const rs = Number(cell.attrs['table:number-rows-spanned'] ?? 1) || 1
-          if (cs > 1) attrs += ` gridSpan="${Math.min(cs, nCols - c)}"`
-          if (rs > 1) attrs += ` rowSpan="${Math.min(rs, rowEls.length - r)}"`
+        const covered = !!a && (a[0] !== r || a[1] !== c)
+        if (!covered && cell?.name === 'table:table-cell') {
+          const [cs, rs] = [colSpan(r, c), rowSpan(r, c)]
+          if (cs > 1) attrs += ` gridSpan="${cs}"`
+          if (rs > 1) attrs += ` rowSpan="${rs}"`
           content = cell
-        } else if (a) {
+        } else if (covered) {
           if (a[1] !== c) attrs += ' hMerge="1"'
           if (a[0] !== r) attrs += ' vMerge="1"'
         }
-        // the template's style for the position, the column's and row's default cell style, the cell's own
-        let props = overlay(styles.defaults('table-cell'), styles.props('table-cell', tplStyle(r, c), master))
-        for (const name of [cols[c].cell, rowEls[r].attrs['table:default-cell-style-name'], (content ?? cell)?.attrs['table:style-name']]) {
-          if (name) props = overlay(props, styles.props('table-cell', name, master))
-        }
-        rows += `<a:tc${attrs}>${await this.cellXml(content, props)}</a:tc>`
+        // (the lines of a covered cell are not looked at)
+        const line = (side: Side) => (covered ? lineAt(looks[r][c], side) : lineOf(r, c, side))
+        rows += `<a:tc${attrs}>${await this.cellXml(content, looks[r][c], line)}</a:tc>`
       }
       rows += '</a:tr>'
     }
@@ -539,7 +565,7 @@ export class Drawer {
     )
   }
 
-  private async cellXml(cell: ONode | undefined, props: Props): Promise<string> {
+  private async cellXml(cell: ONode | undefined, props: Props, line: (side: Side) => Line): Promise<string> {
     const { env } = this
     const g = props.g
     const fill = await fillXml(g, env, 'none')
@@ -549,13 +575,9 @@ export class Drawer {
     if (!paras) paras = `<a:p>${rPrXml('endParaRPr', props.t, env)}</a:p>`
     const pad = (side: string, def: number) => emu(Math.max(0, toPt(g[`fo:padding-${side}`]) ?? toPt(g['fo:padding']) ?? toPt(props.c[`fo:padding-${side}`]) ?? def))
     const anchor = { middle: 'ctr', bottom: 'b' }[g['draw:textarea-vertical-align'] ?? props.c['style:vertical-align'] ?? ''] ?? 't'
-    const border = (side: string, tag: string) => {
-      const v = props.p[`fo:border-${side}`] ?? props.p['fo:border'] ?? props.c[`fo:border-${side}`] ?? props.c['fo:border']
-      const m = /^\s*(\S+)\s+(\S+)\s+(#[0-9a-fA-F]{6})\s*$/.exec(v ?? '')
-      if (!m || m[2] === 'none' || m[2] === 'hidden') return `<a:${tag} w="0"><a:noFill/></a:${tag}>`
-      const w = Math.max(0.25, toPt(m[1]) ?? (m[1] === 'thick' ? 3 : m[1] === 'medium' ? 1.5 : 0.75))
-      const dash = m[2] === 'dashed' ? '<a:prstDash val="dash"/>' : m[2] === 'dotted' ? '<a:prstDash val="sysDot"/>' : ''
-      return `<a:${tag} w="${emu(w)}">${solid(toHex(m[3])!)}${dash}</a:${tag}>`
+    const border = (side: Side, tag: string) => {
+      const { w, xml } = line(side)
+      return `<a:${tag} w="${emu(w)}">${xml}</a:${tag}>`
     }
     return (
       `<a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody>` +
@@ -563,6 +585,23 @@ export class Drawer {
       `${border('left', 'lnL')}${border('right', 'lnR')}${border('top', 'lnT')}${border('bottom', 'lnB')}${fill ?? '<a:noFill/>'}</a:tcPr>`
     )
   }
+}
+
+type Side = 'left' | 'right' | 'top' | 'bottom'
+const ACROSS: Record<Side, Side> = { left: 'right', right: 'left', top: 'bottom', bottom: 'top' }
+/** a line of a table cell: its width in points (0: none), and how it is drawn */
+interface Line {
+  w: number
+  xml: string
+}
+/** the line a cell says for one of its sides */
+function lineAt(props: Props, side: Side): Line {
+  const v = props.p[`fo:border-${side}`] ?? props.p['fo:border'] ?? props.c[`fo:border-${side}`] ?? props.c['fo:border']
+  const m = /^\s*(\S+)\s+(\S+)\s+(#[0-9a-fA-F]{6})\s*$/.exec(v ?? '')
+  if (!m || m[2] === 'none' || m[2] === 'hidden') return { w: 0, xml: '<a:noFill/>' }
+  const w = Math.max(0.25, toPt(m[1]) ?? (m[1] === 'thick' ? 3 : m[1] === 'medium' ? 1.5 : 0.75))
+  const dash = m[2] === 'dashed' ? '<a:prstDash val="dash"/>' : m[2] === 'dotted' ? '<a:prstDash val="sysDot"/>' : ''
+  return { w, xml: solid(toHex(m[3])!) + dash }
 }
 
 /** the own properties of a style (not inherited) */

@@ -182,6 +182,19 @@ const norm = (units: any[]) => units.filter((u) => !nothing(u)).flatMap((u) => {
   return u.ruled ? [key(v), key({ k: 'rule', q: u.q, depth: u.depth } as any)] : [key(v)]
 })
 
+/** what each paragraph says, a character at a time: its text, and what of its look a file holds */
+const says = (d: D) =>
+  all(d)
+    .map(([, p]) =>
+      (p.runs as any[])
+        .map((r) => (r.t === 'text' ? [...r.text].map((c: string) => (/\s/.test(c) ? ' ' : `${c}${+!!r.s.i}${+!!r.s.strike}${r.href ?? ''}`)).join('') : '\uFFFC'))
+        .join('')
+        // (a header's cells and a heading are bold by their style, and no space stands beside a formula on its own lines)
+        .replace(/ *(\uFFFC) */g, '$1')
+        .trim(),
+    )
+    .filter(Boolean)
+
 /** what is wrong with seed `s`; undefined: nothing */
 async function run(s: number): Promise<string | undefined> {
   seed = s * 7919 + 13
@@ -198,7 +211,15 @@ async function run(s: number): Promise<string | undefined> {
     const { text, lost } = await save(md, d)
     const read = unitsOfSource(md)
     const want = norm(unitsOfDoc(d.st.blocks, new Map(), new Map(), read.notes))
-    if (!lost.length && JSON.stringify(want) !== JSON.stringify(norm(unitsOfSource(text).units))) return told('a loss not named', text)
+    const got = unitsOfSource(text).units
+    // (a block of HTML is one thing of a file, whose paragraphs the units of the document do not tell apart: those are
+    // compared with the document the saved text opens as)
+    if ([...read.units, ...got].some((u) => u.k === 'html')) {
+      const again = await open(text)
+      const differs = JSON.stringify(says(again)) !== JSON.stringify(says(d))
+      again.close()
+      if (!lost.length && differs) return told('a loss not named', text)
+    } else if (!lost.length && JSON.stringify(want) !== JSON.stringify(norm(got))) return told('a loss not named', text)
     if ((await save(md, d)).text !== text) return told('saved twice, two texts', text)
     for (let i = 0; i < 20; i++) {
       d.ed.undo()

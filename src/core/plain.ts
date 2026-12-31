@@ -23,7 +23,7 @@ import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
 import { titlesOf } from './markdown/titles'
-import { BOLD, CODE, ITALIC, STRIKE, SUB, SUP, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
+import { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
 export type PlainFormat = 'csv' | 'tsv' | 'text' | 'markdown' | 'html' | 'svg' | DiagramLang | 'code'
 
@@ -313,6 +313,9 @@ function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean
       ...(r.m & STRIKE ? { strike: true } : {}),
       ...(r.m & CODE ? { font: 'Courier New' } : {}),
       ...(r.m & SUP ? { va: 'sup' as const } : r.m & SUB ? { va: 'sub' as const } : {}),
+      ...(r.m & UNDER ? { u: 'single' as const } : {}),
+      ...(r.m & HIGHLIGHT ? { hl: '#ffff00' } : {}),
+      ...(r.m & SMALL ? { sz: 9 } : {}),
     }
     const link = { ...(r.href ? { href: r.href } : {}), ...(r.mk ? { mk: r.mk } : {}) }
     if (r.href) Object.assign(set, { u: 'single', color: '#0563c1' })
@@ -321,7 +324,8 @@ function importRuns(runs: Run[], pictures: SourceUnit['pictures'], head: boolean
     if (r.pic !== undefined) {
       const found = pictures?.find((p) => p.pic === r.pic)
       // (two of one address may have two alt texts: the run has its own)
-      const picture = found && dataPicture(found.src, 0, 0, r.alt)
+      // (px as the file says them, as points here)
+      const picture = found && dataPicture(found.src, (found.width ?? 0) * 0.75, (found.height ?? 0) * 0.75, r.alt)
       if (picture) return { text: '', picture, ...link }
       // (not in the document: its words, which the editor shows as a box)
       if (found) {
@@ -340,12 +344,26 @@ function markdownDocument({ units, notes }: SourceUnits): ImportPara[] {
   return unitParas(units, notes.map((n) => unitParas(n.units, [])))
 }
 
+/** a paragraph of a block of HTML, or the cells of a table of one, aligned as what is around it in the file says */
+function aligned(p: ImportPara, al: NonNullable<SourceUnit['al']>): ImportPara {
+  if (p.table) return { ...p, table: { ...p.table, rows: p.table.rows.map((r) => r.map((c) => ({ ...c, paras: c.paras.map((q) => aligned(q, al)) }))) } }
+  return p.align || p.rule ? p : { ...p, align: al }
+}
+
 /** `notes`: the text of each footnote, by its number */
 function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   const begun = new Set<object>()
-  return units.map((u): ImportPara => {
+  return units.flatMap((u): ImportPara | ImportPara[] => {
+    if (u.k === 'html') {
+      // (in a quote or an item all of it stands in as far as they do)
+      const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth ? { indent: u.depth } : {}) }
+      // (GitHub draws lines between the cells of every table)
+      const paras = u.html!.paras.map((p) => (u.al ? aligned(p, u.al) : p)).map((p) => (p.table ? { ...p, table: { ...p.table, borders: true } } : p))
+      // (an indent of its own comes on top: replaced, the save would take it out of the file)
+      return u.q || u.depth ? paras.map((p) => (p.table || p.list ? p : { ...p, ...place, ...(u.depth ? { indent: (p.indent ?? 0) + u.depth } : {}) })) : paras
+    }
     if (u.k === 'table') {
-      const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y, notes), ...(u.align[x] ? { align: u.align[x] as 'left' } : {}) }] })))
+      const rows = u.rows.map((r, y) => r.map((runs, x) => ({ paras: [{ runs: importRuns(runs, u.pictures, !y, notes), ...(u.align[x] || u.al ? { align: (u.align[x] || u.al) as 'left' } : {}) }] })))
       return { runs: [], table: { borders: true, rows } }
     }
     const place = { ...(u.q ? { quote: u.q } : {}), ...(u.depth && !(u.k === 'text' && u.list) ? { indent: u.depth } : {}) }
@@ -359,6 +377,7 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
       ...(u.h ? { heading: u.h } : {}),
       ...(u.list ? { list: u.list === 2 ? ('number' as const) : ('bullet' as const), level: u.depth - 1, listId: u.listId } : {}),
       ...(first && u.list === 2 && u.start !== 1 ? { start: u.start } : {}),
+      ...(u.al ? { align: u.al } : {}),
       ...place,
     }
   })
@@ -399,10 +418,13 @@ function diagramBlock(el: LElement): PastedPara[] | null {
   return known ? diagramParas(known, diagramSource(el)).map((atom) => ({ runs: [], atom, el })) : null
 }
 
-/** a web page read: its paragraphs, its diagram blocks as drawings; `from`: told where each run is read from */
-export function readPage(html: string, from?: Read['from']): { root: LElement; paras: PastedPara[] } {
+/** of a block of HTML of a Markdown file, an `<hr>` too: a rule, one thing that is kept or deleted as a whole */
+const markdownBlock = (el: LElement): PastedPara[] | null => (el.tagName === 'HR' ? [{ runs: [], atom: { runs: [], rule: true }, el }] : diagramBlock(el))
+
+/** a web page read: its paragraphs, its diagram blocks as drawings; `from`: told where each run is read from; `away`: a block of HTML of a Markdown file */
+export function readPage(html: string, from?: Read['from'], away?: boolean): { root: LElement; paras: PastedPara[] } {
   const root = parseHtml(html, true)
-  return { root, paras: fileParas(root, { from, special: diagramBlock }) }
+  return { root, paras: fileParas(root, { from, special: away ? markdownBlock : diagramBlock, away }) }
 }
 
 /** what a page gives all its text by its `<html>` and `<body>`: a font, a size, a color, a background */

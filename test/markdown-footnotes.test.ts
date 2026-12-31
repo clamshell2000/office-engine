@@ -336,8 +336,9 @@ describe('a link by its label right behind a mark', () => {
 
 describe('a `[^label]` that no definition belongs to is text, and stays as it is written', () => {
   test('behind a link by its label, in emphasis: the link stays as it is', async () => {
-    const out = await edited('<div>\nw0 **w1** [r]*[^x]*\n</div>\n\n[r]: https://e.org/r\n', (d) => opInsert(d.ed, caret(spot(d, 'w0', false)), 'Q'))
-    expect(out.text).toContain(' [r]<em>[^x]</em>')
+    // (a blank line in the block: what stands behind it is Markdown)
+    const out = await edited('<div>\n\nw0 **w1** [r]*[^x]*\n\n</div>\n\n[r]: https://e.org/r\n', (d) => opInsert(d.ed, caret(spot(d, 'w0', false)), 'Q'))
+    expect(out.text).toContain(' [r]*[^x]*')
     expect(out.text).not.toContain('[]')
   })
   const NOTE = '\n\n[^1]: Note.\n'

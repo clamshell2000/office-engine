@@ -171,7 +171,6 @@ describe('a link whose text is its own address', () => {
     ['in a quote', '> q ', ' r\n', '0', 2],
     ['in a cell', '| a | b |\n|---|---|\n| x ', ' y |  |\n', '0.1.0.0', 2],
     ["behind a footnote's mark", 'x[^1]', ' y\n\n[^1]: note\n', '0', 2],
-    ['in a block of HTML', '<div>\nsome ', ' text\n</div>\n', '0', 11],
     ['behind a bare address', 'own <http://a.test>', ' z\n', '0', 17],
     ['before one', 'own ', '<http://a.test> z\n', '0', 4],
   ]

@@ -11,15 +11,12 @@ import { hash128, hexOf } from '../hash'
 import { dataPicture } from '../htmlimport'
 import { bare, safeHref } from '../url'
 import { parseSource, type Source } from './blocks'
-import { normalizeLabel, TAG } from './inline'
+import { normalizeLabel } from './inline'
+import { alignmentIn, takeAround, type Around, BOLD, CODE, HIGHLIGHT, ITALIC, MAX_WRAPS, readTag, SMALL, STRIKE, SUB, SUP, UNDER, grantedBits, wrapId } from './inlinehtml'
+import { htmlBlock, type HtmlBlock } from './htmlblock'
 import type { Block, Construct, Inline } from './tree'
 
-export const BOLD = 1
-export const ITALIC = 2
-export const STRIKE = 4
-export const CODE = 8
-export const SUP = 16
-export const SUB = 32
+export { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER } from './inlinehtml'
 
 export interface Run {
   /** the text; "\n" alone is a hard line break */
@@ -45,6 +42,12 @@ export interface Run {
   mk?: string
   /** a link written with a title, a reference or brackets of its own: the construct (set by the save, from `mk`) */
   link?: Construct
+  /** the elements of HTML around it, the outermost first, and what is written before and behind it (set by the save, from `mk`) */
+  wraps?: Construct[]
+  pre?: string
+  post?: string
+  /** those of them that had a space on each side */
+  spaced?: string[]
 }
 
 /** where a unit stands in a list and in quotes */
@@ -68,6 +71,8 @@ export type Unit =
     })
   | (Place & { k: 'code'; lang: string; text: string })
   | (Place & { k: 'rule' })
+  /** a block of HTML: its source, as one */
+  | (Place & { k: 'html'; text: string })
   | { k: 'table'; q: 0; depth: 0; align: string[]; rows: Run[][][] }
 
 /** a unit of a file, and where it stands there */
@@ -93,8 +98,14 @@ export type SourceUnit = Unit & {
   start?: number
   /** a drawn diagram (a paragraph of one picture): its drawing */
   image?: DiagramImage
+  /** an item whose lines hold a block of HTML that shows nothing */
+  hides?: boolean
+  /** a block of HTML: what it shows */
+  html?: HtmlBlock
+  /** how elements of the file around it align it: see `takeAround` */
+  al?: 'center' | 'right' | 'justify'
   /** pictures of the file it holds, as they are written there: alt and address */
-  pictures?: { pic: number; alt: string; src: string }[]
+  pictures?: { pic: number; alt: string; src: string; width?: number; height?: number; tag?: { lit: string; alt: string } }[]
 }
 
 /** the deepest quote a document can say (see QUOTE_SPACE: a border's space ends at 31 points) */
@@ -149,7 +160,7 @@ export function settle(runs: Run[], drop = 0): Run[] {
     if (r.math || r.pic !== undefined) chars.push({ ...r, m: 0 })
     else {
       const href = r.href
-      for (const [t] of r.t.matchAll(PARTS)) chars.push(t === '\n' ? { t, m: 0 } : { t: t.includes('\r') ? t.replace(/\r/g, ' ') : t, m: r.m & ~drop, ...(href ? { href } : {}), ...(r.mk ? { mk: r.mk } : {}), ...(r.note ? { note: r.note } : {}) })
+      for (const [t] of r.t.matchAll(PARTS)) chars.push(t === '\n' ? { t, m: 0, ...(r.mk ? { mk: r.mk } : {}) } : { t: t.includes('\r') ? t.replace(/\r/g, ' ') : t, m: r.m & ~drop, ...(href ? { href } : {}), ...(r.mk ? { mk: r.mk } : {}), ...(r.note ? { note: r.note } : {}) })
     }
   }
   // the spaces at the ends and beside a break
@@ -182,7 +193,8 @@ export function settle(runs: Run[], drop = 0): Run[] {
       // (a space is of a link only when it was: two links to one address stay two)
       const own = kept[k].href
       const mk = shared(kept[k].mk, left?.mk, right?.mk)
-      kept[k] = { t: kept[k].t, m: a.m & b.m, ...(own && left?.href === own && right?.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
+      // (underline, marking and small text are an element's: a space between two elements has none of them)
+      kept[k] = { t: kept[k].t, m: a.m & b.m & ~((UNDER | HIGHLIGHT | SMALL) & ~grantedBits(mk)), ...(own && left?.href === own && right?.href === own ? { href: own } : {}), ...(mk ? { mk } : {}) }
     }
     i = j
   }
@@ -261,6 +273,7 @@ export function key(u: Unit, numbers = true): string {
   const at = `${u.k} ${u.q} ${u.depth} `
   if (u.k === 'text') return at + `${u.h} ${u.list} ${numbers && u.list === 2 ? u.num : 0} ${runKey(u.runs)}`
   if (u.k === 'code') return at + JSON.stringify([u.lang, u.text])
+  if (u.k === 'html') return at + u.text
   if (u.k === 'table') return at + JSON.stringify(u.align) + u.rows.map((r) => r.map(runKey).join()).join(';')
   return at
 }
@@ -317,6 +330,9 @@ const noteMark = (note: SourceNote, n: number) => `${note.id}~${n.toString(36)}`
 /** what the tags of `TAG` say of the text between them */
 const TAGS: Record<string, number> = { strong: BOLD, em: ITALIC, del: STRIKE, sup: SUP, sub: SUB }
 
+/** what a document can say of the look of a footnote's mark, which is raised by itself */
+const ofNote = (m: number) => m & (BOLD | ITALIC | STRIKE)
+
 /** the units of a Markdown text, in the order of the document it opens as */
 export function unitsOfSource(md: string): SourceUnits {
   const source = parseSource(md, true)
@@ -333,8 +349,8 @@ export function unitsOfSource(md: string): SourceUnits {
   const marked = new Map<string, Construct>()
   const mark = (c: Construct): string | undefined => {
     // (what the document says by itself needs no mark: a formula, a picture it holds; `<b>…</b>` is its bold)
-    if (c.kind === 'math' || (c.kind === 'picture' && /^data:/i.test(c.target ?? '')) || TAG.test(c.lit)) return undefined
-    if (!c.id) marked.set((c.id = `${hexOf(hash128(c.lit), 8)}.${marked.size + 1}`), c)
+    if (c.kind === 'math' || (c.kind === 'picture' && /^data:/i.test(c.target ?? '') && !c.lit.startsWith('<')) || c.kind === 'tag') return undefined
+    if (!c.id) marked.set((c.id = wrapId(`${hexOf(hash128(c.lit), 8)}.${marked.size + 1}`, c.kind === 'wrap' ? (c.bits ?? 0) : 0)), c)
     return c.id
   }
   const notes = source.notes.map((n, k): SourceNote => {
@@ -352,13 +368,14 @@ export function unitsOfSource(md: string): SourceUnits {
 
   const add = (u: Unit, from: number, to: number, extra: Partial<SourceUnit> = {}, paras = 1) => {
     // (two tables in a row are kept apart by a paragraph of their own: see the writer of the document)
-    if (u.k === 'table' && afterTable) pid++
-    afterTable = u.k === 'table'
+    const shown = extra.html?.paras
+    if (afterTable && (u.k === 'table' || !!shown?.[0].table)) pid++
+    afterTable = u.k === 'table' || !!shown?.[shown.length - 1].table
     units.push({ ...u, q: Math.min(u.q, MAX_QUOTE), from, to, pid, paras, made: [], around: chain, ...extra } as SourceUnit)
     pid += paras
   }
 
-  /** the runs of inline nodes, and what of them is not in them */
+  /** the runs of inline nodes; `found`: told the pictures in them */
   const runsOf = (nodes: Inline[], found: { pic: number; alt: string; src: string }[]): Run[] => {
     const out: Run[] = []
     // the tags still open, by name: where the text of each stands, and the runs after it
@@ -372,12 +389,14 @@ export function unitsOfSource(md: string): SourceUnits {
         const bit = TAGS[name]
         // (raised and lowered at once is neither in a document: the inner one of the two holds)
         const not = bit & (SUP | SUB) ? SUP | SUB : 0
-        for (let k = from + 1; k < out.length; k++) if (!out[k].math && out[k].pic === undefined && !(out[k].m & not)) out[k].m |= bit
+        for (let k = from + 1; k < out.length; k++) if (!out[k].math && out[k].pic === undefined && !(out[k].m & not)) out[k].m |= out[k].note ? ofNote(bit) : bit
         out[from].t = ''
         return
       }
       out.push({ t: text, m: 0 })
     }
+    /** the pieces of HTML, each where it stands among the runs */
+    const pieces: { at: number; run: Run; made: Construct }[] = []
     const walk = (list: Inline[], m: number, href: string | undefined, mk?: string) => {
       for (const n of list) {
         const link = { ...(href ? { href } : {}), ...(mk ? { mk } : {}) }
@@ -386,7 +405,12 @@ export function unitsOfSource(md: string): SourceUnits {
           return all ? { mk: all } : {}
         }
         if (n.t === 'text' && n.tag) tag(n.text)
-        else if (n.t === 'text') out.push({ t: n.text.replace(/\n/g, ' '), m, ...link, ...own(n.made) })
+        else if (n.t === 'html') {
+          // (as typed until it is known what it is)
+          const run: Run = { t: n.lit.replace(/\n/g, ' '), m, ...link }
+          pieces.push({ at: out.length, run, made: n.made })
+          out.push(run)
+        } else if (n.t === 'text') out.push({ t: n.text.replace(/\n/g, ' '), m, ...link, ...own(n.made) })
         else if (n.t === 'br') out.push({ t: '\n', m: 0 })
         else if (n.t === 'code') out.push({ t: n.text, m: m | CODE, ...link })
         else if (n.t === 'math') out.push({ t: '', m: 0, math: { tex: n.tex, delim: n.display ? '$$' : '$' } })
@@ -396,7 +420,7 @@ export function unitsOfSource(md: string): SourceUnits {
           const t = n.made?.lit ?? mark
           marks.push({ t, pid })
           if (n.made) Object.assign(n.made, { lit: mark, shown: mark, id })
-          out.push({ t, m, note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
+          out.push({ t, m: ofNote(m), note: n.note.number, mk: noteMark(notes[n.note.number - 1], noted++) })
         } else if (n.t === 'link') {
           const [from, had] = [out.length, n.made?.id]
           walk(n.children, m, href ?? safeHref(n.href), safeHref(n.href) && !href ? marks(mk, n.made) : mk)
@@ -406,22 +430,197 @@ export function unitsOfSource(md: string): SourceUnits {
             delete n.made.id
           }
         } else if (n.t === 'image') {
-          const alt = cleanAlt(plain(n.children))
-          const held = DATA_PICTURE.test(n.src) && !!dataPicture(n.src, 0, 0)
-          const pic = held ? another() : numberOf(pictures, cleanAddress(n.src))
-          found.push({ pic, alt, src: held ? n.src : cleanAddress(n.src) })
-          if (held) {
-            out.push({ t: '', m: 0, pic, ...(alt ? { alt } : {}), ...link })
-            continue
-          }
-          // (not in the document, and nothing is fetched: known by its address and alt text)
-          if (n.made) n.made.alt = alt
-          out.push({ t: '', m: 0, pic, at: cleanAddress(n.src), ...(alt ? { alt } : {}), ...link, ...own(n.made) })
+          picture(n.src, cleanAlt(plain(n.children)), n.made, m, link, own)
         } else walk(n.children, m | (n.t === 'strong' ? BOLD : n.t === 'em' ? ITALIC : STRIKE), href, mk)
       }
     }
+    const picture = (src: string, alt: string, made: Construct | undefined, _m: number, link: Partial<Run>, own: (c: Construct | undefined) => Partial<Run>, size?: { width: number; height: number }, into?: Run) => {
+      const put = (r: Run) => (into ? Object.assign(into, r) : out.push(r))
+      const held = DATA_PICTURE.test(src) && !!dataPicture(src, 0, 0)
+      const pic = held ? another() : numberOf(pictures, cleanAddress(src))
+      const tag = held && made?.lit.startsWith('<') ? { tag: { lit: made.lit, alt } } : {}
+      // (the size alone: `size` is the tag read, whose address and alt text are not cleaned)
+      found.push({ pic, alt, src: held ? src : cleanAddress(src), ...(size ? { width: size.width, height: size.height } : {}), ...tag })
+      // (not in the document, and nothing is fetched: known by its address and alt text)
+      if (made) made.alt = alt
+      if (held) {
+        // (a picture of the document says no mark: a tag of one is told to the save by `tag`, and is a construct of the file)
+        if (made?.lit.startsWith('<')) own(made)
+        put({ t: '', m: 0, pic, ...(alt ? { alt } : {}), ...link })
+        return
+      }
+      put({ t: '', m: 0, pic, at: cleanAddress(src), ...(alt ? { alt } : {}), ...link, ...own(made) })
+    }
     walk(nodes, 0, undefined)
-    return out
+    if (pieces.length) html(out, pieces, picture)
+    // (what stayed as typed is marked, so that a save writes it as it was)
+    for (const { run, made } of pieces) if (made.kind === 'html' && run.t) run.mk = marks(run.mk, made)
+    // (what was made into something else is gone)
+    return out.filter((r) => r.t !== '' || r.math || r.pic !== undefined)
+  }
+
+  /** what says no mark in the document: a picture it holds, as one of a `data:` address, a formula, the mark of a footnote */
+  const held = (r: Run) => (r.pic !== undefined && !r.at) || !!r.math || !!r.note
+
+  /** what the pieces of HTML of a text do to its runs */
+  const html = (
+    out: Run[],
+    pieces: { at: number; run: Run; made: Construct }[],
+    picture: (src: string, alt: string, made: Construct | undefined, m: number, link: Partial<Run>, own: (c: Construct | undefined) => Partial<Run>, size?: { width: number; height: number }, into?: Run) => void,
+  ) => {
+    type Piece = (typeof pieces)[number]
+    const open = new Map<string, { piece: Piece; tag: Extract<ReturnType<typeof readTag>, { t: 'open' }> }[]>()
+    let depth = 0
+    const wraps: { from: Piece; to: Piece; tag: Extract<ReturnType<typeof readTag>, { t: 'open' }> }[] = []
+    /** what shows nothing, to be anchored to the text beside it; `run`: the one where it stands */
+    const points: Piece[] = []
+    const point = (p: Piece) => {
+      p.run.t = ''
+      p.made.kind = 'point'
+      p.made.shown = ''
+      points.push(p)
+    }
+    const pieceOf = new Map(pieces.map((p) => [p.run, p]))
+    /** whether there is text before and behind each run: a line break at an end of a text is not kept by the document */
+    const texts = out.map((r) => r.math !== undefined || r.pic !== undefined || (!pieceOf.has(r) && !!r.t.trim()))
+    const first = texts.indexOf(true)
+    const last = texts.lastIndexOf(true)
+    for (const piece of pieces) {
+      const { run, made, at } = piece
+      const tag = readTag(made.lit)
+      if (tag.t === 'br') {
+        made.shown = ''
+        if (first < 0 || at < first || at > last) point(piece)
+        else {
+          made.kind = 'br'
+          run.t = '\n'
+          run.m = 0
+          delete run.href
+          run.mk = marks(run.mk, made)
+        }
+      } else if (tag.t === 'point') point(piece)
+      else if (tag.t === 'img') {
+        made.kind = 'picture'
+        made.target = tag.src
+        made.shown = ''
+        const link = { ...(run.href ? { href: run.href } : {}), ...(run.mk ? { mk: run.mk } : {}) }
+        run.t = ''
+        picture(tag.src, cleanAlt(tag.alt), made, run.m, link, (c) => ({ mk: marks(link.mk, c) }), tag, run)
+      } else if (tag.t === 'open' && depth < MAX_WRAPS) {
+        depth++
+        const list = open.get(tag.name)
+        if (list) list.push({ piece, tag })
+        else open.set(tag.name, [{ piece, tag }])
+      } else if (tag.t === 'close') {
+        const from = open.get(tag.name)?.pop()
+        if (from) {
+          depth--
+          wraps.push({ from: from.piece, to: piece, tag: from.tag })
+        }
+      }
+    }
+    // the elements from the outermost in: their marks on their text
+    wraps.sort((a, b) => a.from.at - b.from.at)
+    const tagged = pieceOf
+    for (const w of wraps) {
+      const { from, to, tag } = w
+      // (in an element with nothing to show: a part of that one)
+      if (from.made.kind === 'end') continue
+      let text = false
+      for (let k = from.at + 1; k < to.at && !text; k++) text = out[k].math !== undefined || out[k].pic !== undefined || (tagged.has(out[k]) ? out[k].t === '\n' : out[k].t !== '')
+      from.made.shown = to.made.shown = ''
+      from.run.t = ''
+      to.run.t = ''
+      to.made.kind = 'end'
+      if (!text) {
+        // (an element with nothing to show in it is one thing)
+        from.made.lit = from.made.lit + out.slice(from.at + 1, to.at).map((r) => pieceOf.get(r)?.made.lit ?? '').join('') + to.made.lit
+        for (let k = from.at + 1; k < to.at; k++) {
+          const inner = pieceOf.get(out[k])
+          if (!inner) continue
+          inner.made.kind = 'end'
+          // (and shows nothing of its own, nor stands anywhere by itself)
+          inner.run.t = ''
+          const listed = points.indexOf(inner)
+          if (listed >= 0) points.splice(listed, 1)
+        }
+        point(from)
+        continue
+      }
+      const href = tag.href === undefined ? undefined : safeHref(tag.href)
+      Object.assign(from.made, { kind: 'wrap', end: to.made.lit, bits: tag.bits, ...(href ? { href } : {}) })
+      // (around pictures the document holds only, no run says the mark: none is made, and it is of its unit as it is)
+      let said = false
+      for (let k = from.at + 1; k < to.at && !said; k++) said = !held(out[k]) && (!tagged.has(out[k]) || out[k].pic !== undefined || out[k].t === '\n')
+      const id = said ? mark(from.made)! : undefined
+      const not = tag.bits & (SUP | SUB) ? SUP | SUB : 0
+      for (let k = from.at + 1; k < to.at; k++) {
+        const r = out[k]
+        if (tagged.has(r) && r.pic === undefined && r.t !== '\n') continue
+        if (!r.math && r.pic === undefined && !(r.m & not)) r.m |= r.note ? ofNote(tag.bits) : tag.bits
+        if (r.pic !== undefined) r.m |= tag.bits
+        if (id && !held(r)) r.mk = r.mk ? `${r.mk} ${id}` : id
+        if (href && !r.href && !r.math && r.t !== '\n') r.href = href
+      }
+    }
+    // each point beside the text before it and the text behind it (a picture of the document says no mark: none is beside it)
+    if (!points.length) return
+    const behind = new Map<number, string[]>()
+    const before = new Map<number, string[]>()
+    const real = (k: number) => !held(out[k]) && (!tagged.has(out[k]) || out[k].pic !== undefined) && (out[k].math !== undefined || out[k].pic !== undefined || /\S/.test(out[k].t))
+    // (none to stand beside: it is of its unit as it is, and no mark names it)
+    if (!out.some((_, k) => real(k))) return
+    let next = 0
+    let text = -1
+    const waiting: string[] = []
+    const places = points.sort((a, b) => a.at - b.at)
+    for (let k = 0; k <= out.length; k++) {
+      while (next < places.length && places[next].at === k) {
+        const c = places[next].made
+        const [a, z] = [/\s$/.test(out[places[next].at - 1]?.t ?? ''), /^\s/.test(out[places[next].at + 1]?.t ?? ' ')]
+        c.leans = a && !z
+        c.spaced = a && z
+        next++
+        const id = mark(c)
+        if (!id) continue
+        const twin: Construct = { ...c, id: `${id}b`, twin: c }
+        marked.set(twin.id!, twin)
+        if (text >= 0) (behind.get(text) ?? behind.set(text, []).get(text)!).push(id)
+        waiting.push(twin.id!)
+      }
+      if (k < out.length && real(k)) {
+        if (waiting.length) before.set(k, waiting.splice(0))
+        text = k
+      }
+    }
+    if (!behind.size && !before.size) return
+    // (each anchor is one character of its own)
+    const split: Run[] = []
+    out.forEach((r, k) => {
+      const [a, z] = [before.get(k), behind.get(k)]
+      const with_ = (run: Run, ids: string[] | undefined): Run => (ids ? { ...run, mk: [run.mk, ...ids].filter(Boolean).join(' ') } : run)
+      if (!a && !z) split.push(r)
+      else if (r.math || r.pic !== undefined) split.push(with_(with_(r, a), z))
+      else {
+        const trimmed = r.t.replace(/^\s+/, '')
+        const lead = r.t.length - trimmed.length
+        const body = trimmed.replace(/\s+$/, '')
+        const head = String.fromCodePoint(body.codePointAt(0)!)
+        const tail = Array.from(body.slice(-2)).at(-1)!
+        if (lead) split.push({ ...r, t: r.t.slice(0, lead) })
+        if (a && body.length === head.length) split.push(with_(with_({ ...r, t: head }, a), z))
+        else {
+          const from = a ? head.length : 0
+          const to = z ? body.length - tail.length : body.length
+          if (a) split.push(with_({ ...r, t: head }, a))
+          if (to > from) split.push({ ...r, t: body.slice(from, to) })
+          if (z) split.push(with_({ ...r, t: body.slice(Math.max(from, to)) }, z))
+        }
+        if (body.length + lead < r.t.length) split.push({ ...r, t: r.t.slice(lead + body.length) })
+      }
+    })
+    out.length = 0
+    for (const r of split) out.push(r)
   }
 
   const madeOf = (nodes: Inline[]) => source.constructs.get(nodes) ?? []
@@ -434,28 +633,40 @@ export function unitsOfSource(md: string): SourceUnits {
     checked?: boolean
   }
 
-  const textUnit = (children: Inline[], h: number, q: number, depth: number, from: number, to: number, item?: Item) => {
+  /** `al`: how what is around in the file aligns it */
+  const textUnit = (children: Inline[], h: number, q: number, depth: number, from: number, to: number, al: SourceUnit['al'], item?: Item) => {
     const found: { pic: number; alt: string; src: string }[] = []
     let runs = runsOf(children, found)
     if (item?.checked !== undefined) runs = [{ t: item.checked ? '☑ ' : '☐ ', m: 0 }, ...runs]
     let settled = settle(runs, given(h))
     // (as `unitsOfDoc` has it: an unedited heading is the one the file has)
-    const broke = !!h && settled.some((r) => r.t === '\n')
-    if (broke) settled = settle(settled.map((r) => (r.t === '\n' ? { ...r, t: ' ', m: 0 } : r)), given(h))
+    // (but for a `<br>`, which a heading of the file says as well)
+    const broke = !!h && settled.some((r) => r.t === '\n' && !r.mk)
+    if (broke) settled = settle(settled.map((r) => (r.t === '\n' && !r.mk ? { ...r, t: ' ', m: 0 } : r)), given(h))
     add(
       { k: 'text', h, q, depth, list: item?.list ?? 0, num: item?.num ?? 0, runs: h ? oneLine(settled) : settled },
       from,
       to,
-      { made: madeOf(children), ...(broke ? { broke } : {}), ...(item ? { listId: item.listId, start: item.start } : {}), ...(found.length ? { pictures: found } : {}) },
+      { made: madeOf(children), ...(al ? { al } : {}), ...(broke ? { broke } : {}), ...(item ? { listId: item.listId, start: item.start } : {}), ...(found.length ? { pictures: found } : {}) },
     )
   }
 
-  const walk = (blocks: Block[], q: number, depth: number, around: [number, number]) => {
+  const walk = (blocks: Block[], q: number, depth: number, around: [number, number], outer = '') => {
+    // (opened in this container and not ended in it: they end with it)
+    const open: Around = []
     for (const b of blocks) {
       const [from, to] = lines(b, around)
-      if (b.t === 'paragraph') textUnit(b.children, 0, q, depth, from, to)
-      else if (b.t === 'heading') textUnit(b.children, b.level, q, depth, from, to)
+      const al = alignmentIn(open, outer)
+      const aligned = al ? { al } : {}
+      if (b.t === 'paragraph') textUnit(b.children, 0, q, depth, from, to, al)
+      else if (b.t === 'heading') textUnit(b.children, b.level, q, depth, from, to, al)
       else if (b.t === 'rule') add({ k: 'rule', q, depth }, from, to)
+      else if (b.t === 'html') {
+        // (one that shows nothing, as a comment, is no unit: its lines stay in the file as blank ones do)
+        const shown = htmlBlock(b.text)
+        if (shown) add({ k: 'html', q, depth, text: b.text }, from, to, { html: shown, ...aligned }, shown.count)
+        takeAround(b.text, open)
+      }
       else if (b.t === 'code') {
         const lang = FENCE_LANG[b.lang]
         const text = b.text.replace(/\n$/, '')
@@ -468,14 +679,14 @@ export function unitsOfSource(md: string): SourceUnits {
         else add({ k: 'code', q, depth, lang: b.lang, text }, from, to)
       } else if (b.t === 'quote') {
         chain += 'q'
-        walk(b.children, q + 1, depth, [from, to])
+        walk(b.children, q + 1, depth, [from, to], al)
         chain = chain.slice(0, -1)
       } else if (b.t === 'table') {
         const found: { pic: number; alt: string; src: string }[] = []
         const rows = [b.head, ...b.rows].map((r, y) => r.map((c) => oneLine(settle(runsOf(c, found), y ? 0 : BOLD))))
         const made = [b.head, ...b.rows].flatMap((r) => r.flatMap(madeOf))
         const cells = rows.reduce((n, r) => n + r.length, 0)
-        add({ k: 'table', q: 0, depth: 0, align: b.align, rows }, from, to, { made, ...(found.length ? { pictures: found } : {}) }, cells)
+        add({ k: 'table', q: 0, depth: 0, align: b.align, rows }, from, to, { made, ...aligned, ...(found.length ? { pictures: found } : {}) }, cells)
       } else {
         const listId = {}
         b.items.forEach((item, n) => {
@@ -484,13 +695,18 @@ export function unitsOfSource(md: string): SourceUnits {
           const [head, ...rest] = item.children
           if (head?.t === 'paragraph') {
             const [a, z] = lines(head, [first, last])
-            textUnit(head.children, 0, q, depth + 1, a, z, own)
+            textUnit(head.children, 0, q, depth + 1, a, z, al, own)
           } else {
-            textUnit([], 0, q, depth + 1, first, first, own)
-            if (head && lines(head, [first + 1, last])[0] === first) units[units.length - 1].shares = true
+            // (a block of HTML that shows nothing, as a comment, is no unit that could write the item's line with its
+            // own: its lines are the item's)
+            const [a, z] = head ? lines(head, [first + 1, last]) : [0, 0]
+            const silent = head?.t === 'html' && a === first && !htmlBlock(head.text)
+            textUnit([], 0, q, depth + 1, first, silent ? z : first, al, own)
+            if (silent) units[units.length - 1].hides = true
+            else if (head && a === first) units[units.length - 1].shares = true
           }
           chain += 'l'
-          walk(head?.t === 'paragraph' ? rest : item.children, q, depth + 1, [first, last])
+          walk(head?.t === 'paragraph' ? rest : item.children, q, depth + 1, [first, last], al)
           chain = chain.slice(0, -1)
         })
       }
@@ -508,7 +724,7 @@ export function unitsOfSource(md: string): SourceUnits {
 }
 
 function plain(nodes: Inline[]): string {
-  return nodes.map((n) => (n.t === 'text' || n.t === 'code' ? n.text : n.t === 'br' ? ' ' : n.t === 'math' ? n.tex : n.t === 'note' ? `[^${n.note.label}]` : plain(n.children))).join('')
+  return nodes.map((n) => (n.t === 'html' ? '' : n.t === 'text' || n.t === 'code' ? n.text : n.t === 'br' ? ' ' : n.t === 'math' ? n.tex : n.t === 'note' ? `[^${n.note.label}]` : plain(n.children))).join('')
 }
 
 // ---------------------------------------------------------------- of a document
@@ -517,6 +733,11 @@ function plain(nodes: Inline[]): string {
 export type Unsaid = 'format' | 'indent' | 'break' | 'cells' | 'picture'
 
 export type DocUnit = Unit & {
+  /**
+   * How the page aligns it: of a paragraph 'center', 'right', 'justify' or '', of a table its columns'. Undefined: nothing
+   * a file could say otherwise. What the saved file reads as is compared with it.
+   */
+  shownAl?: string
   /** the paragraph (or a table's first cell's) it is */
   pid: number
   /** the paragraph it was made from, when it is a new one */
@@ -529,6 +750,10 @@ export type DocUnit = Unit & {
   noted?: number[]
   /** text with a rule under it (typed on a rule, or joined to one): a file says it as the paragraph and then a rule */
   ruled?: boolean
+  /** a block of HTML: what a save of it could not keep, by its first words */
+  unkept?: string[]
+  /** (of a block of HTML) a link in it has a title that is not written */
+  untitled?: boolean
 }
 
 const MONO = /courier|mono|consolas|menlo|fira code|source code/i
@@ -608,23 +833,31 @@ function docRuns(runs: DocInline[], hyper: boolean, shown: Shown, pictures: NonN
     }
     const s = r.s
     const href = r.t === 'text' ? safeHref(r.href) : undefined
-    const m = (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0) | (s.va === 'sup' ? SUP : s.va === 'sub' ? SUB : 0)
-    // (a heading's color is its style's: only one set on its words counts)
+    const granted = r.t === 'text' && typeof r.mk === 'string' ? grantedBits(r.mk) : 0
+    const under = granted & UNDER && s.u && s.u !== 'none' ? UNDER : 0
+    // (`<mark>` is yellow: another color is none it can say)
+    const lit = granted & HIGHLIGHT && /^(?:yellow|#ffff00)$/i.test((s.hl && s.hl !== 'none' ? s.hl : s.shd) ?? '') ? HIGHLIGHT : 0
+    const m = under | lit | (granted & SMALL && (s.sz ?? 11) < 11 ? SMALL : 0) | (s.b ? BOLD : 0) | (s.i ? ITALIC : 0) | (s.strike || s.dstrike ? STRIKE : 0) | (s.font && MONO.test(s.font) ? CODE : 0) | (s.va === 'sup' ? SUP : s.va === 'sub' ? SUB : 0)
+    // (a heading's color is its style's: only one set on its words counts. No style underlines, and text moved out of a
+    // block of HTML has its underline in its look alone)
     const own = hyper ? s : (r.t === 'text' ? r.d : undefined)
-    if ((s.hl && s.hl !== 'none') || (!href && ((own?.u && own.u !== 'none') || colored(own?.color)))) extra = true
+    if ((!lit && s.hl && s.hl !== 'none') || (!href && ((!under && s.u && s.u !== 'none') || colored(own?.color)))) extra = true
     out.push({ t: r.text, m, ...(href ? { href } : {}), ...(r.t === 'text' && typeof r.mk === 'string' ? { mk: r.mk } : {}) })
   }
   return { runs: out, extra }
 }
 
 /** the units of an edited document; `images`: its pictures by part, `ids`: see PictureIds, `notes`: the footnotes of the file it was opened from */
-export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new Map(), ids: PictureIds = new Map(), notes: SourceNote[] = []): DocUnit[] {
+export function unitsOfDoc(blocks: (DocBlock | { html: DocUnit })[], images: Map<string, string> = new Map(), ids: PictureIds = new Map(), notes: SourceNote[] = []): DocUnit[] {
   const out: DocUnit[] = []
   const shown: Shown = { images, ids, notes, noted: 0 }
   // how deep the list items open above the next unit go (a table says no depth: one may stand in an item)
   let items = 0
   for (const b of blocks) {
-    if (b.t === 'tbl') {
+    if ('html' in b) {
+      out.push(b.html)
+      items = b.html.depth
+    } else if (b.t === 'tbl') {
       out.push(tableUnit(b, shown))
     } else if (b.t === 'p') {
       const u = paraUnit(b, shown)
@@ -644,7 +877,7 @@ export function unitsOfDoc(blocks: DocBlock[], images: Map<string, string> = new
   // (paragraphs with one border are one box, with its line under the last: what follows says it)
   out.forEach((u, i) => {
     const next = out[i + 1]
-    if (u.k === 'text' && u.ruled && (next?.k === 'rule' || (next?.k === 'text' && next.ruled))) delete u.ruled
+    if (u.k === 'text' && u.ruled && (next?.k === 'rule' || (next?.k === 'text' && next.ruled) || (next?.k === 'html' && /^\s*<hr[\s/>]/i.test(next.text)))) delete u.ruled
   })
   asWritten(out, notes)
   return out
@@ -708,8 +941,8 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
         const { runs: read, extra: look } = docRuns(p.runs, true, shown, pictures)
         // (a color, a font: as of a paragraph outside a table)
         if (look) extra.add('format')
-        if ((k && read.length) || read.some((run) => run.t.includes('\n'))) extra.add('break')
-        return [...(k ? [{ t: ' ', m: 0 } as Run] : []), ...read.map((run) => (run.math || run.pic !== undefined ? run : { ...run, t: run.t.replace(/\n/g, ' ') }))]
+        if (k && read.length) extra.add('break')
+        return [...(k ? [{ t: ' ', m: 0 } as Run] : []), ...read]
       })
       return [oneLine(settle(runs, y ? 0 : BOLD)), ...Array.from({ length: c.colSpan - 1 }, () => [] as Run[])]
     }),
@@ -717,7 +950,8 @@ function tableUnit(t: Table, shown: Shown): DocUnit {
   // (a file aligns whole columns, and gives them one width each)
   if (t.rows.some((r) => r.cells.some((c, x) => c.blocks.some((p) => p.t === 'p' && p.runs.length > 0 && (p.ps.align ?? 'left') !== (align[x] || 'left'))))) extra.add('format')
   if (!t.fit && t.cols.length && Math.max(...t.cols) - Math.min(...t.cols) > 1.5) extra.add('format')
-  return { k: 'table', q: 0, depth: 0, align, rows, pid, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
+  const shownAl = align.map((a) => (a === 'left' ? '' : a)).join()
+  return { k: 'table', q: 0, depth: 0, align, rows, pid, shownAl, ...(extra.size ? { extra: [...extra] } : {}), ...(pictures.length ? { pictures } : {}) }
 }
 
 /** the line around each cell of a table as a file opens (see `parasToDocx`) */
@@ -759,14 +993,18 @@ function paraUnit(p: Paragraph, shown: Shown): DocUnit | null {
   const read = docRuns(p.runs, !h, shown, pictures)
   let runs = settle(read.runs, given(h))
   const extra: Unsaid[] = []
-  if (h && runs.some((r) => r.t === '\n')) {
+  // (a `<br>` is a line break a heading can say)
+  const plainBreak = (r: Run) => r.t === '\n' && !r.mk
+  if (h && runs.some(plainBreak)) {
     extra.push('break')
-    runs = settle(runs.map((r) => (r.t === '\n' ? { t: ' ', m: 0 } : r)), given(h))
+    runs = settle(runs.map((r) => (plainBreak(r) ? { t: ' ', m: 0 } : r)), given(h))
   }
   if (!runs.length && !list && !h && p.ps.bBottom) return { ...base, k: 'rule' }
   // (a line under a heading or an item is none a file has; under a paragraph's text it is a rule after it)
   const ruled = !!p.ps.bBottom && !list && !h
-  if (read.extra || takenOff(p.runs, given(h)) || p.ps.bTop || (p.ps.bBottom && !ruled) || (p.ps.align !== undefined && p.ps.align !== 'left' && !(runs.length === 1 && runs[0].pic !== undefined))) extra.push('format')
+  if (read.extra || takenOff(p.runs, given(h)) || p.ps.bTop || (p.ps.bBottom && !ruled)) extra.push('format')
+  // (a picture alone is centered without a word: a drawing is)
+  const shownAl = runs.length === 1 && runs[0].pic !== undefined ? undefined : p.ps.align && p.ps.align !== 'left' ? p.ps.align : ''
   if (h) runs = oneLine(runs)
-  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), ...(ruled ? { ruled } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
+  return { ...base, ...(extra.length ? { extra } : {}), ...(pictures.length ? { pictures } : {}), ...(ruled ? { ruled } : {}), ...(shownAl !== undefined ? { shownAl } : {}), k: 'text', h, list: h ? 0 : list, num: list === 2 ? (p.marker?.num?.n ?? 1) : 0, runs }
 }

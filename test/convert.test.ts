@@ -269,9 +269,11 @@ describe('markdown', () => {
   })
 
   test('no script links, escaped html', () => {
-    const [p] = markdownParas('[x](javascript:alert(1)) <b>raw</b>')
+    const [p] = markdownParas('[x](javascript:alert(1)) <b>raw</b> <blink>x')
     expect(p.runs.some((r) => r.href)).toBe(false)
-    expect(p.runs.map((r) => r.text).join('')).toBe('x <b>raw</b>')
+    // (an element around text is its look; a tag with no other end stays as typed)
+    expect(p.runs.map((r) => r.text).join('')).toBe('x raw <blink>x')
+    expect(p.runs.find((r) => r.text === 'raw')?.set?.b).toBe(true)
     // a scheme hidden by escaped punctuation
     expect(links(String.raw`[x](javascript\:alert(1)) [y](JaVaScRiPt\:alert(1))`)).toEqual([])
   })

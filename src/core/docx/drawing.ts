@@ -4,6 +4,7 @@
  * laid over a shape where the shape says.
  */
 import type { Rels } from '../opc'
+import { diagramIn } from '../pptx/group-fx'
 import { gradStops, patternMix } from '../pptx/paint'
 import { bodyPlace, wordElements, type HeldText } from '../pptx/parser'
 import { frameOfText } from '../pptx/textframe'
@@ -87,11 +88,11 @@ export function readDrawing(node: XEl, rels: Rels, theme: Theme, w: number, h: n
   const { els, texts, charts, diagrams } = wordElements(node.n === 'wsp' || node.n === 'pic' ? framed(node) : node, rels, theme, place)
   for (const { el, target } of charts) {
     const chart = host.chart?.(target)
-    if (chart) els[els.indexOf(el)] = { t: 'chart', box: el.box, model: chart, ...(el.alt ? { alt: el.alt } : {}) }
+    if (chart) els[els.indexOf(el)] = { t: 'chart', box: el.box, model: chart, ...(el.alt ? { alt: el.alt } : {}), ...(el.grpFx ? { grpFx: el.grpFx } : {}) }
   }
   for (const { el, data, colors, w: dw, h: dh } of diagrams) {
     const shapes = host.diagram?.(data, colors ?? '')
-    if (shapes) els[els.indexOf(el)] = { t: 'diagram', box: el.box, w: dw, h: dh, els: shapes, ...(el.alt ? { alt: el.alt } : {}) }
+    if (shapes) els[els.indexOf(el)] = { t: 'diagram', box: el.box, w: dw, h: dh, els: diagramIn(el.grpFx, shapes), ...(el.alt ? { alt: el.alt } : {}), ...(el.grpFx ? { grpFx: el.grpFx } : {}) }
   }
   const drawing: DiagramModel = { t: 'diagram', box: { x: 0, y: 0, ...size }, ...size, els }
   const only = node.n === 'wsp'

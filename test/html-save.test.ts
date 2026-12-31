@@ -156,6 +156,13 @@ describe('where a save puts things (#575)', () => {
     test(name, async () => void expect(await saved(src, change)).toBe(want))
   }
 
+  test('text before and behind a paragraph that is deleted does not run together', async () => {
+    const gone: Change = (bs) => void bs.splice(find(bs, 'gone'), 1)
+    expect(await saved('<div>one<p>gone</p>two</div>\n', gone)).toBe('<div>one<p>two</p></div>\n')
+    expect(await saved('<div>one <b>1</b><ul><li>gone</li></ul><i>two</i> 2</div>\n', gone)).toBe('<div>one <b>1</b><p><i>two</i> 2</p></div>\n')
+    expect(await saved('<p>one</p><p>gone</p><p>two</p>\n', gone)).toBe('<p>one</p><p>two</p>\n')
+  })
+
   test('an edit undone by hand gives the bytes of the file back', async () => {
     const src = '<p>one <b class=k>two</b>  &copy;</p>\r\n'
     expect(await saved(src, (bs) => { const was = structuredClone(bs[0].runs); type('one', 'X')(bs); look('two', (r) => (r.s.b = false))(bs); bs[0].runs = was })).toBe(src)

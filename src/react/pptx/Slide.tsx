@@ -3,11 +3,11 @@ import { cssColor, cssPaint } from '../../core/color'
 import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
-import { boundsOf, groupRuns } from '../../core/pptx/group-fx'
+import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
-import { parseColor, parsePath, transformPath } from '../../core/draw/path'
+import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
 import { isSymbolFont, symbolShown, symbolTyped } from '../../core/symbol'
 import { openHref } from '../../core/url'
@@ -19,12 +19,13 @@ import { mathEl } from '../common/math'
 import { layoutParas, tabPieces, tabsAttr } from '../docx/tabs'
 import { langOf, useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
+import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
 import { fitDiagram, gradStops, LUMA, pathFill, patternMix, pictureSteps, rectGradientSvg } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
 import { getSel } from '../edit/input'
 import { photoTurn } from '../edit/picture'
-import { sizeObserver } from '../common/dom'
+import { sizeObserver, winOf } from '../common/dom'
 
 /**
  * A click on a field or an equation (one thing, not editable) puts the caret beside it, on the side clicked: inside it
@@ -65,6 +66,12 @@ function placed(at: [number, number, number, number] | undefined, size: [number,
 
 /** the size of the slide shown: what a fill of its background spans */
 const SlideSize = createContext<[number, number]>([0, 0])
+
+/** what is drawn is a copy for the shadow or the glow of a group to be made of: nothing of it is found, followed or copied */
+const Copied = createContext(false)
+
+/** no pointer, caret or reader goes into the element */
+const inert = (el: HTMLElement | null) => el?.setAttribute('inert', '')
 
 /** tiles of the size `tileSize` says, from the corner `algn` names moved by the offset (mirrored tiles are not) */
 function tiled(t: Tiling | undefined, size: [number, number] | null | undefined): CSSProperties {
@@ -544,8 +551,7 @@ function CastShadow({ shadow: sh, box, pad, children }: { shadow: Shadow; box: B
           <feGaussianBlur stdDeviation={sh.blur / 2} />
         </filter>
       </svg>
-      {/* (`inert`: no pointer, caret or reader goes into the copy) */}
-      <div className="de-cast" aria-hidden ref={(el) => el?.setAttribute('inert', '')} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', userSelect: 'none', filter: `url(#${id})` }}>
+      <div className="de-cast" aria-hidden ref={inert} style={{ position: 'absolute', inset: 0, pointerEvents: 'none', userSelect: 'none', filter: `url(#${id})` }}>
         <div style={{ position: 'absolute', inset: 0, transformOrigin: '0 0', transform: `matrix(${m.map((v) => +v.toFixed(4)).join(',')})` }}>{children}</div>
       </div>
     </>
@@ -618,8 +624,8 @@ function CompoundLine({ d, line, transform, color = cssColor(line.c) }: { d: str
   ))
 }
 
-/** `Effects` as an SVG filter: of the outline alone, the text over it stays as it is */
-function EffectsFilter({ id, fx, w, h, x = 0, y = 0 }: { id: string; fx: Effects; w: number; h: number; /** where the box is, from the filtered element's corner */ x?: number; y?: number }) {
+/** `Effects` as an SVG filter: of the outline alone, the text over it stays as it is. `alone`: the glow without what glows */
+function EffectsFilter({ id, fx, w, h, x = 0, y = 0, alone }: { id: string; alone?: boolean; fx: Effects; w: number; h: number; /** where the box is, from the filtered element's corner */ x?: number; y?: number }) {
   const { glow, soft, inner } = fx
   // (room around the box for what goes out of it: the halo, and a line's half outside)
   const pad = (glow?.r ?? 0) * 2 + 32
@@ -655,10 +661,12 @@ function EffectsFilter({ id, fx, w, h, x = 0, y = 0 }: { id: string; fx: Effects
             <feGaussianBlur stdDeviation={glow.r / 4} result="grown" />
             <feFlood floodColor={cssColor(glow.c)} />
             <feComposite in2="grown" operator="in" result="halo" />
-            <feMerge>
-              <feMergeNode in="halo" />
-              <feMergeNode in={body} />
-            </feMerge>
+            {!alone && (
+              <feMerge>
+                <feMergeNode in="halo" />
+                <feMergeNode in={body} />
+              </feMerge>
+            )}
           </>
         )}
       </filter>
@@ -666,16 +674,18 @@ function EffectsFilter({ id, fx, w, h, x = 0, y = 0 }: { id: string; fx: Effects
   )
 }
 
+/** in a box placed and turned as `b`: what puts a thing back where the slide has it */
+const fromBox = (b: Box) => `translate(${b.w / 2}px, ${b.h / 2}px) rotate(${-(b.rot ?? 0)}deg) translate(${-b.w / 2 - b.x}px, ${-b.h / 2 - b.y}px)`
+
 /**
  * The part of the slide's background under the path `d` of a shape at `box`: a box of the slide's size, put back where
  * the slide is, seen through the outline. The shape's turn and flips move the outline, not what shows in it.
  */
 function Under({ d, box, slide: [w, h], fill, url, tile }: { d: string; box: Box; slide: [number, number]; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
   const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
-  const back = `translate(${box.w / 2}px, ${box.h / 2}px) rotate(${-(box.rot ?? 0)}deg) translate(${-box.w / 2 - box.x}px, ${-box.h / 2 - box.y}px)`
   return (
     <div className="de-under" style={{ position: 'absolute', inset: 0, clipPath: clipPathOf(box.flipH || box.flipV ? pathData(transformPath(parsePath(d), flip)) : d) }}>
-      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: back, background: 'var(--de-page, #fff)' }}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: fromBox(box), background: 'var(--de-page, #fff)' }}>
         <div style={{ position: 'absolute', inset: 0, ...fillCss(fill, url, tile, [w, h]) }} />
       </div>
     </div>
@@ -684,6 +694,7 @@ function Under({ d, box, slide: [w, h], fill, url, tile }: { d: string; box: Box
 
 function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'shape' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   const id = useId().replace(/:/g, '')
+  const copied = useContext(Copied)
   const { box, fill } = el
   const isLine = LINE_GEOMS.has(el.geom)
   const { url, painting, tile } = useFillUrl(client, fill, live)
@@ -785,7 +796,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
           </>
         ),
       )}
-      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} upended={box.flipV} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
+      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} cast={copied} upended={box.flipV} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
       {/* (the outline again, unseen: a thin one is 12px on the screen for the pointer, at any zoom) */}
       {hollow && (
         <svg className="de-hits" width={w} height={h} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
@@ -817,6 +828,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   // (one for this copy of the picture: several viewers, and thumbnails, are on one page)
   const id = `fx${useId().replace(/:/g, '')}`
   const { box } = el
+  const copied = useContext(Copied)
   let outline = pictureOutline(el, box.w, box.h)
   // what the frame makes of the bitmap, for a copy of the picture as it is seen (see common/copied-pictures.ts)
   const framing: Framing = { w: box.w, h: box.h, crop: el.crop, rot: box.rot, flipH: box.flipH, flipV: box.flipV, clip: outline?.areas }
@@ -848,7 +860,9 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const levels = keyed ? undefined : pictureSteps(el.fx)
   if (levels) img.filter = `url(#${id})`
   if (el.fx?.alpha !== undefined) img.opacity = el.fx.alpha
-  const shown = url && url !== 'unsupported' ? <img src={url} data-oe-own={own} data-oe-frame={JSON.stringify(framing)} alt={el.alt ?? ''} style={img} draggable={false} /> : null
+  // (not an <img>: a copy of the slide's pictures would take it too)
+  const plain = url && url !== 'unsupported' && <div style={{ ...img, background: `url("${url}") 0 0 / 100% 100% no-repeat` }} />
+  const shown = copied ? plain : url && url !== 'unsupported' ? <img src={url} data-oe-own={own} data-oe-frame={JSON.stringify(framing)} alt={el.alt ?? ''} style={img} draggable={false} /> : null
   return (
     <div className="de-el" style={style} data-top={top} data-de-painting={(file && !url) || undefined}>
       {levels && (
@@ -878,8 +892,7 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
       {cast && url && url !== 'unsupported' && (
         <CastShadow shadow={el.shadow!} box={box} pad={el.stroke?.w ?? 0}>
           <div style={{ position: 'absolute', inset: 0, overflow: 'hidden', clipPath: outline!.areas.length > 1 ? `url(#${id}c)` : clipPathOf(outline!.areas[0]), transform: flipCss(box) }}>
-            {/* (not an <img>: a copy of the slide's pictures would take it too) */}
-            <div style={{ ...img, background: `url("${url}") 0 0 / 100% 100% no-repeat` }} />
+            {plain}
           </div>
         </CastShadow>
       )}
@@ -940,6 +953,7 @@ function Diagonals({ cell }: { cell: TCell }) {
 
 function CellView({ cell, client, live, h, sid, at, editing, width }: { width: number; cell: TCell; client: DocumentClient; live: boolean; h: number; sid?: number; at: [number, number]; editing?: SlideEditing }) {
   const { url, painting, tile } = useFillUrl(client, cell.fill, live)
+  const copied = useContext(Copied)
   const fill = fillCss(cell.fill, url, tile, width === undefined ? undefined : [width, h], true)
   const own = editing && editing.sid === sid && editing.cell?.[0] === at[0] && editing.cell[1] === at[1]
   return (
@@ -953,12 +967,96 @@ function CellView({ cell, client, live, h, sid, at, editing, width }: { width: n
       style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
     >
       <Diagonals cell={cell} />
-      {own ? <TextView text={editing.text} flow={!editing.text.vert} edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} flow={!cell.text.vert} client={client} live={live} />}
+      {own ? <TextView text={editing.text} flow={!editing.text.vert} edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} cast={copied} flow={!cell.text.vert} client={client} live={live} />}
     </td>
   )
 }
 
+/**
+ * Lines over a table (see `loosened`), placed by its rows as they are laid out: a row grows with its text, also while
+ * that is typed. In parts of the whole, so that the zoom does not matter.
+ */
+function GridLines({ lines, rows, cols, rtl }: { lines: GridLine[]; rows: { cells: TCell[] }[]; cols: number[]; rtl?: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useIsoLayoutEffect(() => {
+    const over = ref.current!
+    const table = over.previousElementSibling as HTMLTableElement
+    const [right, below] = Array.from(over.children).slice(lines.length)
+    const place = () => {
+      const px = (el: Element, side: 'width' | 'height') => parseFloat(winOf(el).getComputedStyle(el)[side])
+      const [w, h] = [px(over, 'width'), px(over, 'height')]
+      // (not shown: its rows are seen again when it is)
+      if (!(w > 0 && h > 0)) return
+      // Whatever turns, flips or slants the table (its own box, the shadow of its group, the page around the viewer): the
+      // sizes a style has are those before that, and the middle of an element is the middle of its bounding box after it.
+      // So the middles, along the ways from that of the whole to its right side and to its bottom, say where things are.
+      const middle = (el: Element) => {
+        const r = el.getBoundingClientRect()
+        return [r.left + r.width / 2, r.top + r.height / 2]
+      }
+      const o = middle(over)
+      const way = (el: Element) => middle(el).map((v, i) => v - o[i])
+      const cross = (a: number[], b: number[]) => a[0] * b[1] - a[1] * b[0]
+      const [across, down] = [way(right), way(below)]
+      const area = cross(across, down)
+      /** the middle of an element, in parts of the whole (seen from its edge, nothing can be told: the middle of it) */
+      const at = (el: Element) => (Math.abs(area) > 1e-6 * w * h ? [cross(way(el), down), cross(across, way(el))].map((v) => 0.5 + v / area / 2) : [0.5, 0.5])
+
+      const body = table.tBodies[0]
+      const [bx, by] = at(body)
+      const wide = cols.reduce((a, b) => a + b, 0)
+      // the lines between the columns, from the side the first one is at, and those between the rows
+      const xs: number[] = []
+      if (wide && rows.every((r) => r.cells.length <= cols.length)) {
+        const part = px(body, 'width') / w
+        xs.push((rtl ? 1 - bx : bx) - part / 2)
+        for (const c of cols) xs.push(xs[xs.length - 1] + (c / wide) * part)
+      } else {
+        // the file does not say the width of every column: they are where the browser put their cells
+        const spans = spansOf(rows.map((r) => r.cells))
+        rows.forEach((r, ri) => {
+          let td = 0
+          r.cells.forEach((c, ci) => {
+            const cell = c.hidden ? undefined : table.rows[ri].cells[td++]
+            if (!cell) return
+            const [mid, half] = [at(cell)[0], cell.offsetWidth / w / 2]
+            xs[ci] = (rtl ? 1 - mid : mid) - half
+            xs[ci + spans[ri][ci][1]] = xs[ci] + 2 * half
+          })
+        })
+        // (no cell begins or ends there)
+        for (let i = 1; i < xs.length; i++) xs[i] ??= xs[i - 1]
+      }
+      const x = (i: number) => (rtl ? 1 - xs[i] : xs[i])
+      const high = Array.from(table.rows, (tr) => px(tr, 'height') / h)
+      const ys = [by - high.reduce((a, b) => a + b, 0) / 2]
+      for (const part of high) ys.push(ys[ys.length - 1] + part)
+      // (a column with no width may come out a hair below 0, which is no width to the browser: the one before would stay)
+      const pc = (part: number) => `${Math.max(0, part) * 100}%`
+      lines.forEach(({ upright, line, from, to }, i) => {
+        const [x0, x1] = upright ? [x(line), x(line)] : [x(rtl ? to : from), x(rtl ? from : to)]
+        const [y0, y1] = upright ? [ys[from], ys[to]] : [ys[line], ys[line]]
+        Object.assign((over.children[i] as HTMLElement).style, { left: `${x0 * 100}%`, width: pc(x1 - x0), top: `${y0 * 100}%`, height: pc(y1 - y0) })
+      })
+    }
+    place()
+    const sized = sizeObserver(table, place)
+    for (const row of table.rows) sized.observe(row)
+    return () => sized.disconnect()
+  }, [lines, rows, cols, rtl])
+  return (
+    <div ref={ref} aria-hidden className="de-stbl-lines">
+      {lines.map(({ upright, stroke }, i) => (
+        <div key={i} style={upright ? { borderLeft: strokeCss(stroke), transform: 'translateX(-50%)' } : { borderTop: strokeCss(stroke), transform: 'translateY(-50%)' }} />
+      ))}
+      <i style={{ left: '100%', top: '50%' }} />
+      <i style={{ left: '50%', top: '100%' }} />
+    </div>
+  )
+}
+
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
+  const { rows, lines } = useMemo(() => loosened(el.rows, el.rtl), [el.rows, el.rtl])
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
       <table className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
@@ -968,13 +1066,15 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
           ))}
         </colgroup>
         <tbody>
-          {el.rows.map((r, ri) => (
-            <tr key={ri}>
+          {rows.map((r, ri) => (
+            // (a row whose cells are all merged with those of another has no cell to say its height)
+            <tr key={ri} style={{ height: r.h }}>
               {r.cells.map((c, ci) => (c.hidden ? null : <CellView key={ci} cell={c} client={client} live={live} h={r.h} sid={el.sid} at={[ri, ci]} editing={editing} width={el.cols.slice(ci, ci + Math.max(1, c.colSpan)).reduce((a, b) => a + b, 0)} />))}
             </tr>
           ))}
         </tbody>
       </table>
+      {lines.length > 0 && <GridLines lines={lines} rows={rows} cols={el.cols} rtl={el.rtl} />}
     </div>
   )
 }
@@ -1013,9 +1113,10 @@ export function elKeys(els: SlideEl[]): string[] {
 /** elements one over the other, each with what a click on it does in a slide show */
 function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: DocumentClient; live: boolean; editing?: SlideEditing; own?: { at: number; key: string } }) {
   const keys = elKeys(els)
+  const View = useContext(Copied) ? CopiedEl : ElView
   const view = (el: SlideEl, i: number) => {
     const key = keys[i]
-    const drawn = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <ElView key={key} el={el} client={client} live={live} editing={editing} />
+    const drawn = own && own.at === i && el.t === 'pic' ? <PicView key={key} el={el} client={client} live={live} own={own.key} /> : <View key={key} el={el} client={client} live={live} editing={editing} />
     const data = el.action && actionData(el.action)
     // (a box of no size of its own: the element is placed in the slide as before)
     return data ? (
@@ -1031,9 +1132,7 @@ function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: Docu
     groupRuns(els.slice(from, to), depth).map((r) => {
       const [a, b] = [from + r.from, from + r.to]
       return r.fx ? (
-        <GroupView key={r.fx.key} fx={r.fx} els={els.slice(a, b)} client={client} live={live}>
-          {run(a, b, depth + 1)}
-        </GroupView>
+        <GroupView key={r.fx.key} fx={r.fx} els={els.slice(a, b)} depth={depth + 1} client={client} live={live} editing={editing} draw={(i, j) => run(a + i, a + j, depth + 1)} />
       ) : (
         view(els[a], a)
       )
@@ -1041,31 +1140,67 @@ function Els({ els, client, live, editing, own }: { els: SlideEl[]; client: Docu
   return run(0, els.length, 0)
 }
 
+/** `els` cut before and after each chart, as where each part begins and ends */
+function betweenCharts(els: SlideEl[]): [number, number][] {
+  const out: [number, number][] = []
+  els.forEach((el, i) => (i && el.t !== 'chart' && els[i - 1].t !== 'chart' ? (out[out.length - 1][1] = i + 1) : out.push([i, i + 1])))
+  return out
+}
+
 /**
- * What a group with effects holds. The element has no size of its own: what it holds stands in the slide as before, and
- * takes the pointer as before; its filters are of all that is painted in it.
+ * What a group with effects holds (`draw` draws a part of it), `depth` such groups in. The element has no size of its
+ * own: what it holds stands in the slide as before, and takes the pointer as before; its filters are of all that is
+ * painted in it. Where it holds something that is no part of its shadow and its glow (see `apartIn`), these are made of a
+ * copy without that, under what is drawn.
  */
-function GroupView({ fx, els, client, live, children }: { fx: GroupFx; els: SlideEl[]; client: DocumentClient; live: boolean; children: ReactNode }) {
+function GroupView({ fx, els, depth, client, live, editing, draw }: { fx: GroupFx; els: SlideEl[]; depth: number; client: DocumentClient; live: boolean; editing?: SlideEditing; draw: (from: number, to: number) => ReactNode }) {
   const id = `gfx${useId().replace(/:/g, '')}`
   const box = boundsOf(els)
-  const { shadow: sh, effects } = fx
-  const filter = [effects && `url(#${id})`, shadowCss(sh).filter].filter(Boolean).join(' ')
+  // (the room of its filters, which cut off what is out of it: text may run far over its box)
+  const pad = Math.max(64 + Math.max(box.w, box.h) / 2, ...useContext(SlideSize))
+  const { shadow: sh, effects: { glow, soft } = {} } = fx
+  const apart = apartIn(els, depth)
+  const cast = !!sh && (apart || slanted(sh))
+  // (the shadow is worked out in the space of the group, turned as it is; the filter of the page is not turned)
+  const at = cast ? boundsOf(els, fx.rot) : box
+  const turn = rotate(fx.rot ?? 0, 0, 0)
+  const moved = sh && { ...sh, dx: turn[0] * sh.dx + turn[2] * sh.dy, dy: turn[1] * sh.dx + turn[3] * sh.dy }
+  // Soft edges take away letters that stand on nothing thick (a box with no fill, an unfilled table, text out of its
+  // shape), and would take the caret too: while a text in the group is typed in, it is drawn without them (its elements
+  // stay, only their filter goes)
+  const typed = editing && els.some((e) => 'sid' in e && e.sid === editing.sid) ? editing : undefined
+  const edges = typed ? undefined : soft
+  const own = apart ? undefined : glow
+  const filter = [(own || edges) && `url(#${id})`, !cast && shadowCss(moved).filter].filter(Boolean).join(' ')
+  const effects = (name: string, fx: Effects, alone?: boolean) => <EffectsFilter id={id + name} fx={fx} alone={alone} x={box.x - pad} y={box.y - pad} w={box.w + 2 * pad} h={box.h + 2 * pad} />
+  const copy = () => (
+    <Copied.Provider value={true}>
+      <Els els={castEls(typed && !typed.cell ? els.map((e) => (e.t === 'shape' && e.sid === typed.sid ? { ...e, text: typed.text } : e)) : els, depth)} client={client} live={live} />
+    </Copied.Provider>
+  )
   return (
     <>
-      {sh && slanted(sh) && (
-        <div style={{ position: 'absolute', left: box.x, top: box.y, width: box.w, height: box.h, pointerEvents: 'none' }}>
-          <CastShadow shadow={sh} box={box} pad={0}>
-            {/* (the copy says nothing of which elements it is of: nothing is found, selected or described by it) */}
-            <div style={{ position: 'absolute', left: -box.x, top: -box.y }}>
-              <Els els={els.map((e): SlideEl => ({ ...e, top: undefined, action: undefined, alt: undefined, grpFx: undefined, ...('sid' in e ? { sid: undefined } : {}) }))} client={client} live={live} />
-            </div>
+      {cast && (
+        <div style={{ position: 'absolute', ...boxStyle(at), pointerEvents: 'none' }}>
+          <CastShadow shadow={sh} box={at} pad={pad}>
+            {(glow || edges) && effects('s', { glow, soft: edges })}
+            <div style={{ position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: fromBox(at), filter: glow || edges ? `url(#${id}s)` : undefined }}>{copy()}</div>
           </CastShadow>
         </div>
       )}
-      {effects && <EffectsFilter id={id} fx={effects} x={box.x} y={box.y} w={box.w} h={box.h} />}
-      <div className="de-grpfx" style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, filter: filter || undefined }}>
-        {children}
-      </div>
+      {apart && glow && (
+        <div className="de-cast" aria-hidden ref={inert} style={{ position: 'absolute', left: 0, top: 0, pointerEvents: 'none', userSelect: 'none', filter: `url(#${id}g)` }}>
+          {effects('g', { glow }, true)}
+          {copy()}
+        </div>
+      )}
+      {(own || edges) && effects('', { glow: own, soft: edges })}
+      {/* (a chart keeps its edges) */}
+      {(soft ? betweenCharts(els) : [[0, els.length]]).map(([from, to]) => (
+        <div key={from} className="de-grpfx" style={{ position: 'absolute', left: 0, top: 0, width: 0, height: 0, filter: (soft && els[from].t === 'chart' ? '' : filter) || undefined }}>
+          {draw(from, to)}
+        </div>
+      ))}
     </>
   )
 }
@@ -1090,6 +1225,9 @@ function ElView({ el, client, live, editing }: { el: SlideEl; client: DocumentCl
       )
   }
 }
+
+/** in a copy, which is made again with every key typed in its group: only the elements that changed are drawn again */
+const CopiedEl = memo(ElView)
 
 export interface SlideViewProps {
   model: SlideModel

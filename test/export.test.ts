@@ -319,7 +319,7 @@ describe('the Markdown of a document reads back as the document (#403)', () => {
     }
     // tags of a file are formatting, in a heading as anywhere (CommonMark's raw HTML); one without its end is text
     expect(struck('# a <del>d</del> <strong>s</strong> b <del>\n')).toEqual(['1:a ~d~ s b <del>'])
-    expect(struck('\\<del>d\\</del> <del a="1">e</del>\n')).toEqual([':<del>d</del> <del a="1">e</del>'])
+    expect(struck('\\<del>d\\</del> <del a="1">e</del>\n')).toEqual([':<del>d</del> ~e~'])
   })
 })
 

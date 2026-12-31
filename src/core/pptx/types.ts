@@ -263,7 +263,10 @@ export interface TextBody {
 export interface GroupFx {
   /** one group's, the same on all it holds */
   key: string
+  /** in the group's own space, as a shape's is in the shape's: turned by `rot` with the group */
   shadow?: Shadow
+  rot?: number
+  /** glow and soft edges (PowerPoint draws no inner shadow of a group) */
   effects?: Effects
 }
 
@@ -404,6 +407,11 @@ export interface TCell {
   /** the diagonal lines: from the top left corner to the bottom right one, and from the bottom left to the top right */
   tlbr?: Stroke
   bltr?: Stroke
+  /**
+   * The lines of a side that has more than one along it, as that of a merged cell beside several others can: the side
+   * says none itself. `at`: the row or column of those the cell covers, counted from its first.
+   */
+  pieces?: { side: 'bl' | 'br' | 'bt' | 'bb'; at: number; stroke: Stroke }[]
   colSpan: number
   rowSpan: number
   hidden: boolean

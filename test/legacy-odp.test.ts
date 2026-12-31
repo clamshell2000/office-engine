@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DocComment } from '../src/core/comments'
 import { convertFlatOdf } from '../src/core/legacy'
-import type { SlideEl, SlideModel } from '../src/core/pptx/types'
+import type { SlideEl, SlideModel, Stroke } from '../src/core/pptx/types'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
@@ -506,6 +506,45 @@ describe('OpenDocument presentation conversion', () => {
     // 1 inch, half an inch: 96 and 48 px
     expect(list[0].at).toMatchObject({ x: 96, y: 48 })
     expect(await part('ppt/commentAuthors.xml')).toContain('name="Ann Lee" initials="AL" lastIdx="2"')
+  })
+
+  describe('the line between two cells of a table', () => {
+    /** cells by the name of their style: the sides that say a line, its width and colour */
+    const LOOKS = { low: 'top 3pt #ff0000', right: 'left 3pt #ff0000', thin: 'bottom 1pt #ff0000', thick: 'top 6pt #ff0000', under: 'bottom 3pt #0000ff', beside: 'right 3pt #0000ff' }
+    const auto = Object.entries(LOOKS)
+      .map(([name, look]) => [name, ...look.split(' ')])
+      .map(([name, side, w, c]) => `<style:style style:name="${name}" style:family="table-cell"><style:paragraph-properties fo:border-${side}="${w} solid ${c}"/></style:style>`)
+      .join('')
+    /** a cell of `low*2`: two columns wide, with the look `low` */
+    const cell = (c: string) => (c === 'covered' ? '<table:covered-table-cell/>' : `<table:table-cell table:style-name="${c.split('*')[0]}" table:number-columns-spanned="${c.split('*')[1] ?? 1}"><text:p>x</text:p></table:table-cell>`)
+    /** top, right, bottom and left line of every cell: points, and the letter of a blue one */
+    const lines = async (cols: number, ...rows: string[]) => {
+      const table = `<table:table><table:table-column table:number-columns-repeated="${cols}"/>${rows.map((r) => `<table:table-row>${r.split(' ').map(cell).join('')}</table:table-row>`).join('')}</table:table>`
+      const { slides } = await open(fodp({ auto, body: `<draw:page draw:master-page-name="Default"><draw:frame svg:x="1cm" svg:y="5cm" svg:width="9cm" svg:height="3cm">${table}</draw:frame></draw:page>` }))
+      const t = slides[0].els.find((e) => e.t === 'table')
+      const said = (s?: Stroke) => (s ? `${Math.round(s.w * 0.75)}${s.c === '#0000ff' ? 'b' : ''}` : '0')
+      return t?.t === 'table' ? t.rows.map((r) => r.cells.map((c) => (c.hidden ? '' : [c.bt, c.br, c.bb, c.bl].map(said).join(' ')))) : []
+    }
+
+    test('is there whichever of them says it, the wider one of two', async () => {
+      expect(await lines(2, '- -', 'low right')).toEqual([['0 0 3 0', '0 0 0 0'], ['3 3 0 0', '0 0 0 3']])
+      expect(await lines(2, 'thin thin', 'thick -')).toEqual([['0 0 6 0', '0 0 1 0'], ['6 0 0 0', '1 0 0 0']])
+      // below a merged cell each has its own piece
+      expect((await lines(3, 'thin*3 covered covered', 'low thick -'))[1]).toEqual(['3 0 0 0', '6 0 0 0', '1 0 0 0'])
+      expect(await lines(2, 'thin -', 'low*2 covered')).toEqual([['0 0 3 0', '0 0 3 0'], ['3 0 0 0', '']])
+    })
+
+    test('is of two as wide that of the cell below or in the next column, all along a merged one', async () => {
+      expect(await lines(2, 'under beside', 'low -')).toEqual([['0 0 3 0', '0 3b 0 0'], ['3 0 0 0', '0 0 0 0']])
+      expect(await lines(2, 'beside right')).toEqual([['0 3 0 0', '0 0 0 3']])
+      expect(await lines(3, 'under*3 covered covered', 'low low low')).toEqual([['0 0 3 0', '', ''], ['3 0 0 0', '3 0 0 0', '3 0 0 0']])
+      expect(await lines(2, 'under under', 'low*2 covered')).toEqual([['0 0 3 0', '0 0 3 0'], ['3 0 0 0', '']])
+    })
+
+    test('is there beside a row with fewer cells than the table has columns', async () => {
+      expect(await lines(2, '-', 'low low', '-')).toEqual([['0 0 3 0', '0 0 3 0'], ['3 0 0 0', '3 0 0 0'], ['0 0 0 0', '0 0 0 0']])
+      expect((await lines(2, '- -', 'under under', '-'))[2]).toEqual(['3b 0 0 0', '3b 0 0 0'])
+    })
   })
 
   test('damaged input: no presentation body, unreadable geometry, deep nesting and huge repeat counts', async () => {

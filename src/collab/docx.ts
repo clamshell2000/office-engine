@@ -1642,7 +1642,8 @@ export class DocxCollab implements Adapter<DocxOp> {
     }
     if (this.snap || this.touchedModel) return
     const focused = this.ed.input.focused && !!this.ed.input.readSel()
-    const sel = this.ed.pendingSel ?? (focused ? this.ed.input.sel() : this.ed.input.lastSel)
+    // (what was put where it is now is asked first; behind, the page says places of the document as it was)
+    const sel = this.ed.pendingSel ?? (focused && !this.ed.pageBehind ? this.ed.input.sel() : this.ed.input.lastSel)
     const [a, f] = [place(sel?.a), place(sel?.f)]
     if (!a || !f || !sel) return
     // a select-all held while a host's control has the focus: lastSel is only the pages shown, the selection is everything
@@ -1703,8 +1704,16 @@ export class DocxCollab implements Adapter<DocxOp> {
     this.rerecord = false
   }
 
-  settled() {
+  settled(more?: boolean) {
     this.rerecord = false
+    const touched = this.touchedModel
+    this.place()
+    // (in the task that changed the document; see `drawChanges`)
+    if (touched) this.host?.editor.drawChanges(more)
+  }
+
+  /** the selection remembered before the collaborators' changes, put where it is now */
+  private place() {
     const s = this.snap
     const touched = this.touchedModel
     this.touchedModel = false

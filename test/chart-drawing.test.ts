@@ -66,6 +66,16 @@ const bars = (svg: string) =>
     fill: /fill="([^"]+)"/.exec(m[0])![1],
   }))
 
+test('saved values that do not say how many they are (`c:ptCount` is optional) are drawn as those that do', async () => {
+  const counted = bar(two)
+  const uncounted = counted.replace(/<c:ptCount [^>]*>/g, '')
+  expect(uncounted).not.toBe(counted)
+  expect(await draw(chart(uncounted))).toBe(await draw(chart(counted)))
+  // (a last point far away is held to the most points a chart is given)
+  const far = chart(uncounted.replace('idx="2"><c:v>30', 'idx="4000000000"><c:v>30'))
+  expect((await model(far)).groups[0].series[0].values.length).toBeLessThanOrEqual(100_000)
+})
+
 describe('axes and their labels', () => {
   const profit = ser(0, 'Profit', [20, -30, 15])
   const catAx = (pos: string, v = 'nextTo') => axis('catAx', 1, 2, pos, `<c:tickLblPos val="${v}"/>`)

@@ -40,7 +40,7 @@ type Leaf = Span &
     | { t: 'fence'; mark: string; indent: number; lang: string; lines: string[] }
     | { t: 'indented'; lines: string[] }
     /** a block of HTML, known only where its lines are asked for (see `htmlBlockLines`); `end`: what ends it (none: a blank line) */
-    | { t: 'html'; until?: RegExp }
+    | { t: 'html'; until?: RegExp; lines: string[] }
     | { t: 'table'; align: Align[]; head: string[]; rows: string[][] }
   )
 
@@ -323,6 +323,8 @@ class Parser {
       else {
         this.touch()
         this.html!.add(this.ln)
+        this.mark(c.pos)
+        leaf.lines.push(c.rest())
         if (leaf.until?.test(c.line.slice(at))) this.closeLeaf()
       }
       return
@@ -416,7 +418,8 @@ class Parser {
         if (kind >= 0 && !(kind === HTML_BLOCKS.length - 1 && this.leaf?.t === 'paragraph')) {
           interrupt()
           const until = HTML_BLOCKS[kind][1]
-          this.add({ t: 'html', until, start: this.ln, end: this.ln })
+          this.mark(c.pos)
+          this.add({ t: 'html', until, lines: [c.rest()], start: this.ln, end: this.ln })
           this.html.add(this.ln)
           if (until?.test(s)) this.closeLeaf()
           return
@@ -668,6 +671,12 @@ class Parser {
         })
         out.push({ t: 'table', align: n.align, head, rows })
       } else if (n.t === 'quote') out.push({ t: 'quote', children: this.blocks(n.children) })
+      else if (n.t === 'html') {
+        // (blank lines at its end are of what follows)
+        let k = n.lines.length
+        while (k && !/[^ \t]/.test(n.lines[k - 1])) k--
+        out.push({ t: 'html', text: n.lines.slice(0, k).join('\n') })
+      }
       else if (n.t === 'list') out.push(this.list(n))
       // (a footnote's text is not where it is defined: see `notes`)
       if (this.at && out.length > had) this.at.set(out[had], [n.start, n.end])
@@ -795,6 +804,7 @@ export function parseSource(md: string, math: boolean): Source {
   const { parser, blocks } = readNotes(md, () => {
     const parser = new Parser(front ? lines.map((l, k) => (k < front ? '' : l)) : lines, math, budget(md))
     parser.at = new Map()
+    parser.html = new Set()
     parser.tags = true
     parser.constructs = constructs
     parser.cut = new Int32Array(lines.length).fill(-1)

@@ -98,7 +98,8 @@ function plainText(nodes: Inline[]): string {
     else if (n.t === 'br') out += '\n'
     else if (n.t === 'note') out += `[^${n.note.label}]`
     else if (n.t === 'math') out += n.display ? `$$${n.tex}$$` : `$${n.tex}$`
-    else for (let k = n.children.length - 1; k >= 0; k--) todo.push(n.children[k])
+    // (only the viewer's reading has pieces of HTML: here they are text)
+    else if (n.t !== 'html') for (let k = n.children.length - 1; k >= 0; k--) todo.push(n.children[k])
   }
   return out
 }
@@ -142,7 +143,7 @@ function inlineHtml(nodes: Inline[], written: Written): string {
         links++
         around(`<a href="${address}"${title}>`, n.children, '</a>')
       }
-    } else around(`<${n.t}>`, n.children, `</${n.t}>`)
+    } else if (n.t !== 'html') around(`<${n.t}>`, n.children, `</${n.t}>`)
   }
   return out
 }
@@ -208,7 +209,7 @@ function blocksHtml(blocks: Block[], ctx: Ctx, tight: boolean): string {
         else out.push(`<li class="task-list-item"><input type="checkbox" disabled${item.checked ? ' checked' : ''}> ${body}</li>`)
       }
       out.push(b.ordered ? '</ol>' : '</ul>')
-    } else {
+    } else if (b.t === 'table') {
       const cell = (tag: string, c: Inline[], k: number) => `<${tag}${b.align[k] ? ` style="text-align:${b.align[k]}"` : ''}>${inlineHtml(c, ctx.written)}</${tag}>`
       let html = `<table>\n<thead>\n<tr>${b.head.map((c, k) => cell('th', c, k)).join('')}</tr>\n</thead>`
       if (b.rows.length) html += `\n<tbody>\n${b.rows.map((r) => `<tr>${r.map((c, k) => cell('td', c, k)).join('')}</tr>`).join('\n')}\n</tbody>`

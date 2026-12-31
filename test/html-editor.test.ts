@@ -330,9 +330,25 @@ function shape(blocks: any[]): string {
   return JSON.stringify(out.length === 1 && out[0] === '' ? [] : out)
 }
 
-test('one edit of any page: the file reads as the document, empty lines too, or the save says what does not', async () => {
+/** pages with links and looks that hold blocks, and text beside those in them and after them on the same line */
+function mixedPage(): string {
+  const inl = () => pick([word(), `${word()} ${word()}`, `<i>${word()}</i>`, `${word()}<br>${word()}`, `${word()} <!--c-->`, `<br>${word()}`])
+  const box = () => pick([`<div>${inl()}</div>`, `<p>${inl()}</p>`, `<ul>\n<li>${inl()}</li>\n</ul>`, `<h2>${word()}</h2>`, '<hr>'])
+  const held = (depth = 0): string => {
+    const [open, close] = pick([['<a href="/x" id=a>', '</a>'], ['<b>', '</b>'], ['<span class=s>', '</span>'], ['<font color=red>', '</font>']])
+    const parts = Array.from({ length: 2 + rnd(2) }, () => pick([inl, box, box, () => (depth ? word() : held(1))])())
+    return open + parts.join(pick(['', '', ' ', '\n'])) + pick(['', '', '<br>']) + close
+  }
+  const line = () => pick([() => held(), () => `${inl()} ${held()}`, () => `${held()} ${inl()}`, () => `${inl()} ${held()}${inl()}`, () => `${held()}<br>${inl()}`, () => `${held()}${held()}`])()
+  return Array.from({ length: 1 + rnd(3) }, () => pick([line, line, () => `<div>${line()}</div>`, () => `<ul>\n<li>${line()}</li>\n<li>${word()}</li>\n</ul>`, () => `<p>${word()}</p>`])()).join('\n') + '\n'
+}
+
+for (const [name, page, some] of [
+  ['any page', anyPage, 1500],
+  ['a page whose links and looks hold blocks', mixedPage, 400],
+] as const) test(`one edit of ${name}: the file reads as the document, empty lines too, or the save says what does not`, async () => {
   const from = Number(process.env.HTML_SEED ?? 1)
-  const count = Number(process.env.HTML_SEEDS ?? 1500)
+  const count = Number(process.env.HTML_SEEDS ?? some)
   const until = Date.now() + (process.env.HTML_SEEDS ? Infinity : 20_000)
   const failed: string[] = []
   let ran = 0
@@ -342,7 +358,7 @@ test('one edit of any page: the file reads as the document, empty lines too, or 
   for (let n = from; n < from + count && Date.now() < until && failed.length < Number(process.env.HTML_FAILS ?? 8); n++, ran++) {
     seed = n * 7919 + 3
     made = 0
-    const src = anyPage()
+    const src = page()
     const done: string[] = []
     let d: Doc | undefined
     try {

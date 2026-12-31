@@ -50,6 +50,9 @@ const PUNCTUATION = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~'
 const isEscapable = (c: string | undefined) => !!c && PUNCTUATION.includes(c)
 const isSpaceOrTab = (c: string | undefined) => c === ' ' || c === '\t'
 
+/** an attribute's value as HTML reads it: its character references */
+export const unescapeAttribute = (s: string): string => (s.includes('&') ? s.replace(/&(?:#\w+|\w+);/g, (m) => reference(m, 0)?.text ?? m) : s)
+
 const ENTITY = /&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|([a-zA-Z][a-zA-Z0-9]{1,31}));/y
 
 /** the character reference that starts at `i`: what it stands for and where it ends */
@@ -446,6 +449,9 @@ const MARKS = /[\n`\\&<[\]*_~$@!]|:\/\/|www\./i
 /** the raw HTML the viewer reads as formatting, where each has its other end (`<sup>` and `<sub>`: Markdown has no marks for them) */
 export const TAG = /^<\/?(strong|em|del|sup|sub)>$/
 
+/** elements whose content is no text of the document */
+const WHOLE = /^<(script|style|iframe|noembed|noframes|noscript|template|textarea|title|xmp)(?=[ \t\n/>])/i
+
 /** the inline nodes of a block's text; `tags`: the tags of TAG are nodes of their own; `head`: a heading or a cell, where no footnote is defined */
 export function parseInline(s: string, refs: References, math: MathMode, tags = false, made?: Construct[], head = false): Inline[] {
   const note = (kind: Construct['kind'], from: number, to: number, shown = s.slice(from, to), target?: string): Construct | undefined => {
@@ -457,6 +463,10 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
   if (!MARKS.test(s)) return s ? [{ t: 'text', text: s }] : []
   const n = s.length
   const items: Item[] = []
+  // (`<sup id="a">` or `<SUP>` and a plain `</sup>` are two ends of one element: all tags of such a name are read as HTML)
+  const written = new Set<string>()
+  if (tags) for (const [t, name] of s.matchAll(/<\/?(strong|em|del|sup|sub)(?=[ \t\n/>])[^<>]*>/gi)) if (!TAG.test(t)) written.add(name.toLowerCase())
+  const plainTag = (t: string) => TAG.test(t) && !written.has(TAG.exec(t)![1])
   const text = (t: string, c?: Construct) => {
     items.push({ t: 'text', text: t, ...(c ? { made: c } : {}) })
   }
@@ -482,6 +492,20 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
   }
 
   const html = htmlReader(s)
+  // where the end tag of each of the elements read whole was last found
+  const ends = new Map<string, { at: number; to: number }>()
+  const wholeEnd = (from: number, end: number): number => {
+    const name = WHOLE.exec(s.slice(from, from + 10))?.[1].toLowerCase()
+    if (!name || s[end - 2] === '/') return end
+    let found = ends.get(name)
+    if (!found || (found.at >= 0 && found.at < end)) {
+      const close = new RegExp(`</${name}[ \\t\\n]*>`, 'gi')
+      close.lastIndex = end
+      const m = close.exec(s)
+      ends.set(name, (found = m ? { at: m.index, to: close.lastIndex } : { at: -1, to: -1 }))
+    }
+    return found.at < 0 ? end : found.to
+  }
 
   let last: Delimiter | null = null
   let order = 0
@@ -677,11 +701,14 @@ export function parseInline(s: string, refs: References, math: MathMode, tags = 
       } else {
         const end = html(i)
         // (one with no end here may still begin a block of HTML to another reader, at the start of a line)
-        const c = end > 0 ? note(TAG.test(s.slice(i, end)) ? 'tag' : 'html', i, end) : undefined
-        if (end < 0 && /[a-zA-Z!?/]/.test(s[i + 1] ?? '')) note('html', i, Math.min(n, i + 12))
-        if (tags && end > 0 && TAG.test(s.slice(i, end))) items.push({ t: 'text', text: s.slice(i, end), tag: true })
-        else text(end < 0 ? '<' : s.slice(i, end), TAG.test(s.slice(i, end)) ? undefined : c)
-        i = end < 0 ? i + 1 : end
+        // (a script, a style, a frame: none of what it holds is text, and all of it is one piece)
+        const to = tags && end > 0 ? wholeEnd(i, end) : end
+        const c = to > 0 ? note(plainTag(s.slice(i, to)) ? 'tag' : 'html', i, to) : undefined
+        if (to < 0 && /[a-zA-Z!?/]/.test(s[i + 1] ?? '')) note('html', i, Math.min(n, i + 12))
+        if (tags && to > 0 && plainTag(s.slice(i, to))) items.push({ t: 'text', text: s.slice(i, to), tag: true })
+        else if (tags && c) items.push({ t: 'html', lit: c.lit, made: c })
+        else text(to < 0 ? '<' : s.slice(i, to), c && c.kind !== 'tag' ? c : undefined)
+        i = to < 0 ? i + 1 : to
       }
     } else if (c === '!') {
       if (s[i + 1] === '[' && !(refs.notes && marked(s, i + 1, refs))) {

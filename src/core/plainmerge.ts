@@ -170,6 +170,7 @@ function fileUnit(p: ImportPara, page: RunSet): Unit {
   for (const r of p.runs) {
     const look = lookSet({ ...page, ...r.set }, r.href ?? undefined, h)
     if (r.math) chars.push({ t: '\uFFFC', look: NO_LOOK, math: r.math })
+    else if (r.away) chars.push({ t: '\uFFFC', look: picLook(r.away.linked ? r.href : undefined), img: { url: '', key: '', alt: r.away.alt ?? '', w: 0, h: 0 } })
     else if (r.picture) chars.push({ t: '\uFFFC', look: picLook(r.href), img: { url: '', key: pictureKey(bytesBase64(r.picture.data)), alt: r.picture.alt ?? '', w: 0, h: 0 } })
     else {
       const ch = charOf(look)
@@ -357,6 +358,12 @@ interface FilePara {
   /** the stretch of the source that holds what the paragraph shows */
   cs: number
   ce: number
+  /**
+   * The elements below its own that the stretch begins in, and those it ends in, the outermost first: such a one holds a
+   * block as well, and is not in the stretch whole (`<a><div>…</div>text</a> more`)
+   */
+  enter: LElement[]
+  exit: LElement[]
   p: PastedPara
 }
 
@@ -403,10 +410,10 @@ const endOf = (n: LNode) => (n.nodeType === 3 ? (n as LText).segs[(n as LText).s
 /** elements that are a paragraph themselves when they hold one and nothing else; in any other it is text in a box */
 const OWNS = /^(?:P|H[1-6]|PRE|DIV|LI|DT|DD)$/
 
-function readFile(src: string): File {
+function readFile(src: string, away = false): File {
   const from = new Map<Inline, LNode>()
-  const { root, paras } = readPage(src, from)
-  const imported = importParas(paras, { levels: true })
+  const { root, paras } = readPage(src, from, away)
+  const imported = importParas(paras, { levels: true, away })
   const page = pageLook(root)
   const layout = new Set<number>()
   const pids = new Map<ImportPara, number>()
@@ -430,7 +437,7 @@ function readFile(src: string): File {
       if (p.table) {
         const el = p.el!
         const table: FileTable = { el, pid: -(tables.length + 1), rows: [] }
-        const para: FilePara = { pid: table.pid, table, unit: tableUnit(tables.length), el, own: true, atom: true, cs: el.from, ce: el.to, p }
+        const para: FilePara = { pid: table.pid, table, unit: tableUnit(tables.length), el, own: true, atom: true, cs: el.from, ce: el.to, enter: [], exit: [], p }
         tables.push(table)
         box.paras.push(para)
         p.table.forEach((row, r) =>
@@ -451,6 +458,9 @@ function readFile(src: string): File {
       if (nodes.length) {
         el = nodes[0].parent!
         while (el.parent && el !== box.el && !isBlock(el) && !blocky.has(el)) el = el.parent
+        // (its line may go on behind the element it began in, where that holds a block too: `<a><div>…</div>text</a> more`)
+        const last = nodes[nodes.length - 1]
+        while (el.parent && el !== box.el && !within(last.parent, el)) el = el.parent
       } else if (p.atom) el = p.el!
       // (a line made by a `<br>` alone, in an element that holds no block: the box around it)
       else if (p.br) while (el.parent && el !== box.el && el !== body && !isBlock(el) && !blocky.has(el)) el = el.parent
@@ -458,7 +468,7 @@ function readFile(src: string): File {
       let item: LElement | undefined
       if (unit.list) for (item = p.el ?? el; item && item.tagName !== 'LI'; item = item.parent);
       count.set(el, (count.get(el) ?? 0) + 1)
-      const para: FilePara = { pid: pids.get(units[i])!, unit, el, item, own: false, atom: !!p.atom, cs: el.inner, ce: el.inner, p }
+      const para: FilePara = { pid: pids.get(units[i])!, unit, el, item, own: false, atom: !!p.atom, cs: el.inner, ce: el.inner, enter: [], exit: [], p }
       found.push(para)
       box.paras.push(para)
     })
@@ -476,23 +486,39 @@ function readFile(src: string): File {
       f.ce = f.el.innerEnd
       // (an element the file does not close: the line breaks before what follows are not of it)
       while (f.el.to === f.el.innerEnd && f.ce > f.cs && ' \t\r\n'.includes(src[f.ce - 1])) f.ce--
-    } else if (f.p.runs.length) {
-      const top = (r: Inline) => {
-        let n: LNode = from.get(r)!
-        while (n.parent !== f.el) n = n.parent!
-        return n
-      }
-      f.cs = startOf(top(f.p.runs[0]))
-      f.ce = endOf(top(f.p.runs[f.p.runs.length - 1]))
+      continue
+    }
+    // (an element that holds a block as well holds more than this paragraph)
+    const top = (n: LNode) => {
+      while (n.parent && n.parent !== f.el && !blocky.has(n.parent)) n = n.parent
+      return n
+    }
+    const around = (n: LNode) => {
+      const out: LElement[] = []
+      for (let a = n.parent; a && a !== f.el; a = a.parent) out.unshift(a)
+      return out
+    }
+    if (f.p.runs.length) {
+      const first = top(from.get(f.p.runs[0])!)
+      const last = top(from.get(f.p.runs[f.p.runs.length - 1])!)
+      f.cs = startOf(first)
+      f.ce = endOf(last)
+      f.enter = around(first)
+      f.exit = around(last)
     }
     // The `<br>` that ends the paragraph's last line is of it, where its element holds others too: what is typed, put
     // after it or removed stands where the line does. A line made by one alone is that `<br>`.
-    if (!f.own && f.p.br) {
-      let n: LElement = f.p.br
-      while (n.parent && n.parent !== f.el) n = n.parent
-      if (n.parent !== f.el || (n !== f.p.br && (isBlock(n) || blocky.has(n)))) continue
-      if (!f.p.runs.length) f.cs = n.from
-      f.ce = Math.max(f.ce, n.to)
+    if (f.p.br) {
+      const n = top(f.p.br) as LElement
+      if (!within(n.parent, f.el) || (n !== f.p.br && (isBlock(n) || blocky.has(n)))) continue
+      if (!f.p.runs.length) {
+        f.cs = n.from
+        f.enter = around(n)
+      }
+      if (n.to > f.ce) {
+        f.ce = n.to
+        f.exit = around(n)
+      }
     }
   }
   const eol = /\r\n/.test(src) ? '\r\n' : /\r/.test(src) && !/\n/.test(src) ? '\r' : '\n'
@@ -522,6 +548,8 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
   // `<br>`, inside them)
   for (let a = f.p.br?.parent; a && a !== f.el; a = a.parent) shown.add(a)
   const pre = inPre(f.el)
+  /** the elements that are in the paragraph's stretch in part */
+  const parts = new Set([...f.enter, ...f.exit])
   const zero = (s: number, e: number, chain: LElement[]) => {
     if (e > s) out.push({ t: '', s, e, chain })
   }
@@ -581,6 +609,13 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
   const walk = (el: LElement, chain: LElement[], start: number, end: number) => {
     let pos = start
     for (const k of el.childNodes) {
+      if (parts.has(k as LElement)) {
+        const child = k as LElement
+        zero(pos, child.from, chain)
+        walk(child, [...chain, child], Math.max(start, child.inner), Math.min(end, child.innerEnd))
+        pos = Math.min(end, child.to)
+        continue
+      }
       // (a text may go on past the paragraph: white space the file leaves to what follows)
       const s = k.nodeType === 3 ? Math.max(startOf(k), start) : startOf(k)
       const e = k.nodeType === 3 ? Math.min(endOf(k), end) : endOf(k)
@@ -688,11 +723,19 @@ class Writer {
     return attrs.every((a) => (el.tagName === 'A' ? a === 'href' : a === 'style' || a === 'color' || a === 'face'))
   }
 
-  /** the leaves as source: each element opened where its first leaf is and closed after its last */
-  write(leaves: Leaf[], after: number): string {
+  /** what ends the elements a stretch begins in, and begins those it ends in again: between the two, it stands in none */
+  apart(f: { enter: LElement[]; exit: LElement[] }): [string, string] {
+    return [this.write([], -1, { enter: f.enter, exit: [] }), f.exit.map((el) => this.without(el)).join('')]
+  }
+
+  /**
+   * The leaves as source: each element opened where its first leaf is and closed after its last. `part`: the elements
+   * that are open before the first, and those that are to be after the last.
+   */
+  write(leaves: Leaf[], after: number, part?: { enter: LElement[]; exit: LElement[] }): string {
     const { src } = this.file
-    const open: LElement[] = []
-    const used = new Set<LElement>()
+    const open: LElement[] = [...(part?.enter ?? [])]
+    const used = new Set<LElement>(open)
     let out = ''
     /** whether the file ends the element without a tag here, as it did: `same` elements stay open, `then` begins */
     const implied = (el: LElement, next: number, same: number, then: LElement | undefined) => {
@@ -711,18 +754,22 @@ class Writer {
       // (an end tag the file leaves out is written when something else follows than did)
       else if (!implied(el, next, same, then)) out += `</${this.name(el.tagName.toLowerCase())}>`
     }
-    for (const leaf of leaves) {
+    /** ends and begins elements until those open are `chain` */
+    const go = (chain: LElement[], next: number) => {
       let same = 0
-      while (same < open.length && open[same] === leaf.chain[same]) same++
-      while (open.length > same) close(leaf.s, same, leaf.chain[same])
-      for (const el of leaf.chain.slice(same)) {
+      while (same < open.length && open[same] === chain[same]) same++
+      while (open.length > same) close(next, same, chain[same])
+      for (const el of chain.slice(same)) {
         out += used.has(el) ? this.without(el) : this.tag(el)
         used.add(el)
         open.push(el)
       }
+    }
+    for (const leaf of leaves) {
+      go(leaf.chain, leaf.s)
       out += leaf.raw ?? src.slice(leaf.s, leaf.e)
     }
-    while (open.length) close(after, 0)
+    go(part?.exit ?? [], after)
     return out
   }
 
@@ -1414,10 +1461,10 @@ class Edits {
     return this.byPid.get(d.from ?? 0) ?? this.byPid.get(d.pid) ?? (origin && this.paras[origin.i])
   }
 
-  content(j: number, el: LElement | undefined, after: number): string {
+  content(j: number, el: LElement | undefined, after: number, part?: FilePara): string {
     const model = el ?? this.model(j)?.el ?? this.w.file.body ?? this.w.file.root
     const pre = inPre(model)
-    return this.w.write(contentOf(this.w, this.doc, this.plan, j, ctxOf(model), pre, this.all.has(this.doc[j]), this.leavesOf), after)
+    return this.w.write(contentOf(this.w, this.doc, this.plan, j, ctxOf(model), pre, this.all.has(this.doc[j]), this.leavesOf), after, part)
   }
 
   /** a paragraph of the document as an element of its own */
@@ -1644,6 +1691,7 @@ class Edits {
    * `group`: paragraphs of the document and of the file, those of the file siblings one after another.
    */
   private relist(group: [number, FilePara][], next: number | undefined) {
+    const { w } = this
     const first = group[0][1]
     const last = group[group.length - 1][1]
     const items = group.map(([j, f]) => this.written(j, f))
@@ -1673,7 +1721,7 @@ class Edits {
     } else if (same(after) && comesTo) {
       this.before(lis(after!)[0]?.from ?? after!.inner, lis(after!)[0]?.from, html)
       for (const [, f] of group) this.removeElement(f.el)
-    } else this.put(from, to, this.wrap(items, sep).join(sep))
+    } else this.put(from, to, w.apart(first)[0] + this.wrap(items, sep).join(sep) + w.apart(last)[1])
   }
 
   /**
@@ -1755,42 +1803,60 @@ class Edits {
       this.put(list.from, list.from + list.tagName.length + 1, `<${tag}${olSays(first?.num, first?.p?.marker?.num?.fmt)}`)
       if (list.to > list.innerEnd) this.put(list.innerEnd, list.to, `</${tag}>`)
     }
+    // Texts of one element, one before and one behind what is gone (`<div>one<p>gone</p>two</div>`), would run together:
+    // the second one is an element of its own then
+    const apart = new Set<number>()
+    paras.forEach((f, i) => {
+      const before = of[i] >= 0 && of[i] ? home[of[i] - 1] : -1
+      const b = paras[before]
+      if (b && before < i - 1 && b.el === f.el && ![b, f].some((x) => x.own || x.atom || x.table || x.unit.h)) apart.add(i)
+    })
     // what stays in its place
     home.forEach((i, j) => {
       const f = paras[i]
-      if (i < 0 || p.kept[j] || (relisted.has(j) && !this.asItStands && !(f.item && !f.atom))) return
-      const { h } = doc[j].unit
-      let inner = this.content(j, f.el, f.ce)
+      if (i < 0 || (p.kept[j] && !apart.has(i)) || (relisted.has(j) && !this.asItStands && !(f.item && !f.atom))) return
+      const u = doc[j].unit
+      const { h } = u
+      const moved = u.al !== f.unit.al || u.ind !== f.unit.ind
+      // the element that is the paragraph, when one is
+      const whole = f.own || (!!f.unit.h && /^H[1-6]$/.test(f.el.tagName))
+      // (an item that leaves its list and is its own element: its tags are made with the list's)
+      const gone = relisted.has(j) && !this.asItStands && f.el === f.item
+      const tagged = h !== f.unit.h && !(this.asItStands && relisted.has(j))
+      const own = /^(?:H[1-6]|P|DIV|PRE)$/.test(f.el.tagName) && (f.own || !!f.unit.h)
+      // text in a box of others: an element of its own makes it the heading it is, or stands it where it is to
+      const tag = w.name(h ? `h${h}` : 'p')
+      const line = w.name('p')
+      const [box, unbox] =
+        gone ? ['', '']
+        : tagged && !own ? [`<${tag}>`, `</${tag}>`]
+        : (moved || apart.has(i)) && !whole && h === f.unit.h && f.ce > f.cs ? [moved ? w.placed(element('P', '', 0, 0), `<${line}>`, u) : `<${line}>`, `</${line}>`]
+        : ['', '']
+      const part = f.enter.length || f.exit.length ? f : undefined
+      let inner = this.content(j, f.el, f.ce, box ? undefined : part)
       // (a paragraph whose text is all deleted stays as an empty line, whatever it stands in; a cell that holds no other
       // is one without a `<br>`)
       const alone = paras.length === 1 && /^T[DH]$/.test(f.el.tagName)
       if (!doc[j].unit.chars.length && f.unit.chars.length && !f.atom && !alone && showsNothing(inner)) inner = inner.replace(/\s*$/, (end) => `<${w.name('br')}>${end}`)
+      if (box && part) {
+        const [end, begin] = w.apart(part)
+        inner = end + box + inner + unbox + begin
+      }
       if (inner !== this.src.slice(f.cs, f.ce)) this.put(f.cs, f.ce, inner)
-      // (an item that leaves its list and is its own element: its tags are made with the list's)
-      if (relisted.has(j) && !this.asItStands && f.el === f.item) return
-      const u = doc[j].unit
-      const moved = u.al !== f.unit.al || u.ind !== f.unit.ind
-      // the element that is the paragraph, when one is
-      const whole = f.own || (!!f.unit.h && /^H[1-6]$/.test(f.el.tagName))
+      if (gone) return
       if (moved && whole) {
         const start = this.src.slice(f.el.from, f.el.inner)
         const now = w.placed(f.el, start, u)
         const at = f.el.tagName.length + 1
         if (now !== start) this.put(f.el.from + at, f.el.inner, now.slice(at))
       }
-      // (text in a box of others: an element of its own stands it where it is to)
-      if (moved && !whole && h === f.unit.h && f.ce > f.cs) {
-        this.put(f.cs, f.cs, w.placed(element('P', '', 0, 0), `<${w.name('p')}>`, u), -0.5)
-        this.put(f.ce, f.ce, `</${w.name('p')}>`, 0.5)
+      if (box && !part) {
+        this.put(f.cs, f.cs, box, -0.5)
+        this.put(f.ce, f.ce, unbox, 0.5)
       }
-      if (h === f.unit.h || (this.asItStands && relisted.has(j))) return
-      const tag = w.name(h ? `h${h}` : 'p')
-      if (/^(?:H[1-6]|P|DIV|PRE)$/.test(f.el.tagName) && (f.own || f.unit.h)) {
+      if (tagged && own) {
         this.put(f.el.from, f.el.from + f.el.tagName.length + 1, `<${tag}`)
         this.put(f.el.innerEnd, f.el.to, `</${tag}>`)
-      } else {
-        this.put(f.cs, f.cs, `<${tag}>`, -0.5)
-        this.put(f.ce, f.ce, `</${tag}>`, 0.5)
       }
     })
     // what is written anew where it stands: those side by side together
@@ -1835,7 +1901,7 @@ class Edits {
       const rest = moved.has(i) || to?.size || f.atom ? [] : this.leavesOf(i).filter((l) => !l.t)
       // (the `<br>` of an empty line goes with it)
       if (rest.some((l) => /^<(?!br[\s/>])/i.test(this.src.slice(l.s, l.e).trim()))) {
-        this.put(f.cs, f.ce, w.write(rest, f.ce))
+        this.put(f.cs, f.ce, w.write(rest, f.ce, f))
       } else if (f.table && paras.some((g, k) => of[k] >= 0 && !g.table && within(g.el, f.el))) {
         // (its caption stays in the document: the rows go, the table and the caption stay)
         for (const row of f.table.rows) if (row.length) this.removeElement(row[0].el.parent!)
@@ -1856,7 +1922,8 @@ class Edits {
           }
         }
         this.blocks.add(f.el)
-        if (f.ce > f.cs) this.remove(f.cs, f.ce)
+        if (f.enter.length || f.exit.length) this.put(f.cs, f.ce, w.write([], f.ce, f))
+        else if (f.ce > f.cs) this.remove(f.cs, f.ce)
       }
     })
     this.emptied()
@@ -1918,8 +1985,8 @@ function inOrder(paras: FilePara[], out: FilePara[] = []): FilePara[] {
 }
 
 /** the paragraphs of the document that the text does not read as, and those it reads as that the document has not */
-function wrong(text: string, doc: DocPara[]): { bad: DocPara[]; extra: Unit[]; root: LElement } {
-  const read = readFile(text)
+function wrong(text: string, doc: DocPara[], away: boolean): { bad: DocPara[]; extra: Unit[]; root: LElement } {
+  const read = readFile(text, away)
   const got = inOrder(read.paras)
     .map((f) => [reading(f.unit), f.unit] as const)
     .filter(([r]) => r)
@@ -1939,8 +2006,8 @@ const itemKey = (u: Unit) => `${u.h}${u.list}\u0001${u.chars.map(content).join('
  * `text`, the lists around its items as deep as in the document `doc` (see htmllists.ts): the merge writes an item that
  * is new, or was set in or out, into the list beside it. `touched`: the items it did that with.
  */
-function levelled(text: string, doc: DocPara[], touched: Set<DocPara>): string {
-  const read = readFile(text)
+function levelled(text: string, doc: DocPara[], touched: Set<DocPara>, away: boolean): string {
+  const read = readFile(text, away)
   const paras = inOrder(read.paras)
   if (!touched.size && !paras.some((f) => f.unit.lv) && !doc.some((d) => d.unit.lv)) return text
   const m = matchItems(paras.map((f) => itemKey(f.unit)), doc.map((d) => (d.table ? '' : itemKey(d.unit))))
@@ -2193,7 +2260,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
       if (!was || unitKey(was[1].unit) !== unitKey(d.unit)) continue
       const f = was[1]
       if (f.unit.list) continue
-      d.source = f.own ? src.slice(f.el.from, f.el.to) : `<${w.name('p')}>${src.slice(f.cs, f.ce)}</${w.name('p')}>`
+      d.source = f.own ? src.slice(f.el.from, f.el.to) : `<${w.name('p')}>${f.enter.map((el) => w.without(el)).join('')}${src.slice(f.cs, f.ce)}${w.write([], -1, { enter: f.exit, exit: [] })}</${w.name('p')}>`
     }
   }
   const whole: DocPara[] = []
@@ -2250,10 +2317,15 @@ export const firstWords = (paras: Paragraph[]): string[] => paras.map((p) => wor
  * pictures by the part that holds them, as data: URLs; `table`: the elements of a table made in the editor. `opened`:
  * the document `source` opens as, which tells its pictures in `blocks` (without it, a picture changed is written anew).
  */
-export function mergeSource(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string> = new Map(), opened: Block[] = []): SavedHtml {
-  const file = readFile(source)
+export function mergeSource(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string> = new Map(), opened: Block[] = [], away = false): SavedHtml {
+  const file = readFile(source, away)
   file.pictures = filePictures(file.boxes, file.from, opened)
   const { boxes, whole, structure, dropped, out } = align(file, blocks, images, table)
+  // (of Markdown, where an `<hr>` is a paragraph with a line under it: one that is new)
+  if (away) for (const [box, docs] of boxes) {
+    const has = new Set(box.paras.map((f) => f.pid))
+    for (const d of docs) if (d.p?.ps.bBottom && !d.unit.chars.length && !has.has(d.pid)) d.source = `<${file.upper ? 'HR' : 'hr'}>`
+  }
   const all = new Set<DocPara>()
   // (the items that were set in or out: nothing else may be changed)
   const levels = new Set<DocPara>()
@@ -2281,18 +2353,18 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
       }),
     )
     const text = spliced(source, splices)
-    return text === source && !levels.size ? text : levelled(text, whole, new Set([...touched, ...levels]))
+    return text === source && !levels.size ? text : levelled(text, whole, new Set([...touched, ...levels]), away)
   }
   let text = save()
   if (text === source) return { text, lost: [] }
   const gone = keptCheck(file, whole, dropped, out, levels)
-  let { bad, extra, root } = wrong(text, whole)
+  let { bad, extra, root } = wrong(text, whole, away)
   let lost = gone(text, root)
   if (bad.length) {
     // those are written from the document, inside the element they stand in
     for (const d of bad) all.add(d)
     const again = save()
-    const still = wrong(again, whole)
+    const still = wrong(again, whole, away)
     const without = still.bad.length < bad.length ? gone(again, still.root) : undefined
     if (without && without.length <= lost.length) [text, bad, extra, lost] = [again, still.bad, still.extra, without]
     else all.clear()
@@ -2301,7 +2373,7 @@ export function mergeSource(source: string, blocks: Block[], table: (t: Table) =
     // something of the file would go: the elements are left as they are
     asItStands = true
     const again = save()
-    const still = wrong(again, whole)
+    const still = wrong(again, whole, away)
     const without = gone(again, still.root)
     if (without.length < lost.length) {
       ;[text, bad, extra, lost] = [again, still.bad, still.extra, without]

@@ -127,6 +127,9 @@ function pagesText(pages: Page[]): PagesText {
   return out
 }
 
+/** a tag, a comment or another piece of raw HTML may stand in a Markdown text (an address in angle brackets is none) */
+const RAW_HTML = /<(?:[!?]|\/?[a-zA-Z][a-zA-Z0-9-]*(?=[\s/>]))/
+
 /** Format-agnostic engine; runs inside the worker (or directly, e.g. in tests). */
 export class Engine {
   private pkg?: OpcPackage
@@ -285,7 +288,7 @@ export class Engine {
     pkg.ownOrder = main.kind !== 'docx'
     const flavor = await pkg.flavor()
     const res: OpenResult = {
-      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
+      kind: main.kind, name, size, ...(start?.anew ? { readAnew: true as const } : {}), ...(imported === 'markdown' && this.plainText !== null && RAW_HTML.test(this.plainText) ? { readHtml: true as const } : {}), ...(start?.dates ? { dateColumns: start.dates.byOrder ? ('order' as const) : ('file' as const) } : {}), ...(from ? { from } : {}), ...(imported ? { imported } : {}), ...(undrawn ? { undrawn } : {}), ...(titles ? { titles } : {}), ...(language !== undefined ? { language } : {}), ...(converted ? { converted: converted.format } : {}),
       ...(this.odt ? { ext: 'odt' } : flavor ? { ext: flavor.ext } : {}),
       ...(encrypted ? { encrypted } : {}),
       ...(mail ? { mail: mail.info } : {}),

@@ -54,6 +54,9 @@ export interface SlideShare {
   tiles: number
 }
 
+/** the shape a picture is cut to (see `pictureShadow`) */
+type PictureCut = { name: string; inside: (u: number, v: number) => boolean }
+
 export const slideShare = (): SlideShare => ({ shadows: new Map(), painted: new Map(), tiles: 0 })
 
 const PT = 96 / 72
@@ -87,6 +90,12 @@ class SlideDrawer {
   under = { w: 0, h: 0 }
   /** tiles of tiled pictures drawn on this slide */
   private tiled = 0
+  /** of what is drawn, what the shadow and the glow of a group around it are made of, where that is not all of it */
+  private castBy = new WeakMap<DrawItem, DrawItem[]>()
+  /** the glows of groups, as the shadows of groups around them are made of them */
+  private glows = new WeakSet<DrawItem>()
+  /** the pictures drawn that may have transparent pixels */
+  private seeThrough = new WeakMap<DrawItem, { image: ImageData; w: number; h: number; flip: Matrix; cropped: boolean; cut?: PictureCut }>()
 
   constructor(private opts: SlideDrawOptions) {
     this.share = opts.share ?? slideShare()
@@ -97,9 +106,8 @@ class SlideDrawer {
   }
 
   /**
-   * Elements one over the other, those of a group with effects drawn as one. `bare` gets them without the groups'
-   * effects, which is what a group around them casts its own of: a shadow of the shadows too would double what is
-   * written at every level.
+   * Elements one over the other, those of a group with effects drawn as one. `bare` gets what a group around them casts
+   * its own of: them with their glows, but without the shadows of any of them, and without charts, as in PowerPoint.
    */
   async elements(els: SlideEl[], depth = 0, bare?: DrawItem[]): Promise<DrawItem[]> {
     const out: DrawItem[] = []
@@ -109,19 +117,68 @@ class SlideDrawer {
         if (!(el.t === 'shape' && el.unseen))
           for (const item of await this.element(el)) {
             out.push(item)
-            bare?.push(item)
+            bare?.push(...(this.castBy.get(item) ?? [item]))
           }
         continue
       }
       const members = els.slice(from, to)
       const held: DrawItem[] = []
       const items = await this.elements(members, depth + 1, held)
-      const box = boundsOf(members)
-      const own: DrawItem[] = [{ t: 'group', transform: translate(-box.x, -box.y), items: held }]
-      const under = [fx.shadow ? shadowItem(fx.shadow, own, box) : null, this.effects(fx.effects, own, box)].filter((i) => !!i)
-      if (under.length) out.push({ t: 'group', transform: translate(box.x, box.y), items: under })
+      // (in the group's own space, turned as it is, as a shape's effects are)
+      const box = boundsOf(members, fx.rot)
+      const own: DrawItem[] = [{ t: 'group', transform: fromBox(box), items: held }]
+      const light = this.glowOf(fx.effects)
+      const glow = light && (await this.groupCast(light, own, box, 'glow'))
+      if (glow) {
+        // The shadows of this group and of those around it are made of its glow too: one in fewer rings, and not of the
+        // glows in it (each group in a group would have some ten times as much to draw)
+        const plain = await this.groupCast(light, own, box, 'plain')
+        const item: DrawItem = { t: 'group', transform: boxMatrix(box), items: plain?.t === 'group' ? plain.items : [] }
+        this.glows.add(item)
+        held.unshift(item)
+      }
+      const under = [fx.shadow ? await this.groupCast(fx.shadow, own, box) : null, glow].filter((i) => !!i)
+      if (under.length) out.push({ t: 'group', transform: boxMatrix(box), items: under })
       for (const item of items) out.push(item)
       for (const item of held) bare?.push(item)
+    }
+    return out
+  }
+
+  /** the shadow `sh` of a group's `items`, or its glow; `plain`: a glow to make others of */
+  private async groupCast(sh: Shadow, items: DrawItem[], box: Box, as?: 'glow' | 'plain'): Promise<DrawItem | null> {
+    const plain = as === 'plain'
+    const c = parseColor(sh.c)
+    if (!c || c.a <= 0) return null
+    const clear: DrawItem[] = []
+    const cast = await this.casting(items, { color: { ...c, a: 1 }, blur: sh.blur, clear, plain }, IDENTITY, 1)
+    // (a picture made for a shadow is no outline another could be made of)
+    return shadowItem(sh, cast, box, { clear: plain ? [] : clear, glow: !!as, most: plain ? 4 : 8 })
+  }
+
+  /**
+   * `items` without the pictures that have transparent pixels: these go to `clear`, each as the shadow of what it shows
+   * (see `pictureShadow`)
+   */
+  private async casting(items: DrawItem[], sh: { color: Rgba; blur: number; clear: DrawItem[]; plain: boolean }, m: Matrix, opacity: number): Promise<DrawItem[]> {
+    const out: DrawItem[] = []
+    for (const it of items) {
+      if (sh.plain && this.glows.has(it)) continue
+      if (it.t !== 'group') {
+        out.push(it)
+        continue
+      }
+      const at = it.transform ? multiply(it.transform, m) : m
+      const a = opacity * (it.opacity ?? 1)
+      const pic = this.seeThrough.get(it)
+      if (pic) {
+        const made = await this.shadowOf(pic.image, sh.color, sh.blur, pic.w, pic.h, pic.cut)
+        if (made !== 'opaque') {
+          if (made && !pic.cropped) sh.clear.push({ t: 'group', transform: multiply(pic.flip, at), ...(a < 1 ? { opacity: a } : {}), items: [{ t: 'image', image: made.image, x: made.x, y: made.y, w: made.w, h: made.h }] })
+          continue
+        }
+      }
+      out.push({ ...it, items: await this.casting(it.items, sh, at, a) })
     }
     return out
   }
@@ -140,16 +197,23 @@ class SlideDrawer {
         const h = Math.max(1, Math.round(el.box.h))
         try {
           const items = await svgItems(renderChart(el.model, w, h), this.opts.fonts, { width: el.box.w, height: el.box.h, onMissing: (f) => this.missing(f) })
-          return [{ t: 'group', transform: boxMatrix(el.box), items }]
+          const out: DrawItem = { t: 'group', transform: boxMatrix(el.box), items }
+          // (as in PowerPoint, no part of the shadow and the glow of a group)
+          this.castBy.set(out, [])
+          return [out]
         } catch (e) {
           this.warn(`A chart could not be drawn: ${(e as Error).message}`)
           return []
         }
       }
       case 'diagram': {
-        const items = await this.elements(el.els)
+        const bare: DrawItem[] = []
+        const items = await this.elements(el.els, 0, bare)
         const at = fitDiagram(el)
-        return [{ t: 'group', transform: boxMatrix(el.box), items: [{ t: 'group', transform: multiply(scale(at.k), translate(at.x, at.y)), items }] }]
+        const placed = (items: DrawItem[]): DrawItem => ({ t: 'group', transform: boxMatrix(el.box), items: [{ t: 'group', transform: multiply(scale(at.k), translate(at.x, at.y)), items }] })
+        const out = placed(items)
+        this.castBy.set(out, [placed(bare)])
+        return [out]
       }
       case 'placeholder':
         this.warn(`${el.label} is not drawn in a PDF`)
@@ -161,7 +225,7 @@ class SlideDrawer {
    * `pictureShadow`, worked out once for a picture drawn the same way again (on this slide, or on another slide of
    * the same export): unpacking the picture is most of the work, and a picture of a layout is on every slide
    */
-  private shadowOf(image: ImageData, color: Rgba, blur: number, w: number, h: number, cut?: { name: string; inside: (u: number, v: number) => boolean }): Promise<PictureShadow | 'opaque' | null> {
+  private shadowOf(image: ImageData, color: Rgba, blur: number, w: number, h: number, cut?: PictureCut): Promise<PictureShadow | 'opaque' | null> {
     if (!image.key) return pictureShadow(image, color, blur, w, h, cut)
     const key = `${image.key}\n${w}x${h}:${blur}:${cut?.name ?? 'all'}:${color.r},${color.g},${color.b},${color.a}`
     let p = this.share.shadows.get(key)
@@ -277,7 +341,7 @@ class SlideDrawer {
   private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
     const placed = multiply(flip, boxMatrix(box))
     // (a flip is its own inverse)
-    const back = multiply(multiply(translate(-box.x, -box.y), rotate(-(box.rot ?? 0), box.w / 2, box.h / 2)), flip)
+    const back = multiply(fromBox(box), flip)
     const at = transformPath(d, placed)
     const slide = { x: 0, y: 0, ...this.under }
     return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
@@ -338,7 +402,9 @@ class SlideDrawer {
     const shadow = el.shadow ? shadowItem(el.shadow, cast, box) : null
     const glow = shapeItems.length ? this.effects(el.effects, [items[0]], box) : null
     items.push(...text)
-    return [{ t: 'group', transform: boxMatrix(box), items: [...(shadow ? [shadow] : []), ...(glow ? [glow] : []), ...items] }]
+    const out: DrawItem = { t: 'group', transform: boxMatrix(box), items: [...(shadow ? [shadow] : []), ...(glow ? [glow] : []), ...items] }
+    if (shadow || (!bare && text.length)) this.castBy.set(out, [{ ...out, items: [...(glow ? [glow] : []), ...cast] }])
+    return [out]
   }
 
   private async picture(el: Extract<SlideEl, { t: 'pic' }>): Promise<DrawItem[]> {
@@ -349,6 +415,7 @@ class SlideDrawer {
     const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
     const outline = pictureOutline(el, box.w, box.h)
     const clips = outline ? outline.areas.map((d) => transformPath(parsePath(d), flip)) : [rectPath(0, 0, box.w, box.h)]
+    let shadow: DrawItem | undefined
     // what lies under a see-through picture is as faint as it is: its shadow is the shadow of what is drawn
     const faded = (item: DrawItem): DrawItem => (el.fx?.alpha === undefined ? item : { t: 'group', opacity: el.fx.alpha, items: [item] })
     if (image) {
@@ -378,9 +445,9 @@ class SlideDrawer {
       const cast = el.shadow && tint && tint.a > 0 && !opaque(shown) && /^image\/(png|gif)$/.test(shown.type) ? await this.shadowOf(shown, tint, el.shadow.blur, box.w, box.h, cut) : null
       if (el.shadow && (opaque(shown) || cast === 'opaque')) {
         const frame = shadowItem(el.shadow, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
-        if (frame) items.push(faded(frame))
+        if (frame) shadow = faded(frame)
       } else if (el.shadow && cast && cast !== 'opaque' && !el.crop) {
-        items.push(faded({ t: 'group', transform: multiply(flip, shadowMatrix(el.shadow, box)), items: [{ t: 'image', image: cast.image, x: cast.x, y: cast.y, w: cast.w, h: cast.h }] }))
+        shadow = faded({ t: 'group', transform: multiply(flip, shadowMatrix(el.shadow, box)), items: [{ t: 'image', image: cast.image, x: cast.x, y: cast.y, w: cast.w, h: cast.h }] })
       }
       // (a JPEG is not unpacked to be made gray: a gray laid over it that keeps its lightness takes its colors)
       const gray = el.fx?.gray && shown === image && image.type === 'image/jpeg'
@@ -389,7 +456,9 @@ class SlideDrawer {
         const over: DrawItem[] = gray ? [{ t: 'path', d: clip, fill: { t: 'color', color: { r: 128, g: 128, b: 128, a: 1 } }, rule: 'evenodd', blend: 'color' }] : []
         return { t: 'group', clip, clipRule: 'evenodd', items: [pic, ...over] }
       })
-      items.push(faded(cuts.length === 1 ? cuts[0] : { t: 'group', items: cuts }))
+      const all: DrawItem = cuts.length === 1 ? cuts[0] : { t: 'group', items: cuts }
+      if (!opaque(shown) && /^image\/(png|gif)$/.test(shown.type)) this.seeThrough.set(all, { image: shown, w: box.w, h: box.h, flip, cropped: !!el.crop, cut })
+      items.push(faded(all))
     }
     if (el.stroke) {
       // a rectangle's is a CSS outline: around the box, outside it. A shape's runs along it
@@ -401,13 +470,21 @@ class SlideDrawer {
       }
     }
     const glow = this.effects(el.effects, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
-    return [{ t: 'group', transform: boxMatrix(box), items: glow ? [glow, ...items] : items }]
+    const lit = glow ? [glow] : []
+    const out: DrawItem = { t: 'group', transform: boxMatrix(box), items: [...lit, ...(shadow ? [shadow] : []), ...items] }
+    if (shadow) this.castBy.set(out, [{ ...out, items: [...lit, ...items] }])
+    return [out]
   }
 
   /** what a PDF draws of `effects` under `items`: the glow, as a shadow that stays in place and reaches `r` out */
   private effects(effects: Effects | undefined, items: DrawItem[], box: Box): DrawItem | null {
+    const glow = this.glowOf(effects)
+    return glow && shadowItem(glow, items, box)
+  }
+
+  private glowOf(effects: Effects | undefined): Shadow | null {
     if (effects?.soft || effects?.inner) this.warnOnce('Soft edges and inner shadows are not drawn in a PDF')
-    return effects?.glow ? shadowItem({ c: effects.glow.c, blur: 2 * effects.glow.r, dx: 0, dy: 0 }, items, box) : null
+    return effects?.glow ? { c: effects.glow.c, blur: 2 * effects.glow.r, dx: 0, dy: 0 } : null
   }
 
   /** the picture's pixels changed as the viewer's filter changes them: a PNG or GIF can be unpacked to do it */
@@ -485,6 +562,15 @@ class SlideDrawer {
         edge(cell.bb, x, y + h, x + w, y + h)
         edge(cell.bl, x, y, x, y + h)
         edge(cell.br, x + w, y, x + w, y + h)
+        for (const { side, at, stroke } of cell.pieces ?? []) {
+          if (side === 'bt' || side === 'bb') {
+            const [px, py] = [left(ci + at, 1), side === 'bt' ? y : y + h]
+            edge(stroke, px, py, px + (cols[ci + at] ?? 0), py)
+          } else {
+            const px = side === 'bl' ? x : x + w
+            edge(stroke, px, ys[ri + at], px, ys[ri + at + 1])
+          }
+        }
       }
     }
     return [{ t: 'group', transform: boxMatrix(el.box), items: [...fills, ...texts, ...borders] }]
@@ -786,6 +872,9 @@ function boxMatrix(b: Box): Matrix {
   return multiply(m, translate(b.x, b.y))
 }
 
+/** and back */
+const fromBox = (b: Box): Matrix => multiply(translate(-b.x, -b.y), rotate(-(b.rot ?? 0), b.w / 2, b.h / 2))
+
 /** `linear-gradient(Adeg, c p%, …)` / `radial-gradient(circle at X% Y%, …)` as the engine writes them, over `box` as CSS spans them */
 export function gradient(css: string, box: { x: number; y: number; w: number; h: number }): Paint | null {
   const stops = gradStops(css)
@@ -899,19 +988,23 @@ const MAX_TILES_ALL = 64 * MAX_TILES
 
 /**
  * An outer shadow behind `items` (box-local): their shape in the shadow's color, moved and scaled as the file says,
- * its blur drawn as rings that fade outwards (a PDF has no blur), the whole made as transparent as the color
+ * its blur drawn as rings that fade outwards (a PDF has no blur), the whole made as transparent as the color.
+ * `whole`: of a group, which casts one shadow, no darker where the shapes in it overlap; `clear`: the shadows of those of
+ * its pictures that are made as pictures (in the solid color). `glow`: letters have rings too; in a shadow, which would be
+ * a dark band, they are as they are and get paler the wider the blur. `most`: how many rings at most.
  */
-function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
+function shadowItem(sh: Shadow, items: DrawItem[], box: Box, whole?: { clear: DrawItem[]; glow: boolean; most: number }): DrawItem | null {
   const c = parseColor(sh.c)
-  if (!c || c.a <= 0 || !items.length) return null
+  const clear = whole?.clear.length ? whole.clear : undefined
+  if (!c || c.a <= 0 || !(items.length || clear)) return null
   const solid: Rgba = { ...c, a: 1 }
-  const flat = silhouette(items, solid)
-  if (!flat.length) return null
+  const flat = silhouette(items, solid, whole && !whole.glow ? sh.blur : 0)
+  if (!flat.length && !clear) return null
   // (a shadow only moved is the group moved; a changed one has its paths changed, so that its blur is not changed with them)
   const shape = slanted(sh) ? moved(flat, shadowMatrix(sh, box)) : flat
   const out: DrawItem[] = []
   if (sh.blur > 0.5) {
-    const steps = Math.max(2, Math.min(8, Math.round(sh.blur / 2)))
+    const steps = Math.max(2, Math.min(whole?.most ?? 8, Math.round(sh.blur / 2)))
     // the k-th ring from the outside makes k / (steps + 1) of the color where the rings lie over one another
     let prev = 0
     for (let k = 1; k <= steps; k++) {
@@ -919,10 +1012,13 @@ function shadowItem(sh: Shadow, items: DrawItem[], box: Box): DrawItem | null {
       const a = 1 - (1 - want) / (1 - prev)
       prev = want
       const spread = (sh.blur / 2) * (1 - (k - 1) / steps)
-      out.push(...rings(shape, { ...solid, a }, spread))
+      const grown = rings(shape, whole ? solid : { ...solid, a }, spread, whole?.glow)
+      if (whole && grown.length) out.push({ t: 'group', opacity: a, items: grown })
+      else out.push(...grown)
     }
   }
   out.push(...shape)
+  if (clear) out.push(...(slanted(sh) ? [{ t: 'group' as const, transform: shadowMatrix(sh, box), items: clear }] : clear))
   return { t: 'group', ...(slanted(sh) ? {} : { transform: shadowMatrix(sh, box) }), ...(c.a < 1 ? { opacity: c.a } : {}), items: out }
 }
 
@@ -943,9 +1039,9 @@ const alphaOf = (p: Paint) => (p.t === 'color' ? p.color.a : Math.max(0, ...p.st
 
 /**
  * what `items` cover, in one color, each part as transparent as it is (one that cannot be seen casts nothing):
- * pictures as their boxes, links left out
+ * pictures as their boxes, links left out. `blur`: letters are paler by it, as thin as they are
  */
-function silhouette(items: DrawItem[], c: Rgba): DrawItem[] {
+function silhouette(items: DrawItem[], c: Rgba, blur = 0): DrawItem[] {
   const out: DrawItem[] = []
   const as = (a: number) => ({ t: 'color' as const, color: { ...c, a: c.a * a } })
   for (const it of items) {
@@ -956,10 +1052,11 @@ function silhouette(items: DrawItem[], c: Rgba): DrawItem[] {
     } else if (it.t === 'text') {
       // (an `echo`: a copy and a search of the page have the text once)
       const a = it.paint ? alphaOf(it.paint) : Math.max(it.fill.a, it.outline?.color.a ?? 0)
-      if (a > 0) out.push({ ...it, fill: { ...c, a: c.a * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { ...it.outline, color: { ...c, a: c.a * it.outline.color.a } } } : {}), echo: true })
+      const pale = c.a * (blur > 0 ? Math.min(1, (it.size / 4 + (it.outline?.width ?? 0)) / blur) : 1)
+      if (a > 0) out.push({ ...it, fill: { ...c, a: pale * (it.fill.a > 0 || it.paint ? a : 0) }, paint: undefined, ...(it.outline ? { outline: { ...it.outline, color: { ...c, a: pale * it.outline.color.a } } } : {}), echo: true })
     } else if (it.t === 'image') out.push({ t: 'path', d: rectPath(it.x, it.y, it.w, it.h), fill: as(it.opacity ?? 1) })
     else if (it.t === 'group') {
-      const inner = silhouette(it.items, c)
+      const inner = silhouette(it.items, c, blur)
       if (!inner.length) continue
       // what a clip shows (a picture fill) casts its clip's shape: a path, which the blur's rings can grow past
       if (it.clip) out.push({ t: 'group', ...(it.transform ? { transform: it.transform } : {}), items: [{ t: 'path', d: it.clip, fill: { t: 'color', color: c }, ...(it.clipRule ? { rule: it.clipRule } : {}) }] })
@@ -970,17 +1067,19 @@ function silhouette(items: DrawItem[], c: Rgba): DrawItem[] {
   return out
 }
 
-/** the paths of a silhouette grown by `spread` px all round (a stroke as wide on both sides), in `c` */
-function rings(items: DrawItem[], c: Rgba, spread: number): DrawItem[] {
+/** the paths of a silhouette, with `letters` its text too, grown by `spread` px all round (a stroke as wide on both sides), in `c` */
+function rings(items: DrawItem[], c: Rgba, spread: number, letters = false): DrawItem[] {
   const out: DrawItem[] = []
   for (const it of items) {
     if (it.t === 'path') {
       // (as transparent as the part of the silhouette it grows)
       const k = { ...c, a: c.a * Math.max(it.fill ? alphaOf(it.fill) : 0, it.stroke ? alphaOf(it.stroke.paint) : 0) }
       out.push({ t: 'path', d: it.d, ...(it.fill ? { fill: { t: 'color', color: k } } : {}), ...(it.rule ? { rule: it.rule } : {}), stroke: { paint: { t: 'color', color: k }, width: (it.stroke?.width ?? 0) + 2 * spread, join: 'round', cap: 'round', ...(it.stroke?.dash && !it.fill ? { dash: it.stroke.dash } : {}) } })
-    }
-    else if (it.t === 'group') {
-      const inner = rings(it.items, c, spread)
+    } else if (it.t === 'text' && letters) {
+      const k = { ...c, a: c.a * Math.max(it.fill.a, it.outline?.color.a ?? 0) }
+      out.push({ ...it, fill: k, outline: { color: k, width: (it.outline?.width ?? 0) + 2 * spread } })
+    } else if (it.t === 'group') {
+      const inner = rings(it.items, c, spread, letters)
       if (inner.length) out.push({ ...it, items: inner })
     }
   }

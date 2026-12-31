@@ -45,7 +45,8 @@ describe('a Markdown file', () => {
     ['both, in a sentence, a heading, an item', '# E = mc<sup>2</sup>\n\n- H<sub>2</sub>O\n\nx<sup>a b</sup>\n', 'E = mc^2^ / H_2_O / x^a b^'],
     ['formatting in it and around it', '**m<sup>2</sup>** x<sup>*a*b</sup>\n', 'm^2^ x^a^^b^'],
     ['one in the other: the inner one', 'x<sup>a<sub>b</sub>c</sup>\n', 'x^a^_b_^c^'],
-    ['no other end, no start, another case, attributes: as typed', 'a<sup>b\n\na</sub>b\n\na<SUP>b</SUP>\n\na<sup id="1">b</sup>\n', 'a<sup>b / a</sub>b / a<SUP>b</SUP> / a<sup id="1">b</sup>'],
+    ['no other end, no start: as typed', 'a<sup>b\n\na</sub>b\n', 'a<sup>b / a</sub>b'],
+    ['in another case, with attributes, ends of two forms', 'a<SUP>b</SUP>\n\na<sup id="1">b</sup>\n\na<Sub>b</sub>\n', 'a^b^ / a^b^ / a_b_'],
     ['escaped and in code: text', 'a\\<sup>b</sup> `c<sup>2</sup>`\n', 'a<sup>b</sup> c<sup>2</sup>'],
   ] as const)
     test(`shows ${name}`, async () => expect(shown(await read(text))).toBe(want))
@@ -81,8 +82,9 @@ describe('a Markdown file', () => {
     expect((await edited(FILE, (d) => opInsert(d.ed, at('1', 4), ' <sup>1</sup>'))).text).toContain('last \\<sup\\>1\\</sup\\>')
   })
   test('in a block of HTML too', async () => {
-    const out = await edited('<div>\nalpha 2\n</div>\n', (d) => look('0', 12, 13, SUP, d))
-    expect(out).toEqual({ text: '<div>\nalpha <sup>2</sup>\n</div>\n', lost: [] })
+    // (the block is shown as a page shows it: `alpha 2`)
+    const out = await edited('<div>\nalpha 2\n</div>\n', (d) => look('0', 6, 7, SUP, d))
+    expect(out).toEqual({ text: '<div>\nalpha <sup>2</sup>\n</div>\n', lost: [], html: new Set([1]) })
   })
 })
 

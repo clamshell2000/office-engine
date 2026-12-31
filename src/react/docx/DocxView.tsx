@@ -49,9 +49,7 @@ import { cellPage, notesOnPages, numberedBlock, pageBlocks, styledOnPages } from
 import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
-import { saveMarkdown } from '../../core/markdown/save'
-import { plainer, saveHtml } from '../../core/htmlcheck'
-import { firstWords } from '../../core/plainmerge'
+import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
 import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
 import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
@@ -406,6 +404,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const [batch, setBatch] = useState(40)
   /** printing waits until the line starts of every paragraph a page cuts are read */
   const printWait = useRef<(() => void) | null>(null)
+  /** the document a Markdown file opened as, for its saves: read again from the file once, not at each */
+  const openedAs = useRef<{ file: string; blocks: Promise<Block[]> } | null>(null)
   /** how often in a row such rests were measured */
   const settling = useRef(0)
   /** the pages are laid out again before this render is painted: what depends on where things are waits for that */
@@ -1699,12 +1699,14 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       // a Markdown / HTML file edited here: what was not edited stays as the file has it
       // a Markdown file has its own save, from the file as it was opened; what it could not keep is said
       if (format === 'md' && base !== undefined) {
-        const { text, lost } = saveMarkdown(base, blocks, images)
-        // (a font, a size, a spacing: the file written is opened again, and what is not as shown is said)
-        if (text) {
-          const dropped = firstWords(plainer(blocks, (await client.call('text.reread', text, 'a.md')) as Block[]))
-          for (const at of dropped) if (!lost.some((l) => at.startsWith(l.at.replace('…', '')))) lost.push({ what: 'format', at })
+        const reopen = (text: string) => client.call('text.reread', text, 'a.md') as Promise<Block[]>
+        if (openedAs.current?.file !== base) {
+          const read = { file: base, blocks: reopen(base) }
+          openedAs.current = read
+          read.blocks.catch(() => openedAs.current === read && (openedAs.current = null))
         }
+        const opened = await openedAs.current!.blocks.catch(() => undefined)
+        const { text, lost } = await saveMarkdownFile(base, blocks, (t) => docxBodyHtml([t], images, 'file'), images, opened, reopen)
         if (lost.length) {
           // (the first few by name, so the toast stays readable)
           const said = lost.slice(0, 3).map((l) => str.docx.markdownLossAt(str.docx.markdownLoss[l.what], l.at))

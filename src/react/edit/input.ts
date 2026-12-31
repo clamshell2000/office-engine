@@ -1602,6 +1602,16 @@ export class RichInput {
     return !!this.composing
   }
 
+  /**
+   * the selection the document has: while an input method composes, what it began over (the last selection counts the
+   * letters composed, which are not in the document); of letters it took back itself, the end
+   */
+  get modelSel(): Sel | null {
+    const c = this.composing
+    if (!c) return this.lastSel
+    return this.takenBack ? caret(ordered(this.host, c)[1]) : c
+  }
+
   /** an input method is composing at `at` (or over it): for the document the caret is still there, though it moves with the text composed */
   composingAt(at: Pos): boolean {
     return !!this.composing && holds(this.composing, at)
@@ -2050,10 +2060,15 @@ export class RichInput {
     }
     if (focus === true && active !== root && !root.contains(active)) root.focus({ preventScroll: true })
     const s = getSel(root)
-    try {
-      s?.setBaseAndExtent(a[0], a[1], f[0], f[1])
-    } catch {
-      /* node vanished */
+    // (a selection set while the mouse is down ends the browser's drag: it begins anew at the pointer. So not where it is
+    // as asked already, and else its start is kept here for the rest of the drag: see `keepIn`)
+    if (!(s?.anchorNode === a[0] && s.anchorOffset === a[1] && s.focusNode === f[0] && s.focusOffset === f[1])) {
+      try {
+        s?.setBaseAndExtent(a[0], a[1], f[0], f[1])
+      } catch {
+        /* node vanished */
+      }
+      if (this.held && this.press && !this.press.off) this.press.base = sel.a
     }
     if (this.back && sameSel(sel, this.back)) this.whole = this.readSel()
     this.back = null

@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
 import { CollabHub, type HubConnection } from '../src/collab/hub'
-import { CSV_REV, DIAGRAM_REV, MARKDOWN_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
+import { CSV_REV, DIAGRAM_REV, MARKDOWN_HTML_REV, MARKDOWN_REV, needsRev, OPS_REV, type Batch, type ClientMsg, type HubMsg, type Snapshot } from '../src/collab/protocol'
 import { MemoryBlobStore, RoomStore } from '../src/collab/store'
 import { MemoryTransport } from '../src/collab/transport'
 import { docxHost } from '../src/collab/docx-host'
@@ -220,10 +220,19 @@ describe('a Markdown room stored before the file was read as CommonMark', () => 
   })
 })
 
+test('a Markdown file with HTML in it, and no other, says that it is read anew', async () => {
+  for (const [md, anew] of [['a<br>b\n', true], ['<!-- c -->\n', true], ['<div>\nx\n</div>\n', true], ['a <b>b</b>\n', true], ['see <http://a.test> and a < b\n', undefined]] as const) {
+    const doc = await DocumentClient.open(new File([md], 'a.md'), { worker: false })
+    expect([md, doc.info?.readHtml]).toEqual([md, anew])
+    doc.destroy()
+  }
+})
+
 describe('the documents a diagram is drawn into', () => {
   test('a client of a Markdown or diagram file needs the revision that draws them as now', () => {
     for (const imported of ['mermaid', 'plantuml', 'graphviz']) expect([imported, needsRev({ imported, kind: 'docx' })]).toEqual([imported, DIAGRAM_REV])
     expect(needsRev({ imported: 'markdown', kind: 'docx' })).toBe(MARKDOWN_REV)
+    expect(needsRev({ imported: 'markdown', kind: 'docx', readHtml: true })).toBe(MARKDOWN_HTML_REV)
     expect([DIAGRAM_REV, MARKDOWN_REV, OPS_REV].every((r) => r >= 77)).toBe(true)
   })
 })

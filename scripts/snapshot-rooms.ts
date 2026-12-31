@@ -204,14 +204,14 @@ async function rebuild(head: { epoch: string; name: string; type: string }, uplo
       try {
         const host = copy.kind === 'docx' ? await docxHost(copy) : undefined
         if (host) await docxWritten(host)
-        return await copy.call('save')
+        return { saved: await copy.call('save'), html: !!copy.info.readHtml }
       } finally {
         copy.destroy()
       }
     }
     // (a file that was only opened is saved as it is: what the new release reads of a converted one is its own to say)
     const check = async () => {
-      const why = await differs(saved, await opened(own))
+      const why = await differs(saved, (await opened(own)).saved)
       return why ? ` The new release does not show it as the old one did: ${why}.` : ''
     }
     if (client.info.imported !== 'markdown') return { files: [own], note: await check() }
@@ -223,9 +223,26 @@ async function rebuild(head: { epoch: string; name: string; type: string }, uplo
     const md = await markdownOf(client, host.st.blocks)
     const name = basename(head.name)
     const file = { name, data: new Blob([md]) }
-    const [shown, read] = [await words(saved), await words(await opened(file))]
-    const same = shown.length === read.length && shown.every(([w], i) => w === read[i][0])
-    if (!same) {
+    const now = await opened(file)
+    const [shown, read] = [await words(saved), await words(now.saved)]
+    const sameAs = (other: typeof read) => shown.length === other.length && shown.every(([w], i) => w === other[i][0])
+    if (!sameAs(read)) {
+      // (a release before revision 138 shows the HTML of the file as typed: its tags are words to it and none to this
+      // one. That the file holds every word is then said by the old release, which reads what it saved)
+      if (now.html) {
+        const again = await DocumentClient.open(new File([md], name), { worker })
+        try {
+          await written(await hostOf(again))
+          if (sameAs(await words(await again.call('save')))) {
+            return {
+              files: [file, own],
+              note: ` It is Markdown, as the old release saves it, with every word that release showed. The new release reads the HTML in it as HTML, where the old one showed the tags as typed. ${own.name}, beside it, is exactly what was shown (a Word file).`,
+            }
+          }
+        } finally {
+          again.destroy()
+        }
+      }
       const i = shown.findIndex(([w], n) => w !== read[n]?.[0])
       return {
         files: [own, file],
@@ -249,7 +266,9 @@ async function markdownOf(client: Awaited<ReturnType<typeof DocumentClient.open>
   const images = await pictureData(blocks, (t) => client.call('part', t) as Promise<Blob>)
   if (existsSync(`${release}/src/core/markdown/save.ts`)) {
     const { saveMarkdown } = await from<typeof import('../src/core/markdown/save')>('core/markdown/save.ts')
-    return saveMarkdown(source, blocks, images).text
+    // (what nobody edited is told by the document the file opens as, where the release's own Save does so)
+    const opened = await (client.call('text.reread', source, 'a.md') as Promise<Block[]>).catch(() => undefined)
+    return saveMarkdown(source, blocks, images, undefined, opened).text
   }
   // (0.23.1's way, which names the format)
   const { mergeSource } = await from<{ mergeSource: (source: string, format: 'markdown', blocks: Block[], write: (bs: Block[]) => string) => string | null }>('core/plainmerge.ts')

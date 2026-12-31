@@ -128,8 +128,8 @@ describe('#173: a file is shown as CommonMark and GitHub read it', () => {
     ['a picture in the file', `![dot](${PNG})\n`, ['p ▣']],
     ['indented code', '    indented code\n    line two\n', ['code indented code\nline two']],
     ['a list in a quote', '> quote line one\n> - item in quote\n', ['>p quote line one', '>•0 item in quote']],
-    // (open, on purpose: HTML in Markdown shows as typed, a comment too, so that who edits sees it)
-    ['HTML and a reference', '<!-- hidden comment -->\n\nx<br>y &copy;\n', ['p <!-- hidden comment -->', 'p x<br>y ©']],
+    // (HTML is read as GitHub reads it: see markdown-html.test.ts)
+    ['HTML and a reference', '<!-- hidden comment -->\n\nx<br>y &copy;\n', ['p x\ny ©']],
   ]
   for (const [name, md, want] of rows) test(name, () => expect(shown(md)).toEqual(want))
 
@@ -319,13 +319,24 @@ describe('any file', () => {
 
 const LIST = '# Head  #\n\n1. alpha\n1. bravo [site][r]\n1. charlie\n\n| a | b |\n|---|--:|\n| c | d |\n\n*   tail <!-- kept -->\n\n[r]: http://e.com "R"\n'
 
+/** the saved text reads as the document */
+async function reads(md: string, { text, lost }: { text: string; lost: string[] }, d: Doc) {
+  // (a block of HTML is one thing of a file, whose paragraphs units do not tell apart: the text opened again shows the same)
+  if (![md, text].some((x) => unitsOfSource(x).units.some((u) => u.k === 'html'))) return expect(meaning(text)).toEqual(held(d.st.blocks))
+  // (what is not kept is said)
+  if (lost.length) return
+  const again = await open(text)
+  const words = (x: Doc) => paragraphs(x).map(([, p]) => textOf(p).trim()).filter(Boolean)
+  expect(words(again)).toEqual(words(d))
+  again.client.destroy()
+}
 /** the file saved after `change`: it reads as the document, and returns it */
 async function changed(md: string, change: (d: Doc) => unknown) {
   const d = await open(md)
   await change(d)
   await d.settled()
   const out = await save(md, d)
-  expect(meaning(out.text)).toEqual(held(d.st.blocks))
+  await reads(md, out, d)
   d.client.destroy()
   return out
 }
@@ -570,13 +581,14 @@ describe('what stands in a paragraph goes where its text goes', () => {
       ['aaa\n\n![p](x.png) t\n', '\uFFFC t', 'aaa![p](x.png) t\n'],
       ['aaa\n\n![p](https://e.com/x.png) t\n', '\uFFFC t', 'aaa![p](https://e.com/x.png) t\n'],
       ['# Title\n\n![build](https://i.io/b.svg)\n', '\uFFFC', '# Title![build](https://i.io/b.svg)\n'],
-      ['aaa\n\nH<kbd>2</kbd>O\n', 'H<kbd>', 'aaaH<kbd>2</kbd>O\n'],
+      ['aaa\n\nH<kbd>2</kbd>O\n', 'H2O', 'aaaH<kbd>2</kbd>O\n'],
       ['aaa\n\nH<sub>2</sub>O\n', 'H2O', 'aaaH<sub>2</sub>O\n'],
       ['aaa\n\nsee <!-- c --> x\n', 'see', 'aaasee <!-- c --> x\n'],
       ['aaa\n\nsee [t](http://e.com "T")\n', 'see', 'aaasee [t](http://e.com "T")\n'],
       ['aaa\n\nsee [t][r]\n\n[r]: http://e.com\n', 'see', 'aaasee [t][r]\n\n[r]: http://e.com\n'],
       ['aaa\n\nsee &copy; x\n', 'see', 'aaasee &copy; x\n'],
-      ['<details>\n<summary>s</summary>\n\nbody\n\n</details>\n\nafter\n', '</details>', '<details>\n<summary>s</summary>\n\nbody</details>\n\nafter\n'],
+      // (the end of an element shows nothing and stays where it was: what is joined goes before it)
+      ['<details>\n<summary>s</summary>\n\nbody\n\n</details>\n\nafter\n', 'after', '<details>\n<summary>s</summary>\n\nbodyafter\n\n</details>\n'],
     ] as const)
       expect(await joined(md, word)).toEqual({ text: saved, lost: [] })
   })
@@ -597,7 +609,7 @@ describe('what stands in a paragraph goes where its text goes', () => {
   })
 
   test('what the user deleted is not reported', async () => {
-    for (const [md, word] of [['aaa <!-- c --> bbb\n', '<!-- c -->'], ['![logo](logo.png) our logo\n', '\uFFFC ']] as const) {
+    for (const [md, word] of [['aaa<br>bbb\n', '\n'], ['![logo](logo.png) our logo\n', '\uFFFC ']] as const) {
       const d = await open(md)
       const [pa, p] = find(d, word)
       const o = textOf(p).indexOf(word)
@@ -605,7 +617,7 @@ describe('what stands in a paragraph goes where its text goes', () => {
       await d.settled()
       const out = await save(md, d)
       expect(out.lost).toEqual([])
-      expect(out.text).not.toContain(md.startsWith('!') ? '![' : '<!--')
+      expect(out.text).not.toContain(md.startsWith('!') ? '![' : '<br>')
       d.client.destroy()
     }
   })
@@ -620,12 +632,12 @@ describe('what stands in a paragraph goes where its text goes', () => {
     }
   })
 
-  test('a comment edited, and written as it reads, is no loss', async () => {
+  test('a file of a comment only shows nothing, and what is typed is written beside it', async () => {
     const md = '<!-- old note -->\n'
     const d = await open(md)
-    opInsert(d.ed, at('0', 5), 'new ')
+    opInsert(d.ed, at('0', 0), 'new')
     await d.settled()
-    expect(await save(md, d)).toEqual({ text: '<!-- new old note -->\n', lost: [] })
+    expect(await save(md, d)).toEqual({ text: '<!-- old note -->\n\nnew\n', lost: [] })
     d.client.destroy()
   })
 })
@@ -788,21 +800,23 @@ describe('two of a like are told apart by where each came from, not by what it l
     expect(await after(md, link)).toEqual(as(md.replace('visit example.com', 'visit [example.com](http://example.com)')))
   })
 
-  test('a tag deleted beside the same tag written as text', async () => {
+  test('a line break deleted beside its tag written as text', async () => {
     const md = 'type \\<br> to break<br> now\n'
     const cut = (d: Doc) => {
       const [pa, p] = find(d, 'type')
-      const o = textOf(p).lastIndexOf('<br>')
-      opDelete(d.ed, { a: { pa, o }, f: { pa, o: o + 4 } })
+      const o = textOf(p).indexOf('\n')
+      opDelete(d.ed, { a: { pa, o }, f: { pa, o: o + 1 } })
     }
-    expect(await after(md, cut, list('type'))).toEqual(as('- type \\<br\\> to break now\n'))
+    // (as on a page, the space behind a `<br>` shows nothing)
+    expect(await after(md, cut, list('type'))).toEqual(as('- type \\<br\\> to breaknow\n'))
   })
 
   test('what is cut and pasted, or copied, takes where it came from along', async () => {
     const md = `a ![web](${B}) <!-- note --> b\n\nc\n`
     const paste = (cut: boolean) => async (d: Doc) => {
       const data = clipboard()
-      const s = select(d, '\uFFFC', '\uFFFC <!-- note -->'.length)
+      // (the picture through "b": the comment between them shows nothing)
+      const s = select(d, '\uFFFC', '\uFFFC  b'.length)
       d.ed.input.sel = () => s
       d.ed.copy(s, data, cut)
       await d.settled()
@@ -811,23 +825,23 @@ describe('two of a like are told apart by where each came from, not by what it l
       expect(d.ed.pasteRich(at(to[0], textOf(to[1]).length), data)).toBe(true)
       void [pa, p]
     }
-    const one = `![web](${B}) <!-- note -->`
-    expect(await after(md, paste(true))).toEqual(as(`a  b\n\nc${one}\n`))
-    expect(await after(md, paste(false))).toEqual(as(`a ${one} b\n\nc${one}\n`))
+    const one = `![web](${B}) <!-- note --> b`
+    expect(await after(md, paste(true))).toEqual(as(`a\n\nc${one}\n`))
+    expect(await after(md, paste(false))).toEqual(as(`a ${one}\n\nc${one}\n`))
   })
 
   test('what is dragged takes where it came from along', async () => {
     const md = `a ![web](${B}) <!-- note --> b\n\nc\n`
     const drop = async (d: Doc) => {
       const data = clipboard()
-      const from = select(d, '\uFFFC', '\uFFFC <!-- note -->'.length)
+      const from = select(d, '\uFFFC', '\uFFFC  b'.length)
       d.ed.drag(from, data)
       const to = paragraphs(d).at(-1)!
       expect(d.ed.pasteRich(at(to[0], 1), data)).toBe(true)
       await d.settled()
       opDelete(d.ed, from)
     }
-    expect(await after(md, drop)).toEqual(as(`a  b\n\nc![web](${B}) <!-- note -->\n`))
+    expect(await after(md, drop)).toEqual(as(`a\n\nc![web](${B}) <!-- note --> b\n`))
   })
 
   test('a picture pasted from another Markdown file is that picture', async () => {
@@ -863,7 +877,7 @@ describe('two of a like are told apart by where each came from, not by what it l
 
   test('a Word file saved from a Markdown file holds no marks', async () => {
     const d = await open(`![web](${B}) <!-- note --> [t](http://e.com "T")\n`)
-    typeAfter(d, 'note -->', ' x')
+    typeAfter(d, '\uFFFC', ' x')
     await d.settled()
     const zip = await ZipArchive.open(new BlobSource((await d.client.call('save')) as Blob))
     expect(await zip.text('word/document.xml')).not.toContain('mdMark')
@@ -904,8 +918,8 @@ describe('a marked stretch whose text is no longer the words of its construct', 
   }
 
   test('a construct is written once: what is typed against it is text', async () => {
-    await same('a<br> b\n', (d) => opInsert(d.ed, sel(d, '<br>', 4), '<br>'), 'a<br>\\<br\\> b\n')
-    await same('a <!-- n --> b\n', (d) => opInsert(d.ed, sel(d, '-->', 3), ' <!-- n -->'), 'a <!-- n --> \\<!-- n --\\> b\n')
+    await same('a<br> b\n', (d) => opInsert(d.ed, sel(d, '\n', 1), '<br>'), 'a<br>\\<br\\>b\n')
+    await same('a <!-- n --> b\n', (d) => opInsert(d.ed, sel(d, 'b', 0), '<!-- n --> '), 'a <!-- n --> \\<!-- n --\\> b\n')
   })
 
   test('an address after a link that takes no address into it keeps both', async () => {
@@ -919,8 +933,10 @@ describe('a marked stretch whose text is no longer the words of its construct', 
 
   /** [as written, its words] */
   const EACH: [string, string][] = [
-    ['H<kbd>2</kbd>O', '<kbd>'],
-    ['<!-- note -->', '<!-- note -->'],
+    ['H<kbd>2</kbd>O', '2'],
+    ['<span>zed</span>', 'zed'],
+    // (a tag with no end stays as typed)
+    ['H<kbd>2', '<kbd>'],
     ['[titled](http://e.com "T")', 'titled'],
     ['[referred][r]', 'referred'],
     ['<http://angle.example.com>', 'http://angle.example.com'],
@@ -1229,7 +1245,7 @@ async function appended(md: string, word: string, text: string) {
   opInsert(d.ed, end(d, word), text)
   await d.settled()
   const out = await save(md, d)
-  expect(meaning(out.text)).toEqual(held(d.st.blocks))
+  await reads(md, out, d)
   d.client.destroy()
   return out
 }
@@ -1275,7 +1291,7 @@ describe('text typed stays text', () => {
   test('a mark in a block of HTML, where nothing Markdown is read, is written as its tag', async () => {
     const md = '<div class="x"> raw html block </div>\n\nafter\n'
     expect(await formatted(md, 'raw', { i: true })).toEqual({ text: '<div class="x"> <em>raw</em> html block </div>\n\nafter\n', lost: [] })
-    expect(await formatted(md, 'block', { strike: true })).toEqual({ text: '<div class="x"> raw html <del>block</del> </div>\n\nafter\n', lost: [] })
+    expect(await formatted(md, 'block', { strike: true })).toEqual({ text: '<div class="x"> raw html <s>block</s> </div>\n\nafter\n', lost: [] })
     // on a later line of the block, and in one that lasts past blank lines
     expect(await formatted('<div>\nalpha omega\n</div>\n', 'omega', { i: true })).toEqual({ text: '<div>\nalpha <em>omega</em>\n</div>\n', lost: [] })
     expect(await formatted('<pre>\n\nalpha omega\n\n</pre>\n', 'omega', { i: true })).toEqual({ text: '<pre>\n\nalpha <em>omega</em>\n\n</pre>\n', lost: [] })
@@ -1284,7 +1300,7 @@ describe('text typed stays text', () => {
   })
 
   test('`<` typed in a block that a block of HTML runs on into is written as `&lt;`', async () => {
-    for (const md of ['<div>\n# alpha omega\n', '<div>\n- alpha omega\n', '<pre>\n\nalpha omega\n', '> <!-- a\n> alpha omega\n', '- <div>\n  alpha omega\n']) {
+    for (const md of ['<div>\n# alpha omega\n', '<div>\n- alpha omega\n', '<pre>\n\nalpha omega\n', '- <div>\n  alpha omega\n']) {
       const out = await appended(md, 'omega', ' <b>x')
       expect(out.text).toContain('omega &lt;b&gt;x')
       expect(out.lost).toEqual([])
@@ -1294,9 +1310,6 @@ describe('text typed stays text', () => {
   test('a paragraph written anew in a block of HTML keeps its lines, their indents and hard breaks', async () => {
     for (const md of [
       '<pre>\nalpha one\n  two omega\n    three\n</pre>\n',
-      '<textarea>\nalpha one\n  two omega\n</textarea>\n',
-      '<script>\nalpha one\n  two omega\n</script>\n',
-      '<style>\nalpha one\n  two omega\n</style>\n',
       '<div>\nalpha one\n  two omega\n</div>\n',
       '<table>\n  <tr>\n    <td>alpha omega</td>\n  </tr>\n</table>\n',
       '<span>\nalpha one\n  two omega\n',
@@ -1332,9 +1345,8 @@ describe('text typed stays text', () => {
     expect(shown(out.text)).toHaveLength(1)
   })
 
-  test('what a block of HTML cannot say is reported', async () => {
-    const out = await appended('<div>\nalpha omega\n', 'omega', ' 2*3')
-    expect(out.lost).toEqual(['html'])
+  test('nothing is Markdown in a block of HTML, so what is typed there needs no escape', async () => {
+    expect(await appended('<div>\nalpha omega\n', 'omega', ' 2*3')).toEqual({ text: '<div>\nalpha omega 2*3\n', lost: [] })
   })
 
   test('a word replaced by the start of a comment hides nothing', async () => {
@@ -1409,7 +1421,7 @@ describe('what a file cannot hold rewrites its own block only', () => {
     ['an indent on the first item', 'indent', (d) => d.ed.indent(1, caret(d, 'one')), 'indent', []],
     ['Backspace at the start of the first item', 'back', (d) => opBackspace(d.ed, at(find(d, 'one')[0], 0)), '', ['* one']],
     ['Shift+Enter in a heading', 'break', (d) => opInsert(d.ed, at(find(d, 'Head')[0], 2), '\n', { label: 'linebreak' }), 'break', ['## Head']],
-    ['Shift+Enter in a table cell', 'break', (d) => opInsert(d.ed, at(find(d, 'cell')[0], 2), '\n', { label: 'linebreak' }), 'break', ['| cell |']],
+    ['Shift+Enter in a table cell (a `<br>`)', 'break', (d) => opInsert(d.ed, at(find(d, 'cell')[0], 2), '\n', { label: 'linebreak' }), '', ['| cell |']],
   ]
   for (const [name, , change, said_, lines_] of rows)
     test(name, async () => {
@@ -1646,9 +1658,10 @@ describe('a formula on lines of its own keeps them (#1409)', () => {
     expect(out).toEqual({ text: '$$\nE = mc^2\n$$\nAfter the formula.\n', lost: [] })
   })
   test('HTML joined to it stays behind it: on a line of its own it would be a block', async () => {
-    for (const html of ['<div align="center">', '<p>word</p>', '<!-- c --> text']) {
+    // (a tag with no end stays as typed; at the start of a line one may begin a block of HTML)
+    for (const [html, word] of [['<b c="d"> text', '<b c="d">'], ['<span> text', '<span>']]) {
       const md = `$$\nE\n$$\n\n${html}\n\nlast\n`
-      expect(await after(md, (d) => opBackspace(d.ed, at(find(d, html)[0], 0)))).toEqual({ text: `$$\nE\n$$${html}\n\nlast\n`, lost: [] })
+      expect(await after(md, (d) => opBackspace(d.ed, at(find(d, word)[0], 0)))).toEqual({ text: `$$\nE\n$$${html}\n\nlast\n`, lost: [] })
     }
   })
   test('with a CRLF file', async () => {
@@ -1717,9 +1730,10 @@ describe('what a file cannot say is named, what it can is written (#1366)', () =
 })
 
 describe('HTML edited that reads as the page shows it is no loss (#1411)', () => {
+  // (a tag with no end is shown as typed, and edited as text)
   for (const [md, word, from, to] of [
-    ['See <a href="https://example.com/v1">the page</a> for files.\n', 'See', 'v1', 'v2'],
-    ['<div>\n<img src="a.png" alt="old">\n</div>\n', 'old', 'old', 'new'],
+    ['See <a href="https://example.com/v1"> the page for files.\n', 'See', 'v1', 'v2'],
+    ['See <kbd data-k="old"> the keys.\n', 'See', 'old', 'new'],
   ])
     test(from, async () => {
       const out = await after(md, (d) => {
@@ -1727,15 +1741,6 @@ describe('HTML edited that reads as the page shows it is no loss (#1411)', () =>
         opInsert(d.ed, sel, to)
       })
       expect(out).toEqual({ text: md.replace(from, to), lost: [] })
-    })
-  // (a comment or a `<pre>` without its end takes in all that is below it)
-  for (const [md, word, from, to] of [
-    ['<!-- todo -->\n\nSecond paragraph.\n\nThird paragraph.\n', '<!-- todo', '-->', '->'],
-    ['<pre>\na\n</pre>\n\nSecond paragraph.\n', '<pre>', '</pre>', '</prxe>'],
-  ])
-    test(`named: ${from} made ${to}, which ends nothing`, async () => {
-      const out = await after(md, (d) => opInsert(d.ed, part(d, word, from), to))
-      expect(out).toEqual({ text: md.replace(from, to), lost: ['html'] })
     })
 })
 

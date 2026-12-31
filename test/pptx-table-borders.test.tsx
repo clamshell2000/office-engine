@@ -66,14 +66,14 @@ test("a part's own side comes before insideH and insideV of a larger part (#1164
   agree(cells)
 })
 
-test('a part that says there is no line takes it away, and the cell before all (#1164)', async () => {
+test('a part that says there is no line takes it away, and the cell above before all (#1164)', async () => {
   const cells0 = grid()
   cells0[1][1].own = own('lnB', 3)
   cells0[1][2].own = own('lnB', 0)
-  // (what only the cell below says)
+  // (what only the cell below says is not looked at, as in PowerPoint)
   cells0[2][0].own = own('lnT', 2)
   const { cells } = await open(THIN + part('firstRow', sides(0, 'bottom')), 'firstRow="1"', cells0)
-  expect(across(cells, 0)).toEqual([1, 0, 2, 1])
+  expect(across(cells, 0)).toEqual([1, 0, 1, 1])
   expect(across(cells, 1)).toEqual([1, 0, 3, 1])
   expect(across(cells, 2)).toEqual([1, 0, 0, 1])
   agree(cells)
@@ -90,7 +90,10 @@ test('a merged cell has the lines of the places it covers (#1164)', async () => 
   expect(w(cells[1][2].bb)).toBe(5)
   expect(w(cells[0][0].bb)).toBe(4)
   expect([w(cells[1][0].bt), w(cells[1][1].bt), w(cells[1][2].bt)]).toEqual([4, 4, 4])
-  agree(cells)
+  // the cell is in the last row, all of it: the row's top line goes around it, and is not in the middle of it
+  expect(w(cells[1][1].br)).toBe(5)
+  expect(cells[1][2].bl).toBeUndefined()
+  expect(cells[1][2].pieces?.map((p) => [p.side, p.at, w(p.stroke)])).toEqual([['bl', 0, 5], ['bl', 1, 1]])
 })
 
 test('a right-to-left table has the same lines, mirrored (#1164)', async () => {

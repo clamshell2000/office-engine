@@ -111,8 +111,8 @@ export interface Adapter<Op> {
    * where a caret goes by them. (After `prepare`, before anything is applied or taken back.)
    */
   follow?(ops: Op[]): void
-  /** after a remote batch / rebase was applied (views refresh here) */
-  settled?(): void
+  /** after a remote batch / rebase was applied (views refresh here). `more`: another batch waits to be applied */
+  settled?(more?: boolean): void
   /**
    * After each task of the session that may have applied or taken back operations, whatever came of it, and after each
    * batch of a catch-up. A rebase is done in one go: an adapter that tells its views of each operation holds that back
@@ -380,6 +380,8 @@ export class CollabSession<Op = unknown> {
   private digested = -1
   /** the `pending` last told to the listeners */
   private told = 0
+  /** batches that arrived and are not applied yet */
+  private coming = 0
   /** tasks queued and not done */
   private tasks = 1
   private keeping?: Kept
@@ -412,6 +414,7 @@ export class CollabSession<Op = unknown> {
     void this.queue.finally(() => this.tasks--).catch(() => {})
     transport.onMessage = (m) => {
       const link = this.link
+      if (m.t === 'batch') this.coming++
       this.enqueue(() => this.onMessage(m, link))
     }
     transport.onStatus = (s, why) => {
@@ -1414,7 +1417,7 @@ export class CollabSession<Op = unknown> {
         for (const p of m.peers) this.peers.set(p.site, checkedPeer(p))
         this.emit('peers', [...this.peers.values()])
         for (const b of m.log) {
-          await this.onBatch(b)
+          await this.onBatch(b, b !== m.log[m.log.length - 1])
           // (each is a rebase of its own. Told once at the end, a view would take a slide that came meanwhile under the
           // part name of a deleted one for that one, and a long catch-up would show nothing until it is through)
           this.taskDone()
@@ -1442,7 +1445,7 @@ export class CollabSession<Op = unknown> {
         return
       }
       case 'batch':
-        return this.onBatch(m.b)
+        return this.onBatch(m.b, --this.coming > 0)
       case 'presence': {
         const p = this.peers.get(m.site)
         if (p) {
@@ -1501,7 +1504,7 @@ export class CollabSession<Op = unknown> {
     return this.statusNow() !== 'error'
   }
 
-  private async onBatch(b: Batch) {
+  private async onBatch(b: Batch, more: boolean) {
     if (b.seq <= this.rev) return
     if (b.seq !== this.rev + 1) return this.fail(`Missed operations (${this.rev + 1}…${b.seq - 1})`)
     this.adapter.madeAt?.(b.rev ?? 0)
@@ -1548,7 +1551,7 @@ export class CollabSession<Op = unknown> {
     while (over > 0 && this.log[over - 1].seq > floor) over--
     if (over > 0) this.log.splice(0, over)
     await this.flush()
-    this.adapter.settled?.()
+    this.adapter.settled?.(more)
     this.emit('change', undefined)
     this.scheduleDigest()
   }
