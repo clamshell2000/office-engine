@@ -286,3 +286,61 @@ describe('a picture as a fill', () => {
     expect(own(next, 10)).toMatchObject({ box: { x: 100, y: 100, w: 200, h: 100 }, fill: { t: 'img', still: true } })
   })
 })
+
+describe('a shadow', () => {
+  const effects = (list: string) => `<a:effectLst>${list}</a:effectLst>`
+  const preset = (n: number, more = '') => effects(`<a:prstShdw prst="shdw${n}" dist="${emu(20)}" dir="2700000"${more}>${rgb('808080', 50)}</a:prstShdw>`)
+  const cast = effects(`<a:outerShdw blurRad="${emu(8)}" dist="${emu(20)}" dir="2700000" algn="tl" rotWithShape="0">${rgb('000000', 60)}</a:outerShdw>`)
+  const cell = (fill = solid('FFFF00')) => `<a:tc><a:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en-US" sz="1800"/><a:t>AB</a:t></a:r></a:p></a:txBody><a:tcPr>${fill}</a:tcPr></a:tc>`
+  const table = (id: number, list: string, fill?: string, [x, y] = [100, 100]) =>
+    `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(200)}" cy="${emu(100)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr>${list}</a:tblPr><a:tblGrid><a:gridCol w="${emu(100)}"/><a:gridCol w="${emu(100)}"/></a:tblGrid>${`<a:tr h="${emu(50)}">${cell(fill)}${cell(fill)}</a:tr>`.repeat(2)}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const moved = +(20 / Math.SQRT2).toFixed(3)
+  /** what is drawn as faint as `cast` is */
+  const shadowsOf = (page: Awaited<ReturnType<typeof slidePage>>) => flat(page.items).filter((i): i is Extract<DrawItem, { t: 'group' }> => i.t === 'group' && i.opacity === 0.6)
+
+  test('of a preset is a plain one with the color, distance and direction of the file (#1750)', async () => {
+    const own10 = solid('00B0F0')
+    const both = effects(`<a:outerShdw dist="${emu(4)}" dir="0">${rgb('FF0000')}</a:outerShdw><a:prstShdw prst="shdw1" dist="${emu(20)}">${rgb('808080')}</a:prstShdw>`)
+    const d = await open(deck([1, 3, 13, 18].map((n) => sp(n + 100, own10 + preset(n))).join('') + sp(10, own10 + both) + sp(11, own10 + preset(2), { xf: ' flipH="1"' }) + sp(12, own10 + effects(''))))
+    for (const n of [1, 3, 13, 18]) expect(own(d.model, n + 100).shadow).toEqual({ c: 'rgba(128,128,128,0.5)', blur: 0, dx: moved, dy: moved })
+    expect(own(d.model, 10).shadow).toMatchObject({ dx: 4, dy: 0 })
+    // (mirrored with its shape: it says nothing else)
+    expect(own(d.model, 11).shadow).toMatchObject({ dx: -moved, dy: moved })
+    expect(own(d.model, 12).shadow).toBeUndefined()
+    const shadows = flat((await d.page()).items).filter((i) => i.t === 'group' && i.opacity === 0.5)
+    expect(shadows).toHaveLength(5)
+    await d.engine.call('pptx.shapes', [0, [{ op: 'fill', top: 101, color: '#123456' }]])
+    expect((await d.xml()).split(preset(1))).toHaveLength(2)
+  })
+
+  test('of a table is read from its properties and drawn under it (#1756)', async () => {
+    const d = await open(deck(table(10, cast) + table(11, '') + table(12, effects(`<a:prstShdw prst="shdw2" dist="${emu(20)}">${rgb('808080')}</a:prstShdw>`))))
+    expect(own(d.model, 10, 'table').shadow).toEqual({ c: 'rgba(0,0,0,0.6)', blur: 8, dx: moved, dy: moved, algn: 'tl' })
+    expect(own(d.model, 11, 'table').shadow).toBeUndefined()
+    expect(own(d.model, 12, 'table').shadow).toMatchObject({ dx: 20, dy: 0 })
+    const [shadow] = shadowsOf(await d.page())
+    expect(shadow).toMatchObject({ t: 'group', opacity: 0.6, transform: [1, 0, 0, 1, moved, moved] })
+    // cells with nothing to see through them cast one box, not four and all their lines
+    expect(paths(shadow.items).at(0)!.d.length).toBe(5)
+    expect(paths(shadow.items).filter((p) => p.fill && p.stroke === undefined)).toHaveLength(1)
+    // typed in: the shadow is still in the file
+    await d.engine.call('pptx.shapes', [0, [{ op: 'xfrm', top: 11, box: { x: 400, y: 300, w: 200, h: 100 } }]])
+    expect(await d.xml()).toContain(`<a:tblPr>${cast}</a:tblPr>`)
+  })
+
+  test('of a table without a fill is that of its lines and letters', async () => {
+    const [shadow] = shadowsOf(await (await open(deck(table(10, cast, '<a:noFill/>')))).page())
+    const cast1 = flat(shadow.items)
+    expect(cast1.filter((i) => i.t === 'text')).toHaveLength(4)
+    expect(cast1.some((i) => i.t === 'path' && i.fill)).toBe(false)
+    expect(cast1.some((i) => i.t === 'path' && i.stroke)).toBe(true)
+  })
+
+  test('of a large table is not many times as much to draw as the table', async () => {
+    const rows = Array.from({ length: 60 }, () => ({ h: 20, cells: Array.from({ length: 30 }, () => ({ colSpan: 1, rowSpan: 1, hidden: false, fill: { t: 'solid' as const, c: 'rgba(0,0,255,0.5)' }, bb: { c: '#000000', w: 1 }, br: { c: '#000000', w: 1 } })) }))
+    const el = { t: 'table', box: { x: 0, y: 0, w: 900, h: 1200 }, cols: Array(30).fill(30), rows } as Extract<SlideEl, { t: 'table' }>
+    const count = async (e: SlideEl) => flat((await slidePage({ index: 0, w: 960, h: 540, els: [e] }, { fonts: new FontBook([]), part: async () => null })).items).length
+    const plain = await count(el)
+    expect(await count({ ...el, shadow: { c: '#000000', blur: 20, dx: 5, dy: 5 } })).toBeLessThan(4.2 * plain)
+  })
+})

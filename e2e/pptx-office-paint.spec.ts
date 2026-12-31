@@ -323,3 +323,53 @@ test('the tiles of a picture that states no resolution are laid at 72 dpi (#1661
   }
   expect(v.errors).toEqual([])
 })
+
+describe('shadows', () => {
+  const effects = (list: string) => `<a:effectLst>${list}</a:effectLst>`
+  const outer = (attrs: string) => effects(`<a:outerShdw${attrs}>${rgb('000000', 60)}</a:outerShdw>`)
+  const cell = `<a:tc><a:txBody><a:bodyPr/><a:p><a:endParaRPr lang="en-US" sz="1000"/></a:p></a:txBody><a:tcPr>${solid('FFFF00')}</a:tcPr></a:tc>`
+  const table = (id: number, [x, y]: number[], list: string, clear = false) =>
+    `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(240)}" cy="${emu(120)}"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr>${list}</a:tblPr><a:tblGrid><a:gridCol w="${emu(120)}"/><a:gridCol w="${emu(120)}"/></a:tblGrid>${`<a:tr h="${emu(60)}">${cell}${cell}</a:tr>`.repeat(2).replaceAll(solid('FFFF00'), clear ? '<a:noFill/>' : '$&')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+
+  test('of a table (#1756), and of a preset (#1750), lie beside what casts them', async () => {
+    const preset = (n: number) => effects(`<a:prstShdw prst="shdw${n}" dist="${emu(28.28)}" dir="2700000">${rgb('808080', 50)}</a:prstShdw>`)
+    const { v, all } = await open(
+      table(10, [60, 60], outer(` blurRad="${emu(4)}" dist="${emu(28.28)}" dir="2700000" algn="tl" rotWithShape="0"`)) +
+        table(11, [400, 60], '') +
+        // as large and half as large again, from its top left corner
+        table(12, [740, 60], outer(' dist="0" dir="0" sx="150000" sy="150000" algn="tl" rotWithShape="0"')) +
+        // (with no fill: its lines)
+        table(15, [740, 360], outer(' dist="0" dir="0" sx="150000" sy="150000" algn="tl" rotWithShape="0"'), true) +
+        sp(13, [60, 360, 160, 120], solid('00B0F0') + preset(1)) +
+        sp(14, [400, 360, 160, 120], solid('00B0F0') + preset(6), { geom: 'ellipse' }),
+    )
+    for (const [k, see] of await all(process.env.SHADOW_SHOT)) {
+      const is = (x: number, y: number, want: number[]) => expect([k, x, y, off(see(x, y), want) <= (k === 'thumbnail' ? 24 : 8), see(x, y)]).toEqual([k, x, y, true, see(x, y)])
+      const [WHITE, YELLOW, GRAY, PALE, BLUE] = [[255, 255, 255], [255, 255, 0], [102, 102, 102], [192, 192, 192], [0, 176, 240]]
+      is(90, 90, YELLOW)
+      is(270, 90, YELLOW)
+      is(311, 120, GRAY)
+      is(180, 191, GRAY)
+      is(311, 70, WHITE)
+      is(68, 191, WHITE)
+      is(335, 120, WHITE)
+      // no other table has one
+      is(651, 120, WHITE)
+      is(960, 160, YELLOW)
+      is(1040, 160, GRAY)
+      is(860, 220, GRAY)
+      is(1115, 160, WHITE)
+      is(100, 400, BLUE)
+      is(230, 440, PALE)
+      is(140, 490, PALE)
+      is(230, 370, WHITE)
+      is(480, 420, BLUE)
+      is(566, 440, PALE)
+      is(410, 490, WHITE)
+      is(1040, 480, WHITE)
+      if (k !== 'thumbnail') expect([k, Math.min(...[-2, -1, 0, 1, 2].map((d) => see(1100 + d, 480)[0])) < 200]).toEqual([k, true])
+    }
+    expect(await twice(v)).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+})

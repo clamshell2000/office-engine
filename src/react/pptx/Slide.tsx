@@ -4,7 +4,7 @@ import { isCompound, lineArea, lineStyle, outlineInks, pathData, plainOutline, t
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Gradient, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
-import { shadowMatrix, slanted } from '../../core/pptx/shadow'
+import { shadowMatrix, slanted, solidTable } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
@@ -1153,8 +1153,21 @@ function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 't
     }
   })
   return (
-    <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table ref={ref} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
+    <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto', ...shadowCss(el.shadow) }} data-top={el.top}>
+      {el.shadow && slanted(el.shadow) && (
+        <CastShadow shadow={el.shadow} box={el.box} pad={8}>
+          {solidTable(el.rows) ? (
+            <div style={{ position: 'absolute', inset: 0, background: '#000' }} />
+          ) : (
+            <Copied.Provider value={true}>
+              <div style={{ position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: fromBox(el.box) }}>
+                <Els els={castEls([el], 0)} client={client} live={live} />
+              </div>
+            </Copied.Provider>
+          )}
+        </CastShadow>
+      )}
+      <table ref={ref} style={el.shadow && slanted(el.shadow) ? { position: 'relative' /* (over that) */ } : undefined} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />

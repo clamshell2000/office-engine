@@ -1769,10 +1769,13 @@ class SlideRenderer {
     return Object.keys(out).length ? out : undefined
   }
 
-  /** the outer shadow of a shape, a picture or a group at `box` */
-  private shadow(chain: XEl[], effectRef: XEl | undefined, box: Pick<Box, 'rot' | 'flipH' | 'flipV'> = {}): Shadow | undefined {
-    const { list, phClr } = this.effectList(chain, effectRef)
-    const sh = kid(list, 'outerShdw')
+  /**
+   * The outer shadow a list of effects says for a shape, a picture, a group or a table at `box`. One of the presets of
+   * PowerPoint 97 (`prstShdw`) is a plain one with the color, the distance and the direction it says: what most of them
+   * are; those that are double or slanted too are drawn so.
+   */
+  private shadow({ list, phClr }: { list?: XEl; phClr?: string }, box: Pick<Box, 'rot' | 'flipH' | 'flipV'> = {}): Shadow | undefined {
+    const sh = kid(list, 'outerShdw') ?? kid(list, 'prstShdw')
     if (!sh) return undefined
     const c = colorOf(sh, this.cc(phClr))
     if (!c) return undefined
@@ -2393,7 +2396,7 @@ class SlideRenderer {
     const held = el.n === 'wsp' ? path(el, 'txbx', 'txbxContent') : undefined
     const unseen = (!fill || fill.t === 'none') && !stroke && !text
     if (unseen && !clicked && !held) return
-    const shadow = this.shadow(chain, kid(style, 'effectRef'), box)
+    const shadow = this.shadow(this.effectList(chain, kid(style, 'effectRef')), box)
     const effects = this.outlineEffects(chain, kid(style, 'effectRef'), box)
     // a shape of a diagram's drawing says where its text stands (`txXfrm`, turned as it is): a box of its own for it
     const at = part.diagram && text ? readXfrm(kid(el, 'txXfrm')) : undefined
@@ -2431,7 +2434,7 @@ class SlideRenderer {
       ...(paths ? { paths } : {}),
       ...(fx ? { fx } : {}),
       video,
-      ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(chain, path(el, 'style', 'effectRef'), box)),
+      ...((sh) => (sh ? { shadow: sh } : {}))(this.shadow(this.effectList(chain, path(el, 'style', 'effectRef')), box)),
       ...((effects) => (effects ? { effects } : {}))(this.outlineEffects(chain, path(el, 'style', 'effectRef'), box)),
     })
   }
@@ -2496,7 +2499,7 @@ class SlideRenderer {
     if (!list || out.length === start) return
     // (read as a shape's own list is)
     const chain = [styleEl('grpSp', [styleEl('spPr', [list])])]
-    const shadow = this.shadow(chain, undefined, box)
+    const shadow = this.shadow(this.effectList(chain, undefined), box)
     const { glow, soft } = this.outlineEffects(chain, undefined, box ?? boundsOf(out.slice(start))) ?? {}
     const effects: Effects | undefined = glow || soft ? { ...(glow ? { glow } : {}), ...(soft ? { soft } : {}) } : undefined
     if (!shadow && !effects) return
@@ -2561,6 +2564,7 @@ class SlideRenderer {
     const nRows = trs.length
     const nCols = cols.length
     const tableFill = this.fill(tblPr, part.rels)
+    const shadow = this.shadow({ list: kid(tblPr, 'effectLst') }, frame)
     // a right-to-left table is the mirror image: its first column at the right, each cell's left there too
     const rtl = flag('rtl')
 
@@ -2668,7 +2672,7 @@ class SlideRenderer {
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
     })
-    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, sid, ...(rtl ? { rtl } : {}) }
+    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, sid, ...(rtl ? { rtl } : {}), ...(shadow ? { shadow } : {}) }
   }
 }
 

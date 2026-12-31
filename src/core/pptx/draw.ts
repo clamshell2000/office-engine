@@ -17,7 +17,7 @@ import { lineArea, outlineInks } from './lines'
 import { gradientPaint, isRect, stopsOf } from './gradient'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
 import { boundsOf, groupRuns } from './group-fx'
-import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
+import { pictureShadow, png, shadowMatrix, slanted, solidTable, type PictureShadow } from './shadow'
 import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
@@ -540,12 +540,17 @@ class SlideDrawer {
     const fills: DrawItem[] = []
     const texts: DrawItem[] = []
     const borders: DrawItem[] = []
+    // (what is seen of the borders outside of the table: the rest lies on its cells)
+    const around: DrawItem[] = []
+    const [wide, high] = [xs[xs.length - 1], ys[ys.length - 1]]
     const edge = (s: Stroke | undefined, x0: number, y0: number, x1: number, y1: number) => {
       const color = s && parseColor(s.c)
       if (!s || !color) return
       const c: Paint = { t: 'color', color }
       const d: Seg[] = [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }]
-      borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w) }, c))
+      const items = strokeItems(d, { ...s, w: Math.max(1, s.w) }, c)
+      borders.push(...items)
+      if ((x0 === x1 && (x0 === 0 || x0 === wide)) || (y0 === y1 && (y0 === 0 || y0 === high))) around.push(...items)
     }
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
@@ -580,7 +585,13 @@ class SlideDrawer {
         }
       }
     }
-    return [{ t: 'group', transform: boxMatrix(el.box), items: [...fills, ...texts, ...borders] }]
+    const items = [...fills, ...texts, ...borders]
+    const cast = el.shadow && solidTable(rows) ? [{ t: 'path' as const, d: rectPath(0, 0, wide, high), fill: { t: 'color' as const, color: BLACK } }, ...around] : items
+    const box = { ...el.box, w: wide, h: high }
+    const shadow = el.shadow ? shadowItem(el.shadow, cast, box, { clear: [], glow: false, most: cast.length > MAX_CAST ? 2 : 8 }) : null
+    const out: DrawItem = { t: 'group', transform: boxMatrix(el.box), items: [...(shadow ? [shadow] : []), ...items] }
+    if (shadow) this.castBy.set(out, [{ ...out, items }])
+    return [out]
   }
 
   private missed = new Set<string>()
@@ -987,6 +998,9 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   return { items, height: laid.height }
 }
 
+
+/** things in a table past which the blur of its shadow is of two steps: each step draws all of them again */
+const MAX_CAST = 1000
 
 /** tiles of a tiled picture past which it is stretched */
 const MAX_TILES = 4096

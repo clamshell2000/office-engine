@@ -304,7 +304,7 @@ export type SlideEl = (
    * `sid`: id of the graphic frame, on the slide's own tables (cell text editing). The box is as wide as the columns;
    * `frameW`: what the file says of the frame, where that is something else.
    */
-  | { t: 'table'; box: Box; frameW?: number; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
+  | { t: 'table'; box: Box; frameW?: number; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number; shadow?: Shadow }
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }
