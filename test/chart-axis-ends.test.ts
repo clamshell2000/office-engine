@@ -401,6 +401,14 @@ describe('chart axes: what is to be seen', () => {
     expect(await ends({ type: 'scatter', values: [[13.6, 67.6, 0.353, 13.1, 2.34]], x: [1, 2, 3, 4, 5], smooth: true, w: 300 })).toEqual([-10, 80, 10])
   })
 
+  test('one that turns close to a point has no room for that, as in Excel', async () => {
+    const smooth = async (values: Values) => (await ends(line(values, { w: 300, smooth: true })))[0]
+    // 0.02, 0.12 and 0.14 of the way to the next point: less than 0, but the axis begins there
+    for (const v of [[120, 0, 124, 122, 121], [100, 0, 300, 300], [100, 0, 340, 340], [10, 0, 38, 300], [160, 100, 0, 30, 30]]) expect([v, await smooth(v)]).toEqual([v, 0])
+    // 0.18 and more
+    for (const v of [[140, 100, 0, 20, 20], [10, 0, 50, 300], [5, 100, 4, 6, 5]]) expect(await smooth(v)).toBeLessThan(0)
+  })
+
   test('empty cells drawn as zero are on the axis of columns and areas too', async () => {
     for (const type of ['bar', 'area']) {
       expect(await ends({ type, values: [[490, null, 500]], blanks: 'zero', w: 300 })).toEqual([0, 600, 100])

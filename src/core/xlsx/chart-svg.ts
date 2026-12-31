@@ -722,6 +722,9 @@ export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [nu
 /** whether a series is drawn as a smooth line: its own word, over the chart's style */
 const isSmooth = (g: ChartGroup, s: ChartSeries) => !g.three && (s.smooth ?? (g.type === 'scatter' && (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')))
 
+/** how near to a point, as a part of the way to the next, a smooth line may turn without Excel giving it room */
+const NEAR = 1 / 6
+
 /** `values`, and the highest and lowest of the smooth line through them where it turns past them (`linePath`) */
 function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (number | null)[] {
   const v = isSmooth(g, s) ? values.filter((x): x is number => x !== null) : []
@@ -736,7 +739,7 @@ function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (numb
     const b = 2 * (d - 2 * c)
     const root = Math.sqrt(b * b - 4 * a * c)
     for (const t of a ? [(-b + root) / (2 * a), (-b - root) / (2 * a)] : [-c / b])
-      if (t > 0 && t < 1) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
+      if (t > NEAR && t < 1 - NEAR) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
   }
   return values.concat(turns)
 }
