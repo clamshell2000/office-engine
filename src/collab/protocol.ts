@@ -389,7 +389,8 @@
  *   for some of these and the text typed for others. An intersection with `#REF!` is a formula, not a text, and what
  *   Excel does not read is a text (`R2C1`, `#CALC!`, `1E-310`, a workbook there is no link to).
  * - 148: a field `(40)`, `($1,234.50)` or `5.5 %` of a text file is a number (each copy reads the file itself), and a formula
- *   reads more texts as numbers (`2-Jan`, `January1`, `1/2026`, `6 PM`, `5€`, `$-5`): a copy of before holds other values
+ *   reads more texts as numbers (`2-Jan`, `January1`, `1/2026`, `6 PM`, `5€`, `$-5`): a copy of before holds other values;
+ *   the drag of the fill handle counts up a lone number beside a text or a date, and `2 pcs`, and repeats dates at uneven steps
  */
 export const OPS_REV = 148
 
