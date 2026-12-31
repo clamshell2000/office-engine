@@ -10,6 +10,7 @@ import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '..
 import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
 import { openHref } from '../url'
+import { plainBullet } from '../draw/stdfont'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
@@ -608,6 +609,17 @@ class SlideDrawer {
     return found
   }
 
+  /** the font lists marks were found in: each is asked for once, as a search may read every font file */
+  private markFonts = new Map<string, Promise<string | undefined>>()
+
+  /** the font list the mark `text` is set in: its own, one with those of the text, or any that has it */
+  private markFont(text: string, own: string, texts: string[]): Promise<string | undefined> {
+    const key = [text, own, ...texts].join('\0')
+    let found = this.markFonts.get(key)
+    if (!found) this.markFonts.set(key, (found = servingFont(this.opts.fonts, text, own, texts, {})))
+    return found
+  }
+
   /** a picture bullet's picture, where a PDF can draw it (else its `•` is drawn) */
   private async bulletPicture(target: string): Promise<{ image: ImageData; ratio: number } | undefined> {
     const image = await this.image(target)
@@ -691,6 +703,11 @@ class SlideDrawer {
     if (mark && p.auto && /[^\x00-\xff]/.test(mark.text)) {
       const set = await this.opts.fonts.measure({ text: mark.text, font: mark.font, size: 12, weight: 400, italic: false })
       if (set.pieces.some((x) => !x.font)) mark = { ...mark, text: plainNumber(mark.text) }
+    }
+    // (a mark Helvetica has not, such as ■: in a font of the text that has it, else in one Helvetica has, as in documents)
+    if (mark && !p.auto && !sym && plainBullet(mark.text) !== mark.text) {
+      const found = await this.markFont(mark.text, mark.font, [p.runs[0]?.font, font].filter((f): f is string => !!f))
+      mark = found ? { ...mark, font: found } : { ...mark, text: plainBullet(mark.text) }
     }
     if (mark && sym) mark = await this.symbol(mark.text, sym, mark.font, [...new Set([p.runs[0]?.font, font])].filter((f): f is string => !!f), {})
     const picture = bullet?.img ? await this.bulletPicture(bullet.img) : undefined

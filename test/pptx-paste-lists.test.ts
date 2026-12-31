@@ -5,8 +5,13 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import type { PParaSpec, SlideModel, TextBody } from '../src/core/pptx/types'
 import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
+import { stdChar } from '../src/core/draw/stdfont'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
+import { slidePage } from '../src/core/pptx/draw'
 import { plen } from '../src/react/edit/rich'
 import { PptxEditor } from '../src/react/pptx/PptxEditor'
+import { buildFont } from './font-tables'
 import { assertPresentationValid } from './pptx-valid'
 
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
@@ -191,6 +196,22 @@ describe('text of a deck in another box', () => {
     expect(got.slice(0, 3)).toEqual(['▪ box', '✓ tick', 'o ring'])
     expect((await s.save()).match(/<a:buFont typeface="Arial"\/><a:buChar/g)).toHaveLength(5)
   })
+})
+
+test('in a PDF the marks are those of a font that has them, else ones Helvetica has: never a question mark', async () => {
+  const s = await open(para())
+  await (await s.edit()).paste('<ul type="circle"><li>ring</li></ul><ul type="square"><li>box</li></ul><ul><li>dot</li></ul>')
+  const model = (await s.engine.call('pptx.slide', [0])) as SlideModel
+  const marks = async (...files: { family: string; src: Uint8Array }[]) => {
+    const { items } = await slidePage(model, { fonts: new FontBook(files), part: async () => new Uint8Array() })
+    const texts: string[] = []
+    const walk = (list: DrawItem[]) => list.forEach((i) => (i.t === 'group' ? walk(i.items) : i.t === 'text' && texts.push(typeof i.font === 'string' ? i.glyphs.map(stdChar).join('') : i.text)))
+    walk(items)
+    return texts.filter((t) => t.trim().length === 1)
+  }
+  expect(await marks()).toEqual(['o', '•', '•'])
+  const src = buildFont({ advances: [500, 600, 600], chars: [[0x25cb, 1], [0x25a0, 2]] })
+  expect((await marks({ family: 'Marks', src })).slice(0, 2)).toEqual(['○', '■'])
 })
 
 test('at random: every item has the number and the mark it has on the page', async () => {

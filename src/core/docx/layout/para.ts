@@ -10,7 +10,7 @@ import type { Font } from '../../font/font'
 import { mirrored, orderLine, resolveBidi, RTL } from '../../bidi'
 import { around, type Around } from '../../font/joining'
 import { composedAt, isHidden } from '../../font/text'
-import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { plainBullet, stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
@@ -633,9 +633,6 @@ const lateRuns = new WeakMap<Env, WeakMap<object, { text: string; segs: TextSeg[
 /** measured paragraphs of a layout (its fonts): by paragraph and the field values they show */
 const mcache = new WeakMap<Env, WeakMap<Paragraph, Map<string, MPara>>>()
 
-/** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
-const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
-
 /**
  * A bulleted paragraph's marker as it can be set. Its own font list names the list's symbol font (Symbol, Wingdings),
  * whose codes are read as Unicode bullets: when no file of that list has the bullet, the paragraph's text fonts and then
@@ -652,7 +649,7 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   const font = await foundOnce(env, key, () => servingFont(env.fonts, text, own, texts, runLook(env, s)))
   if (font === own) return marker
   if (font) return { ...marker, s: { ...s, font } }
-  const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
+  const plain = plainBullet(marker.text)
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
