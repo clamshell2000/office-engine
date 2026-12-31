@@ -587,3 +587,29 @@ describe('boxes that fit their text in a table cell', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+test('a paragraph kept with one that has a float above its text goes to the next page only where the PDF takes it', async () => {
+  const KEEP = '<w:keepNext/>'
+  const kept = (run: string) => `<w:p><w:pPr>${KEEP}</w:pPr>${run}</w:p>`
+  const lines = (n: number) => Array.from({ length: n }, () => 'line')
+  const float = { w: 3, wrap: ABOVE_BELOW }
+  for (const [box, rows, on] of [
+    // (a shape, a box of a fixed height, one that grows; in the last there is no room for it)
+    [floatShape({ ...float, h: 4.2 }, 'rect'), 34, 1],
+    [floatBox({ ...float, h: 4.2 }, lines(1)), 34, 1],
+    [floatBox({ ...float, h: 0.4 }, lines(8), true), 34, 1],
+    [floatBox({ ...float, h: 0.4 }, lines(8), true), 42, 2],
+  ] as const) {
+    const above = Array.from({ length: rows }, (_, i) => p(run(`row${i}`))).join('')
+    // (with a page after these: as more of the document is measured they are cut again, by the heights beside the floats)
+    for (const chain of [kept(box + run('its0')) + p(run('last0')), p(box + run('its0'))]) {
+      const { v, pages } = await open(above + kept(run('first0')) + chain + Array.from({ length: 60 }, (_, i) => p(run(`end${i}`))).join(''), {}, {}, 2700)
+      const pdf = wordsOf(pages)
+      expect(pdf.first0[0]).toBe(on)
+      expect(pages.length).toBe(3)
+      // (the third page is past the view)
+      expect(astray(Object.fromEntries(Object.entries(pdf).filter(([, [n]]) => n < 3)), await wordsShown(v))).toEqual([])
+      expect(v.errors).toEqual([])
+    }
+  }
+})

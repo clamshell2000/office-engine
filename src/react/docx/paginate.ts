@@ -782,13 +782,15 @@ function cutPages(
       }
       // a page break comes before the next block anyway
       if (b.t === 'sect' || (m > kept && b.t === 'p' && b.pb)) return { need: 0, end: m }
-      const s = shape(b)
-      // (of every paragraph but the one that asks: after a table, the first one after it counts too, as in the PDF)
+      // (of every paragraph but the one that asks: after a table, the first one after it counts too, as in the PDF. It is
+      // taken as it is with nothing beside it: measured beside its own floats, it has their room in its height already)
+      const plain = m > kept && setup && b.t === 'p' && !(uneven && setup.widths) ? wraps?.plain(b) : undefined
+      const s = plain ? shapeOf(b, plain.h, plain.l) : shape(b)
       let down = 0
-      if (m > kept && wraps && setup && b.t === 'p' && !(uneven && setup.widths)) {
+      if (plain && b.t === 'p') {
         const { box, left, width } = column()
-        const [mine, l] = [floatsOf(b), wraps.plain(b)?.l]
-        down = takenDown(b, LINE, left, width, box, (x) => tallOf(x, mine.find((f) => f.x === x)?.o, l))
+        const mine = floatsOf(b)
+        down = takenDown(b, LINE, left, width, box, (x) => tallOf(x, mine.find((f) => f.x === x)?.o, plain.l))
       }
       /** nothing after this block is kept with it */
       let last = false
