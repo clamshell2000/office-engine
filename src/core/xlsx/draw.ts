@@ -1129,7 +1129,8 @@ export class SheetDrawer {
     /**
      * The line a place draws on its side `mine`, over (`down`) or beside the edge. The place across that edge takes part
      * where it is drawn in this block too. At the block's own edge (a page break, the end of the repeated rows) a cell
-     * draws the border it has, as Excel prints it; a table's line, which gives way to a cell's, asks what stands there
+     * draws the border it has, as Excel prints it, but for one a conditional format's has the better of on the page; a
+     * table's line, which gives way to a cell's, asks what stands there
      * on the page, and where nothing does, what the sheet has there: that line is then drawn from this side.
      */
     const lineAt = (own: BorderLine | undefined, r: number, c: number, mine: Side): BorderLine | undefined => {
@@ -1140,9 +1141,10 @@ export class SheetDrawer {
       const next = beside(down ? this.rowAxis : this.colAxis, here, step)
       const inside = down ? next >= b.r0 && next <= b.r1 : next >= b.c0 && next <= b.c1
       const paper = inside ? next : mine === 'borderTop' ? near.above : mine === 'borderBottom' ? near.below : mine === 'borderLeft' ? near.left : near.right
-      if (!inside && !own.weak) return own
+      if (!inside && !own.weak && paper === undefined) return own
       const at = paper ?? next
       const other = down ? given(at, c, FACING[mine], here) : given(r, at, FACING[mine], here)
+      if (!inside && !own.weak && !own.rule && !other?.rule) return own
       if (paper === undefined) return other && !other.weak ? other : own
       return sharedBorder(own, other, step > 0)
     }

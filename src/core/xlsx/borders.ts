@@ -4,6 +4,9 @@
  *
  * A table style's line is the weakest there is: it shows on an edge only where neither a cell format nor a conditional
  * format gives a line, from either side of it, whatever the weight. Its sides are marked in the format (`weakSides`).
+ *
+ * A conditional format's line is the strongest: the cell on the other side of the edge does not take it away with the
+ * border of its own format. Its sides are marked too (`ruleSides`).
  */
 import type { BorderLine as GivenLine, CellCss, FmtPatch, Merge } from './types'
 
@@ -16,20 +19,29 @@ export interface BorderLine {
   color: string
   /** a table style's: it gives way to any line that is not */
   weak?: boolean
+  /** a conditional format's: any line that is not gives way to it */
+  rule?: boolean
 }
 
-/** the sides as bits of `weakSides` */
+/** the sides as bits of `weakSides` and `ruleSides` */
 export const SIDE_BIT: Record<Side, number> = { borderTop: 1, borderBottom: 2, borderLeft: 4, borderRight: 8 }
 
 const WEAK = new WeakMap<BorderLine, BorderLine>()
+const RULE = new WeakMap<BorderLine, BorderLine>()
 
 /** the line a format gives one side */
 export function lineOf(css: CellCss | undefined, side: Side): BorderLine | undefined {
   const b = parseBorder(css?.[side])
-  if (!b || !(Number(css!.weakSides) & SIDE_BIT[side])) return b
-  let weak = WEAK.get(b)
-  if (!weak) WEAK.set(b, (weak = { ...b, weak: true }))
-  return weak
+  if (!b) return b
+  if (Number(css!.ruleSides) & SIDE_BIT[side]) return marked(RULE, b, 'rule')
+  return Number(css!.weakSides) & SIDE_BIT[side] ? marked(WEAK, b, 'weak') : b
+}
+
+/** `b` with its mark: one object for all the places that have it, as `b` is */
+function marked(all: WeakMap<BorderLine, BorderLine>, b: BorderLine, mark: 'weak' | 'rule'): BorderLine {
+  let out = all.get(b)
+  if (!out) all.set(b, (out = { ...b, [mark]: true }))
+  return out
 }
 
 /** of two lines one side may show (a merged cell's place and its first cell): `a`, unless only `b` is not a table's */
@@ -52,12 +64,13 @@ const strength = (b: BorderLine) => b.w * 4 + (b.style === 'double' ? 3 : b.styl
 
 /**
  * The border drawn on an edge two places share, seen from one of them: its own when it wins, else none. A table's line
- * gives way to any other; else the heavier one wins, the right or lower place's when they weigh the same. `first`: the
- * place is left of / above the edge.
+ * gives way to any other, and any other to a conditional format's; else the heavier one wins, the right or lower place's
+ * when they weigh the same. `first`: the place is left of / above the edge.
  */
 export function sharedBorder(mine: BorderLine | undefined, other: BorderLine | undefined, first: boolean): BorderLine | undefined {
   if (!mine || !other) return mine
   if (!mine.weak !== !other.weak) return mine.weak ? undefined : mine
+  if (!mine.rule !== !other.rule) return mine.rule ? mine : undefined
   const d = strength(mine) - strength(other)
   return d > 0 || (d === 0 && !first) ? mine : undefined
 }
