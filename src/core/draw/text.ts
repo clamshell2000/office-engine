@@ -100,6 +100,11 @@ export interface LayoutOptions {
    * shares of its size
    */
   leading?: { first: (mult: number) => number }
+  /**
+   * the lines are drawn turned by 90° (vertical text), with letters that stand in it: all (`all`: stacked, `gap` more
+   * above each in shares of the size) or those East Asian text has upright (`mixed`)
+   */
+  standing?: { letters: 'all' | 'mixed'; gap?: number }
   /** told of text set in Helvetica: no font file serves it, and the font book has no platform measurer */
   onMissing?: (font: string) => void
 }
@@ -133,6 +138,10 @@ interface Measured {
   adv: Float64Array
   /** 1 where a cluster starts: a line is never broken inside one (a character of two UTF-16 units, a letter and its marks) */
   starts: Uint8Array
+  /**
+   * the letters that stand in turned lines, by where their cluster starts: how wide each is, its height along the line and
+   * what is left free before it */
+  standing?: Map<number, { w: number; h: number; gap: number }>
   ascent: number
   descent: number
   br?: boolean
@@ -247,6 +256,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
     ascent = STD_ASCENT * size
     descent = STD_DESCENT * size
   }
+  const standing = opts.standing && stand(text, adv, starts, opts.standing, size, ascent + descent)
   if (st.lineSize) (ascent *= st.lineSize / st.size), (descent *= st.lineSize / st.size)
   if (st.spacing) {
     // (after the last glyph of each cluster; none after a character that is not drawn)
@@ -258,7 +268,30 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, lvl
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(lvl !== undefined ? { lvl } : {}) }
+  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }
+}
+
+/** letters that lie on their side in vertical East Asian text though they are of it: brackets, dashes, halfwidth forms */
+const LIES = /[\u3008-\u3011\u3014-\u301F\u3030\u30A0\u30FC\uFE59-\uFE5E\uFF08\uFF09\uFF0D\uFF1A-\uFF1E\uFF3B\uFF3D\uFF3F\uFF5B-\uFFDF\uFFE3\uFFE8-\uFFEF]/
+/** those that stand (UAX #50, by its blocks) */
+const stands = (cp: number, c: string) => ((cp >= 0x1100 && cp <= 0x11ff) || isCjk(cp) || (cp >= 0xa000 && cp <= 0xa4cf) || (cp >= 0xa960 && cp <= 0xa97f) || (cp >= 0x1f000 && cp <= 0x1faff)) && !LIES.test(c)
+
+/** gives each letter of `text` that stands in a turned line the height it takes along it: an ideograph its size, another its font's */
+function stand(text: string, adv: Float64Array, starts: Uint8Array, how: NonNullable<LayoutOptions['standing']>, size: number, height: number): NonNullable<Measured['standing']> {
+  const out: NonNullable<Measured['standing']> = new Map()
+  for (let i = 0; i < text.length; i++) {
+    if (!starts[i] || /[\t\n\r\v]/.test(text[i])) continue
+    const cp = text.codePointAt(i)!
+    const own = stands(cp, text[i])
+    if (isHidden(cp) || !(own || how.letters === 'all')) continue
+    let w = adv[i]
+    for (let k = i + 1; k < text.length && !starts[k]; k++) (w += adv[k]), (adv[k] = 0)
+    const h = own || isCjk(cp) ? size : height
+    const gap = (how.gap ?? 0) * size
+    out.set(i, { w, h, gap })
+    adv[i] = h + gap
+  }
+  return out
 }
 
 function orderOf(clusters: number[]): 'asc' | 'desc' | null {
@@ -601,10 +634,40 @@ function breakLines(runs: Measured[], avail: (first: boolean) => number, wrap: b
 
 /** draws `r.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
 function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, baseline: number, just: { stretch: number; spaces: number }): number {
-  const st = r.style
   const mark = items.length
-  const y = baseline - r.rise
-  const startX = x
+  const end = r.standing ? standingGlyphs(items, r, a, b, x, baseline - r.rise, just) : glyphs(items, r, a, b, x, baseline - r.rise, just)
+  decorate(items, mark, r, x, baseline - r.rise, end - x)
+  return end
+}
+
+/** marks that stand in the lower left of their square across, and in the upper right of it in vertical text */
+const HANGS = /[\u3001\u3002\uFF0C\uFF0E]/
+
+/** the same for a run with letters that stand in turned lines: each is turned back about the middle of its place */
+function standingGlyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+  // (what is between the line's middle and the baseline, of a letter on its side and of one that stands)
+  const middle = (r.ascent - r.descent) / 2
+  for (let i = a; i < b; ) {
+    const own = r.standing!.get(i)
+    let to = i + 1
+    while (to < b && (own ? !r.starts[to] : !r.standing!.has(to))) to++
+    if (!own) x = glyphs(items, r, i, to, x, y, just)
+    else {
+      const letter: DrawItem[] = []
+      const off = HANGS.test(r.text[i]) ? 0.58 * r.size : 0
+      glyphs(letter, r, i, to, off - own.w / 2, middle - off, { stretch: 0, spaces: 0 })
+      if (letter.length) items.push({ t: 'group', transform: [0, -1, 1, 0, x + own.gap + own.h / 2, y - middle], items: letter })
+      x += r.adv[i]
+      if (just.spaces > 0 && r.text[i] === ' ') (x += just.stretch), just.spaces--
+    }
+    i = to
+  }
+  return x
+}
+
+/** draws the glyphs of `r.text[a, b)` from the pen at `x` on `y`; returns where the pen ends */
+function glyphs(items: DrawItem[], r: Measured, a: number, b: number, x: number, y: number, just: { stretch: number; spaces: number }): number {
+  const st = r.style
   // the pieces in the line: they follow one another through the text, so the first is found by halving
   let lo = 0
   let hi = r.pieces.length
@@ -673,7 +736,12 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
       })
     }
   }
-  const w = x - startX
+  return x
+}
+
+/** what goes with the glyphs `items[mark…]` of a run drawn from `startX`, `w` wide: highlight, gradient, lines and links */
+function decorate(items: DrawItem[], mark: number, r: Measured, startX: number, y: number, w: number) {
+  const st = r.style
   if (w > 0) {
     const top = y - r.ascent
     const h = r.ascent + r.descent
@@ -688,7 +756,6 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })
     else if (st.href) items.push({ t: 'link', x: startX, y: top, w, h, url: st.href })
   }
-  return x
 }
 
 /** an underline from (`x`, `y`) down, `w` long: solid lines as rectangles, the rest as strokes */

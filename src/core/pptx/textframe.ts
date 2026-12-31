@@ -15,7 +15,7 @@ export interface Framed {
   adj?: Adj
   /** a custom geometry's definition, where it states a text rectangle */
   frame?: GeomDef
-  box: { w: number; h: number; flipH?: boolean; flipV?: boolean }
+  box: { w: number; h: number; rot?: number; flipH?: boolean; flipV?: boolean }
 }
 
 /**
@@ -110,8 +110,10 @@ const firstLine = (mult: number) => (mult - 1) * (mult < 1 ? 1.06 : 0.83)
 /** by how much less than its line is higher the first line of a text is moved down: the text begins that much higher */
 export const firstLead = (mult: number) => firstLine(mult) - (mult - 1) * LINE
 
+export const NO_SHIFT = { down: 0, lead: 0 }
+
 /** the size of the largest text of a paragraph (px), which its lines' height goes by */
-function largest(p: Pick<TPara, 'runs' | 'endSz'>): number {
+export function largest(p: Pick<TPara, 'runs' | 'endSz'>): number {
   let sz = 0
   for (const r of p.runs) if ((r.text || r.br || r.fld) && r.sz > sz && !r.baseline) sz = r.sz
   return ((sz || p.endSz) * 4) / 3
@@ -124,7 +126,7 @@ function largest(p: Pick<TPara, 'runs' | 'endSz'>): number {
  * of different sizes all go by the largest; a PDF has each by its own.)
  */
 export function lineShift(p: Pick<TPara, 'runs' | 'endSz' | 'lnPct' | 'lnPx'>, i: number): { down: number; lead: number } {
-  if (p.lnPx === undefined && (p.lnPct ?? 1) === 1) return { down: 0, lead: 0 }
+  if (p.lnPx === undefined && (p.lnPct ?? 1) === 1) return NO_SHIFT
   const size = largest(p)
   const mult = p.lnPx !== undefined ? p.lnPx / (size * LINE) : p.lnPct!
   const px = (v: number) => +(v * size).toFixed(2)

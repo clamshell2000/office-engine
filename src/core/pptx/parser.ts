@@ -7,6 +7,7 @@ import type { DocComment } from '../comments'
 import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from './comments'
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
+import { flowOf } from './direction'
 import { fitToText, shrinkText, type TextSize } from './fit'
 import { listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
@@ -2138,7 +2139,8 @@ class SlideRenderer {
     }
     const fontScale = autofit ? num(autofit.a.fontScale, 100000)! / 100000 : 1
     const lnReduce = autofit ? num(autofit.a.lnSpcReduction, 0)! / 100000 : 0
-    const { ins, anchor, vert } = bodyPlace(bodyAttrs)
+    const { ins, anchor, ...place } = bodyPlace(bodyAttrs)
+    const vert = flowOf(place.vert) && place.vert
     const count = listCounter()
     const rels = part?.rels ?? this.slide.rels
     const out: TPara[] = paras.map((p, pi) => {
@@ -2234,6 +2236,7 @@ class SlideRenderer {
       ...(empty && ph ? { ph: ph.type === 'title' || ph.type === 'ctrTitle' ? 'title' as const : ph.type === 'subTitle' ? 'subtitle' as const : 'text' as const } : {}),
       ...(bodyAttrs.anchorCtr === '1' || bodyAttrs.anchorCtr === 'true' ? { anchorCtr: true } : {}),
       ...(rot ? { rot } : {}),
+      ...(bodyAttrs.upright === '1' || bodyAttrs.upright === 'true' ? { upright: true } : {}),
       ...(numCol > 1 ? { cols: { n: numCol, spc: Math.max(0, emuToPx(num(bodyAttrs.spcCol, 0))) } } : {}),
       ...(fitKind ? { autofit: fitKind } : {}),
       ...(fontScale !== 1 ? { fontScale } : {}),
@@ -2633,7 +2636,8 @@ class SlideRenderer {
           text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]
           text.anchor = tcPr?.a.anchor === 'ctr' ? 'ctr' : tcPr?.a.anchor === 'b' ? 'b' : 't'
           // (the cell alone says it: what its text body says is not asked)
-          text.vert = tcPr?.a.vert && tcPr.a.vert !== 'horz' ? tcPr.a.vert : undefined
+          text.vert = flowOf(tcPr?.a.vert) && tcPr!.a.vert
+          delete text.upright
         } else text = undefined
         const diagonal = (tag: string, side: string) => (kid(tcPr, tag) ? this.stroke(kid(tcPr, tag), undefined) : bord[side])
         // (of a right-to-left table the cells are mirrored, their lines too)

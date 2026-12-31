@@ -1,6 +1,7 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
+import { acrossOf } from '../../core/pptx/direction'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
 import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
@@ -1286,6 +1287,8 @@ export class PptxEditor implements RichHost<EPara> {
   private textSize(): TextSize | undefined {
     const { body } = this
     if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
+    const shape = this.shape?.(this.slide, this.sid)
+    if (body.upright && acrossOf(shape?.box.rot).side) return undefined
     if (this.paras === this.first?.paras) return this.first.size
     const box = this.input.root?.closest<HTMLElement>('.de-txt')
     if (!box?.isConnected || !box.parentElement) return undefined
@@ -1298,7 +1301,6 @@ export class PptxEditor implements RichHost<EPara> {
       const { width, height } = getComputedStyle(copy)
       return { w: parseFloat(width), h: parseFloat(height) }
     }
-    const shape = this.shape?.(this.slide, this.sid)
     let size: TextSize & { h: number }
     if (!body.wrap) size = measure(0, 0)
     else {

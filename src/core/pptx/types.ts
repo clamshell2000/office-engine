@@ -240,7 +240,10 @@ export interface TextBody {
   anchor: 't' | 'ctr' | 'b'
   ins: [number, number, number, number]
   wrap: boolean
+  /** its direction, one that `flowOf` knows; absent: across */
   vert?: string
+  /** the text does not turn with its shape (*Do not rotate text*; see `uprightBox`) */
+  upright?: boolean
   /** the block of text, as wide as its widest line, is centred between the sides */
   anchorCtr?: boolean
   /** the text is turned by this many degrees about the box's centre, on top of what the shape is turned by */
