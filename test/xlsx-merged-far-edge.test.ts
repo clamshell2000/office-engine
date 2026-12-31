@@ -195,6 +195,12 @@ describe('cells merged here', () => {
     expect(await sides(host, ...all())).toEqual(made)
     await host.engine.call('xlsx.undo', [])
     expect(await sides(host, ...all())).toEqual(['B2', 'C2', 'D2', 'B3', 'C3', 'D3'])
+    // cleared again on its first cell alone: no line is left but D3's own
+    await host.engine.call('xlsx.redo', [])
+    await host.engine.call('xlsx.format', [0, area('B2:B2'), { clear: true }] as never)
+    expect(await around(host, 'B2:D3')).toMatchObject({ web: '- - - -', blue: 1 })
+    await host.engine.call('xlsx.undo', [])
+    expect(await sides(host, ...all())).toEqual(made)
   })
 
   test('without a border on the first cell nothing is written, and none on a sheet of plain cells', async () => {

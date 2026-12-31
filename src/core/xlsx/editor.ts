@@ -4154,7 +4154,7 @@ export class XlsxEditor {
     }
     const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
     for (const [key, x] of facing) if (x.now !== x.was) (keys.push(key), was.push(x.cell ? x.was : -1), now.push(kept(x.now, x.was)))
-    if (box && box.r0 === R.r0 && box.c0 === R.c0 && keys[0] === R.r0 * MAX_COL + R.c0 && !patch.clear) {
+    if (box && box.r0 === R.r0 && box.c0 === R.c0 && keys[0] === R.r0 * MAX_COL + R.c0) {
       const had = new Set(keys)
       for (const x of this.boxed(d, ed, box, this.lockStyleAt(d, R.r0, R.c0), now[0], (key) => had.has(key))) (keys.push(x.key), was.push(x.was), now.push(x.now))
     }
