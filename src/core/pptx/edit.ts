@@ -1519,8 +1519,9 @@ async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, f
 }
 
 /**
- * The frame of what had a frame of its own (`was`), in the placeholder `to` of a new layout: a picture place and a chart
- * are the whole of it, a table is as wide and keeps its height, and anything else is as large as fits, in the middle.
+ * The frame of what had a frame of its own (`was`), in the placeholder `to` of a new layout: a chart, and an upright
+ * picture in a picture place, are the whole of it (`fill`), a table is as wide and keeps its height, and anything else is
+ * as large as fits, in the middle.
  */
 function frameIn(shape: RNode, was: Box, to: Box, fill: boolean): Box {
   const box = { ...was, x: to.x, y: to.y, w: to.w, h: to.h }
@@ -1624,9 +1625,11 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
       for (const b of s.all) {
         const own = emuBox(b)
         const chart = kidsOf(kidOf(b, 'graphic')).some((d) => kidOf(d, 'chart'))
-        const next = own && frameIn(b, pxBox(own), to, chart || s.to!.type === 'pic')
+        // (a turned picture would stand over a place it fills)
+        const fill = s.to!.type === 'pic' && !own?.rot
+        const next = own && frameIn(b, pxBox(own), to, chart || fill)
         if (next) setXfrm(b, sizeTable(b, next, undefined), A, P)
-        if (!next || s.to!.type === 'pic') await cropPicture(pres, path, b, s.from!, to, A)
+        if (!next || fill) await cropPicture(pres, path, b, s.from!, to, A)
       }
     }
     after = serialize(nodes)

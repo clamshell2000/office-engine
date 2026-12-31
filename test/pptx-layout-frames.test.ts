@@ -78,6 +78,10 @@ describe('a picture in a placeholder (#1643)', () => {
     near([w, h], [576, 432])
     const [, t, b] = /<a:srcRect t="(\d+)" b="(\d+)"\/>/.exec(await d.xml())!
     expect(1 - (Number(t) + Number(b)) / 1e5).toBeCloseTo(h / w, 2)
+    // (a turned one is not: it would stand over the place)
+    const t90 = await open(pic([270, 200, 400, 300], { turn: ' rot="5400000"' }))
+    near(t90.box(await t90.layout('picTx')), middle([188.17, 64.33, 576, 432], 432, 324))
+    expect(await t90.xml()).not.toContain('srcRect')
   })
 
   test('moved by hand it stays, where the new layout has the same place, or none', async () => {
