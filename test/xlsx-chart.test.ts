@@ -8,6 +8,7 @@ import type { SheetDrawing } from '../src/core/xlsx/drawings'
 import type { ChartModel } from '../src/core/xlsx/chart'
 import { niceScale, renderChart } from '../src/core/xlsx/chart-svg'
 import { labelsAt } from '../src/core/xlsx/chart'
+import { textWidth } from '../src/core/diagram/svg'
 
 const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships'
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -490,6 +491,72 @@ describe('xlsx charts: large series, log axes, hidden points, markers', () => {
     expect(model!.groups[0].series[0].marker).toBeNull()
     const { model: on } = await modelOf(await withChart(LINE()))
     expect(on!.groups[0].series[0].marker).not.toBeNull()
+  })
+})
+
+describe('xlsx charts: labels inside the end of a bar (#1723)', () => {
+  /** the bars of 100, 1 and `last`, the label of each saying `label 100` and so on, with its width measured as drawn */
+  const draw = async (dir: 'bar' | 'col', last = 0, of: { reverse?: boolean; crosses?: 'max' } = {}) => {
+    const plot = CLUSTERED.replace('<c:barDir val="col"/>', `<c:barDir val="${dir}"/>`)
+    const { model } = await modelOf(await withChart(plot))
+    const g = model!.groups[0]
+    g.series = [{ ...g.series[0], values: [100, 1, last], labels: { value: true, category: false, series: false, percent: false, pos: 'inEnd', format: '"label "0' } }]
+    model!.legend = undefined
+    model!.axes.find((a) => a.id === g.axIds[1])!.reverse = !!of.reverse
+    if (of.crosses) model!.axes.find((a) => a.id === g.axIds[0])!.crosses = of.crosses
+    const svg = renderChart(model!, 500, 300)
+    const bars = [...svg.split('clip-path="url(#de-plot)"')[1].matchAll(/<rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)" height="([\d.-]+)"/g)].map((m) => m.slice(1).map(Number))
+    const labels = [...svg.matchAll(/<text x="([\d.-]+)" y="([\d.-]+)"[^>]*>(-?label \d+)<\/text>/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), half: textWidth(m[3], 12) / 2 }))
+    return { bars, labels }
+  }
+
+  test('one longer than its bar begins at the base, not over the names; a longer bar has it at its end', async () => {
+    const { bars, labels } = await draw('bar')
+    const base = bars[0][0]
+    const starts = labels.map((l) => l.x - l.half)
+    expect(starts[0]).toBeGreaterThan(base + bars[0][2] / 2)
+    for (const s of starts.slice(1)) {
+      expect(s).toBeGreaterThan(base)
+      expect(s).toBeLessThan(base + 12)
+    }
+  })
+
+  test('the same upright', async () => {
+    const up = await draw('col')
+    const foot = up.bars[0][1] + up.bars[0][3]
+    // (the labels of 1 and 0 stand on the axis: their middle is above it)
+    for (const l of up.labels.slice(1)) expect(l.y).toBeLessThan(foot)
+    expect(up.labels[0].y).toBeLessThan(foot - up.bars[0][3] / 2)
+  })
+
+  test('in a stack only one at the axis moves: one of a later part reaches back over the part before it', async () => {
+    const plot = CLUSTERED.replace('<c:barDir val="col"/>', '<c:barDir val="bar"/>').replace('<c:grouping val="clustered"/>', '<c:grouping val="percentStacked"/><c:overlap val="100"/>')
+    const { model } = await modelOf(await withChart(plot))
+    const g = model!.groups[0]
+    const labels = { value: true, category: false, series: false, percent: false, pos: 'inEnd' as const, format: '"label "0' }
+    g.series = [1, 98, 2].map((v) => ({ ...g.series[0], values: [v], labels }))
+    model!.legend = undefined
+    const svg = renderChart(model!, 500, 300)
+    const [x, , w] = svg.match(/<clipPath id="de-plot"><rect x="([\d.-]+)" y="([\d.-]+)" width="([\d.-]+)"/)!.slice(1).map(Number)
+    const at = (v: number) => { const m = Number(svg.match(new RegExp(`<text x="([\\d.-]+)"[^>]*>label ${v}</text>`))![1]); const half = textWidth(`label ${v}`, 12) / 2; return [m - half, m + half] }
+    // (the clip has a margin of 6 px)
+    expect(at(1)[0]).toBeGreaterThan(x + 6)
+    for (const v of [98, 2]) expect(at(v)[1]).toBeLessThan(x + w - 6)
+  })
+
+  test('none goes to the side the names are on: a zero on a reversed axis, a negative value, bars from the highest value', async () => {
+    const back = await draw('bar', 0, { reverse: true })
+    const right = back.bars[0][0] + back.bars[0][2]
+    for (const l of back.labels.slice(1)) expect(l.x + l.half).toBeLessThan(right)
+    const down = await draw('col', 0, { reverse: true })
+    for (const l of down.labels.slice(1)) expect(l.y).toBeGreaterThan(down.bars[0][1])
+    // (at the end of its bar, and past the axis to the free side)
+    const less = await draw('bar', -2)
+    expect(less.labels[2].x - less.labels[2].half).toBeGreaterThan(less.bars[2][0])
+    expect(less.labels[2].x + less.labels[2].half).toBeGreaterThan(less.bars[0][0])
+    // (the names are at the right of the highest value, the bars go from there to the left)
+    const from = await draw('bar', 99, { crosses: 'max' })
+    expect(from.labels[2].x + from.labels[2].half).toBeLessThan(from.bars[2][0] + from.bars[2][2])
   })
 })
 
