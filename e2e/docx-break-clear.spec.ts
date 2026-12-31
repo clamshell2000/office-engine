@@ -26,6 +26,7 @@ const p = (runs: string, pPr = '') => `<w:p><w:pPr><w:spacing w:before="120" w:a
 const square = '<wp:wrapSquare wrapText="bothSides"/>'
 const pic = (a: Partial<Anchor> = {}) => floatPicture({ w: 4, h: 4, x: 0, wrap: square, ...a })
 const right = (a: Partial<Anchor> = {}) => pic({ hAlign: 'right', ...a })
+const ownPage = '<w:pageBreakBefore/>'
 const cell = (inner: string) => `<w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`
 const table = (...cells: string[]) => `<w:tbl><w:tblPr><w:tblW w:w="${cells.length * 4500}" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${cells.map(() => '<w:gridCol w:w="4500"/>').join('')}</w:tblGrid><w:tr>${cells.map((c) => cell(c).replace('6000', '4500')).join('')}</w:tr></w:tbl>`
 const SECT = (extra = '') => `<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>${extra}`
@@ -70,6 +71,24 @@ const CASES: Record<string, { body: string; sect?: string }> = {
   'the gap ends the page': { body: Array.from({ length: 33 }, (_, i) => p(t(`Line ${i}`))).join('') + p(pic({ h: 5 }) + t('Beside it.') + br('all') + t(`Below ${words(60)}`)) + p(t(words(30, 1))) },
   'the page ends in a paragraph that ends in one': { body: Array.from({ length: 34 }, (_, i) => p(t(`Line ${i}`))).join('') + p(t(words(60, 3)) + br('all')) + p(t(`Next ${words(30, 1)}`)) },
   'the page ends in a cell, after it': { body: Array.from({ length: 30 }, (_, i) => p(t(`Line ${i}`))).join('') + table(p(t(words(20)) + br('all') + t(`Below ${words(30)}`) + br('right') + t(words(9))), p(t('Other'))) + p(t('After')) },
+  // (places as they add up on pages of their own: the first line below begins at the very edge of the picture)
+  'the line below begins at the edge of the picture': {
+    body: p(t('First.')) + [
+      p(pic({ w: 1, h: 3.9, x: 1, hAlign: 'center' }) + t(words(26, 2)) + br('left') + t('office average of page file'), `${ownPage}<w:jc w:val="center"/>`) + p(t(words(12, 4))),
+      p(right({ w: 5, h: 4 }) + pic({ w: 2, h: 3.8 }) + t(words(26)) + br('left') + t(words(9, 1)) + br('left') + t(words(18, 3)), ownPage) + p(t(words(12, 4))),
+    ].join(''),
+  },
+  'at the edge, two breaks and two sides': {
+    body: p(t('First.')) + [
+      p(pic({ w: 6, h: 4 }) + pic({ w: 1, h: 1.6, y: 1 }) + pic({ w: 1, h: 0.8, x: 2 }) + t(words(6)) + br('left') + t('same as same') + br('left') + t('as yellow'), ownPage) + p(t(words(12, 4))),
+      p(pic({ w: 2, h: 2.7, y: 1 }) + right({ w: 6, h: 3 }) + t(words(6)) + br('right') + t(words(4, 2)), `${ownPage}<w:jc w:val="both"/>`) + p(t(words(12, 4))),
+    ].join(''),
+  },
+  'at the edge, right-aligned': {
+    body: p(t('First.')) + [
+      p(right({ w: 2, h: 3.9 }) + t(words(22)) + br('all') + t(words(24, 2)) + br('all') + t(words(12, 3)) + br('all') + t('count treaty note'), `${ownPage}<w:jc w:val="right"/>`) + p(t(words(12, 4))),
+    ].join(''),
+  },
   'the page ends after it': { body: Array.from({ length: 28 }, (_, i) => p(t(`Line ${i}`))).join('') + p(pic({ h: 3 }) + t('Beside it.') + br('all') + t(`Below ${words(160)}`)) + p(t(words(30, 1))) },
 }
 

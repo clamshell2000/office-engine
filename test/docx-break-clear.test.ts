@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { BlobSource } from '../src/core/source'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
-import { clearedTop, type Placed } from '../src/core/docx/wrap'
+import { clearedTop, lineRoom, type Placed } from '../src/core/docx/wrap'
 import type { Float } from '../src/core/docx/types'
 import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
@@ -85,4 +85,11 @@ test('no lower than it has to: between two floats that leave room for a line', (
   expect(clearedTop(floats, 0, 500, 10, 20, 'all')).toBe(200)
   expect(clearedTop(floats, 0, 500, 300, 20, 'all')).toBe(300)
   expect(clearedTop([], 0, 500, 7, 20, 'all')).toBe(7)
+})
+
+test('a line at the lower edge of a float has the whole width, also where the places add up a hair above it', () => {
+  const float = { x: 0, y: 70.85 + 6, w: 100, h: 110.55, fl: { wrap: 'square', dist: [0, 0, 0, 0] } as unknown as Float } as Placed
+  const edge = float.y + float.h
+  expect(lineRoom([float], 0, 480, edge - 1e-9, 18)).toEqual({ x: 0, w: 480, top: edge - 1e-9 })
+  expect(lineRoom([float], 0, 480, edge - 0.1, 18)).toMatchObject({ x: 100, w: 380 })
 })

@@ -69,8 +69,9 @@ export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean
     }
     // (a strip is for the lines it was worked out for: the lines before and after, which end and begin where it does,
     // are not to be taken for the rounding of a browser's lengths)
+    // (one of the whole width goes down to its end: the lines after it are counted from there)
     y += SLACK
-    h -= SLACK * 2
+    h -= full ? SLACK : SLACK * 2
     const left = full ? '100%' : b.left > 0 ? Math.max(0, b.left - indL) : 0
     const right = !full && b.right > 0 ? Math.max(0, b.right - indR) : 0
     const float = (key: string, side: 'left' | 'right', width: number | string, height: number) => (

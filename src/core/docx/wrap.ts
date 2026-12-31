@@ -77,7 +77,8 @@ function stretch(floats: readonly Placed[], x: number, w: number, y: number, h: 
   const blocked: [number, number][] = []
   for (const f of floats) {
     const [dt, dr, db, dl] = f.fl.dist.map((d) => d * PX)
-    if (y + h <= f.y - dt || y >= f.y + f.h + db) continue
+    // (a line that begins at its lower edge is below it: places are sums, a hair apart)
+    if (y + h <= f.y - dt || y + 0.01 >= f.y + f.h + db) continue
     const from = f.x - dl
     const to = f.x + f.w + dr
     if (to <= x || from >= end) continue
