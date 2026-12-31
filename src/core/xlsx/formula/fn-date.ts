@@ -149,11 +149,9 @@ export const DATE: Record<string, FnDef> = {
     if (typeof x !== 'string') throw ERR.VALUE
     const t = x.trim()
     let n = parseDateText(t)
-    // a day and a month without a year (5-Jul, 7/5): of this year
-    if (n === null) {
-      const y = ev.now().getFullYear()
-      n = parseDateText(`${t}-${y}`) ?? parseDateText(`${t}/${y}`) ?? parseDateText(`${t} ${y}`)
-    }
+    // a day and a month in numbers, without a year (7/5): of this year, as one with the name of its month
+    // (`5` is a number, not the May of `5/2026`)
+    if (n === null && !/^\d+$/.test(t)) n = parseDateText(`${t}/${ev.now().getFullYear()}`)
     if (n === null) throw ERR.VALUE
     return Math.floor(n)
   }),

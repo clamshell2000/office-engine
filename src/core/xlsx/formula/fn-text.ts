@@ -268,8 +268,8 @@ export const TEXT: Record<string, FnDef> = {
     let parts = splitBy(text, each ? [...delim] : [delim], false)
     if (dropEmpty) parts = parts.filter((p) => p !== '')
     if (!parts.length) return ''
-    // what reads as a number is one, as when typed
-    return new ArrayV([parts.map((p): Value => parseNumberText(p) ?? p)])
+    // what reads as a number is one, as when typed (a day without its year stays as it is: its number would say nothing)
+    return new ArrayV([parts.map((p): Value => parseNumberText(p, false) ?? p)])
   }),
   JOIN: A(2, INF, (a, ev) => {
     const delim = str(ev.scalar(a[0]))

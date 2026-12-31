@@ -220,7 +220,7 @@ class QueryParser {
       const s = this.toks[this.i]
       if (s && s.k === 'str') {
         this.i++
-        const n = parseDateText(s.v.trim())
+        const n = parseDateText(s.v.trim(), false)
         if (n === null) throw ERR.VALUE
         return { t: 'lit', v: n }
       }

@@ -1,5 +1,5 @@
 /** Tree-walking evaluator. Top-level operands use implicit intersection; inside functions ranges are array-evaluated. */
-import { getDate1904, getDayFirst, hasOrder, setDate1904, setDayFirst, writtenOrder, type DayFirst } from './dates'
+import { getDate1904, getDayFirst, hasOrder, setDate1904, setDayFirst, setThisYear, writtenOrder, type DayFirst } from './dates'
 import { eachRef, guard, pick, type Ev, type FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
@@ -859,9 +859,11 @@ function orderOf(ast: Ast, ctx: EvalContext): () => boolean | undefined {
 function datesBefore(): () => void {
   const system = getDate1904()
   const order = setDayFirst(false)
+  const year = setThisYear(() => new Date().getFullYear())
   return () => {
     setDate1904(system)
     setDayFirst(order)
+    setThisYear(year)
   }
 }
 
@@ -870,7 +872,9 @@ function reader(ast: Ast, ctx: EvalContext): Evaluator {
   const own = orderOf(ast, ctx)
   setDate1904(!!ctx.provider.date1904)
   setDayFirst(() => !!own())
-  return new Evaluator(ctx, ast, own)
+  const ev = new Evaluator(ctx, ast, own)
+  setThisYear(() => ev.now().getFullYear())
+  return ev
 }
 
 /**

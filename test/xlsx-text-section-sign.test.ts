@@ -115,8 +115,14 @@ describe('a filter that a file saved up to 0.24.0 names by what was shown then',
     ['0.00;@', '1234.5', ['1234.5', '-1234.50'], [-1234.5]],
     ['0;@&quot; m&quot;', '3 m', ['3 m', '-3'], [-3]],
     ['0.00;-0.00;@', '0', ['0', '0.00'], [0]],
+    // (what is shown as Excel shows it since)
+    ['General', '1E-05', ['1E-05', '0.00001'], [0.00001]],
+    ['@&quot; pcs&quot;', '5 pcs', ['5 pcs', '5'], [5]],
+    ['&quot;low&quot;', 'low', ['low'], [5, 0.00001, 7]],
+    ['#,##0.', '5', ['5', '5.'], [5]],
+    ['[$-410]mmmm', 'January', ['January', 'gennaio'], [5, 0.00001, 7]],
   ])('in %s, %s, still finds its rows', async (code, named, shown, through) => {
-    expect(await after(code, [5, -3, 0, -1234.5, 7], named)).toEqual({ shown, through })
+    expect(await after(code, code === '0;@' || code.startsWith('0') ? [5, -3, 0, -1234.5, 7] : [5, -3, 0.00001, 7], named)).toEqual({ shown, through })
   })
   test('is taken as it stands where a cell shows that now', async () => {
     expect(await after('0;@', [5, -3, 3], '3')).toEqual({ shown: ['3'], through: [3] })
