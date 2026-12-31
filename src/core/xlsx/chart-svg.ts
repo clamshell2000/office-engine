@@ -17,8 +17,8 @@ import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
-import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang } from './chart-axes'
-import { formatValue, serialToDate } from './numfmt'
+import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
+import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
 
 export const PX = 96 / 72
@@ -818,7 +818,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const [before, after] = (['backward', 'forward'] as const).map((side) =>
     Math.min(MAX_FORECAST, Math.ceil(highest([0, ...catGroups.flatMap((g) => g.series.flatMap((s) => (s.trends ?? []).map((t) => (t.type === 'movingAvg' ? 0 : t[side]))))]))),
   )
-  const span = byDate ? Math.max(1, Math.min(100_000, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
+  const span = byDate ? Math.max(1, Math.min(MAX_DAYS, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
   const units = before + span + after
   const bandOf = (k: number) => {
     const d = byDate ? dates![k] : null
@@ -903,7 +903,10 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the table of values under the plot takes the place of the category labels: its first row is them
   const table = m.table && !horizontal && !scatter && cats.length ? tableLayout(m, groups, cats.length, area) : undefined
   const levels = showCats && !table && !catAxis?.oneLevel ? (catGroups[0]?.series[0]?.catLevels ?? []) : []
-  const catTextW = showCats ? highest(cats.map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
+  // (beside horizontal bars a date axis has names of dates between the points too)
+  const dateFormat = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
+  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => fmt(t.date, dateFormat, m.date1904)) : []
+  const catTextW = showCats ? highest([...cats, ...between].map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
   const catW = showCats ? Math.min(area.w * 0.35, catTextW) + 6 : 0
   const levelW = levels.map((l) => Math.min(area.w * 0.2, highest(l.map((c) => textWidth(c.slice(0, 200), catT.size, catT.bold)))) + 8)
   // category labels at the angle the file gives; else flat where they fit, wrapped at their spaces where that makes
@@ -915,7 +918,6 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const every = (space: number, of: number) => catAxis?.skip ?? (Math.max(1, Math.ceil(space / Math.max(1e-6, of))) || 1)
   // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
   const dateLabels = (band: number, space: number): { i: number; text: string }[] => {
-    const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
     const major = catAxis?.major !== undefined && catAxis.major >= 1 ? Math.floor(catAxis.major) : undefined
     let stepUnit = major ? (catAxis?.majorUnit ?? unit) : unit
     let step = major ?? every(space, band)
@@ -929,7 +931,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
     const k = major && ticks.length > 1 ? every(space, (ticks[1].i - ticks[0].i) * band) : 1
-    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, f, m.date1904) }))
+    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, dateFormat, m.date1904) }))
   }
   const wide = (lines: string[]) => highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
   // (two that touch by less than half a pixel are two still)
@@ -1292,14 +1294,16 @@ function within(s: Scale, from: number, to: number): [number, number] | undefine
   return a === b ? undefined : [a, b]
 }
 
-/** the base unit Excel picks for dates left to it: years where they all fall on one day of the year, months where they
- *  all fall on one day of the month, else days */
-function baseUnitOf(dates: number[], date1904: boolean): 'days' | 'months' | 'years' {
-  const ds = dates.slice(0, 1000).map((d) => serialToDate(d, date1904))
-  if (ds.some((d) => !Number.isFinite(d.getTime()))) return 'days'
-  const day = ds[0].getUTCDate()
-  if (ds.length < 2 || ds.some((d) => d.getUTCDate() !== day)) return 'days'
-  return ds.every((d) => d.getUTCMonth() === ds[0].getUTCMonth()) ? 'years' : 'months'
+/**
+ * The base unit Excel picks for dates left to it, by the smallest distance between two of them: days, or months where
+ * they are all a month or more apart (the shortest one has 28 days, whatever days of the month they are), or years.
+ * Never one in which two of them would stand on one spot, as the 1st and the 30th of a month.
+ */
+function baseUnitOf(dates: number[], date1904: boolean): TimeUnit {
+  const ds = [...new Set(dates.map(Math.floor))].sort((a, b) => a - b)
+  const least = lowest(ds.slice(1).map((d, k) => d - ds[k]))
+  const apart = (unit: TimeUnit) => ds.every((d, k) => !k || unitOf(d, unit, date1904) !== unitOf(ds[k - 1], unit, date1904))
+  return ds.length < 2 || least < 28 || !apart('months') ? 'days' : least < 365 || !apart('years') ? 'months' : 'years'
 }
 
 /** the size of the chart a picture is of, for labels moved by fractions of it */

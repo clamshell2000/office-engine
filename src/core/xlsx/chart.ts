@@ -14,7 +14,8 @@ import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
 import { desc, kid, kids, num, textOf, type XEl } from '../xml'
-import { formatText, formatValue } from './numfmt'
+import { MAX_DAYS } from './chart-axes'
+import { formatText, formatValue, isDateFormat } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
 export type Grouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard'
@@ -162,6 +163,8 @@ export interface ChartSeries {
   catLevels?: string[][]
   /** the number format of the categories that are numbers or dates */
   catFormat?: string
+  /** its categories are all dates: an automatic axis (`ChartAxis.auto`) places them by date */
+  dated?: true
   /** x values (scatter, bubble) */
   xs?: (number | null)[]
   /** the x values' number format, for an x axis linked to its source */
@@ -265,6 +268,8 @@ export interface ChartAxis {
   id: string
   /** 'ser': a surface chart's series axis */
   kind: 'cat' | 'val' | 'date' | 'ser'
+  /** a category axis that is a date axis where its categories are dates (`c:auto`) */
+  auto?: true
   /** where it is drawn: l, r, t, b */
   pos: string
   deleted: boolean
@@ -995,6 +1000,16 @@ const toNum = (v: number | string | null | undefined): number | null => {
   return Number.isFinite(n) ? n : null
 }
 
+/** whether these are dates, blanks aside: numbers in a format with a day, month or year (one of hours alone names no date) */
+function datesOnly(r: Read | null): boolean {
+  if (!r?.format || !isDateFormat(r.format)) return false
+  const bare = r.format.replace(/"[^"]*"|[\\_*].|\[(?![hms]+\])[^\]]*\]/gi, '')
+  if (!/[yd]/i.test(bare) && /[hs]/i.test(bare)) return false
+  // (values saved with the chart are texts all; a cell with a text is no date, whatever it says)
+  const given = r.values.filter((v) => v !== null && v !== '')
+  return given.length > 0 && given.every((v) => { const n = typeof v === 'number' || !r.formats ? toNum(v) : null; return n !== null && n >= 0 && n < 2_958_466 })
+}
+
 interface SeriesCtx {
   /** the `c:ofPieChart` the series is of */
   ofPie?: XEl
@@ -1175,6 +1190,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(noCats ? { noCats } : {}),
     ...(catLevels?.length ? { catLevels } : {}),
     ...(!scatter && catSrc?.format ? { catFormat: catSrc.format } : {}),
+    ...(!scatter && !pivot && !catLevels?.length && datesOnly(catSrc) ? { dated: true } : {}),
     xs,
     ...(scatter && catSrc?.format ? { xFormat: catSrc.format } : {}),
     ...(catValues?.some((v) => v !== null) ? { catValues } : {}),
@@ -1318,6 +1334,7 @@ function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {
     ...(axLine !== undefined ? { line: axLine } : {}),
     ...(text ? { text } : {}),
     id: val(kid(el, 'axId'), '')!,
+    ...(el.n === 'catAx' && on(kid(el, 'auto')) ? { auto: true } : {}),
     kind: el.n === 'catAx' ? 'cat' : el.n === 'dateAx' ? 'date' : el.n === 'serAx' ? 'ser' : 'val',
     pos: val(kid(el, 'axPos'), 'b')!,
     deleted: on(kid(el, 'delete')),
@@ -1347,6 +1364,16 @@ function layoutOf(el: XEl | undefined): ChartLayout | undefined {
   if (x === undefined || y === undefined || w === undefined || h === undefined || val(kid(m, 'xMode')) === 'factor' || val(kid(m, 'yMode')) === 'factor') return undefined
   return { x, y, w, h, target: val(kid(m, 'layoutTarget')) === 'inner' ? 'inner' : 'outer' }
 }
+
+/** whether each value of the series has a date to stand at, and the dates are no further apart than an axis goes */
+function placedBy(dates: (number | null)[], series: ChartSeries[]): boolean {
+  const given = dates.filter((d) => d !== null)
+  const far = given.reduce((a, d) => Math.max(a, d), -Infinity) - given.reduce((a, d) => Math.min(a, d), Infinity)
+  return far < MAX_DAYS && series.every((s) => s.values.every((v, i) => v === null || (dates[i] ?? null) !== null))
+}
+
+/** the charts drawn over dates */
+const TIMED = new Set<ChartType>(['bar', 'line', 'area', 'stock'])
 
 /** what the place that shows a chart decides about it */
 export interface ChartOptions {
@@ -1510,6 +1537,18 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     if (!title.size) title.size = fontSize * 1.4
     title.color ??= textColor
   }
+  // An automatic axis is one of dates where the categories of its first series are dates, be they another's that it
+  // shares. (A table of values under the plot has a column for each category, not for each day; a label on every n-th
+  // category says nothing of days. Where a value has no date, as those a later series has more of, all stay beside
+  // each other.)
+  if (!kid(plot, 'dTable'))
+    for (const a of axes.filter((a) => a.auto)) {
+      const on = groups.filter((g) => g.axIds[0] === a.id && TIMED.has(g.type)).flatMap((g) => g.series)
+      const dates = on[0]?.catValues
+      if (!dates || !on.some((s) => s.dated && s.catValues === dates) || !placedBy(dates, on)) continue
+      a.kind = 'date'
+      delete a.skip
+    }
   const legend = kid(chart, 'legend')
   const legendText = textLookOf(legend, ctx)
   const spPr = kid(root, 'spPr')
