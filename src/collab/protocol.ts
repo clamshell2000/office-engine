@@ -449,7 +449,7 @@
  *   before (each copy converts the upload itself)
  * - 163: the widths of the columns of a workbook count digits of its own font, 7 px in Calibri 11 and 9 in Times New
  *   Roman 14, where they were 7 in every font: a copy of before has narrower columns, and writes a width set by hand
- *   as another number
+ *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others
  */
 export const OPS_REV = 163
 
