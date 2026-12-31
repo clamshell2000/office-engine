@@ -76,6 +76,14 @@ const MIXED_RE = /^([+-])?\s*(\d+)\s+(\d+)\/(\d+)$/
 /** a sign, a currency sign with one after it perhaps, the number, `%` or a currency sign: those a cell reads too (`MONEY`) */
 const NUM_RE = new RegExp(`^([+-])?\\s*(?:([${MONEY}])\\s*(?:([+-])\\s*)?)?(?=[\\d.])((?:\\d{1,3}(?:,\\d{3})+|\\d*)(?:\\.\\d*)?(?:[eE][+-]?\\d+)?)\\s*([%${MONEY}])?$`)
 
+/** Digits as a number. Excel keeps the first 15 and takes zeros for the rest: 1234567890123456 is 1234567890123450. */
+export function readNumber(s: string): number {
+  if (s.length < 16) return Number(s)
+  let seen = 0
+  const kept = (d: string) => ((seen > 0 || d !== '0') && ++seen > 15 ? '0' : d)
+  return Number(s.replace(/^[^eE]+/, (m) => m.replace(/\d/g, kept)))
+}
+
 /**
  * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
  * `ofThisYear` false: not a day without its year (`2-Jan`).
@@ -103,7 +111,7 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     const money = before ?? (percent ? undefined : after)
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
-    const n = Number(digits.replace(/,/g, ''))
+    const n = readNumber(digits.replace(/,/g, ''))
     if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
   }
   return parseDateText(t, ofThisYear)
@@ -182,6 +190,23 @@ export function num(v: Value): number {
 export function int(v: Value): number {
   return Math.trunc(num(v))
 }
+
+/** how little a number may be below a whole one, and still be that one where Excel asks for a place, a count, a day */
+export const NEARLY = 2 ** -22
+
+/**
+ * The whole number of an argument, for the functions of Excel that take one all but whole for whole: 0.29*100, which is
+ * 28.999999999999996 in binary, is 29 to LEFT, DATE, INDEX… (-2.5 is -3 to them). The others cut it off as it is, see
+ * `int`: MID, REPT, CHOOSE, EDATE, OFFSET and most of the later ones.
+ */
+export function whole(v: Value): number {
+  return Math.floor(num(v) + NEARLY)
+}
+
+/** the number of decimals of ROUND, FIXED and DOLLAR: as `whole`, but -2.5 is -2 */
+export function decimals(n: number): number {
+  return Math.trunc(n < 0 ? n - NEARLY : n + NEARLY)
+}
 export function str(v: Value): string {
   const s = toStr(v)
   if (s instanceof FormulaError) throw s
@@ -198,10 +223,43 @@ export function check<T extends Value>(v: T): Exclude<T, FormulaError> {
   return v as Exclude<T, FormulaError>
 }
 
+// ---------------------------------------------------------------- what binary fractions leave
+
+/** a double and the word of it that has its exponent */
+const f64 = new Float64Array(1)
+const u32 = new Uint32Array(f64.buffer)
+const HIGH = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1 ? 1 : 0
+const exponent = (x: number) => {
+  f64[0] = x
+  return (u32[HIGH] >>> 20) & 0x7ff
+}
+
+/**
+ * `r`, what adding to `x` (or taking from it) gave, as Excel ends a formula or a SUM: 0 when only the noise of the last
+ * binary digits is left of `x` (0.1+0.2-0.3), that is when `r` is 50 powers of 2 or more below it. It is the exponents
+ * that count, and those of `x` alone: 1E+15 less 999999999999999 is 1.
+ */
+export function settled(x: number, r: number): number {
+  // (seldom so near: the exponents are looked at then only)
+  if (Math.abs(r) > Math.abs(x) * 2 ** -48 || r === 0) return r
+  return exponent(r) <= exponent(x) - 50 ? 0 : r
+}
+
 // ---------------------------------------------------------------- comparison
 
+/** a number to its 15th digit, which is all that Excel shows, and reads, of one */
+export function digits15(x: number): number {
+  // (a whole number, or one with up to 4 decimals, has no more of them: that is quick to see)
+  return Math.abs(x) < 1e11 && Math.round(x * 1e4) / 1e4 === x ? x : Number(x.toPrecision(15))
+}
+
+/** two numbers next to each other: the rest of a calculation is between them */
+export const near = (a: number, b: number) => a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+
+/** equal numbers: next to each other, or the same to the 15th digit (1111222233334444 in a cell, and typed in a formula) */
 export function numEq(a: number, b: number): boolean {
-  return a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+  if (near(a, b)) return true
+  return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
 
 /**

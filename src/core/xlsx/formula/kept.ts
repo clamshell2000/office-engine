@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, fold, numEq, plain, valueEq, type Equality } from './values'
+import { compare, compareText, digits15, fold, near, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -47,6 +47,8 @@ function merge(a: number[], b: number[]): number[] {
 /** what the aggregates of one range need of it */
 export interface Tally {
   sum: number
+  /** the number added last (see `settled`) */
+  last: number
   /** the numbers, and the cells that hold anything */
   count: number
   filled: number
@@ -56,7 +58,7 @@ export interface Tally {
   error?: FormulaError
 }
 
-export const newTally = (): Tally => ({ sum: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
+export const newTally = (): Tally => ({ sum: 0, last: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
 
 function tallyValue(t: Tally, v: Value) {
   if (v === null) return
@@ -64,6 +66,7 @@ function tallyValue(t: Tally, v: Value) {
   if (typeof v === 'number') {
     t.count++
     t.sum += v
+    t.last = v
     t.min = Math.min(t.min, v)
     t.max = Math.max(t.max, v)
   } else if (v instanceof FormulaError) t.error ??= v
@@ -156,6 +159,8 @@ export class Cells {
   /** by value, up to `indexed` of the list */
   private indexed = 0
   private numbers!: Map<number, Where>
+  /** the numbers with more than 15 digits, by what they are to the 15th */
+  private longer!: Map<number, Set<number>>
   private texts!: Map<string, Where>
   private others!: Map<boolean | string | null, Where>
   private errors!: Map<string, Where>
@@ -197,13 +202,15 @@ export class Cells {
 
   private index() {
     // (made when first asked: most running ranges are only added up)
-    if (!this.numbers) [this.numbers, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map()]
+    if (!this.numbers) [this.numbers, this.longer, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map(), new Map()]
     work.walked += this.list.length - this.indexed
     for (let i = this.indexed; i < this.list.length; i++) {
       const v = this.list[i]
       if (typeof v === 'number') {
         if (!Number.isFinite(v)) this.wild = true
         put(this.numbers, v, i)
+        const short = digits15(v)
+        if (short !== v) this.longer.set(short, (this.longer.get(short) ?? new Set()).add(v))
       } else if (typeof v === 'string') {
         if (!plain(v)) this.odd = true
         put(this.texts, fold(v), i)
@@ -213,15 +220,16 @@ export class Cells {
     this.indexed = this.list.length
   }
 
-  /** the cells holding a number equal to `x` as `numEq` has it: the number itself and the doubles within reach of it */
+  /** the cells holding a number equal to `x` as `numEq` has it: the number, the doubles next to it, those with its 15 digits */
   private equalNumbers(x: number): number[] {
-    const found = [this.numbers.get(x)]
+    const short = digits15(x)
+    const found = new Set([x, short, ...(this.longer.get(short) ?? [])])
     if (x !== 0) {
       for (const away of [true, false]) {
-        for (let y = beside(x, away); y !== x && numEq(y, x); y = beside(y, away)) found.push(this.numbers.get(y))
+        for (let y = beside(x, away); y !== x && near(y, x); y = beside(y, away)) found.add(y)
       }
     }
-    return found.reduce<number[]>((at, w) => (w === undefined ? at : merge(at, all(w))), [])
+    return [...found].reduce<number[]>((at, y) => merge(at, all(this.numbers.get(y))), [])
   }
 
   /** the first cell equal to `x` as a lookup has it (`valueEq`), or the last one; -1 if none; undefined: read them */
@@ -388,22 +396,22 @@ export class Cells {
       }
       return this.total
     }
-    // five numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
+    // six numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
     // the cells themselves, over the many ranges that each start at a row of their own
     const stride = Math.max(1, Math.ceil(MARK_CELLS / this.w))
-    const marked = () => this.marks.length / 5
+    const marked = () => this.marks.length / 6
     const upTo = (mark: number, rows: number): Tally => {
       const m = this.marks
-      const at = mark * 5 - 5
-      const t = mark ? { sum: m[at], count: m[at + 1], filled: m[at + 2], min: m[at + 3], max: m[at + 4] } : newTally()
+      const at = mark * 6 - 6
+      const t = mark ? { sum: m[at], last: m[at + 1], count: m[at + 2], filled: m[at + 3], min: m[at + 4], max: m[at + 5] } : newTally()
       for (let i = mark * stride * this.w; i < rows * this.w; i++) tallyValue(t, this.list[i])
       work.walked += (rows - mark * stride) * this.w
       return t
     }
     while ((marked() + 1) * stride <= h) {
       const t = upTo(marked(), (marked() + 1) * stride)
-      this.marks.push(t.sum, t.count, t.filled, t.min, t.max)
-      work.marks += 5
+      this.marks.push(t.sum, t.last, t.count, t.filled, t.min, t.max)
+      work.marks += 6
     }
     return upTo(Math.floor(h / stride), h)
   }

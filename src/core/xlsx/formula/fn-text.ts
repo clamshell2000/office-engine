@@ -4,15 +4,15 @@ import { fixedDecimal, formatText, roundHalf } from './format'
 import { MAX_CELL_TEXT } from '../limits'
 import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, num, parseNumberText, RangeV, str, wildcard, type Val } from './values'
+import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, readNumber, str, whole, wildcard, type Val } from './values'
 
 /** what the Windows-1252 code page has at 128-159 (Excel's CHAR / CODE); the five it leaves empty are the control codes */
 const CP1252 = [...'€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ']
 
-function len(n: number): number {
-  const k = Math.trunc(n)
-  if (k < 0) throw ERR.VALUE
-  return k
+/** a number of characters; `nearly`: see `whole` */
+function len(n: number, nearly = 0): number {
+  if (n < 0) throw ERR.VALUE
+  return Math.floor(n + nearly)
 }
 
 function proper(s: string): string {
@@ -64,10 +64,10 @@ export const TEXT: Record<string, FnDef> = {
     if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
     return s
   }),
-  LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1)))),
+  LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
   RIGHT: S(1, 2, (a) => {
     const s = str(a[0])
-    return s.slice(Math.max(0, s.length - len(opt(a, 1, 1))))
+    return s.slice(Math.max(0, s.length - len(opt(a, 1, 1), NEARLY)))
   }),
   MID: S(3, 3, ([t, st, n]) => {
     // all three read first: an error in an argument is the result, ahead of what is wrong with another
@@ -88,7 +88,7 @@ export const TEXT: Record<string, FnDef> = {
     const to = str(a[2])
     if (from === '') return s
     if (a.length < 4) return s.split(from).join(to)
-    const nth = Math.trunc(num(a[3]))
+    const nth = whole(a[3])
     if (nth < 1) throw ERR.VALUE
     let idx = -1
     for (let k = 0; k < nth; k++) {
@@ -99,11 +99,10 @@ export const TEXT: Record<string, FnDef> = {
   }),
   REPLACE: S(4, 4, ([t, st, n, nw]) => {
     const s = str(t)
-    const start = Math.trunc(num(st))
-    const count = num(n)
+    const start = whole(st)
+    const k = whole(n)
     const by = str(nw)
-    if (start < 1) throw ERR.VALUE
-    const k = len(count)
+    if (start < 1 || k < 0) throw ERR.VALUE
     return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
   }),
   REPT: S(2, 2, ([t, n]) => {
@@ -112,8 +111,8 @@ export const TEXT: Record<string, FnDef> = {
     if (s.length * k > MAX_CELL_TEXT) throw ERR.VALUE
     return s.repeat(k)
   }),
-  FIND: S(2, 3, (a) => find(str(a[0]), str(a[1]), Math.trunc(opt(a, 2, 1)), false)),
-  SEARCH: S(2, 3, (a) => find(str(a[0]), str(a[1]), Math.trunc(opt(a, 2, 1)), true)),
+  FIND: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
+  SEARCH: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
   EXACT: S(2, 2, ([x, y]) => str(x) === str(y)),
   // the link itself is not followed: the cell shows the friendly name, else the address
   HYPERLINK: S(1, 2, (a) => (a.length > 1 && a[1] !== null ? a[1] : str(a[0]))),
@@ -127,7 +126,7 @@ export const TEXT: Record<string, FnDef> = {
   }),
   TEXT: S(2, 2, ([v, f]) => formatText(v, str(f))),
   CHAR: S(1, 1, ([x]) => {
-    const n = Math.trunc(num(x))
+    const n = whole(x)
     if (n < 1 || n > 255) throw ERR.VALUE
     return n >= 128 && n < 160 ? CP1252[n - 128] : String.fromCharCode(n)
   }),
@@ -152,13 +151,13 @@ export const TEXT: Record<string, FnDef> = {
   }),
   CLEAN: S(1, 1, ([x]) => str(x).replace(/[\u0000-\u001f]/g, '')),
   FIXED: S(1, 3, (a) => {
-    const d = Math.trunc(opt(a, 1, 2))
+    const d = decimals(opt(a, 1, 2))
     if (d > 127) throw ERR.VALUE
     const n = roundHalf(num(a[0]), d)
     return grouped(n, d, !(a.length > 2 && bool(a[2])))
   }),
   DOLLAR: S(1, 2, (a) => {
-    const d = Math.trunc(opt(a, 1, 2))
+    const d = decimals(opt(a, 1, 2))
     if (d > 127) throw ERR.VALUE
     const n = roundHalf(num(a[0]), d)
     const t = '$' + grouped(Math.abs(n), d, true)
@@ -180,10 +179,10 @@ export const TEXT: Record<string, FnDef> = {
   BAHTTEXT: S(1, 1, ([x]) => bahtText(num(x))),
   // without a double-byte language set, the byte functions count characters
   LENB: S(1, 1, ([x]) => str(x).length),
-  LEFTB: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1)))),
+  LEFTB: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
   RIGHTB: S(1, 2, (a) => {
     const s = str(a[0])
-    return s.slice(Math.max(0, s.length - len(opt(a, 1, 1))))
+    return s.slice(Math.max(0, s.length - len(opt(a, 1, 1), NEARLY)))
   }),
   MIDB: S(3, 3, ([t, st, n]) => {
     const s = str(t)
@@ -194,14 +193,14 @@ export const TEXT: Record<string, FnDef> = {
   }),
   REPLACEB: S(4, 4, ([t, st, n, nw]) => {
     const s = str(t)
-    const start = Math.trunc(num(st))
-    const count = num(n)
+    const start = whole(st)
+    const k = whole(n)
     const by = str(nw)
-    if (start < 1) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + len(count))
+    if (start < 1 || k < 0) throw ERR.VALUE
+    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
   }),
-  FINDB: S(2, 3, (a) => find(str(a[0]), str(a[1]), Math.trunc(opt(a, 2, 1)), false)),
-  SEARCHB: S(2, 3, (a) => find(str(a[0]), str(a[1]), Math.trunc(opt(a, 2, 1)), true)),
+  FINDB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
+  SEARCHB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
   ASC: S(1, 1, ([x]) => toHalfWidth(str(x))),
   DBCS: S(1, 1, ([x]) => toFullWidth(str(x))),
   JIS: S(1, 1, ([x]) => toFullWidth(str(x))),
@@ -278,7 +277,7 @@ export const TEXT: Record<string, FnDef> = {
 
 /** 1 asks for the strict form (text in quotes), 0 for the concise one */
 function strict(n: number): boolean {
-  const k = Math.trunc(n)
+  const k = whole(n)
   if (k !== 0 && k !== 1) throw ERR.VALUE
   return k === 1
 }
@@ -327,7 +326,7 @@ function numberValue(text: string, dec: string, grp: string): number {
   t = t.split(g).join('')
   if (at >= 0) t = t.replace(d, '.')
   if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) throw ERR.VALUE
-  const n = ((neg || sign === '-' ? -1 : 1) * Number(t)) / Math.pow(100, pct)
+  const n = ((neg || sign === '-' ? -1 : 1) * readNumber(t)) / Math.pow(100, pct)
   if (!Number.isFinite(n)) throw ERR.VALUE
   return n === 0 ? 0 : n
 }
@@ -374,7 +373,7 @@ function splitBy(text: string, ds: string[], ci: boolean): string[] {
 function around(a: Val[], ev: Ev, before: boolean): Value {
   const text = str(ev.scalar(a[0]))
   const ds = delimiters(a[1], ev)
-  const inst = a.length > 2 && a[2] !== null ? Math.trunc(num(ev.scalar(a[2]))) : 1
+  const inst = a.length > 2 && a[2] !== null ? whole(ev.scalar(a[2])) : 1
   const ci = a.length > 3 && a[3] !== null && num(ev.scalar(a[3])) !== 0
   const toEnd = a.length > 4 && a[4] !== null && num(ev.scalar(a[4])) !== 0
   if (inst === 0 || Math.abs(inst) > Math.max(1, text.length)) throw ERR.VALUE

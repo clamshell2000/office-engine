@@ -406,8 +406,11 @@
  *   empty one: a copy of before writes the value
  * - 151: the text of a part has a line feed for each CR LF, and a formula of a workbook the returns written `_x000D_` in
  *   it: a copy of before holds other texts, and gives such formulas other values
+ * - 152: a formula rounds as Excel does: a SUM or AVERAGE of numbers that balance is 0 and 1E+15 less 999999999999999
+ *   is 1, INT, LEFT, DATE… take 28.999999999999996 for 29, MOD and QUOTIENT round nothing, and a number in a formula is
+ *   read to its 15th digit: a copy of before works out other values from the same edit
  */
-export const OPS_REV = 151
+export const OPS_REV = 152
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

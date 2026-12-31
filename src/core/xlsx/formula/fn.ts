@@ -3,7 +3,7 @@ import { type Cells, type Tally } from './kept'
 import type { Ast } from './parser'
 import { ERR, FormulaError, type Value } from './types'
 import type { CellProvider } from './types'
-import { ArrayV, LambdaV, RangeV, RefsV, UnionV, toNum, type Val } from './values'
+import { ArrayV, LambdaV, RangeV, RefsV, UnionV, settled, toNum, type Val } from './values'
 
 /** What a function implementation may ask of the evaluator. */
 export interface Ev {
@@ -293,15 +293,22 @@ export function sum(xs: number[]): number {
   return s
 }
 
-export function mean(xs: number[]): number {
+/** the sum as SUM, AVERAGE and SUBTOTAL have it: nothing is left of numbers that balance (SUMIF, SUMPRODUCT, DSUM keep it) */
+export function total(xs: number[]): number {
+  const s = sum(xs)
+  // (the sum less its last number is the sum before that one, to the last digit where the two nearly balance)
+  return xs.length ? settled(s - xs[xs.length - 1], s) : s
+}
+
+export function mean(xs: number[], add = sum): number {
   if (!xs.length) throw ERR.DIV0
-  return sum(xs) / xs.length
+  return add(xs) / xs.length
 }
 
 export function variance(xs: number[], sample: boolean): number {
   const n = xs.length
   if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  const m = sum(xs) / n
+  const m = total(xs) / n
   let ss = 0
   for (const x of xs) ss += (x - m) * (x - m)
   return ss / (sample ? n - 1 : n)
@@ -331,6 +338,12 @@ export function sortedNums(a: Val, ev: Ev): number[] {
   if (sorted) return sorted
   kept?.list.forEach(add)
   return out.sort((x, y) => x - y)
+}
+
+/** where the k-th smallest or largest of `n` numbers in order is. A `k` that is not whole: 2.5 is the 2nd smallest, and the 3rd largest */
+export function place(k: number, n: number, largest: boolean): number {
+  if (!(k >= 1 && k <= n)) throw ERR.NUM
+  return Math.trunc(largest ? n + 1 - k : k) - 1
 }
 
 /** how many of the numbers, in order, are below `x` (`upTo`: below it or it) */

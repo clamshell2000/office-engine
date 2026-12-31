@@ -2,7 +2,7 @@
 import { A, INF, nums, opt, S, type Ev, type FnDef } from './fn'
 import { betaI, choose, erf, factorial, gamma, gammaln, gammaP, gammaQ, invert, lnBeta, lnChoose, normCdf, normInv, normPdf } from './special'
 import { ERR, type Value } from './types'
-import { bool, int, num, type Val } from './values'
+import { bool, int, num, whole, type Val } from './values'
 
 /** A result that is not a finite number is out of range (overflow, 0/0 at an edge): #NUM! */
 function fin(x: number): number {
@@ -355,8 +355,8 @@ function zTest(a: Val[], ev: Ev): number {
 function tTest(a: Val[], ev: Ev): number {
   const xs = nums([a[0]], ev)
   const ys = nums([a[1]], ev)
-  const tails = Math.trunc(num(ev.scalar(a[2])))
-  const type = Math.trunc(num(ev.scalar(a[3])))
+  const tails = whole(ev.scalar(a[2]))
+  const type = whole(ev.scalar(a[3]))
   if (tails !== 1 && tails !== 2) throw ERR.NUM
   if (type < 1 || type > 3) throw ERR.NUM
   let t: number
@@ -566,7 +566,7 @@ export const DIST: Record<string, FnDef> = {
   TINV: tInv2TF,
   'T.TEST': tTestF,
   TTEST: tTestF,
-  TDIST: N(3, 3, ([x, d, t]) => tOld(num(x), df(d), int(t))),
+  TDIST: N(3, 3, ([x, d, t]) => tOld(num(x), df(d), whole(t))),
 
   // chi-square
   'CHISQ.DIST': N(3, 3, ([x, d, c]) => {

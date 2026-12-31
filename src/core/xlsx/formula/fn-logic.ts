@@ -201,8 +201,9 @@ export const LOGIC: Record<string, FnDef> = {
   ISERROR: S(1, 1, ([x]) => x instanceof FormulaError),
   ISERR: S(1, 1, ([x]) => x instanceof FormulaError && x.code !== '#N/A'),
   ISNA: S(1, 1, ([x]) => x instanceof FormulaError && x.code === '#N/A'),
-  ISEVEN: S(1, 1, ([x]) => Math.trunc(num(x)) % 2 === 0),
-  ISODD: S(1, 1, ([x]) => Math.abs(Math.trunc(num(x))) % 2 === 1),
+  // (these two allow less than others do for a number just below a whole one)
+  ISEVEN: S(1, 1, ([x]) => Math.trunc(Math.abs(num(x)) + 1e-10) % 2 === 0),
+  ISODD: S(1, 1, ([x]) => Math.trunc(Math.abs(num(x)) + 1e-10) % 2 === 1),
   NA: A(0, 0, () => ERR.NA),
   'ERROR.TYPE': S(1, 1, ([x]) => (x instanceof FormulaError ? (ERROR_TYPE_EXTRA[x.code] ?? ERROR_CODES.indexOf(x.code) + 1) : ERR.NA)),
   N: firstCell(
