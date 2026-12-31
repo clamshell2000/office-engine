@@ -7699,6 +7699,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   private putText(p: Paragraph, pa: string, a: number, b: number, text: string) {
+    // (a format chosen at the caret is for what is typed there, not for what is put elsewhere)
+    this.clearPending()
     const sel = { a: { pa, o: a }, f: { pa, o: b } }
     // (the edit is made here, wherever the caret is: what a tracked change takes in is told by that, and Undo selects it)
     this.input.lastSel = sel
