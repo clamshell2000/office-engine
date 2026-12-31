@@ -445,6 +445,8 @@ export class Calc {
   private spilt: { sheet: number; key: number }[] = []
   /** the defined names, parsed (null: text that is not a formula) */
   private nameAsts = new Map<string, Ast | null>()
+  /** the names local to a sheet there are or were since the file was opened, each with its sheet (see `lost`) */
+  private known = new Set<string>()
   /** those of them with relative parts, which move with the cell that uses the name */
   private relative = new Set<Ast>()
 
@@ -474,7 +476,25 @@ export class Calc {
   namesChanged() {
     this.nameAsts.clear()
     this.relative.clear()
+    for (const [name, list] of this.wb.names) for (const d of list) if (d.local !== undefined) this.known.add(`${name} ${this.wb.sheets[d.local]?.name}`)
     if (this.indexed) this.invalidate()
+  }
+
+  /**
+   * Whether the formula of a cell reads a name that was there and is not any more (one of a query's cells, cut to
+   * another sheet): the value it has was computed here, and is none the file gave.
+   */
+  private lost(sheet: number, key: number): boolean {
+    const a = this.ast(sheet, key)
+    return !!a && namesIn(a).some((n) => {
+      if (n.call || n.name.includes('[')) return false
+      const on = n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet
+      const of = this.wb.sheets[on]?.name
+      const name = n.name.toLowerCase()
+      // (a name of another workbook is none of these; one that is there and says nothing that reads is there)
+      if (of === undefined || this.wb.names.get(name)?.some((d) => d.local === undefined || d.local === on)) return false
+      return this.known.has(`${name} ${of}`)
+    })
   }
 
   /**
@@ -1845,7 +1865,7 @@ export class Calc {
       return
     }
     // nothing in the formula caught the error of what it could not have: the value there is says more
-    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
+    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key) && !this.lost(sheet, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
     // engine computed in its place (#NAME?) would be saved over it, and read by what does not compute for itself.
     if (v === undefined) {

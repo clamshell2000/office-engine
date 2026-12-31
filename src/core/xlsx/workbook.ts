@@ -6,6 +6,7 @@ import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader, RowSink } from './import'
 import { measureOf, type Measure } from './anchors'
+import { fitQueryTables } from './fit-parts'
 import { attrsOf, CELL_KEEP, FORMULA_KEEP, givesValue, openTag, type CellXtra, VALUE_FORMULA, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
@@ -1493,7 +1494,7 @@ export class XlsxWorkbook {
     readonly date1904: boolean,
     readonly theme: Theme,
     /** the file says its formula values are not to be trusted (`fullCalcOnLoad`): they are computed when it is read */
-    readonly fullCalc = false,
+    public fullCalc = false,
   ) {}
 
   static async open(pkg: OpcPackage, mainPath: string): Promise<XlsxWorkbook> {
@@ -1559,6 +1560,13 @@ export class XlsxWorkbook {
     wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
     wb.links = kids(kid(root, 'externalReferences'), 'externalReference').length
+    // (what a version before wrote of a table filled from outside, or another program, is brought up to date here: see `fitQueryTables`)
+    const filled = sheets.filter((s) => wb.tables.some((t) => t.bound && t.sheet === s.name))
+    if (filled.length && (await fitQueryTables(pkg, mainPath, filled).catch(() => [])).length) {
+      await wb.loadNames()
+      // (the values in the file are those of the names before: a copy that joins a room computes all, so do the others)
+      wb.fullCalc = true
+    }
     wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()

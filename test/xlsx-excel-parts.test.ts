@@ -1,10 +1,10 @@
-/** Parts of a saved workbook that agree with each other and with what Excel takes (#1204 #1208–#1212 #1243 #1247 #1283 #1518) */
+/** Parts of a saved workbook that agree with each other and with what Excel takes (#1204 #1208–#1212 #1243 #1247 #1283 #1518 #1520) */
 import { describe, expect, test } from 'bun:test'
 import { BUILTIN_FORMATS, formatValue, quotedFormat } from '../src/core/xlsx/numfmt'
 import { FIELD_FORMATS } from '../src/core/convert'
 import { givesValue } from '../src/core/xlsx/cellxtra'
 import { badFormat, problems } from './xlsx-valid'
-import { at, book, openBook, rows, type BookSpec, type CellSpec, type Opened } from './xlsx-builder'
+import { at, book, openBook, rows, unzip, type BookSpec, type CellSpec, type Opened } from './xlsx-builder'
 
 const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
@@ -552,18 +552,29 @@ describe('slicers and timelines of a sheet that is deleted (#1243)', () => {
   })
 })
 
-describe('the fields of a query table (#1247)', () => {
-  const make = () =>
-    open({
-      sheets: [{ name: 'S', rows: rows([['A', 'B', 'C'], [1, 2, 3], [4, 5, 6]]), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' }],
-      types: override('xl/tables/table1.xml', `${CT}.table+xml`) + override('xl/queryTables/queryTable1.xml', `${CT}.queryTable+xml`),
-      parts: {
-        'xl/worksheets/_rels/sheet1.xml.rels': rels([['t', 'table', '../tables/table1.xml']]),
-        'xl/tables/table1.xml': `<table xmlns="${NS}" id="1" name="Q" displayName="Q" ref="A1:C3" tableType="queryTable" totalsRowShown="0"><autoFilter ref="A1:C3"/><tableColumns count="3">${['A', 'B', 'C'].map((n, i) => `<tableColumn id="${i + 1}" uniqueName="${i + 1}" name="${n}" queryTableFieldId="${i + 1}"/>`).join('')}</tableColumns></table>`,
-        'xl/tables/_rels/table1.xml.rels': rels([['q', 'queryTable', '../queryTables/queryTable1.xml']]),
-        'xl/queryTables/queryTable1.xml': `<queryTable xmlns="${NS}" name="Q" connectionId="1"><queryTableRefresh nextId="4"><queryTableFields count="3">${['A', 'B', 'C'].map((n, i) => `<queryTableField id="${i + 1}" name="${n}" tableColumnId="${i + 1}"/>`).join('')}</queryTableFields></queryTableRefresh></queryTable>`,
-      },
-    })
+describe('the fields of a query table (#1247 #1520)', () => {
+  /**
+   * A table a query called `query` fills, the name of its cells `name`, and an empty sheet; `two`: another such table
+   * there. `cells`: what the name says; `beside`: a cell beside the table
+   */
+  const spec = (query = 'Q', name = 'Q', two = false, cells = '$A$1:$C$3', beside: CellSpec | null = null): BookSpec => {
+    const on = two ? [1, 2] : [1]
+    const of = (path: string, n: number, text: string) => [path.replace('#', String(n)), text] as const
+    return {
+      names: on.map((n) => `<definedName name="${name}" localSheetId="${n - 1}" hidden="1">${'ST'[n - 1]}!${cells}</definedName>`).join(''),
+      sheets: ['S', 'T'].map((sheet, i) => (i < on.length ? { name: sheet, rows: rows([['A', 'B', 'C', null, ...(beside ? [beside] : [])], [1, 2, 3], [4, 5, 6]]), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' } : { name: sheet, rows: '' })),
+      types: on.map((n) => override(`xl/tables/table${n}.xml`, `${CT}.table+xml`) + override(`xl/queryTables/queryTable${n}.xml`, `${CT}.queryTable+xml`)).join(''),
+      parts: Object.fromEntries(
+        on.flatMap((n) => [
+          of('xl/worksheets/_rels/sheet#.xml.rels', n, rels([['t', 'table', `../tables/table${n}.xml`]])),
+          of('xl/tables/table#.xml', n, `<table xmlns="${NS}" id="${n}" name="${'QR'[n - 1]}" displayName="${'QR'[n - 1]}" ref="A1:C3" tableType="queryTable" totalsRowShown="0"><autoFilter ref="A1:C3"/><tableColumns count="3">${['A', 'B', 'C'].map((c, i) => `<tableColumn id="${i + 1}" uniqueName="${i + 1}" name="${c}" queryTableFieldId="${i + 1}"/>`).join('')}</tableColumns></table>`),
+          of('xl/tables/_rels/table#.xml.rels', n, rels([['q', 'queryTable', `../queryTables/queryTable${n}.xml`]])),
+          of('xl/queryTables/queryTable#.xml', n, `<queryTable xmlns="${NS}" name="${query}" connectionId="1"><queryTableRefresh nextId="4"><queryTableFields count="3">${['A', 'B', 'C'].map((c, i) => `<queryTableField id="${i + 1}" name="${c}" tableColumnId="${i + 1}"/>`).join('')}</queryTableFields></queryTableRefresh></queryTable>`),
+        ]),
+      ),
+    }
+  }
+  const make = (...as: Parameters<typeof spec>) => open(spec(...as))
   const fields = async (o: Opened) => [...(await (await saved(o)).text('xl/queryTables/queryTable1.xml')).matchAll(/<queryTableField [^>]*?\/>/g)].map((m) => m[0].replace(/<queryTableField |\/>| name="\w"/g, ''))
 
   test('a column inserted, deleted, and both undone', async () => {
@@ -577,6 +588,184 @@ describe('the fields of a query table (#1247)', () => {
     // (the number of a column that went is given to the next one made)
     await op(o, { op: 'insertCols', at: 1, n: 1 })
     expect((await fields(o)).length).toBe(3)
+  })
+
+  /** the columns of the table (number, name of its own, header), the columns beside the data, and the cells with data */
+  const columns = async (o: Opened) => {
+    const out = await saved(o)
+    const own = [...(await out.text('xl/tables/table1.xml')).matchAll(/<tableColumn [^>]*>/g)].map((m) => ['id', 'uniqueName', 'name'].map((a) => new RegExp(` ${a}="([^"]*)"`).exec(m[0])?.[1] ?? '-').join())
+    const query = out.has('xl/queryTables/queryTable1.xml') ? await out.text('xl/queryTables/queryTable1.xml') : ''
+    const name = /<definedName name="Q"[^>]*>([^<]*)</.exec(await out.text('xl/workbook.xml'))?.[1]
+    return [own.join(' '), [...query.matchAll(/unboundColumns(?:Left|Right)="\d+"/g)].join(), name]
+  }
+
+  test('a column inserted has a name of its own: its number', async () => {
+    const o = await make()
+    await op(o, { op: 'insertCols', at: 1, n: 2 })
+    expect(await columns(o)).toEqual(['1,1,A 4,4,Column4 5,5,Column5 2,2,B 3,3,C', '', 'S!$A$1:$E$3'])
+    // again in the file that was saved
+    const again = await openBook((await o.save()).blob)
+    await op(again, { op: 'insertCols', at: 1, n: 1 })
+    expect((await columns(again))[0]).toBe('1,1,A 6,6,Column6 4,4,Column4 5,5,Column5 2,2,B 3,3,C')
+    // one deleted, and one inserted that gets its number
+    await op(again, { op: 'deleteCols', at: 1, n: 1 })
+    await op(again, { op: 'insertCols', at: 4, n: 1 })
+    expect((await columns(again))[0]).toBe('1,1,A 4,4,Column4 5,5,Column5 2,2,B 6,6,Column6 3,3,C')
+  })
+
+  test('columns left at an edge of the table are counted, and are not of the cells with data', async () => {
+    const o = await make()
+    await op(o, { op: 'insertCols', at: 2, n: 1 })
+    await op(o, { op: 'deleteCols', at: 3, n: 1 })
+    expect(await columns(o)).toEqual(['1,1,A 2,2,B 4,4,Column4', 'unboundColumnsRight="1"', 'S!$A$1:$B$3'])
+    const again = await openBook((await o.save()).blob)
+    await op(again, { op: 'insertCols', at: 2, n: 1 })
+    expect((await columns(again)).slice(1)).toEqual(['unboundColumnsRight="2"', 'S!$A$1:$B$3'])
+    await op(again, { op: 'deleteCols', at: 2, n: 2 })
+    expect((await columns(again)).slice(1)).toEqual(['', 'S!$A$1:$B$3'])
+    await op(again, { op: 'insertCols', at: 1, n: 1 })
+    await op(again, { op: 'deleteCols', at: 0, n: 1 })
+    expect((await columns(again)).slice(1)).toEqual(['unboundColumnsLeft="1"', 'S!$B$1:$B$3'])
+  })
+
+  test('with every column of the query deleted it is a table like others', async () => {
+    const o = await make()
+    const files = async () => {
+      const out = await saved(o)
+      return Promise.all(out.paths.filter((p) => /table|Content_Types/i.test(p)).map(async (p) => [p, await out.text(p)]))
+    }
+    const before = await files()
+    await op(o, { op: 'insertCols', at: 1, n: 1 })
+    await op(o, { op: 'deleteCols', at: 2, n: 2 })
+    await op(o, { op: 'deleteCols', at: 0, n: 1 })
+    expect((await columns(o))[0]).toBe('4,-,Column4')
+    const out = await saved(o)
+    expect(await out.text('xl/tables/table1.xml')).not.toMatch(/tableType|queryTableFieldId/)
+    expect(out.paths.filter((p) => p.includes('queryTable'))).toEqual([])
+    for (let i = 0; i < 3; i++) await call(o, 'xlsx.undo')
+    expect(await files()).toEqual(before)
+  })
+
+  test('the name of the cells is found where the query’s begins with a digit or has a space', async () => {
+    for (const [query, name] of [['2024 sales', '_2024_sales'], ['My query', 'My_query']]) {
+      const o = await make(query, name)
+      await op(o, { op: 'insertCols', at: 2, n: 1 })
+      await op(o, { op: 'deleteCols', at: 3, n: 1 })
+      expect(await (await saved(o)).text('xl/workbook.xml')).toContain(`name="${name}" localSheetId="0" hidden="1">S!$A$1:$B$3<`)
+    }
+  })
+
+  test('cut to another sheet the name goes there; where one is called so the table that comes gets another', async () => {
+    const names = async (o: Opened) => {
+      const out = await saved(o)
+      const said = await Promise.all(out.paths.filter((p) => /queryTable\d+\.xml$/.test(p)).map(async (p) => / name="([^"]*)"/.exec(await out.text(p))![1]))
+      return [...(await out.text('xl/workbook.xml')).matchAll(/<definedName name="([^"]*)" localSheetId="(\d)"[^>]*>([^<]*)</g)].map((m) => m.slice(1).join(' ')).concat(said)
+    }
+    const cut = async (o: Opened, from: number, to: number, area: ReturnType<typeof range>, ref: string) => {
+      await call(o, 'xlsx.load', 1)
+      const clip: any = await call(o, 'xlsx.copy', from, area, true)
+      const { r, c } = at(ref)
+      await call(o, 'xlsx.sheetOp', to, { op: 'paste', range: { r0: r, c0: c, r1: r + 2, c1: c + 2 }, cells: clip.cells, size: clip.size, from: { sheet: clip.sheet, r0: area.r0, c0: area.c0 }, moved: true, clears: true })
+    }
+    const o = await make()
+    const before = await names(o)
+    await cut(o, 0, 1, range('A1', 'C3'), 'E2')
+    expect(await names(o)).toEqual(['Q 1 T!$E$2:$G$4', 'Q'])
+    await call(o, 'xlsx.undo')
+    expect(await names(o)).toEqual(before)
+    const two = await make('Q', 'Q', true)
+    const was = await names(two)
+    expect(was).toEqual(['Q 0 S!$A$1:$C$3', 'Q 1 T!$A$1:$C$3', 'Q', 'Q'])
+    await cut(two, 0, 1, range('A1', 'C3'), 'E1')
+    expect((await names(two)).sort()).toEqual(['ExternalData_1', 'ExternalData_1 1 T!$E$1:$G$3', 'Q', 'Q 1 T!$A$1:$C$3'])
+    await call(two, 'xlsx.undo')
+    expect(await names(two)).toEqual(was)
+  })
+
+  test('a file an older version saved is brought up to date as it is opened, and its values computed; one that needs nothing is as it was', async () => {
+    const parts = async (blob: Blob) => {
+      const out = await unzip(blob)
+      return Promise.all(out.paths.map(async (p) => [p, await out.text(p)]))
+    }
+    const good = await book(spec())
+    expect(await parts((await (await openBook(good)).save()).blob)).toEqual(await parts(good))
+    // (the name without the last row, and what a formula made of it)
+    const old = await openBook(await book(spec('Q', 'Q', false, '$A$1:$C$2', { f: 'SUM(S!Q)', v: 6 })))
+    for (let i = 0; i < 100 && (await old.shown(0, 0, 4)) !== '21'; i++) await new Promise((r) => setTimeout(r, 5))
+    expect(await old.shown(0, 0, 4)).toBe('21')
+    expect((await columns(old))[2]).toBe('S!$A$1:$C$3')
+  })
+
+  test('a file with a table whose query has no name in it gets one as it is opened, and one with two of one name another', async () => {
+    for (const [query, name] of [['My query', 'My_query'], ['2024', '_2024'], ['Q1', '_Q1']]) {
+      const src = spec(query)
+      src.names = ''
+      const o = await openBook(await book(src))
+      expect(await (await saved(o)).text('xl/workbook.xml')).toContain(`<definedNames><definedName name="${name}" localSheetId="0" hidden="1">S!$A$1:$C$3</definedName></definedNames>`)
+    }
+    const none = spec('')
+    none.names = ''
+    expect(await (await unzip(await call(await openBook(await book(none)), 'save'))).text('xl/workbook.xml')).not.toContain('definedName')
+    // (the name another table has is not taken from it)
+    const two = spec('Q', 'Q', true)
+    two.names = two.names!.replace(/(?<=<\/definedName>).*/, '')
+    const both = await openBook(await book(two))
+    expect(await (await saved(both)).text('xl/workbook.xml')).toContain('>S!$A$1:$C$3</definedName><definedName name="Q" localSheetId="1" hidden="1">T!$A$1:$C$3</definedName>')
+    // (as an Undo of a version before left them)
+    const src = spec()
+    src.names = '<definedName name="Q" localSheetId="0" hidden="1">T!$B$1:$D$3</definedName>' + src.names
+    const o = await openBook(await book(src))
+    const xml = await (await saved(o)).text('xl/workbook.xml')
+    expect(xml).toContain('<definedName name="ExternalData_1" localSheetId="0" hidden="1">S!$A$1:$C$3</definedName>')
+  })
+
+  test('a name of its own that is taken; a column said to have no data in words; a query that does not read', async () => {
+    const src = spec('Q', 'Q', true)
+    const table = String(src.parts!['xl/tables/table1.xml'])
+    src.parts!['xl/tables/table1.xml'] = table.replace('uniqueName="1"', 'uniqueName="4"')
+    const query = String(src.parts!['xl/queryTables/queryTable1.xml'])
+    src.parts!['xl/queryTables/queryTable1.xml'] = query.replace('<queryTableRefresh nextId="4">', '<queryTableRefresh nextId="4" unboundColumnsRight="1">').replace('name="C"', 'dataBound="false"')
+    src.names = src.names!.replace('S!$A$1:$C$3', 'S!$A$1:$B$3')
+    const o = await openBook(await book(src))
+    await op(o, { op: 'insertCols', at: 1, n: 1 })
+    expect(await columns(o)).toEqual(['1,4,A 4,5,Column4 2,2,B 3,3,C', 'unboundColumnsRight="1"', 'S!$A$1:$C$3'])
+    // (the other table is brought up to date all the same)
+    src.parts!['xl/queryTables/queryTable1.xml'] = '<a>'.repeat(5000)
+    src.names = ''
+    const broken = await openBook(await book(src))
+    expect(await (await unzip(await call(broken, 'save'))).text('xl/workbook.xml')).toContain('<definedName name="Q" localSheetId="1" hidden="1">T!$A$1:$C$3</definedName>')
+  })
+
+  test('a table whose columns do not say which fields they are stays the query’s', async () => {
+    const src = spec()
+    src.parts!['xl/tables/table1.xml'] = String(src.parts!['xl/tables/table1.xml']).replace(/ queryTableFieldId="\d"/g, '')
+    const o = await openBook(await book(src))
+    await op(o, { op: 'deleteCols', at: 2, n: 1 })
+    const out = await unzip(await call(o, 'save'))
+    expect(await out.text('xl/tables/table1.xml')).toContain('tableType="queryTable"')
+    expect(out.has('xl/queryTables/queryTable1.xml')).toBe(true)
+  })
+
+  test('a table filled from XML; one of the sheet’s own cells gets no such names', async () => {
+    const make = (type: string, column: (n: string) => string) =>
+      open({
+        sheets: [{ name: 'S', rows: rows([['A', 'B'], [1, 2]]), tail: '<tableParts count="1"><tablePart r:id="t"/></tableParts>' }],
+        types: override('xl/tables/table1.xml', `${CT}.table+xml`),
+        parts: {
+          'xl/worksheets/_rels/sheet1.xml.rels': rels([['t', 'table', '../tables/table1.xml']]),
+          'xl/tables/table1.xml': `<table xmlns="${NS}" id="1" name="Q" displayName="Q" ref="A1:B2"${type} totalsRowShown="0"><autoFilter ref="A1:B2"/><tableColumns count="2">${['A', 'B'].map((n, i) => `<tableColumn id="${i + 1}"${column(n)}</tableColumn>`).join('')}</tableColumns></table>`,
+        },
+      })
+    const xml = await make(' tableType="xml"', (n) => ` uniqueName="${n}" name="${n}"><xmlColumnPr mapId="1" xpath="/R/${n}" xmlDataType="string"/>`)
+    await op(xml, { op: 'insertCols', at: 1, n: 1 })
+    expect((await columns(xml))[0]).toBe('1,A,A 3,3,Column3 2,B,B')
+    await op(xml, { op: 'deleteCols', at: 2, n: 1 })
+    await op(xml, { op: 'deleteCols', at: 0, n: 1 })
+    expect((await columns(xml))[0]).toBe('3,-,Column3')
+    expect(await (await saved(xml)).text('xl/tables/table1.xml')).not.toContain('tableType')
+    const own = await make('', (n) => ` name="${n}">`)
+    await op(own, { op: 'insertCols', at: 1, n: 1 })
+    expect((await columns(own))[0]).toBe('1,-,A 3,-,Column3 2,-,B')
   })
 })
 

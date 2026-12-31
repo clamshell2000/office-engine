@@ -927,7 +927,8 @@ function setSection(nodes: RChild[], name: string, entries: RNode[], prefix: str
     }
     holder.c = entries
     holder.self = false
-    if (getAttr(holder, 'count') !== undefined) setAttr(holder, 'count', String(entries.length))
+    // (the list of tables says it wherever a table was put, so that every copy of a room writes the same)
+    if (getAttr(holder, 'count') !== undefined || name === 'tableParts') setAttr(holder, 'count', String(entries.length))
     put = [holder]
   }
   rest.splice(to, 0, ...put)
@@ -1617,7 +1618,7 @@ export interface FollowedParts {
 }
 
 /** takes `paths` out of the package, with what only they held up: every part that changed for it, as it was and is */
-async function dropParts(pkg: OpcPackage, paths: string[]): Promise<PartEdit[]> {
+export async function dropParts(pkg: OpcPackage, paths: string[]): Promise<PartEdit[]> {
   const plan = await pkg.planRemoval(paths)
   const touched = [...plan.dropped, ...plan.dropped.map(relsPathFor), ...plan.referrers.map((r) => relsPathFor(r.part)), '[Content_Types].xml']
   const had = await Promise.all([...new Set(touched)].filter((p) => pkg.has(p)).map(async (path) => ({ path, prev: await pkg.text(path) })))
@@ -1732,7 +1733,9 @@ export function partPatch(e: PartEdit): PartPatch {
   }
   for (let i = 0; i < a.length; i++) {
     const [p, q] = [count(na, a[i - 1] ?? '', a[i]), count(nb, a[i - 1] ?? '', b[i])]
-    if (a[i] !== b[i]) out.edits.push([a[i - 1] ?? '', a[i], b[i], p, q])
+    // (a hidden name that went to another sheet with its table: its sheet is a number, which another has once sheets are put
+    // in or moved. It follows its table wherever a change puts that, see `fitQueryTables`)
+    if (a[i] !== b[i] && !/^<(?:[\w.-]+:)?definedName\b/.test(a[i])) out.edits.push([a[i - 1] ?? '', a[i], b[i], p, q])
   }
   return out
 }

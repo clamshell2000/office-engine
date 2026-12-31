@@ -50,7 +50,7 @@ import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
 import { dataTablesOf, staleDataTables } from './datatable'
 import { dataTableXml, isXml, numberFormula, VALUE_FORMULA, xtraOf, type CellXtra } from './cellxtra'
-import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
+import { dropOrphanSlicers, fitQueryTables, WB_ORDER } from './fit-parts'
 import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totalsRow, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
@@ -417,11 +417,6 @@ function clipEntry(cell: NonNullable<ClipCell>, st: number): Entry | null {
 
 
 const FONT_ORDER = ['b', 'i', 'strike', 'condense', 'extend', 'outline', 'shadow', 'u', 'vertAlign', 'sz', 'color', 'name', 'family', 'charset', 'scheme']
-const WB_ORDER = [
-  'fileVersion', 'fileSharing', 'workbookPr', 'workbookProtection', 'bookViews', 'sheets', 'functionGroups', 'externalReferences',
-  'definedNames', 'calcPr', 'oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing',
-  'fileRecoveryPr', 'webPublishObjects', 'extLst',
-]
 /** a style section's mark (`StyleEditor.mark`) when it was not there / was there empty, written `<x/>` */
 const ABSENT = -1
 const EMPTY = -2
@@ -2933,6 +2928,21 @@ export class XlsxEditor {
     this.addSections(ch, await followChange(await this.tailsOf(), t, async () => undefined))
   }
 
+  /**
+   * The tables filled from outside on `sheets` say what they are after `ch` (see `fitQueryTables`), recorded on it: asked
+   * once all else of it is done. `before`: the names and tables as they were. True: something of them changed.
+   */
+  private async fitTables(ch: Change, before: BookState, sheets: number[]): Promise<boolean> {
+    const on = [...new Set(sheets)].map((i) => this.wb.sheets[i]).filter((s) => s && this.wb.tables.some((t) => t.bound && t.sheet === s.name))
+    const edits = on.length ? await fitQueryTables(this.wb.pkg, this.wb.mainPath, on, { tables: before.tables, parts: ch.parts ?? [] }) : []
+    if (!edits.length) return false
+    addParts(ch, edits)
+    this.bookChanged = true
+    await this.wb.loadNames()
+    ch.book = { before: ch.book?.before ?? before, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
+    return true
+  }
+
   private addSections(ch: Change, edits: SectionEdit[]) {
     if (!edits.length) return
     if (ch.sections) this.unfollow(ch.sections)
@@ -4914,6 +4924,8 @@ export class XlsxEditor {
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
     // nothing of the names comes from the record.
     const parts = new Set(counter.parts?.map((p) => p.path))
+    // (somebody may have changed the table since: what was put back of it is no more than what this change had changed)
+    if ((parts.size || counter.hosted) && (await this.fitTables(counter, had, this.wb.sheets.map((_, i) => i)))) res.recalc = this.recalcAll()
     if (counter.cells.length || parts.size) await this.keepHeaders(counter, res, parts)
     this.undoStack.push(counter)
     return res
@@ -5521,6 +5533,7 @@ export class XlsxEditor {
           await this.followColumns(ch, followed.gone)
           await this.wb.loadNames()
         }
+        await this.fitTables(ch, book, [sheet])
         const recalc = this.recalcAll()
         ch.full!.after = snapshot(d)
         // the lists of the other sheets that name cells of this one
@@ -7847,6 +7860,8 @@ export class XlsxEditor {
         ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
       }
     }
+    // (in a room the cells of a table and the table itself may have gone to two places, with the name of the cells the query fills)
+    await this.fitTables(ch, book, [fromPath, toPath].map((path) => this.wb.sheets.findIndex((s) => s.path === path)))
     const lists = new Map<string, DataValidation[]>()
     for (const [i, d] of this.wb.sheetsData) if (this.wb.sheets[i]) lists.set(this.wb.sheets[i].name, d.validations)
     const moved = followValidations(lists, rewriteFor(t))
@@ -8004,7 +8019,6 @@ export class XlsxEditor {
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty || (this.wb.comments.longCopies.size && this.dirty)) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     // after the parts the edits made, so that what says them again says what they are now
-    await fitQueryTables(pkg, this.wb.sheets)
     await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
     const long = longComments(this.wb.comments, this.wb.sheets)
     if (long && long !== this.saidLong) this.onWarning?.(long)

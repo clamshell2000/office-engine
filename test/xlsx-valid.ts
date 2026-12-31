@@ -283,6 +283,9 @@ export async function problems(blob: Blob): Promise<string[]> {
         }
         if (own && cell?.formula !== undefined && cell.formula !== text(own)) out.push(`${t.target}: the total of ${name} is ${text(own)}, the cell has ${cell?.formula}`)
       }
+      const own = columns.filter((c) => attrs(c).uniqueName !== undefined)
+      if (own.length && own.length < columns.length) out.push(`${t.target}: ${columns.length - own.length} columns without a uniqueName`)
+      unique(`${t.target}: uniqueName`, own.map((c) => attrs(c).uniqueName))
       for (const q of relsBy(t.target, 'queryTable')) {
         const list = all(roots.get(q.target)!, 'queryTableFields')[0]
         const fields = kids(list, 'queryTableField').map(attrs)
@@ -290,6 +293,21 @@ export async function problems(blob: Blob): Promise<string[]> {
         const used = columns.map((c) => attrs(c).queryTableFieldId)
         for (const [i, id] of used.entries()) if (!fields.some((f) => f.id === id)) out.push(`${t.target}: column ${attrs(columns[i]).name} has no query field (${id})`)
         for (const f of fields) if (f.tableColumnId !== undefined && !used.includes(f.id)) out.push(`${q.target}: field ${f.id} has no column`)
+        // (the columns beside those with data, and the name of the cells with data)
+        const filled = used.map((id) => !/^(?:0|false)$/.test(fields.find((f) => f.id === id)?.dataBound ?? '1'))
+        const [left, right] = [filled.indexOf(true), filled.length - 1 - filled.lastIndexOf(true)]
+        const refresh = attrs(all(roots.get(q.target)!, 'queryTableRefresh')[0])
+        if (left !== Number(refresh.unboundColumnsLeft ?? 0) || right !== Number(refresh.unboundColumnsRight ?? 0)) out.push(`${q.target}: ${left} and ${right} columns beside the data, it says ${refresh.unboundColumnsLeft} and ${refresh.unboundColumnsRight}`)
+        // (a name of the sheet the table is on, spelled with `_` for what a name cannot have)
+        const spelled = (n: string) => n.toLowerCase().replace(/[^\p{L}\p{N}_.\\?]/gu, '_')
+        const called = spelled(attrs(roots.get(q.target)!).name ?? '')
+        const names = kids(kid(book, 'definedNames'), 'definedName').filter((n) => [called, `_${called}`].includes(spelled(attrs(n).name ?? '')))
+        const here = names.filter((n) => sheets[Number(attrs(n).localSheetId)]?.path === sheet.path)
+        const data = here[0]
+        if (here.length !== 1) out.push(`${q.target}: its sheet has ${here.length} names for its data (${names.length} in the workbook)`)
+        const [, on, cells] = /^(.*)!(.*)$/s.exec(data ? text(data) : '') ?? []
+        const cellsOf = data && box((cells ?? '').replace(/\$/g, ''))
+        if (data && !(on?.replace(/^'(.*)'$/s, '$1').replace(/''/g, "'") === sheet.name && cellsOf && cellsOf.r0 === at.r0 && cellsOf.r1 === at.r1 - (totals ? 1 : 0) && cellsOf.c0 === at.c0 + left && cellsOf.c1 === at.c1 - right)) out.push(`${q.target}: its data is in ${text(data)}, the table in ${a.ref}`)
         if (list && attrs(list).count !== undefined && Number(attrs(list).count) !== fields.length) out.push(`${q.target}: count ${attrs(list).count} of ${fields.length} fields`)
       }
     }
