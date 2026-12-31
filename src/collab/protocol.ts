@@ -404,8 +404,13 @@
  *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
  *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
  *   before (each copy converts the upload itself)
+ * - 151: in an .rtf and an .odt text that runs from right to left says so, and a Western font has the letters of the language
+ *   of its text; tracked rows, and the lines and the space of the cells of a .doc or .rtf, a field of an .rtf without a
+ *   result, and the phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in
+ *   columns of a .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a
+ *   copy of before (each copy converts the upload itself)
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

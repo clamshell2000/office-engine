@@ -1,19 +1,29 @@
 /**
- * The preset that later Office programs name beside the outline of a shape the binary formats have no type for: the
- * property `metroBlob`, a ZIP file with the shape in DrawingML. The outline is drawn from its points (`freeform`); the
- * preset says what the points do not, where the text of the shape stands.
+ * The shape in DrawingML that later Office programs put beside what a binary format can hold of it: the property
+ * `metroBlob`, a ZIP file ([MS-ODRAW] 2.3.4.41). It is read for two things, and `packageOf` finds it for both:
+ *
+ * - beside the outline of a shape the format has no type for (.ppt, .doc, .rtf): the outline is drawn from its points
+ *   (`freeform`), and the package names the preset, which says where the text stands. Only the beginning of the shape
+ *   is read, here, without waiting;
+ * - beside a picture of a box a .ppt cannot hold (text in columns): the box is taken in the picture's place, all of it
+ *   (`../ppt/packed`).
  */
+import { SHAPE_LIMITS } from '../../limits'
 import { presetFrame } from '../../pptx/geometry'
 import { P, type Props } from './props'
 
-/** the part of a shape's DrawingML that is read: its geometry stands near the beginning */
-const READ = 1 << 14
+/** the package beside a property of a shape (its points, its picture): that of the shape which has the property, itself or its master */
+export function packageOf(props: Props, beside: number): Uint8Array | undefined {
+  let of: Props | undefined = props
+  while (of && !of.own.has(beside)) of = of.master
+  return of?.own.get(P.metroBlob)?.complex
+}
 
 /** left, top, right, bottom of the text in parts of 21600 of the frame `w` × `h` (undefined: the shape names no preset) */
 export function metroArea(props: Props, w: number, h: number): number[] | undefined {
-  const zip = props.complex(P.metroBlob)
+  const zip = packageOf(props, P.pVertices)
   const xml = zip && shapeXml(zip)
-  const geom = xml ? /<a:prstGeom\s[^>]*?\bprst="(\w+)"[^>]*>/.exec(xml) : null
+  const geom = xml ? /<a:prstGeom\s(?:[^<>]*?\s)?prst="(\w+)"[^<>]*>/.exec(xml) : null
   if (!xml || !geom) return undefined
   const from = geom.index + geom[0].length
   const list = geom[0].endsWith('/>') ? '' : xml.slice(from, xml.indexOf('</a:prstGeom>', from) >>> 0)
@@ -43,7 +53,7 @@ function shapeXml(b: Uint8Array): string | undefined {
       if (head + 30 > b.length) return undefined
       const from = head + 30 + v.getUint16(head + 26, true) + v.getUint16(head + 28, true)
       const data = b.subarray(from, from + v.getUint32(at + 20, true))
-      return method === 8 || method === 0 ? new TextDecoder().decode(method ? inflate(data, READ) : data.subarray(0, READ)) : undefined
+      return method === 8 || method === 0 ? new TextDecoder().decode(method ? inflate(data, SHAPE_LIMITS.head) : data.subarray(0, SHAPE_LIMITS.head)) : undefined
     }
     at += 46 + n + v.getUint16(at + 30, true) + v.getUint16(at + 32, true)
   }

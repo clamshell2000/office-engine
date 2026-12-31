@@ -10,7 +10,6 @@ import { attrText, escAttr, escText, isNode, kidOf, local, parseRaw, prefixOf, r
 import { BlobSource } from '../../source'
 import { decodeEntities, decodeXml } from '../../xml'
 import { ZipArchive } from '../../zip'
-import { partBytes } from '../theme'
 import { MEDIA_EXTS } from './escher'
 
 const NS: Record<string, string> = {
@@ -104,10 +103,10 @@ export class PackedShapes {
     }
   }
 
-  private async bytes(zip: ZipArchive, path: string, kind: keyof typeof SHAPE_LIMITS = 'xml'): Promise<Uint8Array> {
-    const b = await partBytes(zip, path, this.left[kind])
-    this.left[kind] -= b.length
-    return b
+  private async bytes(zip: ZipArchive, path: string, kind: 'xml' | 'pictures' = 'xml'): Promise<Uint8Array> {
+    // (counted as it comes: a part that breaks off or runs past the limit has been unpacked too)
+    const seen = new TransformStream<Uint8Array, Uint8Array>({ transform: (c, out) => ((this.left[kind] -= c.length), out.enqueue(c)) })
+    return new Uint8Array(await new Response((await zip.stream(path, undefined, this.left[kind])).pipeThrough(seen)).arrayBuffer())
   }
 }
 

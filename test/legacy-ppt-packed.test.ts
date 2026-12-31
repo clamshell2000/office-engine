@@ -217,6 +217,19 @@ describe('PPT: a box saved as a picture, and beside it as a package', () => {
     const filled = await packed({ fill: `<a:blipFill ${A}><a:blip r:embed="rId7"/></a:blipFill>`, rels: `<Relationship Id="rId7" Type="${OFFICE}/image" Target="big.png"/>`, files: [['drs/big.png', new Uint8Array(100_000)]] })
     expect(kinds((await open(deck([picture(filled), picture(filled), picture(filled)]))).slide)).toEqual(['shape', 'shape', 'pic'])
   })
+
+  test('a part that is longer than its package says is counted as well, and not unpacked again for each shape', async () => {
+    const long = await packed({ root: boxXml({ text: 'x'.repeat(1_000_000) }) })
+    const v = new DataView(long.buffer)
+    for (let i = 0; i + 30 < long.length; i++) {
+      const at = i + ({ 0x02014b50: 24, 0x04034b50: 22 }[v.getUint32(i, true)] ?? Infinity)
+      if (at < long.length && v.getUint32(at, true) > 1_000_000) v.setUint32(at, 5000, true)
+    }
+    SHAPE_LIMITS.xml = 250_000
+    const honest = picture(await packed({ text: 'x'.repeat(100_000) }))
+    expect(kinds((await open(deck([honest]))).slide)).toEqual(['shape'])
+    expect(kinds((await open(deck([...Array.from({ length: 20 }, () => picture(long)), honest]))).slide)).toEqual(Array(21).fill('pic'))
+  })
 })
 
 /** the file with one more record in its first master */

@@ -8,10 +8,11 @@ import { escAttr, escText } from '../../raw'
 import type { PptDocument, SlideRef } from './document'
 import { artLines, artSize, warpXml } from '../art/wordart'
 import { geomXml, isLineType } from '../art/geometry'
+import { packageOf } from '../art/metro'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
 import { P, Props, readFopt, shapeColors, type Prop } from '../art/props'
 import type { BlipStore } from './escher'
-import type { PackedShape, PackedShapes } from './metro'
+import type { PackedShape, PackedShapes } from './packed'
 import { paragraphsXml, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { ppt9, readStyle9, readText, type TextBlock } from './text'
@@ -397,7 +398,7 @@ export class DrawingWriter {
     const pib = p.get(P.pib)
     if (pib) {
       // (a shape with text of its own is what it says; the copy of it may be older)
-      const blob = s.textbox ? undefined : p.own.get(P.metroBlob)?.complex
+      const blob = s.textbox ? undefined : packageOf(p, P.pib)
       const whole = blob && (await this.c.packed.read(blob, this.c.theme))
       if (whole) return this.packedShape(s, f, whole)
       const pic = await this.picture(s, f, pib)
