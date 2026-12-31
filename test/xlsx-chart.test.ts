@@ -30,8 +30,8 @@ const ser = (i: number, name: string, val: string, extra = '') =>
   `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx>${strRef(`Data!$${name}$1`, ['cached name'])}</c:tx>${extra}<c:cat>${strRef('Data!$A$2:$A$4', ['x', 'y', 'z'])}</c:cat><c:val>${val}</c:val></c:ser>`
 const AXES = '<c:catAx><c:axId val="1"/><c:axPos val="b"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:majorGridlines/><c:crossAx val="1"/></c:valAx>'
 
-/** a workbook whose sheet "Data" holds ROWS and one chart (its `plotArea` body given); `hideRow` hides a row (1-based) */
-async function withChart(plot: string, opts: { hideRow?: number; title?: string; titleXml?: string; style?: number; anchors?: number; view?: string } = {}): Promise<Blob> {
+/** a workbook whose sheet "Data" holds ROWS and one chart (its `plotArea` body given); `hideRow` hides a row (1-based); `visOnly`: its `c:plotVisOnly` */
+async function withChart(plot: string, opts: { hideRow?: number; visOnly?: string; title?: string; titleXml?: string; style?: number; anchors?: number; view?: string } = {}): Promise<Blob> {
   const base = await rowsToXlsx(ROWS, 'Data')
   const zip = await ZipArchive.open(new BlobSource(base))
   const files = new Map<string, string>()
@@ -46,7 +46,7 @@ async function withChart(plot: string, opts: { hideRow?: number; title?: string;
     `${HEAD}<xdr:wsDr ${NS}>${Array.from({ length: opts.anchors ?? 1 }, (_, k) => `<xdr:twoCellAnchor><xdr:from><xdr:col>4</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${1 + k * 20}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>10</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${16 + k * 20}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame><xdr:nvGraphicFramePr><xdr:cNvPr id="${2 + k}" name="Chart ${1 + k}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>`).join('')}</xdr:wsDr>`,
   )
   const title = opts.titleXml ?? (opts.title ? `<c:title><c:tx><c:rich><a:p><a:r><a:t>${opts.title}</a:t></a:r></a:p></c:rich></c:tx></c:title>` : '')
-  files.set('xl/charts/chart1.xml', `${HEAD}<c:chartSpace ${NS}>${opts.style ? `<c:style val="${opts.style}"/>` : ''}<c:chart>${title}${opts.view ?? ''}<c:plotArea><c:layout/>${plot}</c:plotArea><c:legend><c:legendPos val="b"/></c:legend><c:plotVisOnly val="1"/></c:chart></c:chartSpace>`)
+  files.set('xl/charts/chart1.xml', `${HEAD}<c:chartSpace ${NS}>${opts.style ? `<c:style val="${opts.style}"/>` : ''}<c:chart>${title}${opts.view ?? ''}<c:plotArea><c:layout/>${plot}</c:plotArea><c:legend><c:legendPos val="b"/></c:legend>${opts.visOnly ?? '<c:plotVisOnly val="1"/>'}</c:chart></c:chartSpace>`)
   const ct = (await zip.text('[Content_Types].xml')).replace(
     '</Types>',
     '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>',
@@ -92,6 +92,17 @@ describe('xlsx charts: model', () => {
     const { model } = await modelOf(await withChart(CLUSTERED, { hideRow: 3 }))
     expect(model!.groups[0].series[0].values).toEqual([10, 15])
     expect(model!.groups[0].series[0].cats).toEqual(['Q1', 'Q3'])
+  })
+
+  test('hidden rows are in a chart that does not ask for visible cells only', async () => {
+    for (const visOnly of ['', '<c:plotVisOnly val="0"/>']) {
+      const { model } = await modelOf(await withChart(CLUSTERED, { hideRow: 3, visOnly }))
+      expect(model!.groups[0].series[0].values).toEqual([10, 20, 15])
+      expect(model!.groups[0].series[0].cats).toEqual(['Q1', 'Q2', 'Q3'])
+    }
+    // (the element without a value says yes)
+    const { model } = await modelOf(await withChart(CLUSTERED, { hideRow: 3, visOnly: '<c:plotVisOnly/>' }))
+    expect(model!.groups[0].series[0].values).toEqual([10, 15])
   })
 
   test('an edited cell is in the chart read after the edit', async () => {

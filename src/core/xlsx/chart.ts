@@ -1299,7 +1299,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   const font = textLookOf(root, ctx)?.font
   const fontSize = base?.size || 10
   const textColor = base?.color ?? style.text
-  const plotVisOnly = on(kid(chart, 'plotVisOnly'), true)
+  // (Excel writes it; a file that leaves it out shows its hidden rows and columns too)
+  const plotVisOnly = on(kid(chart, 'plotVisOnly'))
   const groups: ChartGroup[] = []
   let seriesIndex = 0
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former

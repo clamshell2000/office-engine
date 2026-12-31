@@ -253,6 +253,7 @@ interface LvlProps {
   algn?: TPara['algn']
   rtl?: boolean
   marL?: number
+  marR?: number
   indent?: number
   lnPct?: number
   lnPts?: number
@@ -1980,6 +1981,7 @@ class SlideRenderer {
     if (a.algn) out.algn = ALGN[a.algn] ?? 'left'
     if (a.rtl !== undefined) out.rtl = a.rtl === '1' || a.rtl === 'true'
     if (a.marL !== undefined) out.marL = emuToPx(Number(a.marL))
+    if (a.marR !== undefined) out.marR = emuToPx(Number(a.marR))
     if (a.indent !== undefined) out.indent = emuToPx(Number(a.indent))
     const every = num(a.defTabSz)
     if (every !== undefined) out.tabDef = emuToPx(clamp(every, 0, MAX_COORD))
@@ -2178,6 +2180,7 @@ class SlideRenderer {
         algn: L.algn ?? (L.rtl ? 'right' : 'left'),
         ...(L.rtl ? { rtl: true } : {}),
         marL: L.marL ?? 0,
+        ...(L.marR ? { marR: L.marR } : {}),
         indent: L.indent ?? 0,
         lnPct: L.lnPct !== undefined ? L.lnPct * (1 - lnReduce) : lnReduce ? 1 - lnReduce : undefined,
         lnPx: L.lnPts !== undefined ? (L.lnPts * 4) / 3 : undefined,

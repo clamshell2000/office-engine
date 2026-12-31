@@ -691,6 +691,37 @@ describe('formulas: what a file writes in one does not keep the worker', () => {
     expect(ev('FORECAST.ETS(5,{1,2,3,4},{1,2,3,4})') as number).toBeCloseTo(5, 6)
   })
 
+  test('counts past 2^53, and a forecast billions of steps away: an answer, not a loop that never moves on', () => {
+    // (k + 1 is k from 2^53 on; Excel takes counts below 2^31 - 1)
+    for (const f of [
+      'BINOM.INV(1E+16,0.5,0.75)',
+      'CRITBINOM(1E+300,0.01,0.99)',
+      'HYPGEOM.DIST(1E+16,1E+16,1E+16,1E+16,TRUE)',
+      'BINOM.DIST(5E+15,1E+16,0.5,TRUE)',
+      'BINOM.INV(2147483647,0.5,0.75)',
+      'BINOM.DIST(5,2147483647,0.5,TRUE)',
+      'BINOMDIST(5,2147483647,0.5,FALSE)',
+      'BINOM.DIST.RANGE(2147483647,0.5,5,6)',
+      'HYPGEOM.DIST(5,10,20,2147483647,TRUE)',
+      'HYPGEOMDIST(5,10,20,2147483647)',
+      'FORECAST.ETS(2147483653,{1,3,2,5},{1,2,3,4},0)',
+      'FORECAST.ETS.CONFINT(1E+16,{1,3,2,5},{1,2,3,4},0.95,0)',
+    ]) {
+      expect([f, code(f)]).toEqual([f, '#NUM!'])
+    }
+    // the last ones Excel takes, with its values
+    expect(ev('BINOM.INV(2147483646,0.5,0.75)')).toBe(1073757451)
+    expect(ev('BINOM.INV(1E+9,0.5,0.75)')).toBe(500010665)
+    expect(ev('HYPGEOM.DIST(5,10,20,2147483646,TRUE)') as number).toBeCloseTo(1, 6)
+    expect(ev('FORECAST.ETS(2147483651,{1,2,3,4},{1,2,3,4},0)') as number).toBeCloseTo(2147483651, -3)
+    expect(ev('FORECAST.ETS.CONFINT(2147483651,{1,3,2,5},{1,2,3,4},0.95,0)') as number).toBeGreaterThan(0)
+    // a high order of a large x: the terms were gone over again at each of thousands of rescales
+    const t = performance.now()
+    expect(ev('BESSELJ(100000,3000000)')).toBe(0)
+    expect(performance.now() - t).toBeLessThan(1500)
+    expect(ev('BESSELJ(1000,1100)') as number).toBeCloseTo(2.426144183589e-15, 25)
+  })
+
   test('FILTERXML: a path of many // reads the document once a step, and gives an element once', () => {
     const nested = [`<r>${'<a>'.repeat(100)}<b>1</b>${'</a>'.repeat(100)}</r>`]
     expect(ev(`FILTERXML(A1,"${'//a'.repeat(12)}//b")`, nested)).toBe(1)

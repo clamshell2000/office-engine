@@ -197,6 +197,7 @@ export interface TPara {
   /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
   rtl?: boolean
   marL: number
+  marR?: number
   indent: number
   /** line height multiplier or px */
   lnPct?: number

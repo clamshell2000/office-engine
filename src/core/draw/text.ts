@@ -64,8 +64,9 @@ export interface ParaSpec {
   rtl?: boolean
   /** justified: the last line too (Excel's "Distributed") */
   distribute?: boolean
-  /** px: the left margin of every line, and how far the first line starts from it (negative: a hanging indent) */
+  /** px: the left margin of every line, optional right margin, and how far the first line starts from it (negative: a hanging indent) */
   marL: number
+  marR?: number
   indent: number
   /** `line-height` as a multiple of each run's size (default 1.2), or in px */
   lineMult?: number
@@ -343,9 +344,10 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     const pictureH = picture ? 0.7 * bullet!.size : 0
     const pictureW = picture ? pictureH * Math.min(3, picture.ratio) : 0
     const bulletW = bullet ? Math.max(hang, (picture ? pictureW : markWidth) + (hang ? 0 : 0.4 * bullet.size)) : 0
+    const marR = p.marR ?? 0
     const firstX = p.marL + p.indent + bulletW
-    const avail = (first: boolean) => Math.max(0, width - (first ? firstX : p.marL))
-    const lines = breakLines(runs, avail, opts.wrap !== false, p, width, firstX)
+    const avail = (first: boolean) => Math.max(0, width - marR - (first ? firstX : p.marL))
+    const lines = breakLines(runs, avail, opts.wrap !== false, p, width - marR, firstX)
     const empty = !lines.length || runs.every((r) => !r.text.length && !r.br)
     if (empty) {
       // an empty paragraph is one line of its end size
@@ -394,7 +396,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       }
       // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
       // one or one without a space between words, begins there)
-      let x = (rtl ? 0 : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
+      let x = (rtl ? marR : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
       // The bullet goes with its line, as the viewer's does: a block in the text, as wide as the hanging indent, in which
       // the paragraph's alignment places it again. `along`: how far it is from where the paragraph begins
       const markW = picture ? pictureW : markWidth
@@ -415,7 +417,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         if (rtl) for (const [r, a, b] of trail) for (let i = a; i < b; i++) x -= r.adv[i]
       }
       for (const part of parts) x = emit(items, part[0], part[1], part[2], x, baseline, trail.has(part) ? { stretch: 0, spaces: 0 } : just)
-      widest = Math.max(widest, x0 + line.width)
+      widest = Math.max(widest, x0 + line.width + marR)
       y = baseline + below
       laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length })
     })

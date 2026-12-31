@@ -702,6 +702,7 @@ class SlideDrawer {
       align: p.algn,
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
+      ...(p.marR ? { marR: p.marR } : {}),
       indent: p.indent,
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
