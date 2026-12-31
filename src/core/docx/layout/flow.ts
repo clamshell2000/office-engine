@@ -7,8 +7,8 @@
  */
 import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
-import { shownBlocks } from '../hidden'
-import { keepBreak, keptRows, repeatsHead } from '../keep-rows'
+import { gone, shownBlocks } from '../hidden'
+import { keepBreak, keptRows, repeatsHead, rowKeepsNext } from '../keep-rows'
 import { withoutHidden } from '../table-look'
 import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
@@ -763,17 +763,39 @@ class Flow {
   /** the height of the smallest first part of a paragraph the keep rules allow (whole when it cannot be cut) */
   private firstPart(b: Paragraph, pb: PBox): number {
     const n = pb.lines.length
-    if (b.ps.keepLines) return fitH(pb, 0, n)
+    if (b.ps.keepLines && !this.tooLong(b, pb)) return fitH(pb, 0, n)
     const k = b.ps.widowControl !== false ? Math.min(n, n <= 3 ? n : 2) : 1
     return fitH(pb, 0, k)
+  }
+
+  /** whether a paragraph that keeps its lines together is longer than a page: it begins at the top of one and is cut there */
+  private tooLong(b: Paragraph, pb: PBox): boolean {
+    return !!b.ps.keepLines && fitH(pb, 0, pb.lines.length) > this.page.bottom - this.page.top + 0.01
+  }
+
+  /** the last block placed in `frame`, which has nothing but paragraphs that keep with the next from its top down to it */
+  private head: { frame: Frame; block: Block } | null = null
+
+  /**
+   * Whether block `i` has the top of its column, or nothing above it there but what keeps with it: a paragraph longer
+   * than a page begins there. (One after a table that keeps with it stays with the table.)
+   */
+  private leads(blocks: Block[], i: number): boolean {
+    if (this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01) return true
+    let k = i - 1
+    while (k >= 0 && (gone(blocks, k) || (rides(blocks[k]) && anchorComes(blocks, k, blocks.length)))) k--
+    const b = blocks[k]
+    if (b?.t === 'tbl') return rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)
+    return !!b && this.head?.block === b && this.head.frame === this.frame
   }
 
   /**
    * What keeping with next needs on one page from block `from` on: the paragraphs and rows that keep with the next one
    * and the first part of what comes after them; `end`: the block it reaches. `kept`: the block they keep with (a page
-   * break before a later one ends the chain). `own`: block `from`, laid out already.
+   * break before a later one ends the chain). `own`: block `from`, laid out already. `fresh`: it ends at a paragraph that
+   * begins at the top of a page (see `tooLong`), with the chain above it.
    */
-  private async chainNeed(blocks: Block[], from: number, kept: number, own?: PBox): Promise<{ need: number; end: number }> {
+  private async chainNeed(blocks: Block[], from: number, kept: number, own?: PBox): Promise<{ need: number; end: number; fresh?: boolean }> {
     const frame = this.frame
     const page = this.page
     let need = 0
@@ -793,7 +815,7 @@ class Flow {
         break
       }
       const tail = end > kept ? memo.tail.get(end) : undefined
-      if (tail !== undefined && need + tail <= limit) {
+      if (tail !== undefined && need + tail <= limit + 0.01) {
         need += tail
         done = true
         seen.length = 0
@@ -818,6 +840,10 @@ class Flow {
         const mine = end === from && own
         last = !b.ps.keepNext
         const bb = mine && !last ? mine : await this.box(b, blocks, end, frame, null)
+        if (end > from && this.tooLong(b, bb)) {
+          need += Math.max(this.firstPart(b, bb), low)
+          return { need, end, fresh: true }
+        }
         h = last ? this.firstPart(b, bb) : partH(bb, 0, bb.lines.length)
         if (!mine) h += takenDown(b, LINE, frame.x, frame.w, page.setup, (x) => bb.m.floats.find((fo) => fo.inl === x)?.h)
       }
@@ -829,10 +855,10 @@ class Flow {
         done = true
         break
       }
-      if (need > limit) break
+      if (need > limit + 0.01) break
     }
     // (the chain ended within the page: each paragraph of it knows what follows it)
-    if ((done || end >= blocks.length) && need <= limit) {
+    if ((done || end >= blocks.length) && need <= limit + 0.01) {
       let t = 0
       for (let x = seen.length - 1; x >= 0; x--) memo.tail.set(seen[x][0], (t += seen[x][1]))
     }
@@ -972,16 +998,16 @@ class Flow {
         }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
         if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
-          const { need, end } = await this.chainNeed(blocks, i, i, pb)
-          if (need > this.bottom - frame.top) (this.loose = end), (this.looseIn = blocks)
-          else if (need > this.room + 0.01) {
+          const { need, end, fresh } = await this.chainNeed(blocks, i, i, pb)
+          if (need > this.bottom - frame.top + 0.01) (this.loose = end), (this.looseIn = blocks)
+          else if (need > this.room + 0.01 || (fresh && !this.leads(blocks, i))) {
             unplace()
             await this.advance()
             continue
           }
         }
-        // keep lines together: the whole paragraph on the next page when it fits one
-        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && whole <= this.bottom - frame.top) {
+        // keep lines together: the whole paragraph on the next page. One longer than a page begins there too, and is cut
+        if (p.ps.keepLines && whole > this.room + 0.01 && !this.atTop && !(this.tooLong(p, pb) && this.leads(blocks, i))) {
           unplace()
           await this.advance()
           continue
@@ -1031,6 +1057,7 @@ class Flow {
         for (const r of riding) r.draw()
         this.riders = []
       }
+      if (p.ps.keepNext && (k > 0 || this.leads(blocks, i))) this.head = { frame, block: p }
       // (where the text ends, the space below its last line and the paragraph left out: its notes may stand in it)
       const end = page.y + fitH(box, k, j)
       // (in text columns line by line: columns are balanced by their lines)
