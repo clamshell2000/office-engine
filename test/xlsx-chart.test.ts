@@ -398,6 +398,101 @@ describe('xlsx charts: drawing', () => {
   })
 })
 
+describe('xlsx charts: scatter points on the category axis of lines or columns (#1605)', () => {
+  const DOT = '<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="12"/></c:marker>'
+  const scatter = (x: string, y: number[], ids = ['1', '2'], more = '') =>
+    `<c:scatterChart><c:scatterStyle val="lineMarker"/><c:ser><c:idx val="5"/><c:order val="5"/>${DOT}${more}${x && `<c:xVal>${x}</c:xVal>`}<c:yVal><c:numLit><c:ptCount val="${y.length}"/>${y.map((v, k) => (Number.isNaN(v) ? '' : `<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`)).join('')}</c:numLit></c:yVal></c:ser><c:axId val="${ids[0]}"/><c:axId val="${ids[1]}"/></c:scatterChart>`
+  const lit = (x: number[]) => `<c:numLit><c:ptCount val="${x.length}"/>${x.map((v, k) => `<c:pt idx="${k}"><c:v>${v}</c:v></c:pt>`).join('')}</c:numLit>`
+  const COLS = CLUSTERED.replace(AXES, '')
+  const LINES = `<c:lineChart><c:grouping val="standard"/>${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]))}<c:axId val="1"/><c:axId val="2"/></c:lineChart>`
+  const draw = async (plot: string, change: (m: ChartModel) => void = () => {}) => {
+    const { model } = await modelOf(await withChart(plot))
+    model!.legend = undefined
+    change(model!)
+    const svg = renderChart(model!, 500, 300)
+    const name = (t: string) => Number(svg.match(new RegExp(`<text x="([\\d.]+)"[^>]*>${t}</text>`))?.[1])
+    return { svg, dots: [...svg.matchAll(/<circle cx="([\d.-]+)"/g)].map((m) => Number(m[1])), names: ['Q1', 'Q2', 'Q3'].map(name) }
+  }
+
+  test('the axis keeps the names; a point without an X value stands at the category of its number', async () => {
+    for (const first of [LINES, COLS]) {
+      const { svg, dots, names } = await draw(first + scatter('', [NaN, 6]) + AXES)
+      expect(names.every(Number.isFinite)).toBe(true)
+      expect(dots).toHaveLength(1)
+      expect(dots[0]).toBeCloseTo(names[1], 1)
+      expect(svg).not.toMatch(/>0\.5</)
+    }
+  })
+
+  test('X values count the categories from 1, also between two of them, and the other way round on a reversed axis', async () => {
+    const plot = LINES + scatter(lit([1, 2.5, 3]), [5, 6, 7]) + AXES
+    for (const reverse of [false, true]) {
+      const { dots, names } = await draw(plot, (m) => (m.axes.find((a) => a.kind !== 'val')!.reverse = reverse))
+      expect(dots[0]).toBeCloseTo(names[0], 1)
+      expect(dots[1]).toBeCloseTo((names[1] + names[2]) / 2, 1)
+      expect(dots[2]).toBeCloseTo(names[2], 1)
+      expect(names[0] < names[2]).toBe(!reverse)
+    }
+  })
+
+  test('one past the categories is not drawn, nor is its label; more points than names make more places', async () => {
+    const labels = '<c:dLbls><c:showVal val="1"/></c:dLbls>'
+    const far = await draw(LINES + scatter(lit([2, 40, -7]), [5, 6789, 6788], ['1', '2'], labels) + AXES, (m) => (m.axes.find((a) => a.kind === 'val')!.max = 7000))
+    expect(far.dots).toHaveLength(1)
+    expect(far.svg).not.toMatch(/>678\d</)
+    const more = await draw(LINES + scatter('', [5, 6, 7, 8, 9]) + AXES)
+    expect(more.dots).toHaveLength(5)
+    expect(more.dots.slice(0, 3).map(Math.round)).toEqual(more.names.map(Math.round))
+  })
+
+  test('one at a name that the line has no value for keeps its place', async () => {
+    for (const left of [2, 0]) {
+      const { dots, names } = await draw(LINES + scatter(lit([1, 3]), [5, 6]) + AXES, (m) => (m.groups[0].series[0].values = m.groups[0].series[0].values.slice(0, left)))
+      expect(dots.map(Math.round)).toEqual([names[0], names[2]].map(Math.round))
+    }
+  })
+
+  test('error bars and a trend line of theirs go with the points', async () => {
+    const extra = '<c:trendline><c:spPr><a:ln><a:solidFill><a:srgbClr val="123456"/></a:solidFill></a:ln></c:spPr><c:trendlineType val="linear"/></c:trendline><c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:val val="1"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:errBars>'
+    const { svg, dots } = await draw(LINES + scatter(lit([1, 3]), [5, 7], ['1', '2'], extra) + AXES)
+    const trend = svg.match(/<path d="M([\d.]+) [\d.]+ L([\d.]+) [\d.]+"[^>]*stroke="#123456"/)!
+    expect([Number(trend[1]), Number(trend[2])].map(Math.round)).toEqual(dots.map(Math.round))
+    const bars = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"[^>]*stroke="#654321"/g)].map((m) => Math.round(Number(m[1])))
+    expect(bars).toEqual(dots.map(Math.round))
+  })
+
+  test('on a date axis an X value is a date; without them the points have the dates of the categories', async () => {
+    const plot = (x: string) => LINES + scatter(x, [5, 6, 7]) + AXES
+    const dates = [45000, 45001, 45010]
+    const at = async (x: string) =>
+      draw(plot(x), (m) => {
+        m.axes.find((a) => a.kind !== 'val')!.kind = 'date'
+        for (const s of m.groups[0].series) (s.catValues = dates), (s.marker = { ...m.groups[1].series[0].marker! })
+      })
+    for (const x of ['', lit(dates)]) {
+      const { dots } = await at(x)
+      expect(dots).toHaveLength(6)
+      expect(dots.slice(3).map(Math.round)).toEqual(dots.slice(0, 3).map(Math.round))
+      expect((dots[2] - dots[1]) / (dots[1] - dots[0])).toBeCloseTo(9, 0)
+    }
+  })
+
+  test('with bubbles on the same axis it stays one of numbers', async () => {
+    const both = LINES + scatter(lit([1, 3]), [5, 6]) + scatter(lit([2, 4]), [5, 6]).replaceAll('scatterChart', 'bubbleChart').replace('<c:scatterStyle val="lineMarker"/>', '').replaceAll('<c:idx val="5"/><c:order val="5"/>', '<c:idx val="6"/><c:order val="6"/>')
+    const { names, dots, svg } = await draw(both + AXES)
+    expect(names.some(Number.isFinite)).toBe(false)
+    const at = (t: number) => Number(svg.match(new RegExp(`<text x="([\\d.]+)"[^>]*text-anchor="middle"[^>]*>${t}</text>`))?.[1])
+    expect(dots.slice(-2).map(Math.round)).toEqual([at(1), at(3)].map(Math.round))
+  })
+
+  test('one on axes of its own has its own numbers, as before', async () => {
+    const own = '<c:valAx><c:axId val="3"/><c:axPos val="b"/><c:crossAx val="4"/></c:valAx><c:valAx><c:axId val="4"/><c:axPos val="r"/><c:crossAx val="3"/><c:crosses val="max"/></c:valAx>'
+    const { names, dots } = await draw(LINES + scatter(lit([10, 20, 30]), [5, 6, 7], ['3', '4']) + AXES + own)
+    expect(names.some(Number.isFinite)).toBe(false)
+    expect(dots).toHaveLength(3)
+  })
+})
+
 describe('xlsx charts: files that ask for more than they hold', () => {
   test('a saved point count is capped before anything is allocated for it', async () => {
     const huge = `<c:numRef><c:f>SalesRange</c:f><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="1000000000"/><c:pt idx="0"><c:v>7</c:v></c:pt><c:pt idx="999999999"><c:v>8</c:v></c:pt></c:numCache></c:numRef>`

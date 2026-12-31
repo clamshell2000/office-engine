@@ -614,6 +614,9 @@ interface AxisPlan {
 
 export const isStacked = (g: ChartGroup) => g.grouping === 'stacked' || g.grouping === 'percentStacked'
 const xValued = (g: ChartGroup) => g.type === 'scatter' || g.type === 'bubble'
+/** a scatter group on the category axis of columns or lines: its X values count the categories from 1 (or are dates). Bubbles make it one of numbers */
+const onCategories = (g: ChartGroup, groups: ChartGroup[]) =>
+  g.type === 'scatter' && !groups.some((o) => (o.dir === 'bar' && o.type === 'bar') || (o.type === 'bubble' && o.axIds[0] === g.axIds[0])) && groups.some((o) => !xValued(o) && o.axIds[0] === g.axIds[0])
 
 /** the extent of a group's values on its value axis (sums when stacked, 0…1 when 100%) */
 export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [number, number] {
@@ -789,7 +792,7 @@ export function gridPaint(m: ChartModel, a: ChartAxis): Paint | null {
 /** `measure`: draws nothing, and returns the room that the labels and titles take around the plot `fixed` */
 function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, size: number, measure = false): Room | void {
   const axis = (id: string) => m.axes.find((a) => a.id === id)
-  const groups = m.groups.filter((g) => g.series.length)
+  let groups = m.groups.filter((g) => g.series.length)
   const horizontal = groups.some((g) => g.type === 'bar' && g.dir === 'bar')
   // value axes and the groups on them
   const valIds = [...new Set(groups.map((g) => g.axIds[1]).filter(Boolean))]
@@ -798,7 +801,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const catGroups = groups.filter((g) => !xValued(g))
   const catAxis = catGroups.map((g) => axis(g.axIds[0])).find((a) => a && !a.deleted) ?? axis(catGroups[0]?.axIds[0] ?? '')
   const cats = catLabels(catGroups[0]?.series[0], catAxis, m.date1904)
-  const n = Math.max(1, highest(groups.filter((g) => !xValued(g)).flatMap((g) => g.series.map((s) => s.values.length))))
+  // (points without X values are numbered on past the last category; one with an X value can stand at a name that the
+  // columns or lines have no value for)
+  const points = groups.filter((g) => onCategories(g, groups))
+  const numbered = catAxis?.kind === 'date' ? [] : points.flatMap((g) => g.series.filter((s) => !s.xs))
+  const named = points.length ? cats.reduce((last, c, k) => (c ? k + 1 : last), 0) : 0
+  const n = Math.max(1, named, highest(catGroups.flatMap((g) => g.series.map((s) => s.values.length))), highest([0, ...numbered.map((s) => s.values.reduce<number>((last, v, k) => (v === null ? last : k + 1), 0))]))
   const valLen = horizontal ? area.w : area.h
   // a date axis places each point at its date, a band to its base unit (a day, a month or a year): days a week
   // apart are seven bands apart, the firsts of months a band
@@ -825,6 +833,15 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const position = (k: number) => (byDate ? (dates![k] ?? null) : bandOf(k) - before + 1)
   // the band (and the part of one) at which such an x is drawn: a date at its unit's, as the points are
   const bandAt = (x: number) => before + (byDate ? unitsAt(x, known[0], unit, m.date1904) - u0 : x - 1)
+  // scatter points among the categories: each has a place on their axis, the ones without X values those of the categories
+  const among = new Set<ChartGroup>()
+  groups = groups.map((g) => {
+    if (!onCategories(g, groups)) return g
+    const own = { ...g, series: g.series.map((s) => (s.xs ? s : { ...s, xs: s.values.map((_, k) => position(k)) })) }
+    among.add(own)
+    return own
+  })
+  const onX = (g: ChartGroup) => xValued(g) && !among.has(g)
   const derived = new Map<ChartGroup, Derived>()
   for (const g of groups) if (g.series.some((s) => s.trends || s.errors)) derived.set(g, derive(g, position, period))
   for (const id of valIds) {
@@ -843,12 +860,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     plans.set(id, { axis: a ?? fallbackAxis(id, horizontal ? 'b' : 'l'), scale: { ...scale, format: f }, labels: tickLabels(scale.ticks, a, f, m.date1904) })
   }
   // scatter and bubbles: their x axis is a value axis too, a scale per axis (a secondary group can have its own)
-  const scatter = groups.find(xValued)
+  const scatter = groups.find(onX)
   const xPlans = new Map<string, AxisPlan>()
-  for (const g of groups.filter(xValued)) {
+  for (const g of groups.filter(onX)) {
     const id = g.axIds[0]
     if (xPlans.has(id)) continue
-    const on = groups.filter((x) => xValued(x) && x.axIds[0] === id)
+    const on = groups.filter((x) => onX(x) && x.axIds[0] === id)
     const a = axis(id)
     // a series without X values is numbered 1, 2, 3, ...
     const xs = on.flatMap((x) => x.series.flatMap((s) => s.xs ?? s.values.map((_, k) => k + 1))).filter((v): v is number => v !== null)
@@ -1243,6 +1260,10 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks })
     else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq, plot: inner })
     else if (g.type === 'line' || g.type === 'stock') drawStock(svg, m, g, p, { valPos, catMid, band, size, seq, base: crossOf(p) })
+    else if (among.has(g)) {
+      const xPos = (x: number) => unitMid(bandAt(x))
+      drawScatter(svg, m, g, p, { valPos, xPos, xLog: false, size, shown: (x) => xPos(x) >= inner.x - 0.01 && xPos(x) <= inner.x + inner.w + 0.01 })
+    }
     else if (xValued(g) && xPlans.has(g.axIds[0])) {
       const xp = xPlans.get(g.axIds[0])!
       if (g.type === 'scatter') drawScatter(svg, m, g, p, { valPos, xPos: xPosOf(xp), xLog: !!xp.scale.log, size })
@@ -1254,7 +1275,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   for (const [g, d] of derived) {
     const p = plans.get(g.axIds[1]) ?? plans.get(primary)
     if (!p) continue
-    const xp = xValued(g) ? xPlans.get(g.axIds[0]) : undefined
+    const xp = onX(g) ? xPlans.get(g.axIds[0]) : undefined
     // where a value `v` at `x` (the X value, the date, or the category counted from 1) is drawn
     const at = (x: number, v: number): Pt => {
       const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x))
@@ -1517,8 +1538,8 @@ function drawStock(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo
   drawLines(svg, m, g, p, geo)
 }
 
-function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: { valPos: Geo['valPos']; xPos: (v: number) => number; xLog: boolean; size: number }) {
-  const { valPos, xPos, xLog } = geo
+function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: { valPos: Geo['valPos']; xPos: (v: number) => number; xLog: boolean; size: number; shown?: (x: number) => boolean }) {
+  const { valPos, xPos, xLog, shown } = geo
   const lines = g.scatterStyle !== 'marker' && g.scatterStyle !== 'none'
   for (const s of g.series) {
     const pts: (Pt & { k: number })[] = []
@@ -1535,7 +1556,8 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
       // a log axis has no place for zero or less
       if (!placeable(p.scale, v) || (xLog && xv <= 0)) return
       const pt = { x: xPos(xv), y: valPos(p, v), k }
-      pts.push(pt)
+      // (one past the categories has no place: the line goes there, and ends with the plot)
+      if (!shown || shown(xv)) pts.push(pt)
       runs[runs.length - 1].push(pt)
     })
     // the series' own word, over the chart's style
@@ -1676,7 +1698,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     const every = Math.ceil(bars.length / MAX_LABELS)
     bars.forEach((b, k) => {
       if (!b || !(b.minus || b.plus) || k % every) return
-      const x = xp ? (s.xs ? s.xs[k] : k + 1) : geo.position(k)
+      const x = xValued(g) ? (s.xs ? s.xs[k] : k + 1) : geo.position(k)
       const mark = marks.get(s)?.[k]
       const v = mark?.v ?? (stacked ? stacked[k] : s.values[k])
       if (x === null || x === undefined || v === null || v === undefined) return
