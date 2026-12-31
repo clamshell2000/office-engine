@@ -1047,7 +1047,8 @@ export class Converter {
     }
     // (a page break that ends its paragraph leaves its mark alone behind it)
     // (of the body: not in a table cell, which has its layer, or a text box; headers and notes have their own converter)
-    if (parts.length > 1 && !cur.runs.length && this.markFree && !layer && !this.boxDepth) cur.mark = true
+    // (behind a column break it takes a line of the new column)
+    if (parts.length > 1 && !cur.runs.length && this.markFree && !cur.br?.col && !layer && !this.boxDepth) cur.mark = true
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)

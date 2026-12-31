@@ -1218,7 +1218,9 @@ describe('column breaks, and columns of different widths (#323)', () => {
     // in a paragraph: it goes on without a first line and without the space above it
     expect(at(await layout(`<w:p><w:pPr><w:spacing w:before="400"/><w:ind w:firstLine="720"/></w:pPr>${r('one')}${COL}${r('two')}${COL}${r('three')}</w:p>`, { sectPr: two })).map((p) => p.slice(-1)[0])).toEqual([`432${y}:two`, `96${y}:three`])
     // before its text, behind it, and alone in a paragraph: the paragraph mark behind it takes no line
-    for (const body of [para('one') + `<w:p>${COL}${r('two')}</w:p>`, `<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
+    expect(at(await layout(para('one') + `<w:p>${COL}${r('two')}</w:p>`, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
+    // (the mark behind the break has the first line of the column)
+    for (const body of [`<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432,${Number(y.slice(1)) + 16}:two`])
     // one column: the next page
     expect(at(await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`))).toEqual([[`96${y}:one`], [`96${y}:two`]])
     // a break in a table's cell does nothing
