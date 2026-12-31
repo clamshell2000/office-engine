@@ -338,9 +338,9 @@ type InlineRun =
    * `diagram`: the shapes of a diagram (SmartArt), or a shape or group of the document that holds no text;
    * `rule`: a horizontal line across this share (0-1) of the text's width, `h` high, in this color.
    * `fc`: the run is a mark of a field whose result is text of its own, which of them it has: `b` begin, `s` separate,
-   * `e` end
+   * `e` end; `link`: with `s`, the link the field makes of its result (as `lk` of the text in it)
    */
-  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; arts?: { wm: WordArt; box: Box }[]; lk?: string; cm?: string[]; fc?: string }
+  | { t: 'shape'; w: number; h: number; label?: string; chart?: ChartModel; diagram?: DiagramModel; hidden?: boolean; alt?: string; rule?: { share: number; color: string }; src?: SrcRef; tc?: TrackMark; fl?: Float; wm?: WordArt; arts?: { wm: WordArt; box: Box }[]; lk?: string; cm?: string[]; fc?: string; link?: string }
   /**
    * kept whole and written back as it is (an equation, a field result, ruby…); `text` is what it reads as.
    * `math`: a TeX formula (Markdown `$…$` / `$$…$$`), drawn from its TeX and saved back as it was written

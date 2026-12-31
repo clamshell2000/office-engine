@@ -1256,11 +1256,16 @@ export class Converter {
       return { a: al === 'center' ? 'center' : al === 'right' ? 'right' : 'left', ...(ld ? { ld } : {}), ...(pt.a.relativeTo === 'indent' ? { indent: true } : {}) }
     }
     const objSrc = (c: XEl): SrcRef | undefined => (shared && src ? [src[0], src[1], objs.indexOf(c)] : src)
+    /** the link the field whose separate mark `fc` ends with makes of its result */
+    const linkOf = (fc = '') => {
+      const f = fc.endsWith('s') ? this.fields[this.fields.length - 1] : undefined
+      return f?.href !== undefined && f.whole && !this.lk ? { link: 'f:' + f.href } : {}
+    }
     // what the run holds that is not read into text or an object is not lost: the run stays as an object that is written back as it is
     const keep = () => {
       if (this.made !== made || !src) return
       const fc = r.c.map((c) => (c.n === 'fldChar' ? (c.a.fldCharType?.[0] ?? '') : '')).join('')
-      sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
+      sink.push({ t: 'shape', w: 0, h: 0, src, ...(tc ? { tc } : {}), ...(fc ? { fc } : {}), ...linkOf(fc) })
     }
     if (tc && src && (s.vanish || this.inField.has(r))) (this.cur!.rec.held ??= []).push(src[1])
     if (s.vanish) return keep()
@@ -1309,7 +1314,7 @@ export class Converter {
       sink.push({ t: 'text', text: t, s: style, href: link, lk: fieldLink && link !== href ? fieldLink : link === href ? lk : undefined, src, d, cm, ...(stands ? { in: stands } : {}), ...(this.tagged ? { sd: true } : {}), ...(this.prompts ? { ph: true } : {}), ...(tc ? { tc } : {}), ...(rp ? { rp } : {}), ...(fld ? { fld, fn } : {}), ...(mk ? { mk } : {}) })
     /** a field's mark or instruction that shares its run: a piece of its own (that of a page field is part of its one object) */
     const part = (c: XEl, fc?: string) => {
-      if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}) })
+      if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}), ...linkOf(fc) })
     }
     /** what else of a shared run is in an instruction: not shown, and kept as a piece of its own */
     const unseen = (c: XEl) => {

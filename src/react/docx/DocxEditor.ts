@@ -54,7 +54,7 @@ import { gone, goneRow } from '../../core/docx/hidden'
 import { withMarkers, withNotes, markerIn } from './markers'
 import { caseText, nextCase, recase, wordAt, type LetterCase } from '../edit/letter-case'
 import { Repeat, repeats } from '../edit/repeat'
-import { collapsed, cutRuns, deadFields, deleteRange, formatRange, formatted, insertText, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
+import { collapsed, cutRuns, deleteRange, formatRange, formatted, insertText, linkFieldAt, linkFields, linkOf, linkSpan, mapRange, markRange, marksAt, normalize, outOfInstruction, outOfLink, placeAfter, plen, rebaseCuts, rebaseRuns, replacedAlike, rlen, runAt, runsText, shiftPa, sliceRuns, splitRuns, staying, standsAt, stillIn, textDiff, type Pos, type RRun, type Sel, unlinked, untaken } from '../edit/rich'
 
 /** a place in a paragraph that survives edits elsewhere: paragraph id, page-break part, offset */
 export interface ParaPos {
@@ -4698,12 +4698,10 @@ export class DocxEditor implements RichHost<Paragraph> {
     const out = [s, e].map((at, end) => {
       const runs = (this.para(at.pa)?.runs ?? []) as RRun[]
       let pos = 0
-      const spans = runs.map((r) => ({ a: pos, b: (pos += rlen(r)), link: r.lk?.startsWith('f:') ? r.lk : undefined }))
-      let k = spans.findIndex((x) => (end ? x.a < at.o && at.o <= x.b : x.a <= at.o && at.o < x.b))
-      const link = spans[k]?.link
-      if (!link) return at
-      while (spans[k + (end ? 1 : -1)]?.link === link) k += end ? 1 : -1
-      return { pa: at.pa, o: end ? spans[k].b : spans[k].a }
+      const spans = runs.map((r) => ({ a: pos, b: (pos += rlen(r)) }))
+      const k = spans.findIndex((x) => (end ? x.a < at.o && at.o <= x.b : x.a <= at.o && at.o < x.b))
+      const link = linkFieldAt(runs, k)
+      return link ? { pa: at.pa, o: end ? link.b : link.a } : at
     })
     return { a: out[0], f: out[1] }
   }
@@ -4721,19 +4719,22 @@ export class DocxEditor implements RichHost<Paragraph> {
       const b = i === r.pas.length - 1 ? r.e.o : plen(p.runs as RRun[])
       const [left, rest] = splitRuns(p.runs as RRun[], a)
       const [mid, right] = splitRuns(rest, b - a)
+      // (a link made by a field, all of its result selected: it is its marks, taken out here, in the model, as they count
+      // as characters there. What is no text in it does not say it is in a link: it goes to the one that is put there)
+      const fields = link ? linkFields(p.runs as RRun[]).filter((f) => a <= f.a && f.b <= b) : []
+      const dead = new Set(fields.flatMap((f) => f.own))
+      const inside = new Set(link?.lk ? fields.flatMap((f) => (p.runs as RRun[]).slice(f.from, f.to)) : [])
       // (`link`: the pictures, fields and marks in a link too: what a link is taken off must not stay in it)
-      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) ? fn(x) : x)), ...right]
-      // (a link made by a field is its marks: taken out here, in the model, as they count as characters there)
-      const dead = link ? deadFields(p.runs as RRun[], runs) : undefined
-      if (dead?.size) {
+      let runs = [...left, ...mid.map((x) => (x.t === 'text' || (link && x.lk) || (inside.has(x) && !dead.has(x)) ? fn(x) : x)), ...right]
+      if (dead.size) {
         let o = 0
         const at: number[] = []
-        runs.forEach((x, k) => {
-          if (dead.has(k)) at.push(o)
+        runs.forEach((x) => {
+          if (dead.has(x)) at.push(o)
           o += rlen(x)
         })
         gone.set(pa, at)
-        runs = runs.filter((_, k) => !dead.has(k))
+        runs = runs.filter((x) => !dead.has(x))
       }
       return this.withRuns(p, runs)
     })
