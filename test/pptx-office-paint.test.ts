@@ -2,7 +2,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
-import type { DrawItem, Paint } from '../src/core/draw/types'
+import { bounds, multiply } from '../src/core/draw/path'
+import type { DrawItem, Matrix, Paint } from '../src/core/draw/types'
 import { FontBook } from '../src/core/font'
 import { writePdf } from '../src/core/pdf/writer'
 import { slidePage } from '../src/core/pptx/draw'
@@ -237,5 +238,51 @@ describe('a gradient', () => {
     saved = await d.xml()
     expect(saved).not.toContain(fill)
     expect(saved).toContain(letters)
+  })
+})
+
+/** the pictures of a page: where on the slide each has its corners (left top, right top, left bottom), and its clip */
+function pictures(items: DrawItem[], m: Matrix = [1, 0, 0, 1, 0, 0], clip?: number[]): { at: number[][]; clip?: number[] }[] {
+  const on = (x: number, y: number) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]].map((v) => +v.toFixed(2) + 0)
+  return items.flatMap((i) => {
+    if (i.t === 'image') return [{ at: [on(i.x, i.y), on(i.x + i.w, i.y), on(i.x, i.y + i.h)], clip }]
+    if (i.t !== 'group') return []
+    return pictures(i.items, i.transform ? multiply(i.transform, m) : m, i.clip ? bounds(i.clip)!.map((v) => +v.toFixed(2) + 0) : clip)
+  })
+}
+
+describe('a picture as a fill', () => {
+  const fill = (attrs = '', more = '<a:stretch><a:fillRect/></a:stretch>') => `<a:blipFill${attrs}><a:blip r:embed="rIdP"/><a:srcRect/>${more}</a:blipFill>`
+  const still = ' rotWithShape="0"'
+
+  test('that does not turn with its shape is upright, over the rectangle around the shape (#1759)', async () => {
+    const at: More['at'] = [100, 100, 200, 100]
+    const placed = async (more: More, way = fill(still)) => pictures((await (await open(deck(sp(10, way, { at, ...more })))).page()).items)[0].at
+    const [c, s] = [Math.cos(Math.PI / 6), Math.sin(Math.PI / 6)]
+    const [w, h] = [200 * c + 100 * s, 200 * s + 100 * c]
+    const around = [[200 - w / 2, 150 - h / 2], [200 + w / 2, 150 - h / 2], [200 - w / 2, 150 + h / 2]].map((p) => p.map((v) => +v.toFixed(2)))
+    for (const geom of ['rect', 'ellipse']) {
+      expect(await placed({ geom, xf: ' rot="1800000"' })).toEqual(around)
+      expect(await placed({ geom, xf: ' rot="1800000" flipH="1"' })).toEqual(around)
+      expect(await placed({ geom, xf: ' rot="5400000"' })).toEqual([[150, 50], [250, 50], [150, 250]])
+      expect(await placed({ geom, xf: ' flipH="1" flipV="1"' })).toEqual([[100, 100], [300, 100], [100, 200]])
+    }
+    // one that turns: as before
+    expect(await placed({ xf: ' rot="5400000"' }, fill(' rotWithShape="1"'))).toEqual([[250, 50], [250, 250], [150, 50]])
+    expect(await placed({ xf: ' flipH="1"' }, fill())).toEqual([[300, 100], [100, 100], [300, 200]])
+    // the insets are of that rectangle
+    expect(await placed({ xf: ' rot="5400000"' }, fill(still, '<a:stretch><a:fillRect l="50000" b="50000"/></a:stretch>'))).toEqual([[200, 50], [250, 50], [200, 150]])
+  })
+
+  test('that stays upright is cut to the turned outline, and stays in the file', async () => {
+    const way = fill(still)
+    const d = await open(deck(sp(10, way, { at: [100, 100, 200, 100], xf: ' rot="5400000"', geom: 'triangle' }) + sp(11, solid('00FF00'))))
+    const [pic] = pictures((await d.page()).items)
+    expect(pic.clip).toEqual([150, 50, 250, 250])
+    await d.engine.call('pptx.shapes', [0, [{ op: 'fill', top: 11, color: '#123456' }]])
+    expect(await d.xml()).toContain(way)
+    // turned back in the editor it still says so
+    const next = (await d.engine.call('pptx.shapes', [0, [{ op: 'xfrm', top: 10, box: { x: 100, y: 100, w: 200, h: 100, rot: 0 } }]])) as SlideModel
+    expect(own(next, 10)).toMatchObject({ box: { x: 100, y: 100, w: 200, h: 100 }, fill: { t: 'img', still: true } })
   })
 })

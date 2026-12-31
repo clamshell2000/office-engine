@@ -18,7 +18,7 @@ import { gradientPaint, isRect, stopsOf } from './gradient'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
 import { boundsOf, groupRuns } from './group-fx'
 import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
-import { ALIGN, tileSize } from './picfill'
+import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
 import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
@@ -337,16 +337,17 @@ class SlideDrawer {
   }
 
   /**
-   * The part of the slide's background `paint` that lies under the outline `d` of a shape at `box`: drawn where the
-   * slide has it, so that the shape's turn and flips do not move it. (The page is white under a see-through one.)
+   * What the outline `d` of a shape at `box` shows of `paint` laid over a place of the slide, so that the shape's turn
+   * and flips do not move it: of an upright picture (`uprightArea`), or, with no `area`, of the slide's background.
+   * (The page is white under a see-through one.)
    */
-  private async backgroundUnder(paint: Fill, d: Seg[], box: Box, flip: Matrix): Promise<DrawItem> {
+  private async seenThrough(paint: Fill, d: Seg[], box: Box, flip: Matrix, area?: { x: number; y: number; w: number; h: number }): Promise<DrawItem> {
     const placed = multiply(flip, boxMatrix(box))
     // (a flip is its own inverse)
     const back = multiply(fromBox(box), flip)
     const at = transformPath(d, placed)
-    const slide = { x: 0, y: 0, ...this.under }
-    return { t: 'group', transform: back, items: [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...(await this.fill(paint, at, slide, 'evenodd'))] }
+    const items = await this.fill(paint, at, area ?? { x: 0, y: 0, ...this.under }, 'evenodd')
+    return { t: 'group', transform: back, items: area ? items : [{ t: 'path', d: at, fill: { t: 'color', color: WHITE }, rule: 'evenodd' }, ...items] }
   }
 
   private async shape(el: Extract<SlideEl, { t: 'shape' }>): Promise<DrawItem[]> {
@@ -392,8 +393,9 @@ class SlideDrawer {
       const p = { ...own, d: custom ? transformPath(d, scale(1, box.h / el.box.h)) : d }
       if (!isLine && el.fill && p.fill !== 'none') {
         const paint = pathFill(el.fill, p.fill)
-        if (!paint.under) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
-        else shapeItems.push(await this.backgroundUnder(paint, p.d, box, flip))
+        const area = paint.under ? undefined : uprightArea(paint, box)
+        if (!paint.under && !area) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
+        else shapeItems.push(await this.seenThrough(paint, p.d, box, flip, area))
       }
       if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, el.stroke, linePaint(el.stroke, lineArea(el.stroke, box.w, box.h, el.stroke.algn)), { place: el.stroke.algn, head: own === ends.head, tail: own === ends.tail })) shapeItems.push(item)
     }

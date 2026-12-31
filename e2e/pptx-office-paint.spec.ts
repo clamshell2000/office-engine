@@ -271,3 +271,38 @@ describe('outlines', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+test('a picture that does not turn with its shape is upright in it, over the rectangle around it (#1759)', async () => {
+  const fill = (attrs: string) => `<a:blipFill${attrs}><a:blip r:embed="rIdP"/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+  const still = fill(' rotWithShape="0"')
+  const turned = [
+    { x: 60, y: 80, rot: 0, geom: 'rect', flip: ' flipH="1"', line: '' },
+    { x: 340, y: 80, rot: 30, geom: 'rect', flip: '', line: '' },
+    { x: 620, y: 80, rot: 30, geom: 'ellipse', flip: ' flipH="1"', line: '' },
+    { x: 900, y: 80, rot: 90, geom: 'roundRect', flip: '', line: '' },
+    { x: 60, y: 340, rot: 45, geom: 'rect', flip: ' flipV="1"', line: `<a:ln w="12700">${solid('000000')}</a:ln>` },
+    { x: 340, y: 340, rot: 200, geom: 'rect', flip: '', line: '' },
+  ]
+  const { v, all } = await open(
+    turned.map((t, i) => sp(10 + i, [t.x, t.y, 200, 120], still + t.line, { geom: t.geom, xf: ` rot="${t.rot * 60000}"${t.flip}` })).join('') + sp(20, [620, 340, 200, 120], fill(' rotWithShape="1"'), { xf: ' rot="5400000"' }),
+  )
+  for (const [k, see] of await all(process.env.STILL_SHOT)) {
+    const most = k === 'thumbnail' ? 16 : 8
+    const is = (x: number, y: number, want: number[]) => expect([k, x, y, off(see(x, y), want) <= most, see(x, y)]).toEqual([k, x, y, true, see(x, y)])
+    for (const t of turned) {
+      const a = (t.rot * Math.PI) / 180
+      const w = Math.abs(200 * Math.cos(a)) + Math.abs(120 * Math.sin(a))
+      const [cx, cy] = [t.x + 100, t.y + 60]
+      // the colors go from left to right over the rectangle around the turned shape, and nothing is outside of the shape
+      for (const [u, z] of [[0, 0], [-80, 0], [80, 0], [0, 48], [0, -48], [-60, 30], [60, -30]]) {
+        const x = cx + u * Math.cos(a) - z * Math.sin(a)
+        is(x, cy + u * Math.sin(a) + z * Math.cos(a), between([220, 40, 40], [30, 90, 220], (x - cx + w / 2) / w))
+      }
+      for (const z of [-68, 68]) is(cx - z * Math.sin(a), cy + z * Math.cos(a), [255, 255, 255])
+    }
+    // one that turns has them along its own side
+    is(720, 320, between([220, 40, 40], [30, 90, 220], 20 / 200))
+    is(720, 480, between([220, 40, 40], [30, 90, 220], 180 / 200))
+  }
+  expect(v.errors).toEqual([])
+})

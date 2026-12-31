@@ -2,7 +2,7 @@ import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, u
 import { cssColor, LUMA } from '../../core/color'
 import { isCompound, lineArea, lineStyle, outlineInks, pathData, plainOutline, type LineStyle } from '../../core/pptx/lines'
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Gradient, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
-import { ALIGN, tileSize } from '../../core/pptx/picfill'
+import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
@@ -739,14 +739,15 @@ function EffectsFilter({ id, fx, w, h, x = 0, y = 0, alone }: { id: string; alon
 const fromBox = (b: Box) => `translate(${b.w / 2}px, ${b.h / 2}px) rotate(${-(b.rot ?? 0)}deg) translate(${-b.w / 2 - b.x}px, ${-b.h / 2 - b.y}px)`
 
 /**
- * The part of the slide's background under the path `d` of a shape at `box`: a box of the slide's size, put back where
- * the slide is, seen through the outline. The shape's turn and flips move the outline, not what shows in it.
+ * What the path `d` of a shape at `box` shows of a fill laid over a place of the slide (`area`: all of it, for the
+ * slide's background; the rectangle around the shape, for a picture that stays upright): a box put back where that is,
+ * seen through the outline. The shape's turn and flips move the outline, not what shows in it.
  */
-function Under({ d, box, slide: [w, h], fill, url, tile }: { d: string; box: Box; slide: [number, number]; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
+function Under({ d, box, area: { x, y, w, h }, fill, url, tile }: { d: string; box: Box; area: { x: number; y: number; w: number; h: number }; fill: Fill; url: string | null | undefined; tile: [number, number] | null }) {
   const flip: Matrix = [box.flipH ? -1 : 1, 0, 0, box.flipV ? -1 : 1, box.flipH ? box.w : 0, box.flipV ? box.h : 0]
   return (
     <div className="de-under" style={{ position: 'absolute', inset: 0, clipPath: clipPathOf(box.flipH || box.flipV ? pathData(transformPath(parsePath(d), flip)) : d) }}>
-      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: fromBox(box), background: 'var(--de-page, #fff)' }}>
+      <div style={{ position: 'absolute', left: 0, top: 0, width: w, height: h, transformOrigin: '0 0', transform: `${fromBox(box)} translate(${x}px, ${y}px)`, background: fill.under ? 'var(--de-page, #fff)' : undefined }}>
         <div style={{ position: 'absolute', inset: 0, ...fillCss(fill, url, tile, [w, h]) }} />
       </div>
     </div>
@@ -771,9 +772,10 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
     if (isLine || fill?.t !== 'grad' || fill.under || !shapeGradient(fill.grad, box.w, box.h)) return undefined
     return [...new Set(parts.map((p) => p.fill).filter((f) => f !== 'none'))].map((mode) => ((f) => gradientDef(shapeGradient(f.t === 'grad' ? f.grad : fill.grad, box.w, box.h)!, `fg${id}${mode ?? ''}`))(pathFill(fill, mode))).join('')
   }, [fill, parts, box.w, box.h, id])
-  // (the slide's background is drawn by itself, over the slide's area)
-  const under = !isLine && fill?.under ? fill : undefined
+  // (the slide's background, and a picture that stays upright, are drawn by themselves, over their area of the slide)
   const slide = useContext(SlideSize)
+  const area = isLine || !fill ? undefined : fill.under ? { x: 0, y: 0, w: slide[0], h: slide[1] } : uprightArea(fill, box)
+  const under = area && fill
   const css = !isLine && !plain && !under && !inked ? fillCss(fill, url, tile, [box.w, box.h]) : undefined
   const s = el.stroke
   const w = Math.max(box.w, 1)
@@ -818,12 +820,12 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
       {el.effects && <EffectsFilter id={`fx${id}`} fx={el.effects} w={w} h={h} />}
       {((outline) => (el.effects ? <div style={{ position: 'absolute', inset: 0, filter: `url(#fx${id})` }}>{outline}</div> : outline))(
         isRect && !s && !under && (solid || css) ? (
-          // (a picture is mirrored with it, as in PowerPoint 2016; a pattern, and a picture that is not to turn with the shape, are not)
-          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }), transform: fill?.t === 'grad' || (fill?.t === 'img' && !fill.still) ? flipCss(box) : undefined }} />
+          // (a picture is mirrored with it, as in PowerPoint 2016; a pattern is not)
+          <div style={{ position: 'absolute', inset: 0, ...(css ?? { background: solid }), transform: fill?.t === 'grad' || fill?.t === 'img' ? flipCss(box) : undefined }} />
         ) : (
           <>
             {under &&
-              parts.map((p, i) => (p.fill === 'none' ? null : <Under key={i} d={p.d} box={box} slide={slide} fill={pathFill(under, p.fill)} url={url} tile={tile} />))}
+              parts.map((p, i) => (p.fill === 'none' ? null : <Under key={i} d={p.d} box={box} area={area!} fill={pathFill(under, p.fill)} url={url} tile={tile} />))}
             {css &&
               parts.map((p, i) =>
                 p.fill === 'none' ? null : (
