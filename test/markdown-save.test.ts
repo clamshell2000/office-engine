@@ -566,6 +566,10 @@ describe('a link that was its own address follows its text', () => {
       [`> - **See** ${A}\n`, ' ', '', `> - **See**<${A}>\n`],
       ['| a | b |\n|---|---|\n| Mail me@a.com | x |\n', 'Mail ', 'X', '| a | b |\n|---|---|\n| Mail X<me@a.com> | x |\n'],
       ['Mail me@a.com or call\n', 'me@a.com', 'x', 'Mail <me@a.com>x or call\n'],
+      // (the star of a note, and beside another address in brackets)
+      [`See ${A} now\n`, 'loads', '*', `See ${A}* now\n`],
+      [`See <${A}> now\n`, 'loads', '*', `See <${A}>\\* now\n`],
+      [`<${A}> ${A} now\n`, ' ', '', `<${A}><${A}> now\n`],
       // (bare where it is still read: behind an opening bracket, before punctuation)
       [`See ${A} now\n`, 'See ', '(', `See (${A} now\n`],
       [`See ${A} now\n`, 'loads', '!', `See ${A}! now\n`],
@@ -578,6 +582,8 @@ describe('a link that was its own address follows its text', () => {
       const to = /^[/.]/.test(now) ? A + now : md.includes('me@') ? 'mailto:me@a.com' : A
       expect([saved, [...new Set(links(out.text))]]).toEqual([saved, [to]])
     }
+    // (beside another address in brackets the line break of the file stays too)
+    expect(await edit(`Mail <me@a.com> or\n${A} now\n`, 'or ', 'X', false)).toEqual({ text: `Mail <me@a.com> or\nX<${A}> now\n`, lost: [] })
     const d = await open(`#### Releases\n\n<${A}>\n\nThe newest one.\n`)
     opBackspace(d.ed, at(find(d, 'https')[0], 0))
     await d.settled()

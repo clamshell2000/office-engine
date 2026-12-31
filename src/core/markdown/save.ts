@@ -746,8 +746,8 @@ function followed(runs: Run[], addresses: Addresses, table: Constructs): Run[] {
     // what stands against it now that did not in the file
     const before = had.left ? !g.left.endsWith(had.left) : !!g.left
     const after = had.right ? !g.right.startsWith(had.right) : !!g.right
-    // (what goes on as an address does, `/docs`, `?a=b`, `.html`, makes a longer one of it; any other text is text)
-    if (had.text === g.text && !(after && /^[/?#&=_~%+*@$.:-]/.test(g.right))) {
+    // (what goes on as an address does, `/docs`, `?a=b`, `.html`, makes a longer one of it; any other text is text, and so is the star of a note)
+    if (had.text === g.text && !(after && /^(?:[/?#&=_~%+@$.:-]|\*+[\w/])/.test(g.right))) {
       if (had.angle) for (let k = g.from; k < g.to; k++) to.set(k, { href: g.href, angle: true })
       continue
     }
@@ -2000,8 +2000,11 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>,
           continue
         }
         // (angle brackets left around what the text no longer gives as an address would make a link of it)
-        const angled = moved.has(doc[k]) ? new Set(runLists(want[0]).flatMap((c) => c.flatMap((r) => (r.angle ? [r.href] : [])))) : null
-        if (angled && got_.some((x) => x.made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && !angled.has(c.target)))) wrong[k] = true
+        const own = moved.has(doc[k]) ? links(want[0]) : null
+        if (own) {
+          const now = links(got_[0])
+          if (got_[0].made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && (now.get(c.target!) ?? 0) > (own.get(c.target!) ?? 0))) wrong[k] = true
+        }
         const shownAl = doc[k].shownAl
         unaligned[k] = shownAl !== undefined && got_.some((x) => alignmentOf(x) !== shownAl)
         const g = got_[0]
