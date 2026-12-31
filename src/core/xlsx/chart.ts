@@ -153,6 +153,8 @@ export interface ChartSeries {
   unnamed?: boolean
   /** category labels (bar, line, area, pie) */
   cats: string[]
+  /** the file names no categories for the series: `cats` are 1, 2, 3 …, or another's on the same axis (`shareCats`) */
+  noCats?: boolean
   /** multi-level categories: the group labels over `cats`, the next level first; '' where a group goes on */
   catLevels?: string[][]
   /** the number format of the categories that are numbers or dates */
@@ -1003,8 +1005,6 @@ interface SeriesCtx {
   /** a bar chart of one series on a slide, and there the outline of an inverted bar */
   barOfSlide?: boolean
   invertLine?: string
-  /** the series read that name no categories: theirs are 1, 2, 3 … */
-  numbered: Set<ChartSeries>
 }
 
 /** a series read; undefined for one that is not shown */
@@ -1077,8 +1077,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     xs = xs?.filter(keep)
     sizes = sizes?.filter(keep)
   }
-  const numbered = !cats.length
-  if (numbered) cats = values.map((_, k) => String(k + 1))
+  const noCats = !cats.length
+  if (noCats) cats = values.map((_, k) => String(k + 1))
   const spPr = kid(ser, 'spPr')
   const color = style.color(num(val(kid(ser, 'idx')), i)!, sc.count)
   const ownFill = fillOf(spPr, ctx)
@@ -1153,10 +1153,11 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
   const explosion = num(val(kid(ser, 'explosion')))
   if (explosion) values.forEach((_, k) => (points[k] = { explosion, ...points[k] }))
-  const out: ChartSeries = {
+  return {
     name,
     ...(given ? {} : { unnamed: true }),
     cats,
+    ...(noCats ? { noCats } : {}),
     ...(catLevels?.length ? { catLevels } : {}),
     ...(!scatter && catSrc?.format ? { catFormat: catSrc.format } : {}),
     xs,
@@ -1179,8 +1180,6 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(trends.length ? { trends } : {}),
     ...(errors.length ? { errors } : {}),
   }
-  if (numbered && !scatter) sc.numbered.add(out)
-  return out
 }
 
 /**
@@ -1369,6 +1368,18 @@ export async function readChart(root: XEl | undefined, opts: ChartOptions & { da
  */
 export const variesColors = (type: ChartType | 'ofPie', count: number): boolean => type === 'pie' || type === 'doughnut' || type === 'ofPie' || (count === 1 && (type === 'bar' || type === 'bubble'))
 
+/** The series on one category axis have its categories: those that name none take them from the first that does. */
+function shareCats(groups: ChartGroup[]) {
+  const byCats = groups.filter((g) => g.type !== 'scatter' && g.type !== 'bubble')
+  for (const g of byCats) {
+    if (!g.series.some((s) => s.noCats)) continue
+    const named = byCats.filter((x) => x === g || (g.axIds[0] && x.axIds[0] === g.axIds[0])).flatMap((x) => x.series).find((s) => !s.noCats && s.cats.length)
+    if (!named) continue
+    const { cats, catLevels, catFormat, catValues } = named
+    for (const s of g.series) if (s.noCats) Object.assign(s, { cats, ...(catLevels ? { catLevels } : {}), ...(catFormat ? { catFormat } : {}), ...(catValues ? { catValues } : {}) })
+  }
+}
+
 async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; pivot?: PivotReader }, src: Sources): Promise<ChartModel | null> {
   const chart = kid(root, 'chart')
   const plot = kid(chart, 'plotArea')
@@ -1388,7 +1399,6 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   let seriesIndex = 0
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former
   const listedAt = new Map<number, number>()
-  const numbered = new Set<ChartSeries>()
   const count = plot.c.reduce((a, g) => a + (GROUPS[g.n] ? kids(g, 'ser').length : 0), 0)
   if (count > MAX_SERIES) return null
   for (const g of plot.c) {
@@ -1404,7 +1414,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, numbered, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
@@ -1449,19 +1459,13 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     })
   }
   if (!groups.length || !groups.some((g) => g.series.length)) return null
-  // the series on one category axis have its categories: those that name none take them from the first that does
-  for (const g of numbered.size ? groups : []) {
-    const named = groups.filter((x) => x === g || (g.axIds[0] && x.axIds[0] === g.axIds[0])).flatMap((x) => (x.type === 'scatter' || x.type === 'bubble' ? [] : x.series)).find((s) => !numbered.has(s) && s.cats.length)
-    if (!named) continue
-    const { cats, catLevels, catFormat, catValues } = named
-    for (const s of g.series) if (numbered.has(s)) Object.assign(s, { cats, ...(catLevels ? { catLevels } : {}), ...(catFormat ? { catFormat } : {}), ...(catValues ? { catValues } : {}) })
-  }
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
   for (const g of groups) {
     const units = axes.find((a) => a.id === g.axIds[1])?.units
     if (units) for (const s of g.series) s.units = units
   }
+  shareCats(groups)
   // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
   // a chart of one series without a title element has that automatic title too unless it was deleted
   const single = groups.length === 1 && groups[0].series.length === 1
