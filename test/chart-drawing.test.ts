@@ -414,6 +414,67 @@ describe('date axes', () => {
   })
 })
 
+describe('the look of data labels (#1721)', () => {
+  const fill = (c: string) => `<a:solidFill><a:srgbClr val="${c}"/></a:solidFill>`
+  const BOX = `<c:spPr>${fill('FFFF00')}<a:ln>${fill('FF0000')}</a:ln></c:spPr>`
+  const turn = (rot: number, vert = 'horz') => `<c:txPr><a:bodyPr rot="${rot}" vert="${vert}"/><a:p><a:pPr><a:defRPr/></a:pPr></a:p></c:txPr>`
+  const labels = (look: string, more = '') => `<c:dLbls>${more}${look}<c:showVal val="1"/></c:dLbls>`
+  const col = (l: string, extra = '') => draw(chart(bar(ser(0, 'Units', [14, 36, 29], { before: extra + l })) + AXES))
+  const yellow = (svg: string) => [...svg.matchAll(/<rect x="([-\d.]+)" y="([-\d.]+)" width="([-\d.]+)" height="([-\d.]+)" fill="#FFFF00" stroke="#FF0000"/gi)].map((m) => m.slice(1).map(Number))
+
+  test('a box round each, of its fill and outline, turned with the text', async () => {
+    const svg = await col(labels(BOX + turn(-5400000)))
+    expect(yellow(svg).length).toBe(3)
+    expect([...svg.matchAll(/<g transform="rotate\(-90 [-\d. ]+\)"><rect [^>]*\/><text [^>]*>(\d+)<\/text><\/g>/g)].map((m) => m[1])).toEqual(['14', '36', '29'])
+    // flat: above its column, as wide as its text and a little more
+    const flat = await col(labels(BOX))
+    expect(flat).not.toContain('rotate(')
+    const tops = bars(flat).map((b) => b.y)
+    yellow(flat).forEach(([, y, w, h], k) => {
+      expect(y + h).toBeLessThanOrEqual(tops[k])
+      expect(w).toBeCloseTo(textWidth(['14', '36', '29'][k], 40 / 3) + 8, 0)
+    })
+    // turned by the direction of its lines too; a fill alone, a line alone
+    expect(await col(labels(turn(0, 'vert270')))).toContain('rotate(-90 ')
+    expect(await col(labels(turn(2700000)))).toContain('rotate(45 ')
+    expect(await col(labels(`<c:spPr>${fill('FFFF00')}</c:spPr>`))).toMatch(/fill="#FFFF00"\/><text/i)
+    expect(await col(labels(`<c:spPr><a:noFill/><a:ln>${fill('FF0000')}</a:ln></c:spPr>`))).toMatch(/<rect [^>]*fill="none" stroke="#FF0000"/i)
+  })
+
+  test('nothing said, or no fill and no line: as without a shape', async () => {
+    const plain = await col(labels(''))
+    expect(await col(labels('<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>' + turn(-60000000)))).toBe(plain)
+    expect(await col(labels(turn(0)))).toBe(plain)
+  })
+
+  test('a point has its own box or none, and the others the one of the series', async () => {
+    const own = (k: number, look: string) => `<c:dLbl><c:idx val="${k}"/>${look}<c:showVal val="1"/></c:dLbl>`
+    const svg = await col(labels(BOX, own(0, '<c:spPr><a:noFill/></c:spPr>') + own(1, `<c:spPr>${fill('00B050')}</c:spPr>`)))
+    expect([yellow(svg).length, svg.match(/fill="#00B050"\/>/gi)?.length]).toEqual([1, 1])
+  })
+
+  test('its text is read on its fill, not on the column behind it', async () => {
+    const blue = `<c:spPr>${fill('101040')}</c:spPr>`
+    const color = async (box: string) => /fill="([^"]+)"[^>]*>36</.exec(await col(labels(`${box}<c:dLblPos val="ctr"/>`), blue))![1]
+    expect([await color(''), await color(`<c:spPr>${fill('FFFF00')}</c:spPr>`), await color(`<c:spPr>${fill('002060')}</c:spPr>`)]).toEqual(['#ffffff', '#595959', '#ffffff'])
+  })
+
+  test('a pie writes name and percentage under each other in every place, clear of the pie and in the chart', async () => {
+    for (const kind of ['pieChart', 'doughnutChart', 'pie3DChart'])
+      for (const pos of ['outEnd', 'bestFit', 'ctr', '']) for (const [w, h] of [[480, 320], [200, 160]]) {
+        const s = ser(0, 'Units', [14, 36, 29, 21], { cats: str(['Central', 'North-West', 'South', 'Overseas']), before: `<c:dLbls>${pos ? `<c:dLblPos val="${pos}"/>` : ''}<c:showCatName val="1"/><c:showPercent val="1"/></c:dLbls>` })
+        const svg = await draw(chart(`<c:${kind}><c:varyColors val="1"/>${s}</c:${kind}>`), w, h)
+        const got = texts(svg)
+        expect([kind, pos, got.map((t) => t.text)]).toEqual([kind, pos, ['Central', '14%', 'North-West', '36%', 'South', '29%', 'Overseas', '21%']])
+        for (let k = 0; k < 8; k += 2) expect(got[k + 1].x).toBe(got[k].x)
+        if (kind === 'pieChart') for (const t of got) expect(t.y > 6 && t.y < h).toBe(true)
+      }
+    // (a separator the file names is used)
+    const named = await draw(chart(`<c:pieChart>${ser(0, 'U', [1, 3], { before: '<c:dLbls><c:dLblPos val="outEnd"/><c:showCatName val="1"/><c:showPercent val="1"/><c:separator>; </c:separator></c:dLbls>' })}</c:pieChart>`))
+    expect(texts(named).map((t) => t.text)).toEqual(['Q1; 25%', 'Q2; 75%'])
+  })
+})
+
 describe('data labels', () => {
   const C15 = 'xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"'
   const dl = (extra = '') => `<c:dLbls>${extra}<c:showVal val="1"/></c:dLbls>`
