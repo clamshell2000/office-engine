@@ -366,8 +366,11 @@
  * - 143: a merged cell of a document's table that says it goes on below the last row (the paste of a part of a table made
  *   such ones) ends there: a copy of before keeps it so, cannot show the document, and lets rows put in at the end go
  *   under it
+ * - 144: more formulas that Excel does not read are the text typed where they come by a paste or without being asked
+ *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, 1E-310), and COUNTIF over what REDUCE
+ *   gives is a formula: a copy of before holds a formula where this one holds a text, and the other way round.
  */
-export const OPS_REV = 143
+export const OPS_REV = 144
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

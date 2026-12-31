@@ -87,6 +87,29 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=LAMBDA(x,)(5)', 'LAMBDA: There is nothing'],
     ['=C(1)', 'C: C and R'],
     ['=1E308*10', 'The number is larger'],
+    ['=SUM({1E308,1})', 'The number is larger'],
+    // what these give is an array to Excel, also where it is the cells they were given
+    ['=COUNTIF(IFERROR(A1:A2,0),">100")', 'COUNTIF: This argument'],
+    ['=SUMIF(A1:A2,1,IFNA(B1:B2,0))', 'SUMIF: This argument'],
+    ['=SUMIFS(CHOOSECOLS(A1:B2,1),A1:A2,1)', 'SUMIFS: This argument'],
+    ['=ROW(CHOOSEROWS(A1:B2,1))', 'ROW: This argument'],
+    ['=RANK(1,EXPAND(A1:A2,3))', 'RANK: This argument'],
+    ['=DSUM(SORT(A1:B2),1,C1:C2)', 'DSUM: This argument'],
+    ['=DAVERAGE(FILTER(A1:B2,A1:A2>0),1,C1:C2)', 'DAVERAGE: This argument'],
+    ['=CELL("row",5)', 'CELL: This argument'],
+    ['=ISFORMULA(5)', 'ISFORMULA: This argument'],
+    ['=FORMULATEXT("A1")', 'FORMULATEXT: This argument'],
+    ['=PHONETIC(T(A1))', 'PHONETIC: This argument'],
+    // nothing, and an error
+    ['=SUBTOTAL(9,,A1:A2)', 'SUBTOTAL: This argument'],
+    ['=SUBTOTAL(9,A1:A2,)', 'SUBTOTAL: This argument'],
+    ['=MAXIFS(B1:B2,,1)', 'MAXIFS: This argument'],
+    ['=SUMIF(A1:A2,1,)', 'SUMIF: This argument'],
+    ['=RANK(4,#N/A,1)', 'RANK: This argument'],
+    ['=COUNTIF((#N/A),1)', 'COUNTIF: This argument'],
+    ['=1E-310+1', 'The number is closer to 0'],
+    ['=-1E-400', 'The number is closer to 0'],
+    ['=SUM({-1E-310,1})', 'The number is closer to 0'],
   ]
   for (const [input, message] of REFUSED) {
     test(input, async () => {
@@ -100,7 +123,7 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     })
   }
 
-  for (const input of ['-5:00', '+7:00', '-1:30', '=-5:00', '=(1,2)', '=A1:5', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1',
+  for (const input of ['-5:00', '+7:00', '-1:30', '=-5:00', '=(1,2)', '=A1:5', '=SUM(A1:IFERROR(B1,0))', '=SUM((A1,SUM(1)))', '=0E-400', '=0E400', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1',
     // (signs of running text are mended in a formula only: they do not make one)
     '+A1\u2013B1', '-5\u201310', '+10\u201315', '+49\u201389\u20131234567', '+1\u2013800\u2013555\u20131234', '- Q1\u2013Q4', '-A1\u00d7B1']) {
     test(`${input} stays a text`, async () => {
@@ -173,6 +196,38 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
   })
 })
 
+describe('what Excel opens is taken', () => {
+  const named: Book = { names: new Set(['cells1', 'five']) }
+  // what may give cells is only known once it is computed: also where it gives a value, Excel opens the file
+  const MAY = [
+    'IF(TRUE,A2:A4,B2:B4)', 'IF(TRUE,5,6)', 'IF(TRUE,IFERROR(A2:A4,0),A2:A4)', 'IFS(TRUE,A2:A4)', 'SWITCH(1,1,A2:A4)', 'CHOOSE(1,IFERROR(A2:A4,0))', 'XLOOKUP(1,A2:A4,A2:B4)', 'TAKE(SORT(A2:A4),1)', 'DROP(A2:A4,1)',
+    'TRIMRANGE(IFERROR(A2:A4,0))', 'INDEX(SORT(A2:A4),1)', 'INDIRECT("A2")', 'OFFSET(A2,1,0)', '(A2:A4)', '@IFERROR(A2:A4,0)', '#REF!', 'A2:A4 A3:B3', '(A2:A3,A4)', 'A2:INDEX(A2:A4,2)',
+    'Cells1', 'Five', 'MyUdf(A2)', 'LET(x,IFERROR(A2:A4,0),x)', 'LAMBDA(x,x)(A2:A4)', 'REDUCE(A2,A2:A4,LAMBDA(a,b,A2:A4))',
+  ]
+  const PLACES = [
+    'COUNTIF(?,1)', 'COUNTIFS(?,1)', 'SUMIF(?,1)', 'SUMIF(A2:A4,1,?)', 'SUMIFS(?,A2:A4,1)', 'AVERAGEIF(?,1)', 'MINIFS(A2:A4,?,1)', 'COUNTBLANK(?)', 'RANK(3,?)', 'SUBTOTAL(9,?)', 'OFFSET(?,1,0)', 'ROW(?)', 'COLUMN(?)', 'AREAS(?)',
+    'CELL("row",?)', 'ISFORMULA(?)', 'FORMULATEXT(?)', 'PHONETIC(?)', 'DSUM(?,1,B1:B2)',
+  ]
+  test('where a function needs cells', () => {
+    for (const place of PLACES) for (const x of MAY) expect(excelFault(asExcel(place.replace('?', x), named), named), place.replace('?', x)).toBeUndefined()
+  })
+
+  test('a name of LET or a parameter of LAMBDA, whatever it holds', () => {
+    for (const f of ['LET(r,IFERROR(A2:A4,0),SUMIF(r,1))', 'LAMBDA(r,COUNTIF(r,1))(IFERROR(A2:A4,0))', 'LET(r,SORT(A1:B4),DSUM(r,1,B1:B2))', 'BYROW(A2:B4,LAMBDA(r,SUBTOTAL(9,r)))', 'MAP(A2:A4,LAMBDA(v,ISFORMULA(v)))'])
+      expect(excelFault(f), f).toBeUndefined()
+  })
+
+  test('an array or nothing where it is read as one', () => {
+    for (const x of ['IFERROR(A2:A4,0)', 'SORT(A2:A4)', '{1,2}', '#N/A', '', '5'])
+      for (const place of ['AGGREGATE(9,6,?)', 'AGGREGATE(14,6,?,1)', 'DSUM(A1:B4,1,?)', 'COUNTIF(A2:A4,?)', 'RANK(?,A2:A4)', 'SUMIFS(A2:A4,B2:B4,?)']) expect(excelFault(place.replace('?', x)), place.replace('?', x)).toBeUndefined()
+    for (const f of ['ROW()', 'COLUMN()', 'CELL("row")', 'OFFSET(A2,,)', 'ROWS(IFERROR(A2:A4,0))', 'INDEX(IFNA(A2:A4,0),1)', 'ISREF(IFERROR(A2,0))']) expect(excelFault(f), f).toBeUndefined()
+  })
+
+  test('small numbers down to 1E-309, and a 0 with a power of ten', () => {
+    for (const f of ['2.2E-308', '1E-308', '1E-309', '-9.9E-309', '22E-309', '10000E-311', '{1E-309,1}', '0E-308', '0E308', '0.0E-307', '0.000', '"1E-310"+1']) expect(excelFault(f), f).toBeUndefined()
+  })
+})
+
 describe('in a room', () => {
   test('a refused entry leaves no operation, and every copy takes a mended one alike', async () => {
     const hub = new CollabHub()
@@ -211,6 +266,7 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
     expect(file('SPLIT(A2," ")')).toEqual({ f: '_xludf.SPLIT(A2," ")' })
     expect(file('ROUND(C4)')).toEqual({ f: '_xludf.ROUND(C4)' })
     expect(file('_xlfn.XLOOKUP(1)')).toEqual({ f: '_xludf.XLOOKUP(1)' })
+    expect(file('COUNTIF(IFERROR(A1:A3,0),1)')).toEqual({ f: '_xludf.COUNTIF(IFERROR(A1:A3,0),1)' })
     expect(file('IF (A1,1)')).toEqual({ f: 'IF(A1,1)' })
     expect(file('SUM(A1)\u00a0')).toEqual({ f: 'SUM(A1) ' })
     expect(file('SUM(T1\u2013T6!A1)')).toEqual({ f: "SUM('T1\u2013T6'!A1)" })
@@ -218,6 +274,24 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
     expect(file('-5:00')).toEqual({ text: '-5:00' })
     expect(file('_xlfn.LET(_xlpm.x,1,_xlpm.x,2,_xlpm.x)')).toEqual({ text: '=_xlfn.LET(_xlpm.x,1,_xlpm.x,2,_xlpm.x)' })
     expect(file('C(1)')).toEqual({ text: '=C(1)' })
+  })
+
+  test('a formula Excel does not read stays what it is in the file it was opened from, also after an edit beside it', async () => {
+    const theirs = ['COUNTIF(IFERROR(A1:A2,0),1)', 'SUBTOTAL(9,,A1:A2)', '1E-310+1']
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: `<row r="1"><c r="A1"><v>1</v></c>${theirs.map((f, i) => `<c r="${'CDEF'[i]}1"><f>${f}</f><v>7</v></c>`).join('')}</row>` }] }))
+    const kept = async () => {
+      const xml = await (await o.save()).text(SHEET)
+      theirs.forEach((f, i) => expect(held(xml, `${'CDEF'[i]}1`)).toBe(`<f>${f}</f><v>7</v>`))
+    }
+    await o.load(0)
+    expect([await o.formula(0, 0, 2), await o.shown(0, 0, 2)]).toEqual(['=COUNTIF(IFERROR(A1:A2,0),1)', '7'])
+    await kept()
+    await o.set(0, 'H1', 'x')
+    await kept()
+    // (typed over and taken back)
+    await o.set(0, 'C1', '1')
+    await o.engine.call('xlsx.undo', [])
+    expect(await o.formula(0, 0, 2)).toBe('=COUNTIF(IFERROR(A1:A2,0),1)')
   })
 
   test('only a command of the old macros is marked: any other unknown name may be a function of the workbook or of an add-in', () => {
