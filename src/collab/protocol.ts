@@ -446,6 +446,14 @@
  * - 161: a table that takes the rows typed or pasted under it takes them into the ranges over its columns, too: those of
  *   formulas, names, charts, rules and lists. A formula that would read itself then is a total, and no row of the table.
  *   A copy of before leaves the ranges, and takes the total for a row
+ *   A value in the totals row of a table is saved as the formula Excel wants there, marked so that it is read
+ *   back as the value: a copy of before that joins from such a snapshot holds a formula where the others hold a value.
+ *   A dynamic array formula fills no cells of a table, as in Excel: #SPILL! there, where one of before gives values.
+ *   Blanks in the brackets of a structured reference that are of no name (`Stock[ Qty ]`) are not held in a formula.
+ *   What a table filled from outside (by a query, from XML) says of its columns, and the name of the cells the query
+ *   fills, which a formula may read, are brought up to date when the workbook is opened and by each operation that
+ *   changes or moves the table, no more as it is saved: one with none of those columns left takes in what is typed
+ *   beside it. The name goes to another sheet with a table cut to it, where a copy of before leaves it.
  */
 export const OPS_REV = 161
 

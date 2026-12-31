@@ -49,8 +49,8 @@ import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
 import { tokenize } from './formula/lexer'
 import { dataTablesOf, staleDataTables } from './datatable'
-import { dataTableXml, isXml, xtraOf, type CellXtra } from './cellxtra'
-import { dropOrphanSlicers, fitQueryTables } from './fit-parts'
+import { dataTableXml, isXml, numberFormula, VALUE_FORMULA, xtraOf, type CellXtra } from './cellxtra'
+import { dropOrphanSlicers, fitQueryTables, WB_ORDER } from './fit-parts'
 import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshapeTable, tableGrowth, totals, totalsRow, within, type Written } from './grow'
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
@@ -420,11 +420,6 @@ function clipEntry(cell: NonNullable<ClipCell>, st: number): Entry | null {
 
 
 const FONT_ORDER = ['b', 'i', 'strike', 'condense', 'extend', 'outline', 'shadow', 'u', 'vertAlign', 'sz', 'color', 'name', 'family', 'charset', 'scheme']
-const WB_ORDER = [
-  'fileVersion', 'fileSharing', 'workbookPr', 'workbookProtection', 'bookViews', 'sheets', 'functionGroups', 'externalReferences',
-  'definedNames', 'calcPr', 'oleSize', 'customWorkbookViews', 'pivotCaches', 'smartTagPr', 'smartTagTypes', 'webPublishing',
-  'fileRecoveryPr', 'webPublishObjects', 'extLst',
-]
 /** a style section's mark (`StyleEditor.mark`) when it was not there / was there empty, written `<x/>` */
 const ABSENT = -1
 const EMPTY = -2
@@ -3039,6 +3034,21 @@ export class XlsxEditor {
     this.addSections(ch, await followChange(await this.tailsOf(), t, async () => undefined))
   }
 
+  /**
+   * The tables filled from outside on `sheets` say what they are after `ch` (see `fitQueryTables`), recorded on it: asked
+   * once all else of it is done. `before`: the names and tables as they were. True: something of them changed.
+   */
+  private async fitTables(ch: Change, before: BookState, sheets: number[]): Promise<boolean> {
+    const on = [...new Set(sheets)].map((i) => this.wb.sheets[i]).filter((s) => s && this.wb.tables.some((t) => t.bound && t.sheet === s.name))
+    const edits = on.length ? await fitQueryTables(this.wb.pkg, this.wb.mainPath, on, { tables: before.tables, parts: ch.parts ?? [] }) : []
+    if (!edits.length) return false
+    addParts(ch, edits)
+    this.bookChanged = true
+    await this.wb.loadNames()
+    ch.book = { before: ch.book?.before ?? before, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
+    return true
+  }
+
   private addSections(ch: Change, edits: SectionEdit[]) {
     if (!edits.length) return
     if (ch.sections) this.unfollow(ch.sections)
@@ -5220,6 +5230,8 @@ export class XlsxEditor {
     // What is taken back is one more edit that writes cells: the header cells as they are now name the columns, and
     // nothing of the names comes from the record.
     const parts = new Set(counter.parts?.map((p) => p.path))
+    // (somebody may have changed the table since: what was put back of it is no more than what this change had changed)
+    if ((parts.size || counter.hosted) && (await this.fitTables(counter, had, this.wb.sheets.map((_, i) => i)))) res.recalc = this.recalcAll()
     if (counter.cells.length || parts.size) await this.keepHeaders(counter, res, parts)
     this.undoStack.push(counter)
     return res
@@ -5844,6 +5856,7 @@ export class XlsxEditor {
           await this.followColumns(ch, followed.gone)
           await this.wb.loadNames()
         }
+        await this.fitTables(ch, book, [sheet])
         const recalc = this.recalcAll()
         ch.full!.after = snapshot(d)
         if (!grows.length) followLists()
@@ -7892,7 +7905,8 @@ export class XlsxEditor {
         }, duplicateXml(source))
         await copyComments(pkg, this.wb.comments, src.path, path)
         // (the copy's tables are the source's parts, which are fitted to the cells only as a file is written)
-        if (sd && needsWrite(sd)) await this.fitTotalsRows(pkg, path, sd, made.formula)
+        const totals = sd && needsWrite(sd) ? await this.fitTotalsRows(pkg, path, sd, made.formula) : undefined
+        if (totals?.size || this.heldTotals.has(src.path)) this.heldTotals.add(path)
         lacks = made.lacks
         const xml = made.xml
         this.newSheets.set(path, xml)
@@ -8209,6 +8223,8 @@ export class XlsxEditor {
         ch.book = { before: book, after: { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots } }
       }
     }
+    // (in a room the cells of a table and the table itself may have gone to two places, with the name of the cells the query fills)
+    await this.fitTables(ch, book, [fromPath, toPath].map((path) => this.wb.sheets.findIndex((s) => s.path === path)))
     const lists = new Map<string, DataValidation[]>()
     for (const [i, d] of this.wb.sheetsData) if (this.wb.sheets[i]) lists.set(this.wb.sheets[i].name, d.validations)
     const moved = followValidations(lists, rewriteFor(t))
@@ -8258,6 +8274,9 @@ export class XlsxEditor {
 
   /** XML of sheets created in this session (no original to stream from) */
   private newSheets = new Map<string, string>()
+
+  /** the copies of sheets with a value in a totals row: written with every file, touched or not (see `fitTotals`) */
+  private heldTotals = new Set<string>()
 
   /**
    * Adds a sheet after `after` holding the rows of a delimited text file (CSV / TSV): they stream into the sheet
@@ -8332,13 +8351,13 @@ export class XlsxEditor {
           `Sheet “${this.wb.sheets[index].name}” has ${(d.maxRow + 1).toLocaleString()} rows: an Excel workbook holds at most ${MAX_ROWS.toLocaleString()}. Save the sheet as CSV instead.`,
         )
       }
-      if (!needsWrite(d)) continue
-      any = true
       const info = this.wb.sheets[index]
-      pkg.setPart(info.path, () => this.rewrite(info.path, d))
+      if (!needsWrite(d) && !this.heldTotals.has(info.path)) continue
+      any = true
+      const totals = await this.fitTotalsRows(pkg, info.path, d)
+      pkg.setPart(info.path, () => this.rewrite(info.path, d, totals))
       await this.dropUnusedLinks(pkg, info)
       await this.fitDrawings(pkg, info.path, d)
-      await this.fitTotalsRows(pkg, info.path, d)
     }
     if (any || this.recalcDue || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
@@ -8363,7 +8382,6 @@ export class XlsxEditor {
     // after the sheets: a sheet given comments here links its drawing of them
     if (this.wb.comments.dirty || (this.wb.comments.longCopies.size && this.dirty)) await writeXlsxComments(pkg, this.wb.mainPath, this.wb.comments, this.wb.sheets)
     // after the parts the edits made, so that what says them again says what they are now
-    await fitQueryTables(pkg, this.wb.sheets)
     await dropOrphanSlicers(pkg, this.wb.mainPath, this.wb.sheets)
     const long = longComments(this.wb.comments, this.wb.sheets)
     if (long && long !== this.saidLong) this.onWarning?.(long)
@@ -8533,32 +8551,48 @@ export class XlsxEditor {
   /**
    * The tables of the sheet at `path` say of their totals rows what the cells of `d` hold now: typed, pasted, filled,
    * replaced or sorted, all of it is in the cells when the file is written. `said`: a formula of the file as the sheet at
-   * `path` has it.
+   * `path` has it. The values among them to be written as formulas, by cell (see `fitTotals`).
    */
-  private async fitTotalsRows(pkg: OpcPackage, path: string, d: SheetData, said: (formula: string) => string = (f) => f): Promise<void> {
+  private async fitTotalsRows(pkg: OpcPackage, path: string, d: SheetData, said: (formula: string) => string = (f) => f): Promise<Map<number, string>> {
+    const values = new Map<number, string>()
     for (const rel of (await pkg.rels(path)).values()) {
       if (rel.external || !rel.type.endsWith('/table') || !pkg.has(rel.target)) continue
       const xml = await pkg.text(rel.target)
       const row = totalsRow(xml)
       if (row === undefined) continue
       await d.pages?.ensure(row, row)
+      // (a table that is not as the file has it, one cut to other cells say: what its columns say is of the cells it had)
+      const same = (await pkg.asRead(rel.target)) && (await pkg.hadRel(path, rel.id))
       const next = fitTotals(xml, (r, c) => {
         const key = r * MAX_COL + c
-        if (!d.structural && !d.rewrite.has(r) && !d.edited.has(key)) return undefined
+        const kept = same && !d.structural && !d.rewrite.has(r) && !d.edited.has(key)
         const formula = d.formulas.get(key)
         if (formula !== undefined) {
+          // (one Excel would not read is written as text, see `cellXml`)
           const written = formulaForFile(formula, this.wb.formulaBook(), formula.includes('[') ? tableAt(this.wb, d, r, c) : undefined)
-          return 'f' in written ? { formula: said(written.f), array: d.arrays.has(key) } : { text: written.text }
+          return 'text' in written ? { text: written.text, kept } : { formula: said(written.f), array: d.arrays.has(key), kept }
         }
         const e = getEntry(d, r, c)
-        return { text: e?.[0] === T_SST ? this.wb.sst[e[1] as number] : e?.[0] === T_STR ? String(e[1]) : undefined }
+        const text = e?.[0] === T_SST ? this.wb.sst[e[1] as number] : e?.[0] === T_STR ? String(e[1]) : undefined
+        return { text, value: e ? this.constantOf(e) : undefined, kept }
       })
-      if (next !== xml) pkg.setPart(rel.target, next)
+      for (const [c, f] of next.values) values.set(row * MAX_COL + c, f)
+      if (next.xml !== xml) pkg.setPart(rel.target, next.xml)
     }
+    return values
   }
 
-  /** Streams the original sheet XML, patching only rows that contain edits. */
-  private rewrite(path: string, d: SheetData): ReadableStream<Uint8Array> {
+  /** a value that is no text as the formula that gives it */
+  private constantOf([t, v]: Entry): string | undefined {
+    if (t === T_NUM) return numberFormula(v as number)
+    if (t === T_BOOL) return v ? 'TRUE' : 'FALSE'
+    if (t === T_ERR) return errorValue(v)
+    if (t === T_DATE) return String(isoToSerial(String(v), this.wb.date1904) ?? '#VALUE!')
+    return undefined
+  }
+
+  /** Streams the original sheet XML, patching only rows that contain edits. `totals`: the values written as formulas (see `fitTotals`) */
+  private rewrite(path: string, d: SheetData, totals = new Map<number, string>()): ReadableStream<Uint8Array> {
     const pkg = this.wb.pkg
     const wb = this.wb
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -8596,7 +8630,7 @@ export class XlsxEditor {
       const a = d.arrays.get(key)
       if (a && valued.has(key)) for (let r = a.r0; r <= a.r1; r++) for (let c = a.c0; c <= a.c1; c++) has(r * MAX_COL + c)
     }
-    for (const key of [...d.edited, ...fix.keys(), ...valued]) {
+    for (const key of [...d.edited, ...fix.keys(), ...valued, ...totals.keys()]) {
       const r = Math.floor(key / MAX_COL)
       let s = rowCols.get(r)
       if (!s) rowCols.set(r, (s = new Set()))
@@ -8606,7 +8640,7 @@ export class XlsxEditor {
     const enc = new TextEncoder()
     return new ReadableStream<Uint8Array>({
       async start(ctrl) {
-        const rw = new RowPatcher(rows, rowCols, valued, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '', await self.placesOf(path))
+        const rw = new RowPatcher(rows, rowCols, valued, totals, d, fix, wb, wb.sheets.find((s) => s.path === path)?.name ?? '', await self.placesOf(path))
         const base = self.newSheets.get(path)
         const reader = (base !== undefined ? new Blob([base]).stream() : plainStream(await pkg.zip.stream(path))).getReader()
         const dec = new TextDecoder()
@@ -8853,11 +8887,14 @@ const errorValue = (v: unknown) => (CELL_ERRORS.has(String(v)) ? String(v) : '#V
  * - what describes the FORMULA (`ca`, `aca`, `bx`) stays while the cell has a formula: forcing a formula to be
  *   computed on every pass costs a recomputation at most, and dropping it from a volatile one would leave Excel a
  *   value it never refreshes.
+ * `total`: the formula its value is written as, in a totals row (see `fitTotals`), marked so that it is read back as
+ * the value (`VALUE_FORMULA`).
  */
-function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook): string {
+function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook, total?: string): string {
   const key = r * MAX_COL + c
   const e = getEntry(d, r, c)
-  const f = d.formulas.get(key)
+  const own = d.formulas.get(key)
+  const f = own ?? total
   if (!e && !f) return ''
   const ref = colName(c) + (r + 1)
   let s = e?.[2] ? ` s="${e[2]}"` : ''
@@ -8877,10 +8914,14 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
     const written = formulaForFile(f, wb.formulaBook(), f.includes('[') ? tableAt(wb, d, r, c) : undefined)
     // (nothing of it that Excel would read: the text stays, and the file opens)
     if ('text' in written) return `<${P}c r="${ref}"${s} t="inlineStr"><${P}is><${P}t xml:space="preserve">${escText(xText(written.text))}</${P}t></${P}is></${P}c>`
-    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${d.xtra.get(key)?.f ?? ''}>${escText(xText(written.f))}</${P}f>`
+    // (nothing but the default said of a formula, by another program: not written, or it would be read as a value)
+    const said = d.xtra.get(key)?.f ?? ''
+    const flags = own === undefined ? VALUE_FORMULA : said === VALUE_FORMULA ? '' : said
+    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${flags}>${escText(xText(written.f))}</${P}f>`
     if (t === T_NUM) return `<${P}c r="${ref}"${s}>${fx}<${P}v>${String(v)}</${P}v></${P}c>`
     if (t === T_BOOL) return `<${P}c r="${ref}"${s} t="b">${fx}<${P}v>${v ? 1 : 0}</${P}v></${P}c>`
     if (t === T_ERR) return `<${P}c r="${ref}"${s} t="e">${fx}<${P}v>${escText(errorValue(v))}</${P}v></${P}c>`
+    if (t === T_DATE && own === undefined) return `<${P}c r="${ref}"${s} t="d">${fx}<${P}v>${escText(String(v))}</${P}v></${P}c>`
     // (a formula typed and not computed yet holds its own text as value; a result that starts with "=" is a result)
     if (t === T_STR && String(v) !== '=' + f) return `<${P}c r="${ref}"${s} t="str">${fx}<${P}v>${escText(xText(String(v)))}</${P}v></${P}c>`
     return `<${P}c r="${ref}"${s}>${fx}</${P}c>`
@@ -9315,6 +9356,8 @@ class RowPatcher {
     private rowCols: Map<number, Set<number>>,
     /** the cells the file has whose value is written from the model */
     private valued: Set<number>,
+    /** the values of totals rows written as the formulas that give them */
+    private totals: Map<number, string>,
     private d: SheetData,
     private fix: Map<number, string>,
     private wb: XlsxWorkbook,
@@ -9322,6 +9365,11 @@ class RowPatcher {
     /** the places its links name by a relationship (see `placeRels`) */
     private places: Map<string, string>,
   ) {}
+
+  /** a cell as the model has it */
+  private cell(r: number, c: number, P = this.P): string {
+    return cellXml(this.d, r, c, P, this.wb, this.totals.get(r * MAX_COL + c))
+  }
 
   /**
    * The empty cells of row `r` that say nothing in the file (`d.blank`: the model does not hold them) go, where
@@ -9359,7 +9407,7 @@ class RowPatcher {
 
   private newRow(r: number): string {
     const cols = this.d.rewrite.has(r) ? this.modelCols(r) : [...(this.rowCols.get(r) ?? [])].sort((a, b) => a - b)
-    const cells = cols.map((c) => cellXml(this.d, r, c, this.P, this.wb)).join('')
+    const cells = cols.map((c) => this.cell(r, c)).join('')
     const attrs = this.rowAttrXml(r, !!cells)
     return cells || attrs || this.listed(r) ? `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>` : ''
   }
@@ -9413,7 +9461,7 @@ class RowPatcher {
       if (row) {
         const cols: number[] = []
         for (let k = 0; k < row.length; k += 4) cols.push(row[k] as number)
-        for (const c of cols.sort((a, b) => a - b)) cells += cellXml(d, r, c, this.P, this.wb)
+        for (const c of cols.sort((a, b) => a - b)) cells += this.cell(r, c)
       }
       const attrs = this.rowAttrXml(r, !!cells)
       if (!cells && !attrs && !this.listed(r)) continue
@@ -9743,7 +9791,7 @@ class RowPatcher {
     }
     if (this.d.rewrite.has(r)) {
       // its cells moved as wholes: every cell is written from the model, what else the row holds stays
-      const cells = this.modelCols(r).map((c) => cellXml(this.d, r, c, P, this.wb)).join('')
+      const cells = this.modelCols(r).map((c) => this.cell(r, c, P)).join('')
       row.c = row.c.filter((n) => !(isNode(n) && local(n.q) === 'c'))
       if (cells) row.c.unshift(cells)
       // (written as a row made here is, `newRow`: with an end tag also when it holds no cell)
@@ -9770,8 +9818,8 @@ class RowPatcher {
     for (const c of cols) {
       const key = r * MAX_COL + c
       const at = pos.get(c)
-      if (this.d.edited.has(key)) {
-        const xml = cellXml(this.d, r, c, P, this.wb)
+      if (this.d.edited.has(key) || this.totals.has(key)) {
+        const xml = this.cell(r, c, P)
         if (at !== undefined) replacements.set(at, xml)
         else if (xml) inserts.push({ c, node: xml })
       } else if (at !== undefined) {
@@ -9788,7 +9836,7 @@ class RowPatcher {
         if (e && (f || this.d.formulas.has(key) || !holdsValue(cell, e, this.wb))) revalue(cell, e, P, this.wb)
       } else if (this.valued.has(key)) {
         // a cell an array formula fills that the file did not have
-        const xml = cellXml(this.d, r, c, P, this.wb)
+        const xml = this.cell(r, c, P)
         if (xml) inserts.push({ c, node: xml })
       }
     }
