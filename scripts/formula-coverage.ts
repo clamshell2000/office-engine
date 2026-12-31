@@ -71,23 +71,26 @@ const UNLISTED: Record<string, string> = {
   ANCHORARRAY: 'how a file writes the `#` operator: `A1#`',
 }
 
+/** the row of LIMITS that names no function */
+const EVERY = 'every formula'
+
 /** what a function computed here does not do as its application does */
 const LIMITS: [string, string][] = [
-  [
-    'FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT',
-    'the model Excel names (exponential triple smoothing, additive), fitted by least squares: Excel does not publish how it fits its own, so a forecast may differ from Excel\'s in its last digits',
-  ],
+  ['FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT', 'the model Excel names (exponential triple smoothing, additive), fitted by least squares: Excel does not publish how it fits its own, so a forecast may differ from Excel\'s in its last digits'],
   ['GROUPBY PIVOTBY', 'one function at a time (not an array of functions side by side); PIVOTBY takes one column of values'],
-  ['QUERY', 'select, where, group by, order by, limit, offset, label; no `pivot`; `format` and `options` are read and left aside'],
+  ['QUERY', 'select, where, group by, order by, limit, offset, label; no `pivot`; `format` and `options` are read and left aside; a column is of the kind most of its cells are, cells of another kind count as empty; an empty cell is found by `is null` only, by no comparison, and stays empty in the result; `matches` is a regular expression as below'],
   ['FILTERXML', 'paths with `/`, `//`, `*`, `@attribute`, `text()` and predicates on position, attributes and children: not the whole of XPath'],
-  ['REGEXTEST REGEXEXTRACT REGEXREPLACE REGEXMATCH', 'the regular expressions of JavaScript, close to the PCRE2 of Excel and the RE2 of Google Sheets, not the same in every corner'],
+  ['REGEXTEST REGEXEXTRACT REGEXREPLACE REGEXMATCH', 'the regular expressions of JavaScript, close to the PCRE2 of Excel and the RE2 of Google Sheets, not the same in every corner. The options `(?i)`, `(?m)` and `(?s)` are read at the start of a pattern, not further on'],
   ['ASC DBCS JIS FINDB LEFTB LENB MIDB REPLACEB RIGHTB SEARCHB', 'as Excel without a double-byte language set: the byte functions count characters'],
   ['PHONETIC', 'the text itself: the phonetic reading a file keeps for Japanese text is not read'],
   ['TO_DATE TO_DOLLARS TO_PERCENT TO_PURE_NUMBER', 'give the number as it is: how a cell shows it is the cell\'s format'],
   ['CELL', '`address`, `col`, `row`, `contents`, `type`, `format`, `color`, `parentheses`, `prefix`, `protect`, `width`; `filename` is empty'],
+  ['INDEX', 'cells of several rows and columns need the column number too, as in Excel: `INDEX(A2:C6,2)` is `#REF!`, `INDEX(A2:C6,2,0)` the whole row. Google Sheets and LibreOffice give the row for both (in an `.ods` file the 0 is written in for a range or a name, not for `OFFSET`, `INDIRECT` or `IF`)'],
   ['GETPIVOTDATA', 'reads the values a pivot table of the file shows (the engine does not compute pivot tables)'],
   ['SUBTOTAL AGGREGATE', 'a row hidden inside the range of a filter (the sheet\'s or a table\'s) counts as filtered out'],
   ['BESSELI BESSELJ BESSELK BESSELY', 'computed to full precision: the examples of the help center show the fewer digits of older versions of Excel'],
+  ['DB DDB VDB CUMIPMT CUMPRINC AMORDEGRC HYPGEOM.DIST BESSELK BESSELY', 'walk through periods, terms or orders one by one: `#NUM!` past 1,000,000 periods or terms (a cumulative `HYPGEOM.DIST`), and past an order of 4,000,000, where Excel goes on'],
+  [EVERY, 'up to 256 expressions inside one another and 4,096 operators (Excel: 64 functions inside one another, 8,192 characters); a longer one is not computed and shows the value the file has for it. A formula typed over a limit of Excel is refused (8,192 characters, 64 functions inside one another, 255 arguments in a call, 255 characters of a text in it)'],
 ]
 
 const text = (s: string) =>
@@ -290,6 +293,7 @@ function report(): string {
   for (const [names, note] of LIMITS) {
     const list = names.split(' ').filter((n) => have.has(n))
     if (list.length) limits.push([code(list), note])
+    else if (names === EVERY) limits.push([names, note])
   }
   out.push(grid(['Functions', 'Limit'], limits))
   out.push(
