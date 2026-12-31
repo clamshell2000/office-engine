@@ -14,7 +14,7 @@ import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
 import { desc, kid, kids, num, textOf, type XEl } from '../xml'
-import { formatValue } from './numfmt'
+import { formatText, formatValue } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
 export type Grouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard'
@@ -602,7 +602,7 @@ function ownLine(spPr: XEl | undefined, ctx: ColorCtx, defWidth: number): LineLo
 /** the text the cell at `k` of what was read shows */
 export function cellText(cells: Omit<RangeValues, 'hidden'>, k: number, date1904: boolean): string {
   const v = cells.values[k]
-  return cells.words?.[k] ?? (typeof v === 'number' ? (Number.isFinite(v) ? formatValue(v, cells.formats[k] || 'General', date1904).text : '') : (v ?? ''))
+  return cells.words?.[k] ?? (typeof v === 'number' ? (Number.isFinite(v) ? formatValue(v, cells.formats[k] || 'General', date1904).text : '') : v ? formatText(v, cells.formats[k]) : '')
 }
 
 /** whether labels of these settings show anything */
@@ -1036,15 +1036,15 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   let values = (valSrc?.values ?? []).map(toNum)
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
   // categories that are numbers or dates are shown in their format, text as it is
-  const catText = (v: number | string | null, format = catSrc?.format) => {
+  const catText = (v: number | string | null, format: string | undefined) => {
     if (v === null) return ''
     const n = typeof v === 'number' ? v : format ? toNum(v) : null
     // (a number that is none, 1e999 read from a cell, has no format to be shown in)
     return n === null || !Number.isFinite(n) ? String(v) : formatValue(n, format || 'General', date1904).text
   }
-  let cats = (catSrc?.values ?? []).map((v) => catText(v))
+  let cats = (catSrc?.values ?? []).map((v) => catText(v, catSrc?.format))
   let catValues = !scatter && catSrc ? catSrc.values.map(toNum) : undefined
-  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats?.[i])))
+  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats ? catSrc!.outerFormats[i] : catSrc!.format)))
   // a scatter series without X values, or with X values that are text, is numbered 1, 2, 3, ... (left undefined), as
   // Excel does; with numbers, a missing one leaves a gap
   const textX = !!catSrc?.values.some((v) => v !== null && v !== '' && toNum(v) === null)

@@ -133,6 +133,15 @@ describe('xlsx charts: model', () => {
       expect(after!.groups[0].series[0].values).toEqual([10, 20, 15])
     })
 
+    test('a text is in the number format of its cell too, as the cell shows it', async () => {
+      const { engine } = await modelOf(await withChart(labelled()))
+      await engine.call('xlsx.set', [0, [{ r: 1, c: 2, input: 'five' }, { r: 2, c: 2, input: 'secret' }, { r: 3, c: 2, input: '' }]])
+      await engine.call('xlsx.format', [0, { r0: 1, c0: 2, r1: 3, c1: 2 }, { numFmt: '0;0;0;"n/a: "@' }])
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['n/a: five', 'n/a: secret', ''])
+      await engine.call('xlsx.format', [0, { r0: 2, c0: 2, r1: 2, c1: 2 }, { numFmt: ';;;' }])
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['n/a: five', '', ''])
+    })
+
     test('stay with their cells: rows above, taken back and made again, the sheet renamed, saved and opened again', async () => {
       const { engine } = await modelOf(await withChart(labelled()))
       await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 2 }])
