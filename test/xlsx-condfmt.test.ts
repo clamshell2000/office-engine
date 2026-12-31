@@ -621,7 +621,7 @@ describe('a rule on many ranges', () => {
         expect(area.touches(r, r + 3)).toBe(ranges.some((g) => g.r0 < r + 3 && g.r1 >= r))
       }
       expect(area.lastRow).toBe(Math.max(...ranges.map((g) => g.r1)))
-      expect(area.origin).toBe(originOf(ranges))
+      expect(area.origin).toEqual(originOf(ranges))
     }
   })
 
@@ -816,14 +816,15 @@ describe('rows and columns deleted through the first cell of a rule', () => {
   test('a rule that compares a cell with the one above keeps comparing after rows at its start are deleted', async () => {
     expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1)).toEqual([['A2:A5', 'A2<>A1']])
     expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 1, 2)).toEqual([['A2:A4', 'A2<>A1']])
-    // (in row 1 there is no cell above: the reference stays #REF!)
-    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 0)).toEqual([['A1:A5', 'A1<>#REF!']])
+    // (in row 1 the cell above is the last one of the column. Excel writes #REF! for that cell, and a rule of its own)
+    expect(await after(expr('A2:A6', 'A2<>A1'), 'deleteRows', 0)).toEqual([['A1:A5', 'A1<>A1048576']])
   })
 
   test('the first cell may move to another range, with another column', async () => {
-    // (C2 goes; A4 is first then: D$9 two columns to the left, and two rows up)
-    expect(await after(expr('C2:C6 A4:A8', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['C2:C4 A2:A6', 'B$7=100']])
-    expect(await after(expr('C2:C3 A10:A12', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['A8:A10', 'B$7=100']])
+    // (written for A2, the corner around both ranges, before it and after)
+    expect(await after(expr('C2:C6 A4:A8', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['C2:C4 A2:A6', 'D$7=100']])
+    // (C2 goes, and column C with it: A10 is the first cell left, which read the same as A2)
+    expect(await after(expr('C2:C3 A10:A12', 'D$9=100'), 'deleteRows', 1, 2)).toEqual([['A8:A10', 'D$7=100']])
   })
 
   test('rows and columns inserted, or deleted elsewhere, leave the formula as before', async () => {
@@ -833,10 +834,10 @@ describe('rows and columns deleted through the first cell of a rule', () => {
     expect(await after(expr('B2:C6', 'B2>4'), 'insertCols', 0)).toEqual([['C2:D6', 'C2>4']])
   })
 
-  test('a cell that is deleted is still #REF!, one that would be off the sheet too, and a rule with no cells left goes', async () => {
+  test('a cell that is deleted is still #REF!, and a rule with no cells left goes', async () => {
     expect(await after(expr('A2:A6', '$C$3>0'), 'deleteRows', 2)).toEqual([['A2:A5', '#REF!>0']])
-    // (from A10, what C2 read to its left is left of the sheet)
-    expect(await after(expr('C2:C3 A10 C12', 'B2>0'), 'deleteRows', 1, 2)).toEqual([['A8 C10', '#REF!>0']])
+    // (each cell reads the one to its right)
+    expect(await after(expr('C2:C3 A10 C12', 'B2>0'), 'deleteRows', 1, 2)).toEqual([['A8 C10', 'B8>0']])
     expect(await after(expr('A2:B3', '$A2>4'), 'deleteRows', 1, 2)).toEqual([])
   })
 

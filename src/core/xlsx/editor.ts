@@ -33,14 +33,14 @@ import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
 import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from './format-limit'
 import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
-import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
+import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, placed, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
 import { fitDrawing, measureOf } from './anchors'
 import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, resultsLeft, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, plainAt, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { ANY_NAME, columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, growRanges, stripFunctionPrefixes, moveRefsInFormula, namesIn, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type GrowOp, type MoveOp, type RefAddr, wholeColumns, parseStructured, resolveStructured } from './formula'
+import { ANY_NAME, columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, growRanges, stripFunctionPrefixes, moveRefsInFormula, namesIn, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, translateRule, withFunctionPrefixes, type Ast, type GrowOp, type MoveOp, type RefAddr, wholeColumns, parseStructured, resolveStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -59,6 +59,7 @@ import { copySheet } from './sheet-copy'
 import { namesColumns, sameFormula } from './column-formula'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
+import { originOf } from './cond-area'
 import { declared, dropTableParts, outside, followChange, followParts, placedTable, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
 import { rowSays,
   followColumns,
@@ -8976,14 +8977,17 @@ export function standingCells(cells: XRec['cells']): XRec['cells'] {
 
 /**
  * What a rule says, whatever cells it is on: `attrs`, and its formulas as they read from cell A1. (A relative formula is
- * read from its rule's first cell: the same text on other cells is another rule.)
+ * read from the corner of its rule, `originOf`: the same text on other cells is another rule.)
  */
-const ruleSays = (v: DataValidation, attrs: string) => JSON.stringify([attrs, ...[v.f1, v.f2].map((f) => (f === undefined ? null : nameFrom(f, v.ranges[0].r0, v.ranges[0].c0)))])
+const ruleSays = (v: DataValidation, attrs: string) => {
+  const { r0, c0 } = originOf(v.ranges)
+  return JSON.stringify([attrs, ...[v.f1, v.f2].map((f) => (f === undefined ? null : nameFrom(f, r0, c0)))])
+}
 
-/** the formulas of `v` as they are written for the first cell of another rule, `like` */
+/** the formulas of `v` as they are written for the corner of another rule, `like` */
 const formulasFor = (v: DataValidation, like: DataValidation) => {
-  const [dr, dc] = [like.ranges[0].r0 - v.ranges[0].r0, like.ranges[0].c0 - v.ranges[0].c0]
-  return [v.f1, v.f2].map((f) => f && translateFormula(f, dr, dc))
+  const [from, to] = [originOf(v.ranges), originOf(like.ranges)]
+  return [v.f1, v.f2].map((f) => f && translateRule(f, to.r0 - from.r0, to.c0 - from.c0))
 }
 
 /**
@@ -9052,7 +9056,7 @@ function restoreRules(now: DataValidation[], left: DataValidation[], to: DataVal
       let k = known.get(says)
       if (k === undefined) known.set(says, (k = known.size))
       const had = out.get(k)
-      out.set(k, had ? { ...had, ranges: [...had.ranges, ...v.ranges] } : v)
+      out.set(k, had ? placed(had, [...had.ranges, ...v.ranges]) : v)
     }
     return out
   }

@@ -20,12 +20,12 @@
  * not a range moved.
  */
 import { fitDrawing, type Measure } from './anchors'
-import { byTop, originOf } from './cond-area'
+import { byTop, originOf, type Corner } from './cond-area'
 import { refsBack, sharedEnds } from './formula'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode, xText } from '../raw'
-import { columnRenamer, dropSheetInFormula, growRanges, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type GrowOp, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, growRanges, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, translateRule, type ColumnRename, type GrowOp, type MoveOp } from './formula'
 import { runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -158,13 +158,13 @@ const FORMULAS = new Set(['formula', 'formula1', 'formula2', 'f'])
 
 /**
  * Where (a part of) an element is after a change: on which cells of which sheet, and how its formulas read there.
- * `first`: the cells its formulas read relative to, where the change may have cut a rule in pieces.
+ * `first`: the cell its formulas are written for, where the change may have cut a rule in pieces.
  */
 export interface Piece {
   sheet: string
   areas: string
   formula: (text: string) => string
-  first?: Range
+  first?: Corner
   /** of an element cut in pieces, this one went with the cells moved: what names it gets a new one (`renew`) */
   renew?: (id: string) => string
 }
@@ -175,12 +175,8 @@ export interface Rewrite {
   formula(text: string, home: string, at?: { r: number; c: number }): string
   /** the text of a defined name, whose relative parts are not cells (`shiftName`) */
   name(text: string): string
-  /**
-   * `leaves`: whether this element can go to another sheet (else it stays when its cells do). `safe`: written for the
-   * top-left-most cells, a formula of the rule would read before the sheet's first row or column (see `lost`)
-   */
-  /** `byCorner`: a conditional format, whose formulas are written for the first cell of `originOf`, not of the range listed first */
-  place(areas: string, home: string, kind: Kind, leaves: boolean, safe?: boolean, byCorner?: boolean): Piece[]
+  /** `leaves`: whether this element can go to another sheet (else it stays when its cells do) */
+  place(areas: string, home: string, kind: Kind, leaves: boolean): Piece[]
   /** the location of a link to a place (`outside`: in another file, beside an address); null: the link goes */
   location(text: string, home: string, outside: boolean): string | null
   /** a page break above row / left of column `id` of `home` */
@@ -253,27 +249,15 @@ export function deletedBy(s: Shift): Range | undefined {
   return s.axis === 'row' ? { r0: s.at, c0: 0, r1: end, c1: MAX_COL - 1 } : { r0: 0, c0: s.at, r1: lastOf(s, 'row'), c1: end }
 }
 
-/** a formula of a rule written for the first cell of `origin`, written for that of `first` */
-const writtenFor = (text: string, origin: Range, first: Range) => translateFormula(text, first.r0 - origin.r0, first.c0 - origin.c0)
+/** a formula of a rule written for the cell `origin`, written for `first` */
+const writtenFor = (text: string, origin: Corner, first: Corner) => translateRule(text, first.r0 - origin.r0, first.c0 - origin.c0)
 
 /** the cells a rule on `areas` is read for, as distances from `first`, the one its formulas are written for */
-const sweepOf = (areas: Range[], first: Range) =>
+const sweepOf = (areas: Range[], first: Corner) =>
   areas.reduce(
     (s, g) => ({ r0: Math.min(s.r0, g.r0 - first.r0), c0: Math.min(s.c0, g.c0 - first.c0), r1: Math.max(s.r1, g.r1 - first.r0), c1: Math.max(s.c1, g.c1 - first.c0) }),
     { r0: 0, c0: 0, r1: 0, c1: 0 },
   )
-
-/**
- * The areas of a rule, the one with the top-left-most cell first: its formulas are written for the first cell of the
- * first area (so does this app read them). Where no area holds the corner of the box around them all, it is the
- * topmost, of those the leftmost.
- */
-const topFirst = (areas: Range[], from?: Range) => {
-  // (`from`: the cell the formulas are written for now. An area at or past it goes first where one above or left of it
-  // would have them read before the sheet's first row or column)
-  const before = (g: Range) => (from && (g.r0 < from.r0 || g.c0 < from.c0) ? 1 : 0)
-  return [...areas].sort((a, b) => before(a) - before(b) || byTop(a, b))
-}
 
 /** the ranges with those of the same columns that touch or overlap made one, top to bottom */
 export function joined(ranges: Range[]): Range[] {
@@ -294,7 +278,7 @@ const SORTED_MAX = 1000
  * takes its format. Undefined where it is on the same cells as before, as a rule on whole columns of the range is, and
  * where it would be scattered over more than `SORTED_MAX` ranges: that one stays on the cells it is on (`stays`).
  */
-function sortedRule(sheet: string, areas: string, range: Range, to: number[], byCorner: boolean | undefined, stays: () => void): Piece | undefined {
+function sortedRule(sheet: string, areas: string, range: Range, to: number[], stays: () => void): Piece | undefined {
   const list = areasOf(areas)
   if (!list) return undefined
   let moved = false
@@ -314,30 +298,65 @@ function sortedRule(sheet: string, areas: string, range: Range, to: number[], by
     for (const [a, b] of runs) inside.push({ r0: a, c0: Math.max(g.c0, range.c0), r1: b, c1: Math.min(g.c1, range.c1) })
   }
   if (!moved) return undefined
-  const next = topFirst(joined([...list.flatMap((g) => outside(g, range)), ...inside]))
+  const next = joined([...list.flatMap((g) => outside(g, range)), ...inside])
   if (next.length > Math.max(SORTED_MAX, list.length)) {
     stays()
     return undefined
   }
-  const origin = byCorner ? originOf(list) : list[0]
-  return { sheet, areas: next.map(areaText).join(' '), formula: (f) => writtenFor(f, origin, next[0]), first: next[0] }
+  const [origin, first] = [originOf(list), originOf(next)]
+  return { sheet, areas: next.map(areaText).join(' '), formula: (f) => writtenFor(f, origin, first), first }
 }
 
 /** whether `next` reads nowhere where `was` read somewhere */
 export const lost = (was: string, next: string) => next.split('#REF!').length > was.split('#REF!').length
 
 /**
- * How far from the first cell of a rule another one may keep a reference that the first one loses to the deletion
+ * A row (column) of a rule on the cells `ranges` from which none of the relative references of `was`, its formula as
+ * row (column) `from` reads it, goes round the end of the sheet: `from` itself, or the first that has all it reads on
+ * its own side of the change `s` (else the first there is). "Greater than the cell above" on `A1:A10` is
+ * `A1>A1048576`: what becomes of it when rows move is told by `A2>A1`, or `A4>A3`. `from` too where there is none
+ * (the rule is on row 1 only: it does mean the last row).
+ */
+function unwound(was: string, from: number, ranges: Range[], s: Shift, reads: (sheet?: string) => boolean): number {
+  const row = s.axis === 'row'
+  const size = row ? MAX_ROWS : MAX_COL
+  let [round, low, high] = [false, 0, 0]
+  for (const x of refsIn(was)) {
+    if (!reads(x.sheet) || x.kind === (row ? 'cols' : 'rows')) continue
+    for (const [at, fixed] of row ? [[x.r0, x.ar0], [x.r1, x.ar1]] as const : [[x.c0, x.ac0], [x.c1, x.ac1]] as const) {
+      if (fixed) continue
+      // (more than half a sheet below is above, the other way round. What the first row reads round the lower end tells
+      // nothing: the rows after it go round there too)
+      const far = at - from
+      const by = far > size / 2 ? far - size : far
+      if (by !== far) round = true
+      low = Math.min(low, by)
+      high = Math.max(high, by)
+    }
+  }
+  if (!round) return from
+  const end = s.delta < 0 ? s.at - s.delta : s.at
+  /** the first of them from which nothing is read before row `top` */
+  const first = (top: number) => {
+    const spans = ranges.map((g) => (row ? [g.r0, g.r1] : [g.c0, g.c1])).filter(([, b]) => b >= top - low)
+    return spans.reduce((i, [a]) => Math.min(i, Math.max(a, top - low)), Infinity)
+  }
+  const [near, past] = [first(0), first(end)]
+  const at = near + high < s.at || past + high >= size ? near : past
+  return at + high < size ? at : from
+}
+
+/**
+ * How far from row (column) `from` of a rule another one may keep a reference that this one loses to the deletion
  * `s`. A relative reference to row `p` reads past the deleted rows from the cell on that is as far down as `p` is
  * before their end (or before them, as far up); the rule may have no cell there but in another range. First come the
  * cells that have all they read on their own side of the deletion, as most of a rule do: they read as far from
  * themselves as before; each kind nearest first. None: a reference that is the same for every cell is lost for all.
- * `was`: the formula as that first cell reads it.
+ * `was`: the formula as `from` reads it.
  */
-function awayFrom(was: string, first: Range, left: Range[], s: Shift, sheet: string, home: string): number[] {
+function awayFrom(was: string, from: number, left: Range[], s: Shift, sheet: string, home: string): number[] {
   const row = s.axis === 'row'
   const end = s.at - s.delta
-  const from = row ? first.r0 : first.c0
   /** the cell itself, and where it reads */
   const reads = [from]
   for (const x of refsIn(was)) {
@@ -356,43 +375,48 @@ function awayFrom(was: string, first: Range, left: Range[], s: Shift, sheet: str
     high = Math.max(high, b)
   }
   const [top, bottom] = [Math.min(...reads), Math.max(...reads)]
+  // (one that reads round the end of the sheet tells nothing: see `unwound`)
+  low = Math.max(low, -top)
+  high = Math.min(high, (row ? MAX_ROWS : MAX_COL) - 1 - bottom)
   const apart = (d: number) => (top + d >= end || bottom + d < s.at ? 0 : 1)
   return [...out].filter((d) => d >= low && d <= high).sort((a, b) => apart(a) - apart(b) || Math.abs(a) - Math.abs(b))
 }
 
 /**
- * A formula of a rule after the rows or columns `s` were deleted. It is written for the first cell of `origin` before
- * it, and for that of `first`, the first one left, after it; `left`: the cells the rule has left, where they were. A
- * reference the first cell lost may be one that other cells keep, as each reads its own: the formula is then that of
- * such a cell (see `awayFrom`), written for the first one. `A2<>A1` stays that when row 2 goes; where the rule then
- * begins in row 1, there is no cell above to read, and it is `#REF!`.
+ * A formula of a rule of the sheet `home` after the rows or columns `s` of `sheet` were inserted or deleted. It is
+ * written for the corner of `ranges` before it, and for `to`, the corner of the cells the rule is on then, after it;
+ * `left`: those of its cells that are not deleted, where they were. A reference the first cell lost may be one that
+ * other cells keep, as each reads its own: the formula is then that of such a cell (see `awayFrom`), written for the
+ * first one. `A2<>A1` stays that when row 2 goes; where the rule then begins in row 1, it is `A1<>A1048576`.
  */
-export function shiftRuleFormula(text: string, origin: Range, first: Range, left: Range[], s: Shift, sheet: string, home: string): string {
+export function shiftRuleFormula(text: string, ranges: Range[], left: Range[], to: Corner, s: Shift, sheet: string, home: string): string {
   const row = s.axis === 'row'
+  const own = sameName(sheet, home)
+  const [origin, first] = [originOf(ranges), originOf(left)]
   const at = (r: number, c: number) => {
-    const was = translateFormula(text, r - origin.r0, c - origin.c0)
+    const was = writtenFor(text, origin, { r0: r, c0: c })
     return { was, now: shiftFormula(was, { sheet, formulaSheet: home, ...s }) }
   }
-  const { was, now } = at(first.r0, first.c0)
-  if (s.delta >= 0 || !lost(was, now)) return now
-  const place = (r: number, c: number) => (row ? [shiftIndex(r, s), c] : [r, shiftIndex(c, s)])
-  const [r1, c1] = place(first.r0, first.c0)
-  for (const d of awayFrom(was, first, left, s, sheet, home)) {
-    const i = (row ? first.r0 : first.c0) + d
+  /** the formula `now` of the cell (r, c), which is not deleted, written for the first one */
+  const written = (now: string, r: number, c: number) => translateRule(now, to.r0 - (own && row ? shiftIndex(r, s)! : r), to.c0 - (own && !row ? shiftIndex(c, s)! : c))
+  const from = row ? first.r0 : first.c0
+  const start = unwound(writtenFor(text, origin, first), from, left, s, (x) => sameName(x ?? home, sheet))
+  const [r0, c0] = row ? [start, first.c0] : [first.r0, start]
+  const { was, now } = at(r0, c0)
+  if (s.delta >= 0 || !lost(was, now)) return written(now, r0, c0)
+  for (const d of awayFrom(was, start, left, s, sheet, home)) {
+    const i = start + d
     // (in the column of the first cell where a range has it, else in the nearest of the range)
     const line = left.filter((g) => (row ? i >= g.r0 && i <= g.r1 : i >= g.c0 && i <= g.c1))
     const across = new Set(line.map((g) => (row ? Math.min(Math.max(first.c0, g.c0), g.c1) : Math.min(Math.max(first.r0, g.r0), g.r1))))
-    const own = row ? first.c0 : first.r0
-    for (const k of [...across].sort((a, b) => Math.abs(a - own) - Math.abs(b - own))) {
+    const side = row ? first.c0 : first.r0
+    for (const k of [...across].sort((a, b) => Math.abs(a - side) - Math.abs(b - side))) {
       const [r, c] = row ? [i, k] : [k, i]
-      const [r2, c2] = place(r, c)
       const other = at(r, c)
-      if (r1 === null || c1 === null || r2 === null || c2 === null || lost(other.was, other.now)) continue
-      const next = translateFormula(other.now, r1 - r2, c1 - c2)
-      if (!lost(text, next)) return next
+      if (!lost(other.was, other.now)) return written(other.now, r, c)
     }
   }
-  return now
+  return written(now, r0, c0)
 }
 
 /** an id made from `old` and the move, in the form of a GUID: the same on every copy that makes the move */
@@ -419,19 +443,15 @@ export function rewriteFor(t: Transform): Rewrite {
       const { sheet, shift } = t
       same.formula = (text, home) => shiftFormula(text, { sheet, formulaSheet: home, ...shift })
       same.name = (text) => shiftName(text, { sheet, ...shift })
-      same.place = (areas, home, kind, _leaves, _safe, byCorner) => {
+      same.place = (areas, home, kind) => {
         const own = sameName(home, sheet)
         const next = own ? shiftSqref(areas, [shift], kind === 'rule') : areas
         if (next === null) return []
-        // A conditional format whose first cell is deleted: its formulas are written for the first cell of those that
-        // stay, as it is before the rows move, and then follow them. (No `safe` here: written for other cells than
-        // those of `originOf` a formula would be read as if it were written for these.)
-        const gone = own && byCorner ? deletedBy(shift) : undefined
-        const list = gone && areasOf(areas)
-        const left = list && list.flatMap((g) => outside(g, gone!))
-        if (!left || !left.length) return [as(home, next, (f) => same.formula(f, home))]
-        const [origin, first] = [originOf(list), originOf(left)]
-        return [as(home, next, (f) => shiftRuleFormula(f, origin, first, left, shift, sheet, home))]
+        const [list, to] = kind === 'rule' ? [areasOf(areas), areasOf(next)] : []
+        if (!list || !to) return [as(home, next, (f) => same.formula(f, home))]
+        const gone = own ? deletedBy(shift) : undefined
+        const left = gone ? list.flatMap((g) => outside(g, gone)) : list
+        return [as(home, next, (f) => shiftRuleFormula(f, list, left, originOf(to), shift, sheet, home))]
       }
       same.brk = (id, axis, home) => (axis === shift.axis && sameName(home, sheet) ? (shiftIndex(id, shift) ?? shift.at) : id)
       same.source = (on, ref) => ({ sheet: on, ref: (sameName(on, sheet) ? shiftSqref(ref, [shift]) : null) ?? ref })
@@ -459,11 +479,11 @@ export function rewriteFor(t: Transform): Rewrite {
       // (a link goes on leading to the cells it named, also once others were put there)
       same.location = (text, home, out) => (out ? text : moveRefsInFormula(text, { ...m, over: false }, home, home, true))
       const seed = [m.from, m.to, m.r0, m.c0, m.r1, m.c1, m.dr, m.dc].join(',')
-      same.place = (areas, home, kind, leaves, safe, byCorner) => {
+      same.place = (areas, home, kind, leaves) => {
         const list = areasOf(areas)
         // (a rule's formulas are read for every cell it is on: what they read is judged over all of them)
         // (the cell the rule's formulas are written for now)
-        const origin = list && (byCorner ? originOf(list) : list[0])
+        const origin = list && originOf(list)
         const rule = kind === 'rule' && list ? { list, sweep: sweepOf(list, origin!) } : undefined
         const stays = [as(home, areas, (f) => (rule ? moveRefsInFormula(f, m, home, home, true, rule.sweep) : same.formula(f, home)))]
         if (kind === 'block' || !list) return stays
@@ -477,25 +497,24 @@ export function rewriteFor(t: Transform): Rewrite {
           return out
         })
         const taken = here ? list.filter((g) => meets(g, from)).map((g) => ({ r0: Math.max(g.r0, from.r0), c0: Math.max(g.c0, from.c0), r1: Math.min(g.r1, from.r1), c1: Math.min(g.c1, from.c1) })) : []
-        // each piece on its own: its formulas written for its first cell, and judged over its cells (where they were)
+        // each piece on its own: its formulas written for the corner of its cells, and judged over them (where they were)
         const piece = (cells: Range[], sheet: string, after: Range[]): Piece => {
-          const first = cells[0]
+          const first = originOf(cells)
           const sweep = kind === 'rule' ? sweepOf(cells, first) : undefined
           const formula = (f: string) => moveRefsInFormula(kind === 'rule' ? writtenFor(f, origin!, first) : f, m, sheet, home, true, sweep)
-          return { ...as(sheet, after.map(areaText).join(' '), formula), first: after[0] }
+          return { ...as(sheet, after.map(areaText).join(' '), formula), first: originOf(after) }
         }
         const out: Piece[] = []
         // (a link is on one range, never on a list of them: an element for each, of its cells: see `cellsOf`)
         const each = (cells: Range[]) => (kind === 'link' ? cells.flatMap((g) => cellsOf(g) ?? [g]).map((g) => [g]) : cells.length ? [cells] : [])
         for (const part of each(left)) {
-          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
+          const cells = kind === 'rule' ? [...part].sort(byTop) : part
           out.push(piece(cells, home, cells))
         }
         for (const part of each(taken)) {
-          const cells = kind === 'rule' ? topFirst(part, safe ? origin : undefined) : part
+          const cells = kind === 'rule' ? [...part].sort(byTop) : part
           out.push({ ...piece(cells, m.to, cells.map(carried)), ...(left.length ? { renew: (id: string) => renewed(id, seed) } : {}) })
         }
-        // (the pieces merged into one element are written for the first cell of the first of them)
         return out.sort((a, b) => a.first!.r0 - b.first!.r0 || a.first!.c0 - b.first!.c0)
       }
       same.source = (on, ref) => {
@@ -525,10 +544,9 @@ export function rewriteFor(t: Transform): Rewrite {
     }
     case 'sort': {
       const { sheet, range, to } = t
-      same.place = (areas, home, kind, _leaves, safe, byCorner) => {
+      same.place = (areas, home, kind) => {
         const stays = () => void (same.stayed = true)
-        // (`safe`: where they would go its formulas read before the first row)
-        if (kind === 'rule' && sameName(home, sheet)) return [(safe ? stays() : sortedRule(home, areas, range, to, byCorner, stays)) ?? as(home, areas, (f) => f)]
+        if (kind === 'rule' && sameName(home, sheet)) return [sortedRule(home, areas, range, to, stays) ?? as(home, areas, (f) => f)]
         const list = kind === 'link' && sameName(home, sheet) ? areasOf(areas) : undefined
         const moves = (r: number) => r >= range.r0 && r <= range.r1 && to[r - range.r0] !== r - range.r0
         // (what is on a cell of the sorted ones goes with its row; what is beside them stays. A link over more cells,
@@ -561,16 +579,16 @@ function composed(list: { t: Transform; own: boolean }[], name: string): { rw: R
   const rw: Rewrite = {
     formula: (text) => steps.reduce((f, s) => s.rw.formula(f, s.home), text),
     name: (text) => steps.reduce((f, s) => s.rw.name(f), text),
-    place: (areas, _home, kind, _leaves, _safe, byCorner) => {
+    place: (areas, _home, kind) => {
       let a = areas
       const formulas: Piece['formula'][] = []
       for (const s of steps) {
-        const p = s.rw.place(a, s.home, kind, false, false, byCorner)
+        const p = s.rw.place(a, s.home, kind, false)
         if (!p.length) return []
         a = p[0].areas
         formulas.push(p[0].formula)
       }
-      // (each step on its own, in turn: what a conditional format's formulas are written for may change at any of them)
+      // (each step on its own, in turn: what a rule's formulas are written for may change at any of them)
       return [as(name, a, (f) => formulas.reduce((x, step) => step(x), f))]
     },
     location: (text) => rw.formula(text, name),
@@ -580,22 +598,16 @@ function composed(list: { t: Transform; own: boolean }[], name: string): { rw: R
   return { rw, home: name }
 }
 
-/** the formulas of piece `p` as they read from the first cell `first` instead of its own */
-export const anchoredAt = (p: Piece, first: Range | undefined) => (text: string) => (p.first && first ? translateFormula(p.formula(text), first.r0 - p.first.r0, first.c0 - p.first.c0) : p.formula(text))
+/** the corner of the cells of two pieces */
+export const cornerOf = (a: Corner | undefined, b: Corner | undefined): Corner | undefined => a && b && originOf([a, b])
+
+/** the formulas of piece `p` as they read from the cell `first` instead of its own */
+export const anchoredAt = (p: Piece, first: Corner | undefined) => (text: string) => (p.first && first ? translateRule(p.formula(text), first.r0 - p.first.r0, first.c0 - p.first.c0) : p.formula(text))
 
 const clone = (n: RNode): RNode => ({ ...n, c: n.c.map((k) => (isNode(k) ? clone(k) : k)) })
 
 /** whether an element of a sheet can go to another one: a link, and a conditional format that says nothing in extensions */
 const canLeave = (n: RNode) => (local(n.q) === 'hyperlink' || (local(n.q) === 'conditionalFormatting' && getAttr(n, 'sqref') !== undefined && !serialize([n]).includes('extLst')))
-
-/** the formulas an element holds, and the values of its thresholds */
-function formulasOf(n: RNode, out: string[] = []): string[] {
-  const name = local(n.q)
-  if (name === 'cfvo') out.push(getAttr(n, 'val') ?? '')
-  if (FORMULAS.has(name) && !n.c.some(isNode)) out.push(textContent(n))
-  else for (const k of n.c) if (isNode(k)) formulasOf(k, out)
-  return out
-}
 
 /**
  * Elements of a sheet (called `home`), as `rw` moves what they say. `left`: gets those that went to another sheet
@@ -623,13 +635,8 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
         continue
       }
       const kind = HOLDERS[name] ?? 'block'
-      const byCorner = name === 'conditionalFormatting'
-      let pieces = rw.place(areas, home, kind, !!left && canLeave(n), false, byCorner)
-      const made: { sheet: string; node: RNode; areas: string; first?: Range; renew?: Piece['renew'] }[] = []
-      if (kind === 'rule' && pieces.some((p) => p.first)) {
-        const texts = formulasOf(n)
-        if (pieces.some((p) => texts.some((f) => lost(f, p.formula(f))))) pieces = rw.place(areas, home, kind, !!left && canLeave(n), true, byCorner)
-      }
+      const pieces = rw.place(areas, home, kind, !!left && canLeave(n))
+      const made: { sheet: string; node: RNode; areas: string; p: Piece; first?: Corner; renew?: Piece['renew'] }[] = []
       const worked = (formula: (text: string) => string) => {
         const node = pieces.length > 1 ? clone(n) : n
         const kept: RChild[] = []
@@ -637,18 +644,20 @@ export function followNodes(nodes: RChild[], rw: Rewrite, home: string, left?: {
         return kept.length ? node : undefined
       }
       for (const p of pieces) {
-        // (two pieces whose formulas read the same from one first cell are one element over both: a colour scale stays
-        // one scale. Only an element that may be on a list of ranges: a link is on one.)
+        // (two pieces whose formulas read the same from one cell are one element over both, written for the corner of
+        // them all: a colour scale stays one scale. Only an element that may be on a list of ranges: a link is on one.)
         const like = (kind === 'rule' || name === 'ignoredError') && made.find((x) => x.sheet === p.sheet)
         if (like) {
           const node = worked(anchoredAt(p, like.first))
           if (node && serialize([node]) === serialize([like.node])) {
             like.areas += ' ' + p.areas
+            like.first = cornerOf(like.first, p.first)
+            like.node = worked(anchoredAt(like.p, like.first)) ?? like.node
             continue
           }
         }
         const node = worked(p.formula)
-        if (node) made.push({ sheet: p.sheet, node, areas: p.areas, first: p.first, renew: p.renew })
+        if (node) made.push({ sheet: p.sheet, node, areas: p.areas, p, first: p.first, renew: p.renew })
       }
       for (const [k, x] of made.entries()) {
         // (an id of a link split is one element's)
@@ -805,15 +814,15 @@ function areasBack(now: string, left: string, to: string): string | undefined {
   const rest = without(n, without(l, t))
   const out = joined([...rest, ...without(without(t, l), rest)])
   if (!without(out, t).length && !without(t, out).length) return to
-  return out.length ? topFirst(out).map(areaText).join(' ') : undefined
+  return out.length ? out.sort(byTop).map(areaText).join(' ') : undefined
 }
 
 /** a place in an entry of a sheet that says cells: a list of ranges, or a formula ('': a sparkline that reads nothing) */
 interface Slot {
   areas?: boolean
   text: string
-  /** the ranges of the rule a formula is of: it is written for the first cell of them */
-  rule?: { areas?: Slot; byCorner: boolean }
+  /** the ranges of the rule a formula is of: it is written for the corner of them (`originOf`) */
+  rule?: { areas?: Slot }
   put(text: string, like: Slot): void
   /** the `<xm:f>` of a sparkline or of the dates of a group, which is left out where it reads nothing */
   f?: RNode
@@ -825,7 +834,7 @@ function slotsOf(entry: RNode): { frame: string; slots: Slot[] } {
   let frame = ''
   const walk = (n: RNode, rule?: Slot['rule']) => {
     const name = local(n.q)
-    if (name === 'conditionalFormatting' || name === 'dataValidation') rule = { byCorner: name === 'conditionalFormatting' }
+    if (name === 'conditionalFormatting' || name === 'dataValidation') rule = {}
     const rest = { ...n }
     for (const [attr, areas] of [['sqref', true], ['val', false]] as const) {
       const text = (areas ? !!rule : name === 'cfvo') ? getAttr(n, attr) : undefined
@@ -879,23 +888,22 @@ function entryBack(now: RNode, left: Slot[], to: { frame: string; slots: Slot[] 
     if (next === undefined) return undefined
     said.set(s, next)
   }
-  /** the first cell of a rule, for which its formulas are written */
+  /** the corner of a rule, for which its formulas are written */
   const first = (s: Slot, text = s.rule?.areas?.text) => {
     const list = text === undefined ? undefined : areasOf(text)
-    return list && (s.rule!.byCorner ? originOf(list) : list[0])
+    return list?.length ? originOf(list) : undefined
   }
   for (const [i, s] of slots.entries()) {
     if (s.areas) continue
     const [l, t] = [left[i], to.slots[i]]
     const own = s.rule?.areas && said.get(s.rule.areas)
     const at = [first(s), first(l), first(t), own === undefined ? undefined : first(s, own)]
-    // (all of them as they would be written for the first cell the rule had as the change left it)
-    const from = (text: string, a: Range | undefined, b: Range | undefined) => (a && b ? writtenFor(text, a, b) : text)
+    // (all of them as they would be written for the corner the rule had as the change left it)
+    const from = (text: string, a: Corner | undefined, b: Corner | undefined) => (a && b ? writtenFor(text, a, b) : text)
     const [a, b] = [from(s.text, at[0], at[1]), from(t.text, at[2], at[1])]
-    if (lost(s.text, a) || lost(t.text, b)) return undefined
     const back = a === l.text ? b : l.text === b || !a || !b || !l.text ? a : refsBack(a, l.text, b)
     const next = back === undefined ? undefined : from(back, at[1], at[3])
-    if (next === undefined || lost(back!, next)) return undefined
+    if (next === undefined) return undefined
     if (next !== s.text) said.set(s, next)
   }
   for (const [i, s] of slots.entries()) {

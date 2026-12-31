@@ -460,6 +460,9 @@
  *   fills, which a formula may read, are brought up to date when the workbook is opened and by each operation that
  *   changes or moves the table, no more as it is saved: one with none of those columns left takes in what is typed
  *   beside it. The name goes to another sheet with a table cut to it, where a copy of before leaves it
+ *   The formula of a conditional format or a validation on several ranges is that of the corner of the box around them
+ *   all, and what it reads past an end of the sheet is at the other end. Where rows or columns are inserted or deleted,
+ *   or cells cut or sorted, under such a rule, a copy of before writes it for another cell, or `#REF!`
  * - 162: some PlantUML and Mermaid texts are drawn as other pictures: messages without `participant` lines, `create` and
  *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
  *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
