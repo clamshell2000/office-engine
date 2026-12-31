@@ -426,7 +426,7 @@
  *   its second argument, MARGINOFERROR, SORTN, `skipping` of QUERY, COUNTUNIQUEIFS (`#NAME?` before). In a presentation a
  *   level line that is moved stays level (`cy="0"`), and an empty placeholder PowerPoint wrote without a text gets one to
  *   hold what is set on it: a copy of before leaves it as it is. Cells merged get the right and bottom lines of the first
- *   one along these edges
+ *   one along these edges, and the text of a slide says the mark of a bullet and the kind and start of a number
  * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
  *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
  *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
