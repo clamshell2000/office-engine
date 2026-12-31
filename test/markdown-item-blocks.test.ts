@@ -84,8 +84,13 @@ describe('edited, the item is written on the line of its block', () => {
     ['text typed in the code', CODE, [['code()', type('!')]], '- a\n- ```js\n  code()!\n  ```\n- b\n'],
     ['another item', QUOTE, [['b', type('!')]], '- a\n- > quote\n- b!\n'],
     ['Enter and a word: one more such item', QUOTE, [['quote', enter], ['', type('new')]], '- a\n- > quote\n- > new\n- b\n'],
-    ['numbers in place of bullets', QUOTE, [['quote', numbers]], '- a\n1. > quote\n\n- b\n'],
-    ['the same, of code', CODE, [['code()', numbers]], '- a\n1. ```js\n   code()\n   ```\n\n- b\n'],
+    ['numbers in place of bullets', QUOTE, [['quote', numbers]], '- a\n1. > quote\n- b\n'],
+    ['the same, of code', CODE, [['code()', numbers]], '- a\n1. ```js\n   code()\n   ```\n- b\n'],
+    ['numbers, with a second paragraph and an item that holds only a list behind it', '- ```\n  code()\n  ```\n\n  more\n- 5. b\n', [['code()', numbers]], '1. ```\n   code()\n   ```\n\n   more\n\n- 5. b\n'],
+    // (a number other than 1 right under a text would be of that text)
+    ['a bullet for the number above a quote', '- x\n\n  5. a\n  6. b\n  7. > c\n', [['b', bullets]], '- x\n\n  5. a\n- b\n\n  6. > c\n'],
+    ['the same above code', '- x\n\n  5. a\n  6. b\n  7. ```\n     c\n     ```\n\n  behind\n', [['b', bullets]], '- x\n\n  5. a\n- b\n\n  6. ```\n     c\n     ```\n\n  behind\n'],
+    ['the same in a quote', '> - x\n>\n>   5. a\n>   6. b\n>   7. > c\n', [['b', bullets]], '> - x\n>\n>   5. a\n> - b\n>\n>   6. > c\n'],
     ['a level deeper', QUOTE, [['quote', deeper]], '- a\n  - > quote\n- b\n'],
     ['the same, of code', CODE, [['code()', deeper]], '- a\n  - ```js\n    code()\n    ```\n- b\n'],
     ['a heading', TWO, [['quote', h2]], '- > ## quote\n  >\n  > more\n- b\n'],
@@ -95,6 +100,7 @@ describe('edited, the item is written on the line of its block', () => {
     ['a bullet put on a block of code', 'a\n\n```js\ncode()\n```\n', [['code()', bullets]], 'a\n\n- ```js\n  code()\n  ```\n'],
     ['a second paragraph of the quote made a heading', TWO, [['more', h2]], '- > quote\n  >\n  > ## more\n- b\n'],
     ['one more paragraph in the quote', TWO, [['more', enter], ['', type('new')]], '- > quote\n  >\n  > more\n  >\n  > new\n\n- b\n'],
+    ['an item in an item stays on its line', '- a\n- [ ] * > b\n- [ ] 5. > c\n- d\n', [['d', type('!')]], '- a\n- [ ] * > b\n- [ ] 5. > c\n- d!\n'],
     ['a list in a quote stays one, the quote around it', '> - one\n> - two\n', [['one', enter], ['', type('new')]], '> - one\n> - new\n> - two\n'],
     ['a bullet put on a quote is in the quote', '> one\n', [['one', bullets]], '> - one\n'],
   ]

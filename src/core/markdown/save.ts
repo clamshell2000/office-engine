@@ -1283,6 +1283,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   let apart = false
   /** the marks of an item that `begins` with the next block */
   let opened = ''
+  /** the empty line that must stand above an item written by its block */
+  let owed: string | undefined
   /** the units written from the document, in part or whole */
   const made: boolean[] = []
   doc.forEach((u, i) => {
@@ -1313,6 +1315,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     }
     if (opens) {
       const inside = insideOf(opens)
+      // (kept with the marks it had, which are not those of the item any more: written with the new ones)
+      if (!lines[0].startsWith(inside)) ({ lines, item } = unitLines(file, w, u, o, 3, pictures, from(u), forms[i]))
       // (never: the block's marks are the item's and its own)
       lines = lines[0].startsWith(inside) ? [opens + lines[0].slice(inside.length), ...lines.slice(1)] : [opens.trimEnd(), ...lines]
       anew = true
@@ -1322,7 +1326,7 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
     const inItem = i > 0 && tie[i - 1] !== undefined && k === tie[i - 1]! + 1 && !!unit(i - 1)!.shares
     // right under the text of the item above, a nested item that is empty would make a heading of that text, and one
     // numbered other than 1 would be more of it: a line between
-    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && !!prev.runs.length && u.depth > prev.depth && ((!u.runs.length && !begun) || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
+    const apartNeeded = u.k === 'text' && !!u.list && prev?.k === 'text' && prev.q === u.q && !prev.h && !!prev.runs.length && u.depth > prev.depth && ((!u.runs.length && !silent) || (u.list === 2 && !/^[> \t]*1[.)]/.test(lines[0] ?? '')))
     // the lines between it and the one before: as the file has them when they were neighbours there
     if (joins || inItem || opens) {
       // nothing: it is on the line the item above would have had
@@ -1339,7 +1343,9 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       const items = u.k === 'text' && u.list ? (prev.k === 'text' && prev.list && prev.q === u.q) || (doc[i - 2]?.leads !== undefined && doc[i - 2].pid + ITEM_PID === prev.pid && prev.depth === u.depth && prev.q >= u.q) : bareItem(prev) && prev.depth === u.depth
       if (!items) out.push({ text: between(prev, u) })
     } else if (file.front) out.push({ text: '' })
-    if (apartNeeded && !silent && out.length && !blank(out[out.length - 1].text)) out.push({ text: quotes(u.q).trimEnd() })
+    // (one on the line of the item above has what that one needs)
+    if (!joins && !opens) owed = apartNeeded ? between(prev!, u) : undefined
+    if (owed !== undefined && !silent && out.length && !blank(out[out.length - 1].text)) out.push({ text: owed })
     const start = out.length
     if (!silent && !again) lines.forEach((text, y) => out.push({ text, eol: anew || !o ? undefined : file.eols[o.from + y] }))
     ranges.push(again ? ranges[i - 1] : [start, out.length])
