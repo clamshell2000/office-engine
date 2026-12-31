@@ -244,7 +244,7 @@ export function angleDeg(v: string | undefined, tenths = false): number {
 export interface FillEnv {
   styles: OdpStyles
   /** relationship id of the image an element points to (draw:fill-image, draw:image), in the current part */
-  image(el: ONode): Promise<{ rid: string; w?: number; h?: number } | undefined>
+  image(el: ONode): Promise<{ rid: string; w?: number; h?: number; /** see `naturalSize` */ ofTile?: number } | undefined>
 }
 
 /** the opacity of the fill (0…100000), undefined when opaque */
@@ -361,11 +361,11 @@ export async function fillXml(g: Record<string, string>, env: FillEnv, def: 'sol
         }
       }
       if (repeat !== 'repeat') return `<a:blipFill dpi="0" rotWithShape="1">${blip}<a:srcRect/><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
-      // tile scale: the image's size against the fill-image size
+      // tile scale: the image's size against the fill-image size (and that against the size of a tile that is not scaled)
       const scale = (v: string | undefined, natural: number | undefined) => {
         const pt = v && !v.endsWith('%') ? toPt(v) : undefined
-        if (v?.endsWith('%')) return Math.round(parseFloat(v) * 1000) || 100000
-        return pt && natural ? Math.round((pt / natural) * 100000) : 100000
+        const k = (v?.endsWith('%') ? parseFloat(v) / 100 : pt && natural ? pt / natural : 1) || 1
+        return Math.round(k * (img.ofTile ?? 1) * 100000)
       }
       const sx = scale(g['draw:fill-image-width'], img.w)
       const sy = scale(g['draw:fill-image-height'], img.h)

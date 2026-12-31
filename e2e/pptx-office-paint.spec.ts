@@ -306,3 +306,20 @@ test('a picture that does not turn with its shape is upright in it, over the rec
   }
   expect(v.errors).toEqual([])
 })
+
+test('the tiles of a picture that states no resolution are laid at 72 dpi (#1661)', async () => {
+  // (from red to blue in each tile: it starts anew where a tile does)
+  const tile = (more = '') => `<a:blipFill><a:blip r:embed="rIdP"/><a:srcRect/><a:tile tx="0" ty="0" sx="100000" sy="100000" flip="none" algn="tl"/></a:blipFill>${more}`
+  const { v, all } = await open(sp(10, [40, 40, 400, 200], tile()) + sp(11, [500, 40, 400, 200], tile(), { geom: 'ellipse' }))
+  const wide = (64 * 96) / 72
+  for (const [k, see] of await all(process.env.TILE_SHOT)) {
+    if (k === 'thumbnail') continue
+    for (const [i, x0] of [[0, 40], [1, 40], [2, 40], [3, 40], [1, 500], [2, 500]]) {
+      for (const [t, want] of [[0.08, 'red'], [0.92, 'blue']] as const) {
+        const [r, , b] = see(x0 + (i + t) * wide, 140)
+        expect([k, x0, i, t, r > b ? 'red' : 'blue']).toEqual([k, x0, i, t, want])
+      }
+    }
+  }
+  expect(v.errors).toEqual([])
+})
