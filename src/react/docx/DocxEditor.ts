@@ -2686,8 +2686,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     let e = top
     if (!onlyWaits(top)) {
       const n = this.future.length
-      this.history.push({ ...top, waits: undefined })
-      this.undoNow()
+      const did = { ...top, waits: undefined, again: undefined }
+      this.history.push(did)
+      if (!this.unmade(did)) this.undoNow()
       e = this.future.length > n ? this.future.pop()! : waitsAt(waits, top)
     }
     this.future.push({ ...e, waits, again: top.again })

@@ -116,6 +116,28 @@ for (const [accept, from, done] of [[false, 8, 'first / Pay ten euros'], [true, 
       expect([text(ann), text(bob)]).toEqual([PAY.replace('middle', 'midQQdle'), PAY.replace('middle', 'midQQdle')])
     }, 30_000)
 
+// (what the Accept decides at once, beside the move that waits for the room, is taken out of what is still to be sent)
+for (const offline of [true, false])
+  test(`Reject all, then Accept of a part with a moved text in it, that undone before the answer${offline ? ', offline' : ''}: all is rejected, and the next Undo is of that`, async () => {
+    const [ann, bob] = await room(P(T('two ') + moved('From', 10) + T(' x')) + P(T('fox ') + del(2, 'ten') + ins(3, 'twenty')) + P(T('four ') + moved('To', 20) + T(' y')) + para('end'), 30)
+    const first = text(ann)
+    if (offline) ann.line.drop()
+    await Bun.sleep(5)
+    void ann.ed.reviewAll(false)
+    await Bun.sleep(10)
+    ann.ed.input.lastSel = at('0', 1, 14, '1')
+    ann.ed.review(true)
+    expect(text(ann)).toContain('fox twenty')
+    ann.ed.undo()
+    expect(text(ann)).toBe(first)
+    if (offline) ann.line.connect()
+    await settle(ann, bob)
+    expect([text(ann), text(bob)]).toEqual(Array(2).fill('two bit x / fox ten / four  y / end'))
+    ann.ed.undo()
+    await settle(ann, bob)
+    expect([text(ann), text(bob)]).toEqual([first, first])
+  }, 30_000)
+
 test('an edit elsewhere, undone while the review waits: Redo makes it again, before the answer and after it', async () => {
   for (const late of [false, true]) {
     const [ann, bob] = await room(pay)
