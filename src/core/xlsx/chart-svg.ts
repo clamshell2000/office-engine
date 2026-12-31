@@ -1155,11 +1155,16 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const up = catSide.dir > 0
     const axisY = acrossY(catSide.lab)
     const axisX = acrossX(catSide.lab)
+    // beside a plot that the file places, names have the room up to the chart's edge, its legend or the axis' title
+    const [near, end] = catSide.dir < 0 ? [axisX, m.legend?.pos === 'l' ? area.x : 0] : [axisX, m.legend && !['l', 't', 'b'].includes(m.legend.pos) ? area.x + area.w : chartSize.w]
+    const title = titleRoom(edge(catSide, false))
+    const free = Math.abs(end - near) - (title && title + PAD) - 2 - levelW.reduce((a, b) => a + b, 0)
+    const nameW = fixed && horizontal ? Math.min(catTextW + 6, Math.max(free, catT.size * 2)) : catW
     let last: { x: number; w: number } | undefined
     for (const c of shown) {
       const mid = unitMid(c.i)
       if (horizontal) {
-        const max = catW - 6
+        const max = nameW - 6
         const lines = textWidth(c.text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [c.text] : wrap([c.text.slice(0, 1000)], max, catT.size, catT.bold)
         const fits = lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5)
         words.text(axisX + catSide.dir * 4, mid, fits ? lines : ellipsis(c.text, max, catT.size, catT.bold), { ...o, anchor: up ? 'start' : 'end' })
@@ -1182,7 +1187,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     // the outer levels, each name over the categories it spans, lines between the groups
     const rule = { stroke: m.axisColor }
-    let off = horizontal ? catW : catH
+    let off = horizontal ? nameW : catH
     for (let l = 0; l < levels.length; l++) {
       const thick = horizontal ? levelW[l] : levelH
       for (const span of levelSpans(levels, l, Math.min(n, levels[l].length))) {

@@ -893,6 +893,41 @@ describe('a point without a fill', () => {
   })
 })
 
+describe('names beside a plot placed by hand (#1725)', () => {
+  const NAMES = ['Exhibitors / Vendors', 'Admissions', 'Sales of items and other goods']
+  const layout = (x: number, w = 0.95 - x) => `<c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:xMode val="edge"/><c:yMode val="edge"/><c:x val="${x}"/><c:y val="0.1"/><c:w val="${w}"/><c:h val="0.8"/></c:manualLayout></c:layout>`
+  const title = '<c:title><c:tx><c:rich><a:p><a:r><a:t>Items</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+  const names = async (where: string, o: { extra?: string; legend?: string; right?: boolean; cats?: string } = {}) => {
+    const right = o.right ? '<c:crosses val="max"/>' : ''
+    const svg = await draw(chart(where + bar(ser(0, 'Income', [2300, 820, 750], { cats: o.cats ?? str(NAMES) }), { dir: 'bar' }) + axis('catAx', 1, 2, 'l', (o.extra ?? '') + right) + axis('valAx', 2, 1, 'b'), { legend: o.legend }), 480, 320)
+    const all = [...svg.matchAll(/<text x="([-\d.]+)" y="[-\d.]+"[^>]*font-size="([\d.]+)"[^>]*text-anchor="(end|start)"[^>]*>([^<]*)<\/text>/g)].map((m) => ({ x: Number(m[1]), text: m[4], wide: textWidth(m[4], Number(m[2])), anchor: m[3] }))
+    return all.filter((t) => /[A-Za-z]/.test(t.text) && t.text !== 'Income')
+  }
+  const lefts = (l: Awaited<ReturnType<typeof names>>) => Math.min(...l.map((t) => t.x - t.wide))
+
+  test('they are wrapped to the room up to the edge of the chart', async () => {
+    const got = await names(layout(0.2))
+    expect(got.map((t) => t.text)).toEqual(['Exhibitors /', 'Vendors', 'Admissions', 'Sales of items', 'and other', 'goods'])
+    expect(lefts(got)).toBeGreaterThanOrEqual(0)
+    // more room: fewer lines; hardly any: cut short, and in the chart
+    expect((await names(layout(0.5))).map((t) => t.text)).toEqual(NAMES)
+    for (const x of [0.05, 0.1, 0.15, 0.3, 0.4]) expect(lefts(await names(layout(x)))).toBeGreaterThanOrEqual(x < 0.1 ? -8 : 0)
+  })
+
+  test('the title of the axis, a legend at the left and outer names keep their place', async () => {
+    expect(lefts(await names(layout(0.3), { extra: title }))).toBeGreaterThan(24)
+    expect(lefts(await names(layout(0.4), { legend: 'l' }))).toBeGreaterThan(60)
+    const outer = `<c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="3"/><c:lvl>${NAMES.map((n, i) => `<c:pt idx="${i}"><c:v>${n}</c:v></c:pt>`).join('')}</c:lvl><c:lvl><c:pt idx="0"><c:v>All</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef>`
+    expect(lefts(await names(layout(0.35), { cats: outer }))).toBeGreaterThan(20)
+  })
+
+  test('at the right too; a plot not placed is as before', async () => {
+    const right = await names(layout(0.05, 0.7), { right: true })
+    expect(right.every((t) => t.anchor === 'start' && t.x + t.wide <= 480)).toBe(true)
+    expect((await names('')).map((t) => t.text)).toEqual(['Exhibitors / Vendors', 'Admissions', 'Sales of items and other', 'goods'])
+  })
+})
+
 describe("the x of a trend line's equation", () => {
   const trend = '<c:trendline><c:trendlineType val="linear"/><c:dispEq val="1"/></c:trendline>'
   const equation = async (axisTag: string, dates: number[], extra = '') => {
