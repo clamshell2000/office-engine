@@ -212,3 +212,29 @@ test('columns: space after a paragraph takes no room at the end of a column', as
   }
   expect(v.errors).toEqual([])
 })
+
+test('a list pasted into such boxes: it keeps its numbers, and the space of its ends is left out or counts as the box says (#1782, #1786)', async () => {
+  const b = (id: number, x: number, more: string) => box(id, x, 260, 15, ['one', 'two', 'three'], '', ` anchor="b"${more}`, 15)
+  const v = await open(b(10, 20, '') + b(11, 330, ' spcFirstLastPara="1"'))
+  const lines = async (id: number) => ['one', 'two', 'three'].map(((at) => (w: string) => at[w].y)(await words(v, id)))
+  const was = [await lines(10), await lines(11)]
+  near(was[1], was[0].map((y) => y - 20))
+  for (const [k, id] of [10, 11].entries()) {
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('one').click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.evaluate(() => {
+      const dataTransfer = new DataTransfer()
+      dataTransfer.setData('text/html', '<ol start="3" type="a"><li>one</li><li>two</li><li>three</li></ol>')
+      dataTransfer.setData('text/plain', 'x')
+      document.activeElement!.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', dataTransfer, bubbles: true, cancelable: true }))
+    })
+    await v.page.locator('.de-txt-edit [data-bul="e."]').waitFor()
+    expect(await v.page.locator('.de-txt-edit [data-pa]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.bul))).toEqual(['c.', 'd.', 'e.'])
+    near(await lines(id), was[k])
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+    near(await lines(id), was[k])
+  }
+  expect(v.errors).toEqual([])
+})
