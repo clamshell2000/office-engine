@@ -303,6 +303,26 @@ describe('color scales, data bars, icon sets', () => {
     expect([l.A1, l.A2?.icon, l.A3?.icon]).toEqual([undefined, { set: '3Flags', i: 2, level: 2, of: 3 }, { set: '3Stars', i: 2, level: 3, of: 3 }])
     expect(filled(l)).toEqual(['A2'])
   })
+
+  test('No Cell Icon with Show Icon Only: the cell looks empty; a text, and a rule whose limits give no number, leave the value (#1601)', async () => {
+    const rule = (limits: string[], attrs = ' showValue="0"', priority = 1) =>
+      `<x14:conditionalFormatting><x14:cfRule type="iconSet" priority="${priority}" id="{F${priority}}"><x14:iconSet custom="1"${attrs}>${limits.map((x, i) => `<x14:cfvo type="${i ? 'num' : 'percent'}"><xm:f>${x}</xm:f></x14:cfvo>`).join('')}` +
+      `<x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="3Flags" iconId="0"/></x14:iconSet></x14:cfRule><xm:sqref>A1:A5</xm:sqref></x14:conditionalFormatting>`
+    const ext = (...rules: string[]) => `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="${X14}" xmlns:xm="${XM}"><x14:conditionalFormattings>${rules.join('')}</x14:conditionalFormattings></ext></extLst>`
+    const grid = [[1], [0], [-5], ['none'], [null]]
+    const flag = { set: '3Flags', i: 0, level: 3, of: 3 }
+    const l = await looks(await open(grid, ext(rule(['0', '-1', '1']))))
+    expect<unknown[]>([l.A1, l.A2, l.A3, l.A4, l.A5]).toEqual([{ icon: flag, hide: true }, { hide: true }, { hide: true }, undefined, undefined])
+    // the value shown beside the icons, it is shown where there is none
+    const shown = await looks(await open(grid, ext(rule(['0', '-1', '1'], ''))))
+    expect<unknown[]>([shown.A1, shown.A2, shown.A3]).toEqual([{ icon: flag }, undefined, undefined])
+    // with a color of another rule, the color stays
+    const both = await looks(await open(grid, cf('A1:A3', '<cfRule type="cellIs" dxfId="0" priority="2" operator="lessThan"><formula>1</formula></cfRule>') + ext(rule(['0', '-1', '1']))))
+    expect([both.A2?.hide, both.A2?.css?.background, both.A1?.css]).toEqual([true, PINK, undefined])
+    // (a limit that is an error decides nothing)
+    const none = await looks(await open(grid, ext(rule(['0', 'T!$A$1', '1'])), [[{ f: '1/0' }]]))
+    expect<unknown[]>([none.A1, none.A2]).toEqual([undefined, undefined])
+  })
 })
 
 describe('how rules combine', () => {

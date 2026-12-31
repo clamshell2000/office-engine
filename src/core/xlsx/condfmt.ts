@@ -686,7 +686,8 @@ class Pass {
     return colors[colors.length - 1]
   }
 
-  private icon(rule: Rule, v: number): CondLook['icon'] {
+  /** the icon of `v`, null for "No Cell Icon"; undefined where the thresholds give no number */
+  private icon(rule: Rule, v: number): CondLook['icon'] | null {
     const { at, icons } = rule.icons!
     let level = 0
     // (the first threshold is where the lowest icon starts: it takes all that no other does)
@@ -696,7 +697,7 @@ class Pass {
       if (at[i].gte ? v >= t : v > t) level = i
     }
     const icon = icons[level]
-    return icon && { ...icon, level: level + 1, of: icons.length }
+    return icon ? { ...icon, level: level + 1, of: icons.length } : null
   }
 
   private holds(rule: Rule, r: number, c: number, v: Value): boolean {
@@ -786,10 +787,11 @@ class Pass {
           any = true
         } else if (rule.icons) {
           if (typeof v !== 'number' || out.icon) continue
-          out.icon = this.icon(rule, v)
-          if (!out.icon) continue
-          if (rule.icons.hide) out.hide = true
-          any = true
+          const icon = this.icon(rule, v)
+          if (icon) out.icon = icon
+          // ("No Cell Icon" with "Show Icon Only": the cell looks empty, as in Excel)
+          if (rule.icons.hide && icon !== undefined) out.hide = true
+          if (out.icon || out.hide) any = true
         } else if (this.holds(rule, r, c, v)) {
           const dxf = rule.dxf
           if (dxf) {
