@@ -182,6 +182,8 @@ export interface ChartSeries {
   /** its line is a curve; undefined: the file does not say (a scatter chart's style does then) */
   smooth?: boolean
   invertIfNegative: boolean
+  /** the color chosen for its inverted bars (`c14:invertSolidFillFmt`); absent: white with an outline */
+  invertFill?: string
   /** the outline of an inverted bar that has none of its own (absent: in the series' color) */
   invertLine?: string
   points: Record<number, ChartPoint>
@@ -1142,6 +1144,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
     if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
   }
+  // (white is what a file says when nobody chose a color)
+  const invertFill = fillOf(kid(extension(ser, 'invertSolidFillFmt'), 'spPr'), ctx)
   const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
   const ranged = extension(ser, 'datalabelsRange')
   // (texts there is no room for are none: a field of the label's text would say its kind)
@@ -1169,6 +1173,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
     invertIfNegative: on(kid(ser, 'invertIfNegative'), sc.barOfSlide),
+    ...(invertFill && invertFill.toLowerCase() !== '#ffffff' ? { invertFill } : {}),
     ...(sc.invertLine ? { invertLine: sc.invertLine } : {}),
     points,
     labels,

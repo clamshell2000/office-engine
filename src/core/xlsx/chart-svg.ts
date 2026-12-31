@@ -1404,9 +1404,10 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const own = pointFill(s, k)
       // (no fill is none for a negative value too)
       const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
-      const fill = inverted ? '#ffffff' : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
+      const turned = s.invertFill ?? '#ffffff'
+      const fill = inverted ? turned : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
       const edge = pointLine(s, k)
-      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted && !s.invertFill ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
@@ -1419,7 +1420,7 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
         const box = labelSize(l)
         const half = horizontal ? box.w / 2 : box.h / 2
         const at = pos === 'outEnd' ? b + dir * (pad + half) : pos === 'inEnd' ? b - dir * (pad + half) : pos === 'inBase' ? a + dir * (pad + half) : (a + b) / 2
-        const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: '#ffffff' } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
+        const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: turned } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
         const place = horizontal ? { x: at, y: c0 + w / 2, on } : { x: c0 + w / 2, y: at, on }
         drawLabel(labelLayers.get(svg) ?? svg, m, l, place, chartSizes.get(svg)!)
       }

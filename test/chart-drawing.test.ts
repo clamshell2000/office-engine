@@ -809,6 +809,41 @@ describe('the color of a label on a mark', () => {
   })
 })
 
+describe('the color chosen for negative bars (#1612)', () => {
+  const chosen = (fill: string) => `<c:extLst><c:ext uri="{6F2FDCE9-48DA-4B69-8628-5D25D57E5C99}" xmlns:c14="http://schemas.microsoft.com/office/drawing/2007/8/2/chart"><c14:invertSolidFillFmt><c14:spPr>${fill}</c14:spPr></c14:invertSolidFillFmt></c:ext></c:extLst>`
+  const red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+  const blue = '<c:spPr><a:solidFill><a:srgbClr val="4472C4"/></a:solidFill></c:spPr>'
+  const drawn = async (after: string, before = `${blue}<c:invertIfNegative val="1"/>`, o: Parameters<typeof bar>[1] = {}) => {
+    const svg = await draw(chart(bar(ser(0, 'S', [40, -25, 30], { before, after }), o) + (o.dir === 'bar' ? axis('catAx', 1, 2, 'l') + axis('valAx', 2, 1, 'b') : AXES)))
+    return { fills: bars(svg).map((b) => b.fill.toLowerCase()), outlines: svg.match(/<rect [^>]*stroke="#4472c4"/gi)?.length ?? 0, svg }
+  }
+
+  test('columns, bars and stacked ones have it, without an outline nobody asked for', async () => {
+    for (const o of [{}, { dir: 'bar' }, { grouping: 'stacked', extra: '<c:overlap val="100"/>' }]) {
+      const { fills, outlines } = await drawn(chosen(red), undefined, o)
+      expect([fills, outlines]).toEqual([['#4472c4', '#ff0000', '#4472c4'], 0])
+    }
+    // a color of the theme; the outline of the series stays
+    expect((await drawn(chosen('<a:solidFill><a:schemeClr val="accent2"/></a:solidFill>'))).fills[1]).toBe(`#${DEFAULT_THEME.colors.accent2.replace('#', '')}`.toLowerCase())
+    const lined = `<c:spPr>${red.replace('FF0000', '4472C4')}<a:ln w="9525">${red.replace('FF0000', '00B050')}</a:ln></c:spPr><c:invertIfNegative val="1"/>`
+    expect((await drawn(chosen(red), lined)).svg).toMatch(/fill="#FF0000" stroke="#00B050"/i)
+  })
+
+  test('none chosen, or white: white with an outline; not inverted, or without a fill: as the others', async () => {
+    const plain = await drawn('')
+    expect([plain.fills, plain.outlines]).toEqual([['#4472c4', '#ffffff', '#4472c4'], 1])
+    expect((await drawn(chosen(red.replace('FF0000', 'FFFFFF')))).svg).toBe(plain.svg)
+    expect((await drawn(chosen(red), `${blue}<c:invertIfNegative val="0"/>`)).fills).toEqual(['#4472c4', '#4472c4', '#4472c4'])
+    expect((await drawn(chosen(red), '<c:spPr><a:noFill/></c:spPr><c:invertIfNegative val="1"/>')).fills).toEqual(['none', 'none', 'none'])
+  })
+
+  test('a label in it is read on that color', async () => {
+    const label = '<c:dLbls><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>'
+    const color = async (fill: string) => /fill="([^"]+)"[^>]*>-25</.exec((await drawn(chosen(fill), `${blue}<c:invertIfNegative val="1"/>${label}`)).svg)![1]
+    expect([await color(red.replace('FF0000', '400000')), await color(red.replace('FF0000', 'FFFFFF'))]).toEqual(['#ffffff', '#595959'])
+  })
+})
+
 describe('a point without a fill', () => {
   const dPt = (k: number, look: string) => `<c:dPt><c:idx val="${k}"/><c:spPr>${look}</c:spPr></c:dPt>`
   const NONE = '<a:noFill/>'
