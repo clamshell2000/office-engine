@@ -31,6 +31,7 @@ import {
 } from './formula'
 import { Cells, keep, work } from './formula/kept'
 import { isoToSerial } from './formula/dates'
+import { ofAnotherBook } from './formula/refs'
 import { expandShared, formulaAt } from './structure'
 import { saysNothing } from './layout'
 import type { Merge } from './types'
@@ -537,6 +538,7 @@ export class Calc {
         how = 1
         continue
       }
+      if (ofAnotherBook(n.sheet)) continue
       const def = depth > 8 ? undefined : this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet)
       if (def ? this.readsTable(def, sheet, name, changed, depth + 1) : !n.call && n.name.toLowerCase() === name) return 2
     }
@@ -605,6 +607,7 @@ export class Calc {
         if (tb && rg && rg !== 'row') acc.refs.push({ sheet: tb.sheet, ...rg })
         continue
       }
+      if (ofAnotherBook(n.sheet)) continue
       const def = this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet, key)
       if (def) this.refs(def, sheet, key, acc, depth + 1)
       else if (!n.call) {
@@ -724,7 +727,7 @@ export class Calc {
     if (f !== undefined && (was || !d.arrays.has(key))) {
       if (dynamic !== undefined) now = dynamic
       else try {
-        now = spills(parseFormula(f, undefined, this.wb.callable), (name, on) => this.defined(name, on !== undefined ? this.sheetIndex(on, sheet) : sheet))
+        now = spills(parseFormula(f, undefined, this.wb.callable), (name, on) => ofAnotherBook(on) ? undefined : this.defined(name, on !== undefined ? this.sheetIndex(on, sheet) : sheet))
       } catch {
         now = false
       }

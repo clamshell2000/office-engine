@@ -32,6 +32,15 @@ const CLAIMED =
   [0, 1].map((i) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:val><c:numLit><c:ptCount val="100000"/></c:numLit></c:val></c:ser>`).join('') +
   `<c:axId val="1"/><c:axId val="2"/></c:lineChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`
 
+/** the chart part with labels taken from cells of the embedded workbook: their texts are saved with the chart, in an extension */
+const cellLabels = (part: string, texts: string[]) => {
+  const C15 = 'xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"'
+  const field = '<a:fld id="{00000000-0000-4000-8000-000000000001}" type="CELLRANGE"><a:rPr/><a:t>[CELLRANGE]</a:t></a:fld>'
+  return part
+    .replace('<c:cat>', `<c:dLbls>${texts.map((_, i) => `<c:dLbl><c:idx val="${i}"/><c:tx><c:rich><a:bodyPr/><a:p>${field}</a:p></c:rich></c:tx><c:showVal val="0"/></c:dLbl>`).join('')}<c:showVal val="0"/></c:dLbls><c:cat>`)
+    .replace('</c:ser>', `<c:extLst><c:ext ${C15}><c15:datalabelsRange><c15:f>Sheet1!$C$2:$C$4</c15:f><c15:dlblRangeCache><c:ptCount val="${texts.length}"/>${texts.map((t, i) => `<c:pt idx="${i}"><c:v>${t}</c:v></c:pt>`).join('')}</c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst></c:ser>`)
+}
+
 const graphic = (rid: string) => `<a:graphic xmlns:a="${A}"><a:graphicData uri="${C}"><c:chart xmlns:c="${C}" xmlns:r="${R}" r:id="${rid}"/></a:graphicData></a:graphic>`
 
 /** the sample with files replaced or added, each edited from its old text (absent: '') */
@@ -92,6 +101,14 @@ describe('charts in Word documents', () => {
     const svg = renderChart(shape.chart!, 480, 288)
     expect(svg).toContain('>Q2<')
     expect(svg).not.toContain('NaN')
+  })
+
+  test('data labels taken from cells are the texts saved with the chart', async () => {
+    const blocks = await blocksOf(await docx(inline, cellLabels(chartPart([3, 7, 5]), ['low', 'top', 'mid'])))
+    const shape = inlines(blocks).find((x) => x.t === 'shape' && x.label === 'Chart') as Extract<Inline, { t: 'shape' }>
+    const svg = renderChart(shape.chart!, 480, 288)
+    for (const text of ['low', 'top', 'mid']) expect(svg).toContain(`>${text}</`)
+    expect(svg).not.toContain('CELLRANGE')
   })
 
   test('a chart part shown in many places: the places share a budget of points, those past it keep their label', async () => {
@@ -166,6 +183,12 @@ describe('charts on slides', () => {
     return (slide.els.find((e) => e.t === 'chart') as Extract<SlideModel['els'][number], { t: 'chart' }>).model
   }
   const DARK = { 'ppt/slides/slide1.xml': (xml: string) => xml.replace(/<a:masterClrMapping\/>/, '<a:overrideClrMapping bg1="dk1" tx1="lt1" bg2="dk2" tx2="lt2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>') }
+
+  test('data labels taken from cells are the texts saved with the chart', async () => {
+    const svg = renderChart(await chartOn({}, cellLabels(chartPart([3, 7, 5]), ['low', 'top', 'mid'])), 480, 288)
+    for (const text of ['low', 'top', 'mid']) expect(svg).toContain(`>${text}</`)
+    expect(svg).not.toContain('CELLRANGE')
+  })
 
   test("a chart takes the slide's colors: light text on a dark slide, and no white box where the file says nothing", async () => {
     const light = await chartOn({}, chartPart([1, 2]))

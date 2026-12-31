@@ -4,7 +4,7 @@
  * user typed) and what the growth says in a table's part. `XlsxEditor` applies it, the same in every copy of a room.
  */
 import { el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
-import { ANY_NAME, parseFormula, parseStructured, withFunctionPrefixes, type Ast, type TableInfo } from './formula'
+import { ANY_NAME, parseFormula, parseStructured, type Ast, type TableInfo } from './formula'
 import type { Range, SheetOp } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
@@ -218,7 +218,7 @@ export function reshapeTable(xml: string, to: Range, totals: number, added: stri
   return serialize(nodes)
 }
 
-/** a cell of a totals row as the sheet has it now: its formula (without `=`), else its text when it holds one */
+/** a cell of a totals row as it is written now: its formula (without `=`, see `formulaForFile`), else its text when it holds one */
 export interface TotalCell {
   formula?: string
   array?: boolean
@@ -268,7 +268,7 @@ export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell
     let formula: string | undefined
     if (now.formula !== undefined) {
       fn = totalFunction(now.formula, name, decodeColumn(getAttr(col, 'name') ?? ''))
-      if (fn === 'custom') formula = withFunctionPrefixes(now.formula, name)
+      if (fn === 'custom') formula = now.formula
     } else if (now.text) label = encodeColumn(now.text)
     const array = formula !== undefined && now.array ? '1' : undefined
     if (label === was.label && fn === was.fn && formula === was.f && array === was.array) return
