@@ -93,6 +93,38 @@ describe('an empty placeholder without a text', () => {
     expect(await d.xml()).toBe(d.was)
   })
 
+  test('takes the format of the toolbar, as one with an empty text does: what is typed then has it', async () => {
+    const twin = TREE.replace('<p:spPr></p:spPr></p:sp>', `<p:spPr></p:spPr>${BODY}</p:sp>`)
+    const ops: [ShapeOp, unknown[]][] = [
+      [{ op: 'anchor', sid: 3, anchor: 'b' }, ['b', undefined, 'left', 32, [['Hi', undefined, 32]]]],
+      [{ op: 'format', top: 3, set: { b: true } }, ['t', undefined, 'left', 32, [['Hi', true, 32]]]],
+      [{ op: 'format', top: 3, step: 1 }, ['t', undefined, 'left', 36, [['Hi', undefined, 36]]]],
+      [{ op: 'format', top: 3, para: { algn: 'center' } }, ['t', undefined, 'center', 32, [['Hi', undefined, 32]]]],
+    ]
+    for (const [op, want] of ops) {
+      const look = async (tree: string) => {
+        const d = await open(tree)
+        await d.run(op)
+        const of = async () => {
+          const e = (await d.model()).els.find((x) => x.t === 'shape' && x.sid === 3)!
+          const t = e.t === 'shape' ? e.text! : undefined
+          return [t?.anchor, t?.empty, t?.paras[0].algn, t?.paras[0].endSz, t?.paras[0].runs.map((r) => [r.text, r.b, r.sz])]
+        }
+        const empty = await of()
+        await d.type(3, 'Hi')
+        const typed = await of()
+        await d.xml()
+        await d.undo()
+        await d.undo()
+        expect(await d.xml()).toBe(d.was)
+        return [empty, typed]
+      }
+      const mine = await look(TREE)
+      expect(mine).toEqual(await look(twin))
+      expect(mine[1] as unknown[]).toEqual(want)
+    }
+  })
+
   test('is in no PDF', async () => {
     const pdf = async (tree: string) => ((await (await open(tree)).engine.call('pdf', [{ title: 'x', date: new Date(0) }] as never)) as Blob).size
     expect(await pdf(TREE)).toBe(await pdf(TREE.replace(/<p:sp>(?:(?!<\/p:sp>).)*type="pic".*?<\/p:sp>/, '')))

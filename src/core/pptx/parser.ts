@@ -221,6 +221,9 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   ppr.self = ppr.c.length === 0
 }
 
+/** the order the schema has the parts of a `p:sp` in */
+export const SP_ORDER = ['nvSpPr', 'spPr', 'style', 'txBody', 'extLst']
+
 /** a text of one empty paragraph: that of what the file gives none */
 const NO_TEXT: XEl = { n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }
 
@@ -1179,7 +1182,7 @@ export class PptxPresentation {
       txBody = el((cell ? A : P) + 'txBody', {}, [el(A + 'bodyPr'), el(A + 'lstStyle')])
       // in a cell the text body comes before the cell properties
       if (cell) shape.c.unshift(txBody)
-      else setOrdered(shape, txBody, 'txBody', ['nvSpPr', 'spPr', 'style', 'txBody', 'extLst'])
+      else setOrdered(shape, txBody, 'txBody', SP_ORDER)
       shape.self = false
     }
     const had = serialize(kidsOf(txBody, 'p'))
