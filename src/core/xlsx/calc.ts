@@ -48,6 +48,7 @@ type Span = { sheet: number; r0: number; r1: number }
 const SUBTOTAL = /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i
 const AGGREGATE = /(?:^|[^A-Za-z0-9_.])_xlfn\.AGGREGATE\s*\(/i
 
+const meets = (a: Merge, b: Merge) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -914,8 +915,13 @@ export class Calc {
     return out.sort(inOrder)
   }
 
-  /** whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or is merged */
+  /**
+   * Whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or
+   * is merged, or is a table's (no spill fits in a table, not even from its own cell over empty ones: Excel shows
+   * #SPILL! too, and takes a file where one did for damaged).
+   */
   private obstructed(sheet: number, d: SheetData, id: Id, key: number, want: Merge, prev: Merge | undefined): boolean {
+    if (this.inTable(sheet, want)) return true
     for (const m of d.merges) if (m.r1 >= want.r0 && m.r0 <= want.r1 && m.c1 >= want.c0 && m.c0 <= want.c1) return true
     const others = this.filledBy.size > 0
     for (let r = want.r0; r <= want.r1; r++) {
@@ -946,6 +952,13 @@ export class Calc {
       }
     }
     return false
+  }
+
+  /** whether a table has cells of `area` */
+  private inTable(sheet: number, area: Merge): boolean {
+    if (!this.wb.tables.length) return false
+    const on = this.wb.sheets[sheet]?.name
+    return this.wb.tables.some((t) => t.sheet === on && meets(t, area))
   }
 
   /**
@@ -3047,8 +3060,11 @@ export class Calc {
           if (this.blockedAt.get(sheet)?.has(key)) continue
           const row = d.rows[Math.floor(key / MAX_COL)]
           const i = row ? colAt(row, key % MAX_COL) : 0
+          // (one a version before let spill in a table)
+          const area = d.arrays.get(key)
+          if (area && this.inTable(sheet, area)) again.push({ sheet, key })
           // (#SPILL!, or a lone 0: what a circle through its spill leaves)
-          if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
+          else if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
         }
       }
     }

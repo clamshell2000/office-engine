@@ -177,7 +177,7 @@ export async function problems(blob: Blob): Promise<string[]> {
     const root = roots.get(sheet.path)
     if (!root || local(root.q) !== 'worksheet') continue
     const where = `${sheet.path}`
-    const cells = new Map<string, { value: string | undefined; formula: string | undefined }>()
+    const cells = new Map<string, { value: string | undefined; formula: string | undefined; number: boolean }>()
     const groups = new Map<string, Box>()
     let lastRow = -1
     for (const row of kids(kid(root, 'sheetData'), 'row')) {
@@ -204,7 +204,7 @@ export async function problems(blob: Blob): Promise<string[]> {
         const v = kid(c, 'v')
         const value = a.t === 's' ? sharedString(sst[Number(text(v))]) : a.t === 'inlineStr' ? sharedString(kid(c, 'is')) : v ? text(v) : undefined
         if (a.t === 's' && !sst[Number(text(v))]) out.push(`${where}: ${a.r} names no shared string`)
-        cells.set(`${cr},${cc}`, { value: a.t === 's' || a.t === 'inlineStr' || a.t === 'str' ? value : undefined, formula: f ? text(f) : undefined })
+        cells.set(`${cr},${cc}`, { value: a.t === 's' || a.t === 'inlineStr' || a.t === 'str' ? value : undefined, formula: f ? text(f) : undefined, number: !f && !/^(?:s|str|inlineStr)$/.test(a.t ?? '') && !!kid(c, 'v') })
       }
     }
     const merges = kids(kid(root, 'mergeCells'), 'mergeCell').map((m) => box(attrs(m).ref)!)
@@ -270,12 +270,16 @@ export async function problems(blob: Blob): Promise<string[]> {
         if (!totals || !read) continue
         const cell = cells.get(`${at.r1},${at.c0 + i}`)
         const own = kid(column, 'totalsRowFormula')
-        // (Excel takes a label or a function over a number or an empty cell)
-        if (c.totalsRowLabel !== undefined && (cell?.formula !== undefined || (cell?.value !== undefined && decodeColumn(cell.value) !== decodeColumn(c.totalsRowLabel)))) out.push(`${t.target}: the total of ${name} is labelled ${JSON.stringify(c.totalsRowLabel)}, the cell holds ${JSON.stringify(cell.formula ?? cell.value)}`)
         const fn = c.totalsRowFunction
+        // (Excel takes a function it has a name for over a value, and anything over an empty cell)
+        if (cell?.number && (!fn || fn === 'none' || own)) out.push(`${t.target}: the total of ${name} is a value and no formula`)
+        if (cell?.formula !== undefined && (!fn || fn === 'none')) out.push(`${t.target}: nothing says the total of ${name}, the cell has ${cell.formula}`)
+        if (c.totalsRowLabel !== undefined && (cell?.formula !== undefined || (cell?.value !== undefined && decodeColumn(cell.value) !== decodeColumn(c.totalsRowLabel)))) out.push(`${t.target}: the total of ${name} is labelled ${JSON.stringify(c.totalsRowLabel)}, the cell holds ${JSON.stringify(cell.formula ?? cell.value)}`)
         if (fn && fn !== 'none' && fn !== 'custom' && cell?.formula) {
           const code = { average: 101, countNums: 102, count: 103, max: 104, min: 105, stdDev: 107, sum: 109, var: 110 }[fn]
-          if (!new RegExp(`^SUBTOTAL\\(${code},`, 'i').test(cell.formula)) out.push(`${t.target}: the total of ${name} is ${fn}, the cell has ${cell.formula}`)
+          // (no blank but before it, and the table in its own letters: see `totalFunction`)
+          const [, says, of, col] = /^ *SUBTOTAL\((\d+),([^[]+)\[(.*)\]\)$/is.exec(cell.formula) ?? []
+          if (Number(says) !== code || of !== a.displayName || col !== col.trim()) out.push(`${t.target}: the total of ${name} is ${fn}, the cell has ${cell.formula}`)
         }
         if (own && cell?.formula !== undefined && cell.formula !== text(own)) out.push(`${t.target}: the total of ${name} is ${text(own)}, the cell has ${cell?.formula}`)
       }

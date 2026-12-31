@@ -1842,7 +1842,15 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
       setAttr(table, 'headerRowCount', '0')
       table.c = table.c.filter((c) => !(isNode(c) && local(c.q) === 'autoFilter'))
     }
-    if (totals && deleted(at.r1)) table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+    if (totals && deleted(at.r1)) {
+      table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+      // (as Excel does, what the columns say of it goes with it: a copy whose file was not saved since a total was typed says less of it)
+      for (const c of cols) {
+        for (const attr of ['totalsRowLabel', 'totalsRowFunction']) setAttr(c, attr, undefined)
+        c.c = c.c.filter((k) => !(isNode(k) && local(k.q) === 'totalsRowFormula'))
+        c.self = !c.c.length
+      }
+    }
   } else if (list && cols.length === at.c1 - at.c0 + 1) {
     const P = prefixOf(table.q)
     if (s.delta > 0 && s.at > at.c0 && s.at <= at.c1) {

@@ -420,8 +420,12 @@
  * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
  *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
  *   compares it
+ * - 157: a value in the totals row of a table is saved as the formula Excel wants there, marked so that it is read
+ *   back as the value: a copy of before that joins from such a snapshot holds a formula where the others hold a value.
+ *   A dynamic array formula fills no cells of a table, as in Excel: #SPILL! there, where one of before gives values.
+ *   Blanks in the brackets of a structured reference that are of no name (`Stock[ Qty ]`) are not held in a formula.
  */
-export const OPS_REV = 156
+export const OPS_REV = 157
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

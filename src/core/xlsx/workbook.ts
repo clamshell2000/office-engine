@@ -6,7 +6,7 @@ import { readDateOrder } from './date-order'
 import type { RefChange } from './follow'
 import type { LoadReport, RowPages, SheetLoader, RowSink } from './import'
 import { measureOf, type Measure } from './anchors'
-import { attrsOf, CELL_KEEP, FORMULA_KEEP, openTag, type CellXtra, XtraMap, xtraOf } from './cellxtra'
+import { attrsOf, CELL_KEEP, FORMULA_KEEP, givesValue, openTag, type CellXtra, VALUE_FORMULA, XtraMap, xtraOf } from './cellxtra'
 import { escText } from '../raw'
 import { encoderOf, type Encoder } from '../textfile'
 import { ofDateColumn, withTime } from '../date-columns'
@@ -1039,6 +1039,8 @@ class SheetHandler implements SaxHandler {
         const key = this.row * MAX_COL + c
         // (a column read twice: the cell read last is the cell, with what it holds as well)
         if (again) this.d.xtra.delete(key)
+        // (a value of a totals row, written as the formula that gives it)
+        if (this.xf === VALUE_FORMULA && !this.fArray && this.fShared < 0 && givesValue(this.formula, this.cType, this.val)) this.formula = this.xf = ''
         if (this.formula) {
           // (another program may have left the prefixes of newer functions out)
           this.formula = withFunctionPrefixes(decodeX(this.formula), undefined, this.names)
