@@ -1,4 +1,4 @@
-import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useReducer, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, cssPaint, LUMA } from '../../core/color'
 import { compoundLines, isCompound, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
@@ -340,6 +340,16 @@ interface Apart {
   k: number
 }
 
+/** draws anew when a font has come, `on` where something is measured in it */
+function useLateFonts(on: boolean) {
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  useEffect(() => {
+    if (!on) return
+    document.fonts?.addEventListener('loadingdone', again)
+    return () => document.fonts?.removeEventListener('loadingdone', again)
+  }, [on])
+}
+
 /**
  * The mark of a distributed paragraph (`dist`): a browser counts one that stands in the line as a letter of it, and puts a
  * gap behind it. So the line has an empty place of the mark's look, and the mark is laid over that.
@@ -389,6 +399,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   const str = useStrings()
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
+  useLateFonts(text.paras.some((p) => p.bullet && p.algn === 'dist'))
   const [l, t, r, b] = text.ins.map((v, i) => v + (frame?.[i] ?? 0))
   const style: CSSProperties = {
     // (from the lines of the grid, not from inside the borders: these take no room of a cell in PowerPoint)

@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { decodePng } from '../src/core/draw/image'
+import { buildFont } from '../test/font-tables'
 import { SAMPLES, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -14,15 +15,15 @@ const box = (id: number, y: number, paras: string) =>
   `<p:txBody><a:bodyPr wrap="square" lIns="0" rIns="0"/><a:lstStyle/>${paras}</p:txBody></p:sp>`
 const para = (algn: string, text: string, more = '', mark = '') => `<a:p><a:pPr algn="${algn}"${more}>${mark}</a:pPr><a:r><a:rPr lang="en-US" sz="1800"><a:latin typeface="Arial"/></a:rPr><a:t>${text}</a:t></a:r></a:p>`
 
-async function deck(boxes: string, params = {}): Promise<Viewer> {
+async function deck(boxes: string, params = {}, more?: (page: Viewer['page']) => Promise<void>): Promise<Viewer> {
   const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
   const part = 'ppt/slides/slide1.xml'
   const xml = strFromU8(z[part])
   z[part] = strToU8(xml.slice(0, xml.indexOf('<p:grpSpPr')) + '<p:grpSpPr/>' + boxes + xml.slice(xml.indexOf('</p:spTree>')))
   const body = Buffer.from(zipSync(z))
-  const v = await viewer({ src: 'gen/dist.pptx', name: 'dist.pptx', ...params }, { setup: (v) => v.page.route('**/gen/dist.pptx', (r) => r.fulfill({ body })).then(() => {}) })
+  const v = await viewer({ src: 'gen/dist.pptx', name: 'dist.pptx', ...params }, { setup: async (v) => (await more?.(v.page), v.page.route('**/gen/dist.pptx', (r) => r.fulfill({ body }))) })
   await v.page.locator(`${S} .de-txt`).first().waitFor()
-  await v.page.evaluate(() => document.fonts.ready)
+  if (!more) await v.page.evaluate(() => document.fonts.ready)
   return v
 }
 
@@ -126,5 +127,26 @@ test('the mark stands on the line, and takes no room but its own', async () => {
   await v.page.keyboard.press('Home')
   await v.page.keyboard.type('x')
   await frame.getByText('xA').waitFor()
+  expect(v.errors).toEqual([])
+})
+
+test('the room of a mark is that of its font, also when this comes late', async () => {
+  const font = buildFont({ family: 'Late Test', advances: [500, 2500], chars: [[0x31, 1]] })
+  const mark = '<a:buFont typeface="Late Test"/><a:buChar char="1"/>'
+  let send = () => {}
+  const asked = new Promise<void>((ok) => (send = ok))
+  const v = await deck(box(2, 10, para('dist', 'Report', '', mark)) + box(3, 130, para('l', 'Report', '', mark)), {}, async (page) => {
+    await page.route('**/gen/late.ttf', async (r) => (await asked, r.fulfill({ body: Buffer.from(font), contentType: 'font/ttf' })))
+    await page.addInitScript(() => document.addEventListener('DOMContentLoaded', () => (document.head.appendChild(document.createElement('style')).textContent = '@font-face { font-family: "Late Test"; src: url(gen/late.ttf); }')))
+  })
+  const starts = async () => (await lines(v)).map((p) => p[0][0])
+  const before = await starts()
+  send()
+  await v.page.waitForFunction(() => [...document.fonts].some((f) => f.family.includes('Late Test') && f.status === 'loaded'))
+  await v.page.waitForTimeout(300)
+  const [dist, left] = await starts()
+  // (as wide as two and a half letters are high)
+  expect(left - before[1]).toBeGreaterThan(30)
+  expect(Math.abs(dist - left)).toBeLessThan(2)
   expect(v.errors).toEqual([])
 })
