@@ -64,6 +64,8 @@ export interface Ev {
   blanks: boolean
   /** the cells of the formula are asked for, not its values */
   readonly naming: boolean
+  /** as `evaluate`, but 0 for an argument left out, also one that IF and the like hand on */
+  filled(ast: Ast, top: boolean): Val
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
