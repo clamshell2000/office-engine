@@ -404,8 +404,13 @@
  *   `DAY` just before midnight), and #NUM! or #VALUE! where a date is not filled in or a holiday is none: a copy of before
  *   computes other values. A fill takes a cell that only shows a result of an array formula in another cell for an
  *   empty one: a copy of before writes the value
+ * - 151: some PlantUML and Mermaid texts are drawn as other pictures: messages without `participant` lines, `create` and
+ *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
+ *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
+ *   is not. A text not drawn is another number of paragraphs than a picture, so older operations do not apply to the
+ *   document of a file with such diagrams: see `DRAWN_REV`
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -423,7 +428,14 @@ export const MARKDOWN_REV = 111
 /** the same for a Markdown file with HTML in it (`OpenResult.readHtml`), which opens as another document since */
 export const MARKDOWN_HTML_REV = 138
 
-/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+/**
+ * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
+ * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
+ * paragraphs. To raise with every change to which texts are drawn.
+ */
+export const DRAWN_REV = 151
+
+/** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
@@ -441,9 +453,19 @@ export const CSV_REV = 107
  */
 export const DATES_REV = 129
 
-/** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; dateColumns?: string } | undefined): number =>
-  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.readHtml ? MARKDOWN_HTML_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+/** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+  const from = info?.imported
+  return Math.max(
+    info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
+    info?.dateColumns ? DATES_REV : 0,
+    info?.readAnew ? CSV_REV : 0,
+    info?.readHtml ? MARKDOWN_HTML_REV : 0,
+    from === 'markdown' ? MARKDOWN_REV : 0,
+    from === 'graphviz' ? DIAGRAM_REV : 0,
+    from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,
+  )
+}
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
