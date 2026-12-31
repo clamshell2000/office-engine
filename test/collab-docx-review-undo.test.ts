@@ -188,6 +188,57 @@ test('Redo asked for twice offline, then something typed and undone: only the re
   expect([text(ann), text(bob)]).toEqual([end, end])
 }, 30_000)
 
+const inTable = (x: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${x}</w:tc></w:tr></w:tbl>`
+/** a paragraph put in as a suggestion, and a change in a table in a table, which is decided in the file */
+const inFile = para('one') + P(ins(1, 'two'), `<w:rPr><w:ins ${by(3)}/></w:rPr>`) + inTable(inTable(P(T('in ') + ins(2, 'ner'))) + para('x')) + para('end')
+
+test('Reject all and Undo at once, then typing in a paragraph it would have taken away: the letters are where they were typed, and Undo takes them out', async () => {
+  const [ann, bob] = await room(inFile, 20)
+  const first = text(ann)
+  void ann.ed.reviewAll(false)
+  await Bun.sleep(5)
+  ann.ed.undo()
+  opInsert(ann.ed, at('1', 0), 'QQ')
+  expect(text(ann)).toBe(first.replace('[ins:two]', 'QQ[ins:two]'))
+  await settle(ann, bob)
+  expect([text(ann), text(bob)]).toEqual([first.replace('[ins:two]', 'QQ[ins:two]'), first.replace('[ins:two]', 'QQ[ins:two]')])
+  ann.ed.undo()
+  await settle(ann, bob)
+  expect([text(ann), text(bob)]).toEqual([first, first])
+}, 30_000)
+
+// (it was asked for without end, and with it the page stood still: the test does not come to its own end then)
+test('the document is closed while a review that was undone is made: it is given up', async () => {
+  const [ann] = await room(inFile, 5)
+  const { client, ed } = ann
+  const direct = client.direct.bind(client) as (m: string, ...a: unknown[]) => Promise<unknown>
+  let asked = 0
+  const told = console.error
+  console.error = () => {} // (each edit of the closed document says so)
+  try {
+    const closed = new Promise<void>((resolve) =>
+      Object.assign(client, {
+        direct: async (m: string, ...a: unknown[]) => {
+          if (m === 'docx.settle') asked++
+          const done = await direct(m, ...a)
+          if (m === 'docx.settle') {
+            ed.undo()
+            client.destroy()
+            resolve()
+          }
+          return done
+        },
+      }),
+    )
+    void ed.reviewAll(true).catch(() => {})
+    await closed
+    await Bun.sleep(100)
+  } finally {
+    console.error = told
+  }
+  expect(asked).toBeLessThan(4)
+}, 10_000)
+
 test('the changes in many ranges of a paragraph are reviewed as one range after the other is, and in a time that grows with their number', () => {
   let s = 7
   const int = (n: number) => (s = (s * 48271) % 2147483647) % n

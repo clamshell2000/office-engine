@@ -1312,9 +1312,9 @@ export class DocxCollab implements Adapter<DocxOp> {
     // (the caret is remembered when the first of them is made: what else the session waits for may go on, and typing with it)
   }
 
-  /** (undone, or that taken back, since it was asked what a review does in the file) */
+  /** (undone, or that taken back, since it was asked what a review does in the file; not where that was refused, the document closed say: it is refused each time) */
   unready(ops: DocxOp[]): boolean {
-    return ops.some((op) => op?.t === 'review' && !!op.all && this.results.has(op) && !!(this.results.get(op) as InFile).undone !== !!asked.get(op)?.undone)
+    return ops.some((op) => op?.t === 'review' && !!op.all && !this.refused.has(op) && this.results.has(op) && !!(this.results.get(op) as InFile).undone !== !!asked.get(op)?.undone)
   }
 
   hold() {
@@ -1403,12 +1403,13 @@ export class DocxCollab implements Adapter<DocxOp> {
     const { first, then } = this.shows.get(op) ?? { first: [], then: [] }
     this.shows.delete(op)
     for (const x of first) this.show(...x)
+    // (before what it did in the file is shown, a table in a cell say: that is taken back as well)
+    const was = undone ? shapeOf(this.st.blocks) : undefined
     if (res) ed.settle(res)
     this.reword(res?.texts)
     this.capture()
     this.touchedModel = true
     const made = (this.made = { ops: op.rec, steps: [] as Step[] })
-    const was = undone ? shapeOf(this.st.blocks) : undefined
     const behind: { op: DocxOp; undo: unknown }[] = []
     // (told to this session, also when it is closed and the editor tells the next one already: see `driven`)
     const told = ed.onCommit
