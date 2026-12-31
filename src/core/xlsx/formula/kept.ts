@@ -300,9 +300,9 @@ export class Cells {
   }
 
   /**
-   * The approximate match of data in descending order: of the cells of the type of `x`, the last one not below it
-   * before the first one that is; -1 if none. (The data need not be in order: the answer is the one a walk from the
-   * start gives. The first cell below `x` is where the smallest so far first is.)
+   * The approximate match of data in descending order: of the cells of the type of `x`, the first one equal to it, else
+   * the last one before the first that is below it; -1 if none. (The data need not be in order: the answer is the one a
+   * walk from the start gives. The first cell not above `x` is where the smallest so far first is not.)
    */
   downTo(x: Value): number | undefined {
     if (!ordered(x)) return -1
@@ -329,7 +329,8 @@ export class Cells {
       this.runs!.set(typeof x, run)
     }
     if (!run) return undefined
-    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) < 0)
+    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) <= 0)
+    if (k < run.at.length && compare(run.best[k], x) === 0) return run.at[k]
     return k ? run.at[k - 1] : -1
   }
 

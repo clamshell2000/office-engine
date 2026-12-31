@@ -50,8 +50,8 @@ function findRegex({ list }: Line, x: Value, last: boolean): number {
 }
 
 /**
- * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: last
- * value >= x (descending). Values of another type are skipped, as Excel does.
+ * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: the
+ * first value equal to x, else the last one above it (descending). Values of another type are skipped, as Excel does.
  */
 function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): number {
   if (dir === 1) return kept?.ready() ? kept.upTo(x, n) : halves(list, x, n)
@@ -61,7 +61,9 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    if (compare(v, x) < 0) break
+    const c = compare(v, x)
+    if (c === 0) return i
+    if (c < 0) break
     best = i
   }
   return best
