@@ -14,6 +14,7 @@ import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
 import { desc, kid, kids, num, textOf, type XEl } from '../xml'
+import { MAX_DAYS } from './chart-axes'
 import { formatText, formatValue, isDateFormat } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
@@ -1342,6 +1343,13 @@ function layoutOf(el: XEl | undefined): ChartLayout | undefined {
   return { x, y, w, h, target: val(kid(m, 'layoutTarget')) === 'inner' ? 'inner' : 'outer' }
 }
 
+/** whether each value of the series has a date to stand at, and the dates are no further apart than an axis goes */
+function placedBy(dates: (number | null)[], series: ChartSeries[]): boolean {
+  const given = dates.filter((d) => d !== null)
+  const far = given.reduce((a, d) => Math.max(a, d), -Infinity) - given.reduce((a, d) => Math.min(a, d), Infinity)
+  return far < MAX_DAYS && series.every((s) => s.values.every((v, i) => v === null || (dates[i] ?? null) !== null))
+}
+
 /** the charts drawn over dates */
 const TIMED = new Set<ChartType>(['bar', 'line', 'area', 'stock'])
 
@@ -1481,11 +1489,13 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   }
   // An automatic axis is one of dates where the categories of its first series are dates, be they another's that it
   // shares. (A table of values under the plot has a column for each category, not for each day; a label on every n-th
-  // category says nothing of days.)
+  // category says nothing of days. Where a value has no date, as those a later series has more of, all stay beside
+  // each other.)
   if (!kid(plot, 'dTable'))
     for (const a of axes.filter((a) => a.auto)) {
       const on = groups.filter((g) => g.axIds[0] === a.id && TIMED.has(g.type)).flatMap((g) => g.series)
-      if (!on.some((s) => s.dated && s.catValues === on[0].catValues)) continue
+      const dates = on[0]?.catValues
+      if (!dates || !on.some((s) => s.dated && s.catValues === dates) || !placedBy(dates, on)) continue
       a.kind = 'date'
       delete a.skip
     }

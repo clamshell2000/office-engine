@@ -17,7 +17,7 @@ import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
-import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
+import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
 import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
 
@@ -813,7 +813,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const [before, after] = (['backward', 'forward'] as const).map((side) =>
     Math.min(MAX_FORECAST, Math.ceil(highest([0, ...catGroups.flatMap((g) => g.series.flatMap((s) => (s.trends ?? []).map((t) => (t.type === 'movingAvg' ? 0 : t[side]))))]))),
   )
-  const span = byDate ? Math.max(1, Math.min(100_000, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
+  const span = byDate ? Math.max(1, Math.min(MAX_DAYS, unitOf(d1, unit, m.date1904) - u0 + 1)) : n
   const units = before + span + after
   const bandOf = (k: number) => {
     const d = byDate ? dates![k] : null

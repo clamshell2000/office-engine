@@ -443,8 +443,23 @@ describe('an automatic axis of categories (#1611)', () => {
     expect(await same(ranged([null, null, null, null, null, null], 'mmm yy'))).toBe(true)
     expect(await same(ranged(STOCK, 'mmm yy'), '<c:auto val="0"/>')).toBe(true)
     expect(await same(ranged([0.25, 1, 1.5, 2.6, 2.7, 3.9], '[h]:mm'))).toBe(true)
-    // (a blank among dates is no other category)
-    expect(await same(ranged([46027, null, 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(false)
+  })
+
+  test('nor is a point put where it could not be seen: each value needs a date, and the dates a span the axis has', async () => {
+    const kinds = async (series: string, extra = AUTO, tag = 'catAx') => (await model(chart(line(series) + axis(tag, 1, 2, 'b', extra) + value))).axes[0].kind
+    const S = (i: number, xs: (number | null)[], ys: (number | null)[]) => ser(i, 'S', ys as number[], { cats: ranged(xs, 'mmm yy') })
+    const three = STOCK.slice(0, 3)
+    expect(await kinds(S(0, STOCK, [1, 2, 3, 4, 5, 6]) + S(1, three, [1, 2, 3]))).toBe('date')
+    // a plan for six months beside three months of results
+    expect(await kinds(S(0, three, [1, 2, 3]) + S(1, STOCK, [1, 2, 3, 4, 5, 6]))).toBe('cat')
+    // an empty date with a value, and without one
+    const blank = [46027, null, 46083, 46118]
+    expect(await kinds(S(0, blank, [1, 2, 3, 4]))).toBe('cat')
+    expect(await kinds(S(0, blank, [1, null, 3, 4]))).toBe('date')
+    // the year 3011, typed for 2011
+    expect(await kinds(S(0, [40798, 40799, 406042], [1, 2, 3]))).toBe('cat')
+    // an axis that the file says is one of dates stays one
+    expect(await kinds(S(0, blank, [1, 2, 3, 4]), '', 'dateAx')).toBe('date')
   })
 
   test('it follows the cells', async () => {
