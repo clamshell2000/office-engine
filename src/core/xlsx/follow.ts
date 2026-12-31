@@ -24,7 +24,7 @@ import { byTop, originOf } from './cond-area'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode, xText } from '../raw'
-import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type MoveOp } from './formula'
+import { columnRenamer, dropSheetInFormula, growRanges, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type GrowOp, type MoveOp } from './formula'
 import { runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -118,6 +118,8 @@ export type Transform =
   | { kind: 'sort'; sheet: string; range: Range; to: number[] }
   /** columns of tables renamed or gone, tables gone: what names them follows (see `columnRenamer`) */
   | { kind: 'columns'; renames: ColumnRename[] }
+  /** a table took rows in at its end, or gave them back: the ranges over whole columns of it end where it ends (see `growRanges`) */
+  | { kind: 'grow'; op: GrowOp }
 
 /**
  * How an element is on its cells, which is what decides whether it follows a move or a sort:
@@ -168,7 +170,8 @@ export interface Piece {
 
 /** what the walk asks of a change. `home`: the sheet that holds what is asked about, as it is called before the change */
 export interface Rewrite {
-  formula(text: string, home: string): string
+  /** `at`: the cell the formula is written for, where it is one of a cell */
+  formula(text: string, home: string, at?: { r: number; c: number }): string
   /** the text of a defined name, whose relative parts are not cells (`shiftName`) */
   name(text: string): string
   /**
@@ -506,6 +509,16 @@ export function rewriteFor(t: Transform): Rewrite {
     case 'columns': {
       const rename = columnRenamer(t.renames)
       same.formula = (text) => rename(text)
+      return same
+    }
+    case 'grow': {
+      const { op } = t
+      same.formula = (text, home, at) => growRanges(text, op, home, at)
+      // (the relative parts of a defined name say how far from the cell that uses it)
+      same.name = (text) => growRanges(text, op, '', undefined, true)
+      same.place = (areas, home, kind) => [as(home, areas, (f) => growRanges(f, op, home, undefined, kind === 'rule'))]
+      // (a link leads to the cells it named)
+      same.location = (text) => text
       return same
     }
     case 'sort': {
@@ -927,7 +940,8 @@ function setSection(nodes: RChild[], name: string, entries: RNode[], prefix: str
     }
     holder.c = entries
     holder.self = false
-    if (getAttr(holder, 'count') !== undefined) setAttr(holder, 'count', String(entries.length))
+    // (the list of tables says it wherever a table was put, so that every copy of a room writes the same)
+    if (getAttr(holder, 'count') !== undefined || name === 'tableParts') setAttr(holder, 'count', String(entries.length))
     put = [holder]
   }
   rest.splice(to, 0, ...put)
@@ -1181,6 +1195,8 @@ function namedBy(s: TailOf): Named {
  */
 function concerns(named: Named, sheet: string, t: Transform): boolean {
   if (t.kind === 'sort') return sameName(sheet, t.sheet) && some(named.on, (g) => meets(g, t.range))
+  // (rows inserted there before may count as named already: see `carried`)
+  if (t.kind === 'grow') return some(named.refs, (x) => x.g.r1 >= Math.min(t.op.from, t.op.to) && sameName(x.sheet ?? sheet, t.op.sheet))
   if (t.kind !== 'move') return true
   const m = t.move
   const from: Range = { r0: m.r0, c0: m.c0, r1: m.r1, c1: m.c1 }
@@ -1367,7 +1383,7 @@ export async function followChange(
     return e
   }
   for (const s of sheets) {
-    if (t.kind === 'move' || t.kind === 'sort') {
+    if (t.kind === 'move' || t.kind === 'sort' || t.kind === 'grow') {
       if (!concerns(namedBy(s), s.name, t)) continue
     } else {
       // (a sheet that is not the one the change is made on nor names it says nothing about it)
@@ -1427,7 +1443,7 @@ export async function followChange(
 }
 
 /** what takes `edits` back (`which` 'prev') or makes them again */
-export const turned = (edits: SectionEdit[], which: 'prev' | 'next'): SectionEdit[] => (which === 'next' ? edits : edits.map((e) => ({ ...e, changes: inverted(e.changes) })))
+export const turned = (edits: SectionEdit[], which: 'prev' | 'next'): SectionEdit[] => (which === 'next' ? edits : edits.map((e) => ({ ...e, changes: inverted(e.changes) })).reverse())
 
 /** the sheet of `s` without the entries of `<tableParts>` that name the relationships `ids`: its tables are gone */
 export function dropTableParts(s: TailOf, ids: Set<string>): SectionEdit[] {
@@ -1583,13 +1599,13 @@ async function editParts(pkg: OpcPackage, paths: Iterable<string>, fn: (xml: str
 }
 
 /** the defined names of the workbook part, each rewritten by `fn` */
-function definedNames(xml: string, fn: (f: string) => string): string {
+function definedNames(xml: string, fn: (f: string, name: string) => string): string {
   if (!xml.includes('definedName')) return xml
   const nodes = parseRaw(xml)
   let changed = false
   for (const n of kidsOf(kidOf(rootEl(nodes), 'definedNames'), 'definedName')) {
     const f = decodeX(textContent(n))
-    const g = fn(f)
+    const g = fn(f, getAttr(n, 'name') ?? '')
     if (g === f) continue
     n.c = [escText(xText(g))]
     changed = true
@@ -1617,7 +1633,7 @@ export interface FollowedParts {
 }
 
 /** takes `paths` out of the package, with what only they held up: every part that changed for it, as it was and is */
-async function dropParts(pkg: OpcPackage, paths: string[]): Promise<PartEdit[]> {
+export async function dropParts(pkg: OpcPackage, paths: string[]): Promise<PartEdit[]> {
   const plan = await pkg.planRemoval(paths)
   const touched = [...plan.dropped, ...plan.dropped.map(relsPathFor), ...plan.referrers.map((r) => relsPathFor(r.part)), '[Content_Types].xml']
   const had = await Promise.all([...new Set(touched)].filter((p) => pkg.has(p)).map(async (path) => ({ path, prev: await pkg.text(path) })))
@@ -1656,7 +1672,8 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   if (t.kind === 'sort') return found
   const rw = rewriteFor(t)
   const formula = (f: string) => rw.formula(f, '')
-  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, rw.name))))
+  // (the names Excel keeps for itself, a print area, are no ranges of a formula: a table that grows does not take them along)
+  if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, (f, name) => (t.kind === 'grow' && name.startsWith('_xlnm.') ? f : rw.name(f))))))
   parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => {
     const next = chartFormulas(xml, formula)
     return t.kind === 'rename' ? pivotSource(next, t.from, t.to) : next
@@ -1680,7 +1697,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
         if (t.kind === 'move' && carried?.has(rel.target)) return movedTable(xml, t.move)
         // (a row inserted above the first one takes that place: the column formula is written for it as before)
         const anchored = shift && ((f: string) => shiftFormula(f, { sheet: (t as { sheet: string }).sheet, formulaSheet: s.name, ...shift, fixed: true }))
-        const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found, anchored)
+        const next = followTable(xml, shift, (f, name, at) => (rename ? rename(f, name) : rw.formula(f, s.name, at)), found, anchored)
         if (next !== null) return next
         dropped.push(rel.target)
         found.removed.push({ path: s.path, id: rel.id })
@@ -1732,7 +1749,9 @@ export function partPatch(e: PartEdit): PartPatch {
   }
   for (let i = 0; i < a.length; i++) {
     const [p, q] = [count(na, a[i - 1] ?? '', a[i]), count(nb, a[i - 1] ?? '', b[i])]
-    if (a[i] !== b[i]) out.edits.push([a[i - 1] ?? '', a[i], b[i], p, q])
+    // (a hidden name that went to another sheet with its table: its sheet is a number, which another has once sheets are put
+    // in or moved. It follows its table wherever a change puts that, see `fitQueryTables`)
+    if (a[i] !== b[i] && !/^<(?:[\w.-]+:)?definedName\b/.test(a[i])) out.edits.push([a[i - 1] ?? '', a[i], b[i], p, q])
   }
   return out
 }
@@ -1801,7 +1820,7 @@ function movedTable(xml: string, m: MoveOp): string {
  * columns of its sheet (`s`): its range, filter and sort move; a header or totals row deleted is one it has no more;
  * columns inserted in it or deleted from it are its own. Null: none of its cells is left.
  */
-function followTable(xml: string, s: Shift | undefined, formula: (text: string, table: string) => string, found: FollowedParts, anchored?: (text: string) => string): string | null {
+function followTable(xml: string, s: Shift | undefined, formula: (text: string, table: string, at?: { r: number; c: number }) => string, found: FollowedParts, anchored?: (text: string) => string): string | null {
   const nodes = parseRaw(xml)
   const table = rootEl(nodes)
   const ref = table && getAttr(table, 'ref')
@@ -1821,13 +1840,13 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
   // (formulas of a column are written for its first row of data: with that row gone, for the first one left)
   const first = at.r0 + (header ? 1 : 0)
   const skip = s?.axis === 'row' && deleted(first) ? s.at - s.delta - first : 0
-  for (const col of cols) {
+  for (const [i, col] of cols.entries()) {
     for (const f of kidsOf(col)) {
       const kind = local(f.q)
       if (kind !== 'calculatedColumnFormula' && kind !== 'totalsRowFormula') continue
       const was = decodeX(textContent(f))
       const from = kind === 'calculatedColumnFormula' && skip ? translateFormula(was, skip, 0) : was
-      const now = kind === 'calculatedColumnFormula' && anchored && s?.axis === 'row' && s.delta > 0 && s.at === first ? anchored(from) : formula(from, name)
+      const now = kind === 'calculatedColumnFormula' && anchored && s?.axis === 'row' && s.delta > 0 && s.at === first ? anchored(from) : formula(from, name, kind === 'calculatedColumnFormula' ? { r: first, c: at.c0 + i } : undefined)
       if (now === was) continue
       f.c = [escText(xText(now))]
       changed = true
@@ -1842,7 +1861,15 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
       setAttr(table, 'headerRowCount', '0')
       table.c = table.c.filter((c) => !(isNode(c) && local(c.q) === 'autoFilter'))
     }
-    if (totals && deleted(at.r1)) table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+    if (totals && deleted(at.r1)) {
+      table.a = table.a.replace(/\s+totalsRowCount\s*=\s*("[^"]*"|'[^']*')/, '')
+      // (as Excel does, what the columns say of it goes with it: a copy whose file was not saved since a total was typed says less of it)
+      for (const c of cols) {
+        for (const attr of ['totalsRowLabel', 'totalsRowFunction']) setAttr(c, attr, undefined)
+        c.c = c.c.filter((k) => !(isNode(k) && local(k.q) === 'totalsRowFormula'))
+        c.self = !c.c.length
+      }
+    }
   } else if (list && cols.length === at.c1 - at.c0 + 1) {
     const P = prefixOf(table.q)
     if (s.delta > 0 && s.at > at.c0 && s.at <= at.c1) {

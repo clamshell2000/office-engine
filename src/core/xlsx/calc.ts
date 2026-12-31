@@ -49,6 +49,7 @@ type Span = { sheet: number; r0: number; r1: number }
 const SUBTOTAL = /(?:^|[^A-Za-z0-9_.])(?:SUBTOTAL|AGGREGATE)\s*\(/i
 const AGGREGATE = /(?:^|[^A-Za-z0-9_.])_xlfn\.AGGREGATE\s*\(/i
 
+const meets = (a: Merge, b: Merge) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0
 const idOf = (sheet: number, key: number) => `${sheet}:${key}`
 const at = (id: Id) => {
   const i = id.indexOf(':')
@@ -447,6 +448,8 @@ export class Calc {
   private spilt: { sheet: number; key: number }[] = []
   /** the defined names, parsed (null: text that is not a formula) */
   private nameAsts = new Map<string, Ast | null>()
+  /** the names local to a sheet there are or were since the file was opened, each with its sheet (see `lost`) */
+  private known = new Set<string>()
   /** those of them with relative parts, which move with the cell that uses the name */
   private relative = new Set<Ast>()
 
@@ -476,7 +479,25 @@ export class Calc {
   namesChanged() {
     this.nameAsts.clear()
     this.relative.clear()
+    for (const [name, list] of this.wb.names) for (const d of list) if (d.local !== undefined) this.known.add(`${name} ${this.wb.sheets[d.local]?.name}`)
     if (this.indexed) this.invalidate()
+  }
+
+  /**
+   * Whether the formula of a cell reads a name that was there and is not any more (one of a query's cells, cut to
+   * another sheet): the value it has was computed here, and is none the file gave.
+   */
+  private lost(sheet: number, key: number): boolean {
+    const a = this.ast(sheet, key)
+    return !!a && namesIn(a).some((n) => {
+      if (n.call || n.name.includes('[')) return false
+      const on = n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet
+      const of = this.wb.sheets[on]?.name
+      const name = n.name.toLowerCase()
+      // (a name of another workbook is none of these; one that is there and says nothing that reads is there)
+      if (of === undefined || this.wb.names.get(name)?.some((d) => d.local === undefined || d.local === on)) return false
+      return this.known.has(`${name} ${of}`)
+    })
   }
 
   /**
@@ -970,8 +991,13 @@ export class Calc {
     return out
   }
 
-  /** whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or is merged */
+  /**
+   * Whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or
+   * is merged, or is a table's (no spill fits in a table, not even from its own cell over empty ones: Excel shows
+   * #SPILL! too, and takes a file where one did for damaged).
+   */
   private obstructed(sheet: number, d: SheetData, id: Id, key: number, want: Merge, prev: Merge | undefined): boolean {
+    if (this.inTable(sheet, want)) return true
     for (const m of d.merges) if (m.r1 >= want.r0 && m.r0 <= want.r1 && m.c1 >= want.c0 && m.c0 <= want.c1) return true
     const others = this.filledBy.size > 0
     for (let r = want.r0; r <= want.r1; r++) {
@@ -1002,6 +1028,13 @@ export class Calc {
       }
     }
     return false
+  }
+
+  /** whether a table has cells of `area` */
+  private inTable(sheet: number, area: Merge): boolean {
+    if (!this.wb.tables.length) return false
+    const on = this.wb.sheets[sheet]?.name
+    return this.wb.tables.some((t) => t.sheet === on && meets(t, area))
   }
 
   /**
@@ -1888,7 +1921,7 @@ export class Calc {
       return
     }
     // nothing in the formula caught the error of what it could not have: the value there is says more
-    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key)) return
+    if (v instanceof FormulaError && missed?.has(v.code) && cached(d, key) && !this.lost(sheet, key)) return
     // a function this engine does not have, a defined name: the value the file holds is the best there is. One the
     // engine computed in its place (#NAME?) would be saved over it, and read by what does not compute for itself.
     if (v === undefined) {
@@ -3103,8 +3136,11 @@ export class Calc {
           if (this.blockedAt.get(sheet)?.has(key)) continue
           const row = d.rows[Math.floor(key / MAX_COL)]
           const i = row ? colAt(row, key % MAX_COL) : 0
+          // (one a version before let spill in a table)
+          const area = d.arrays.get(key)
+          if (area && this.inTable(sheet, area)) again.push({ sheet, key })
           // (#SPILL!, or a lone 0: what a circle through its spill leaves)
-          if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
+          else if (row && row[i] === key % MAX_COL && ((row[i + 1] === T_ERR && row[i + 2] === '#SPILL!') || (zeroAt(d, key) && !d.arrays.has(key)))) again.push({ sheet, key })
         }
       }
     }

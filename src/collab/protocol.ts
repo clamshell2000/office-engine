@@ -447,8 +447,21 @@
  *   phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in columns of a
  *   .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a copy of
  *   before (each copy converts the upload itself)
+ * - 161: in a workbook, a table that takes the rows typed or pasted under it takes them into the ranges over its columns,
+ *   too: those of formulas, names, charts, rules and lists (`SUM(B2:B5)`). A formula that would read itself then is a
+ *   total, and no row of the table. Cut cells put over part of a range are taken out of it, as in Excel, and Undo of a cut
+ *   gives each reference back by itself. A copy of before leaves the ranges, takes the total for a row, or gives other
+ *   references back.
+ *   A value in the totals row of a table is saved as the formula Excel wants there, marked so that it is read back as the
+ *   value: a copy of before that joins from such a snapshot holds a formula where the others hold a value.
+ *   A dynamic array formula fills no cells of a table, as in Excel: #SPILL! there, where one of before gives values.
+ *   Blanks in the brackets of a structured reference that are of no name (`Stock[ Qty ]`) are not held in a formula.
+ *   What a table filled from outside (by a query, from XML) says of its columns, and the name of the cells the query
+ *   fills, which a formula may read, are brought up to date when the workbook is opened and by each operation that
+ *   changes or moves the table, no more as it is saved: one with none of those columns left takes in what is typed
+ *   beside it. The name goes to another sheet with a table cut to it, where a copy of before leaves it
  */
-export const OPS_REV = 160
+export const OPS_REV = 161
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -466,7 +479,14 @@ export const MARKDOWN_REV = 111
 /** the same for a Markdown file with HTML in it (`OpenResult.readHtml`), which opens as another document since */
 export const MARKDOWN_HTML_REV = 138
 
-/** the same for the document a Mermaid, PlantUML or DOT file opens as */
+/**
+ * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
+ * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
+ * paragraphs. To raise with every change to which texts are drawn.
+ */
+export const DRAWN_REV = 138
+
+/** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
 
 /** the same for the document an HTML file opens as */
@@ -484,9 +504,19 @@ export const CSV_REV = 107
  */
 export const DATES_REV = 129
 
-/** what a client that edits this document needs of the operations a room holds (0: any) */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; dateColumns?: string } | undefined): number =>
-  info?.dateColumns ? DATES_REV : info?.readAnew ? CSV_REV : info?.readHtml ? MARKDOWN_HTML_REV : info?.imported === 'markdown' ? MARKDOWN_REV : info?.imported === 'mermaid' || info?.imported === 'plantuml' || info?.imported === 'graphviz' ? DIAGRAM_REV : info?.imported === 'html' && info.kind === 'docx' ? HTML_REV : 0
+/** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+  const from = info?.imported
+  return Math.max(
+    info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
+    info?.dateColumns ? DATES_REV : 0,
+    info?.readAnew ? CSV_REV : 0,
+    info?.readHtml ? MARKDOWN_HTML_REV : 0,
+    from === 'markdown' ? MARKDOWN_REV : 0,
+    from === 'graphviz' ? DIAGRAM_REV : 0,
+    from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,
+  )
+}
 
 export interface UserInfo {
   /** stable user id (optional, for the host app) */
