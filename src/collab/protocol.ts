@@ -399,13 +399,18 @@
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
  *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
- * - 150: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
+ * - 150: functions of loans, bonds, depreciation and dates give what Excel gives in more cases (`PRICE` with actual days,
+ *   `ACCRINT`, bonds with an odd first or last period, `IPMT` at a high rate, `DDB`, `AMORDEGRC`, `DATEDIF` with "YD",
+ *   `DAY` just before midnight), and #NUM! or #VALUE! where a date is not filled in or a holiday is none: a copy of before
+ *   computes other values. A fill takes a cell that only shows a result of an array formula in another cell for an
+ *   empty one: a copy of before writes the value
+ * - 151: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
  *   where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and dashes; in an
  *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
  *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
  *   before (each copy converts the upload itself)
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
