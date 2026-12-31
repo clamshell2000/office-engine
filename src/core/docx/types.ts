@@ -551,6 +551,8 @@ export interface Paragraph {
    * so it takes no line (`markOnly`; set in the body only, and not where the file asks for a line: w:splitPgBreakAndParaMark)
    */
   mark?: boolean
+  /** a part after a break its paragraph begins with: the space above the paragraph is above this part */
+  leads?: boolean
   /** its mark and all its runs are hidden, as read: it takes no place (`goneParagraph`) */
   gone?: boolean
   /**
@@ -560,6 +562,8 @@ export interface Paragraph {
   end?: TrackMark
   /** paragraph id (editable paragraphs only); split parts share it */
   pid?: number
+  /** in the PDF layout: something hidden, left out of it, stands before this one, which begins a page or ends a section */
+  behind?: boolean
   /** the bookmarks that start in the paragraph (links and PAGEREF fields of the PDF layout point at them) */
   bm?: string[]
   /** for each of `bm`, the run of the paragraph it stands before (left out when all stand before the first) */
@@ -1115,8 +1119,13 @@ export interface DocxMeta {
   addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (w:doNotExpandShiftReturn); absent: it is, in the PDF as in Word */
   breakShort?: boolean
-  /** the PDF makes the spaces of a justified line a little narrower for one more word, as Word does from 2013 on (compatibilityMode 15) */
-  tighten?: boolean
+  /** text columns that a continuous section break ends are not balanced (w:noColumnBalance) */
+  unbalanced?: boolean
+  /**
+   * laid out as Word does from 2013 on (compatibilityMode 15): the PDF makes the spaces of a justified line a little narrower
+   * for one more word, and what stands at the top of a page follows its rules (`dropsSpace`, `flatEnd`)
+   */
+  modern?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */

@@ -1329,11 +1329,14 @@ describe('balanced columns', () => {
     const body = many(10) + `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect(12240, 15840, 1440, '<w:cols w:num="2" w:space="720"/>')}</w:sectPr></w:pPr></w:p>` + para('after')
     const [page] = await layout(body, { sectPr: `<w:type w:val="continuous"/>${sect()}` })
     const t = (s: string) => texts(page.items).find((x) => x.text === s)!
-    // ten lines and the empty paragraph holding the break: six in the first column, five in the second
-    expect(t('p7').y).toBeCloseTo(t('p1').y)
-    expect(t('p7').x).toBeCloseTo(96 + 288 + 48)
+    // ten lines, five in each column: the empty paragraph holding the break has none
+    expect(t('p6').y).toBeCloseTo(t('p1').y)
+    expect(t('p6').x).toBeCloseTo(96 + 288 + 48)
     expect(t('after').x).toBe(96)
-    expect(t('after').y).toBeCloseTo(t('p6').y + 16)
+    expect(t('after').y).toBeCloseTo(t('p5').y + 16)
+    // (not where the file says so: they are filled one after the other)
+    const [plain] = await layout(body, { sectPr: `<w:type w:val="continuous"/>${sect()}`, settings: '<w:compat><w:noColumnBalance/></w:compat>' })
+    expect(texts(plain.items).filter((x) => /^p\d/.test(x.text)).every((x) => x.x === 96)).toBe(true)
   })
 
   /** a paragraph of `n` lines, "A1" to "An" */
@@ -1365,9 +1368,9 @@ describe('balanced columns', () => {
     // a paragraph of three lines is not cut at all
     expect(await columns(lines('A', 3) + lines('B', 3) + lines('C', 3))).toEqual(['A1-3 B1-3', 'C1-3'])
     // neither its first line alone at the bottom, nor its last at the top
-    expect(await columns(lines('A', 3) + lines('B', 4))).toEqual(['A1-3 B1-2', 'B3-4'])
+    expect(await columns(lines('A', 3) + lines('B', 6))).toEqual(['A1-3 B1-2', 'B3-6'])
     expect(await columns(lines('A', 1) + lines('B', 4) + lines('C', 1))).toEqual(['A1 B1-2', 'B3-4 C1'])
-    expect(await columns(lines('A', 9), 3)).toEqual(['A1-4', 'A5-7', 'A8-9'])
+    expect(await columns(lines('A', 9), 3)).toEqual(['A1-3', 'A4-6', 'A7-9'])
     // without the rule every line goes where the columns are shortest
     const off = '<w:widowControl w:val="0"/>'
     expect(await columns(lines('A', 3) + lines('B', 3, off) + lines('C', 3))).toEqual(['A1-3 B1-2', 'B3 C1-3'])
@@ -1376,10 +1379,10 @@ describe('balanced columns', () => {
   test('a balanced column keeps lines together, and a heading with what comes after it (#862)', async () => {
     expect(await columns(lines('A', 2) + lines('B', 6, '<w:keepLines/>'))).toEqual(['A1-2', 'B1-6'])
     expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + lines('B', 3))).toEqual(['A1-3', 'H1 B1-3'])
-    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3']]))).toEqual(['A1-3 H1 r1', 'r2-3'])
+    expect(await columns(lines('A', 3) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2'], ['r3'], ['r4'], ['r5']]))).toEqual(['A1-3 H1 r1', 'r2-5'])
     expect(await columns(lines('A', 4) + lines('H', 1, '<w:keepNext/>') + table([['r1'], ['r2']]))).toEqual(['A1-4', 'H1 r1-2'])
     // (a page has room for 54 lines: what is longer than a column is cut, as between pages)
-    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-36', 'A37-70'])
+    expect(await columns(lines('A', 70, '<w:keepLines/>'))).toEqual(['A1-35', 'A36-70'])
     expect(await columns(Array.from({ length: 70 }, (_, i) => lines(`K${String.fromCharCode(65 + (i % 26))}`, 1, '<w:keepNext/>')).join('')).then((c) => c.length)).toBe(2)
   })
 })
@@ -2648,6 +2651,14 @@ describe('what a layout holds is bounded', () => {
     // (NUMPAGES is shown by a second pass: the two passes together are twice what the pages hold)
     expect((await layoutLimited(body, parts, Math.ceil(total * 1.3))).length).toBe(16)
     await expect(layoutLimited(body, parts, Math.floor(total * 0.8))).rejects.toThrow('drawing units')
+  })
+
+  test('a page that a section takes back is not counted, nor the one before it twice', async () => {
+    const parts: DocxParts = { sectPr: sect(WIDE) }
+    const body = `${leaderLine().repeat(10)}${breaks(1)}<w:p><w:pPr><w:sectPr>${parts.sectPr}</w:sectPr></w:pPr></w:p>`.repeat(15)
+    const all = await layoutLimited(body, parts, 1e9)
+    expect(all.length).toBe(16)
+    expect((await layoutLimited(body, parts, Math.ceil(unitsOf(all) * 1.3))).length).toBe(16)
   })
 
   test('the glyphs of tab leaders are counted', async () => {

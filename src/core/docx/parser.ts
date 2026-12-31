@@ -167,6 +167,8 @@ export interface ParaRecord {
   markRs?: RunStyle
   /** it takes no place, hidden whole (`goneParagraph`): it takes no number */
   gone?: boolean
+  /** it is empty and ends a section: it has no number, and is not counted */
+  ends?: boolean
   /** the references to footnotes and endnotes in it, in order */
   notes?: NoteMark[]
   /** the runs in a tracked change that show nothing, or may, and that something is made of: hidden ones, those of a page number */
@@ -915,7 +917,9 @@ export class Converter {
     }
     // (a paragraph whose mark is hidden takes its number once it is known that something of it shows)
     const first = cur
-    if (!markRs.vanish) numberIt()
+    // (nor is it known yet of one that ends a section whether it is empty; one with a text box is not)
+    const late = !!markRs.vanish || (!!d.sectPr && !descAll(el, 'txbxContent').length)
+    if (!late) numberIt()
     const rec: ParaRecord = {
       layer,
       num: numPr && numPr.numId !== '0' ? numPr : undefined,
@@ -997,9 +1001,11 @@ export class Converter {
       last: () => cur.runs[cur.runs.length - 1],
       pageBreak: (br) => {
         // (the paragraph goes on in the next column: no first line, and no space above it)
-        const { before: _before, indFirst: _indFirst, ...rest } = ps
-        const on = br.col ? rest : ps
-        cur = { t: 'p', ps: on, runs: [], markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
+        const { before, indFirst: _indFirst, ...rest } = ps
+        // (the space above a paragraph that begins with a break goes with its text)
+        const leads = this.columns && !this.boxDepth && !cur.runs.length && (parts.length === 1 || !!cur.leads)
+        const on = br.col ? { ...rest, ...(leads && before !== undefined ? { before } : {}) } : ps
+        cur = { t: 'p', ps: on, runs: [], ...(leads ? { leads } : {}), markSz: markLook.sz, markFont: markLook.font, pb: true, sid, ...(code !== undefined ? { code } : {}), ...(br.src || br.tc || br.lk || br.cm || br.col ? { br } : {}) }
         if (pid !== undefined) cur.pid = pid
         parts.push(cur)
       },
@@ -1011,7 +1017,11 @@ export class Converter {
       if (parts.length === 1 && !first.pb && first.runs.every(drawsNothing) && !(forced && !first.runs.length)) {
         first.gone = rec.gone = true
         delete first.marker
-      } else {
+      }
+    }
+    if (late && !rec.gone) {
+      if (d.sectPr && parts.length === 1 && !first.runs.length) rec.ends = true
+      else {
         numberIt()
         rec.lst = first.lst
         rec.marker = first.marker
@@ -1048,7 +1058,10 @@ export class Converter {
     // (a page break that ends its paragraph leaves its mark alone behind it)
     // (of the body: not in a table cell, which has its layer, or a text box; headers and notes have their own converter)
     // (behind a column break it takes a line of the new column)
-    if (parts.length > 1 && !cur.runs.length && this.markFree && !cur.br?.col && !layer && !this.boxDepth) cur.mark = true
+    if (parts.length > 1 && !cur.runs.length && this.markFree && !cur.br?.col && !layer && !this.boxDepth) {
+      cur.mark = true
+      delete cur.leads
+    }
     for (const p of parts) {
       if (rec.ro) p.ro = true
       out.push(p)
@@ -2237,7 +2250,6 @@ export class DocxDocument {
     await doc.readDiagrams(mainPath, rels)
     if (settings) {
       const on = (e: XEl | undefined) => !!e && e.a.val !== '0' && e.a.val !== 'false' && e.a.val !== 'off'
-      doc.splitMark = on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.evenOdd = on(kid(settings, 'evenAndOddHeaders'))
       doc.trackRevisions = on(kid(settings, 'trackRevisions'))
       doc.protection = protectionOf(kid(settings, 'documentProtection'))
@@ -2251,7 +2263,10 @@ export class DocxDocument {
       doc.addSpace = on(path(settings, 'compat', 'doNotUseHTMLParagraphAutoSpacing'))
       doc.ulTrail = on(path(settings, 'compat', 'ulTrailSpace'))
       doc.breakShort = on(path(settings, 'compat', 'doNotExpandShiftReturn'))
-      doc.tighten = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
+      doc.modern = kids(kid(settings, 'compat'), 'compatSetting').some((e) => e.a.name === 'compatibilityMode' && num(e.a.val, 0)! >= 15)
+      // (Word 2013 and later do not go by these)
+      doc.unbalanced = !doc.modern && on(path(settings, 'compat', 'noColumnBalance'))
+      doc.splitMark = !doc.modern && on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2305,8 +2320,10 @@ export class DocxDocument {
   addSpace = false
   /** the file does not have a justified line that ends with a line break stretched (w:doNotExpandShiftReturn) */
   breakShort = false
+  /** the file has the columns before a continuous section break filled one after the other (w:noColumnBalance) */
+  unbalanced = false
   /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
-  tighten = false
+  modern = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2589,7 +2606,8 @@ export class DocxDocument {
       ...(this.ulTrail ? { ulTrail: true } : {}),
       ...(this.addSpace ? { addSpace: true } : {}),
       ...(this.breakShort ? { breakShort: true } : {}),
-      ...(this.tighten ? { tighten: true } : {}),
+      ...(this.unbalanced ? { unbalanced: true } : {}),
+      ...(this.modern ? { modern: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []
@@ -2856,7 +2874,7 @@ export class DocxDocument {
       if (!inf) return
       let next: ListMarker | undefined
       let lst: 'bullet' | 'number' | undefined
-      if (inf.num && !inf.gone) {
+      if (inf.num && !inf.gone && !inf.ends) {
         // (its look from the paragraph's mark as last converted: never the one it had, which another history gave it)
         const m = markerOf(this.numbering, inf.num, inf.markRs ?? {})
         if (m) {

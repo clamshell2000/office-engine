@@ -474,7 +474,8 @@
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
  * - 163: a page break or a column break in a table cell of a document is a character of its paragraph. It was none, and
- *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others
+ *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others.
+ *   And the empty paragraph that ends a section has no list number and is not counted
  */
 export const OPS_REV = 163
 

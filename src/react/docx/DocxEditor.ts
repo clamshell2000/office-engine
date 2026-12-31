@@ -4922,13 +4922,15 @@ export class DocxEditor implements RichHost<Paragraph> {
     const o = outOfInstruction(p.runs as RRun[], sel.f.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
     const [a, b] = this.carryOver([sel.f.pa], p, o, ...this.split(p, l, r, false))
-    if (this.tracking && !this.client.info?.imported) {
-      // (a property of the paragraph cannot say that somebody put the break in: it is written as Word writes one, in the
-      // text before a paragraph mark, both inserted, and any program can take it back)
-      const mark = this.mark()
-      const cut: Paragraph = { ...a, runs: [], marker: undefined, holds: undefined, pb: true, br: { tc: mark }, mark: true, end: mark, edited: true }
+    // (a property of the paragraph cannot say that somebody put the break in, and Word does not go by it on an empty
+    // paragraph that ends a section: there it is written as Word writes one, in the text before a paragraph mark. While
+    // changes are tracked both are inserted, and any program can take them back)
+    const ends = !r.length && this.st.blocks[Number(sel.f.pa) + 1]?.t === 'sect'
+    if ((this.tracking || ends) && !this.client.info?.imported) {
+      const tc = this.tracking ? this.mark() : undefined
+      const cut: Paragraph = { ...a, runs: [], marker: undefined, holds: undefined, pb: true, br: tc ? { tc } : {}, mark: true, ...(tc && { end: tc }), edited: true }
       const after = { a: { pa: shiftPa(sel.f.pa, 2), o: 0 }, f: { pa: shiftPa(sel.f.pa, 2), o: 0 } }
-      return void this.replace([sel.f.pa], [a, cut, { ...b, end: a.end ?? b.end }], after, { label: 'pagebreak', want: true, keep: [o, plen(r)], marked: true })
+      return void this.replace([sel.f.pa], [a, cut, tc ? { ...b, end: a.end ?? b.end } : b], after, { label: 'pagebreak', want: true, keep: [o, plen(r)], ...(tc && { marked: true }) })
     }
     const b2 = { ...b, pb: true, pd: { ...(b.pd ?? {}), pageBreak: true } }
     this.replace([sel.f.pa], [a, b2], { a: { pa: shiftPa(sel.f.pa, 1), o: 0 }, f: { pa: shiftPa(sel.f.pa, 1), o: 0 } }, { label: 'pagebreak', want: true, keep: [o, plen(r)] })
