@@ -152,7 +152,7 @@ export class PptxCollab implements Adapter<POp> {
         const ops = (a[1] as ShapeOp[]).map((o) => {
           const k = o.op === 'insert' && o.rid ? this.ridKey.get(`${slide}\n${o.rid}`) : undefined
           const x = o.op === 'insert' && k ? { ...o, rid: undefined, key: k.key, ...(k.media ? { media: k.media } : {}) } : o
-          return x.op === 'insert' || x.op === 'duplicate' || x.op === 'group' || x.op === 'paste' || x.op === 'layout' ? { ...x, id: newShapeId() } : x
+          return x.op === 'insert' || x.op === 'duplicate' || x.op === 'group' || x.op === 'paste' || x.op === 'layout' || x.op === 'delete' ? { ...x, id: newShapeId() } : x
         })
         return this.local({ t: 'shapes', id: this.id(), slide, ops }).then((r) => (r as PptxCollabResult).model)
       }

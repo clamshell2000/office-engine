@@ -415,8 +415,10 @@
  * - 154: the comparison of a filter that is kept as the file has it reads `~` as Excel does (`D~1*` lets D1 through, and
  *   `D~~1` D~~1), and one that asks for what is not a number lets that number kept as text through: a copy of before
  *   hides other rows, where it works them out itself
+ * - 155: in a presentation, Delete on a placeholder with something in it leaves the empty placeholder of the layout: a copy
+ *   of before takes the shape away
  */
-export const OPS_REV = 154
+export const OPS_REV = 155
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

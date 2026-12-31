@@ -2,8 +2,8 @@
  * Whether a presentation is one PowerPoint opens without offering to repair it, as far as an edit or a converter can
  * break that: on top of the package being closed (`package-closed.ts`), what each relationship id names is of the kind
  * its element takes, ids are unique, the lists of slides name slides there are, a preset shape has the adjust values of
- * its preset, a connector has a preset, and the children of the elements written here are in the schema's order. Each
- * problem is said in words; none: an empty list.
+ * its preset, a connector has a preset, every prefix is declared, and the children of the elements written here are in
+ * the schema's order. Each problem is said in words; none: an empty list.
  */
 import { strFromU8 } from 'fflate'
 import { PRESETS } from '../src/core/pptx/presets'
@@ -185,6 +185,23 @@ function partProblems(z: Unzipped, part: string): string[] {
   return out
 }
 
+/** the names of an XML text whose prefix nothing around them declares: another reader refuses the whole file for one */
+function undeclared(xml: string): string[] {
+  const out: string[] = []
+  const scopes: Set<string>[] = [new Set(['xml', 'xmlns'])]
+  for (const [, close, name, attrs, self] of xml.replace(/<!--[\s\S]*?-->|<\?[\s\S]*?\?>/g, '').matchAll(/<(\/?)([\w.:-]+)((?:\s+[\w.:-]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>/g)) {
+    if (close) {
+      scopes.pop()
+      continue
+    }
+    const names = [...attrs.matchAll(/([\w.:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map((m) => m[1])
+    const scope = new Set([...scopes[scopes.length - 1], ...names.filter((n) => n.startsWith('xmlns:')).map((n) => n.slice(6))])
+    for (const n of [name, ...names]) if (n.includes(':') && !scope.has(n.split(':')[0])) out.push(n)
+    if (!self) scopes.push(scope)
+  }
+  return out
+}
+
 /**
  * The problems of the animations of one part: a time node list without a node, a target that is no shape of the slide,
  * a paragraph past the end of its text, a build entry of no effect.
@@ -251,6 +268,7 @@ export function presentationProblems(z: Unzipped, original?: Unzipped): string[]
       if (end && !r.external && z[r.target] && !overrides.get(r.target)?.endsWith(end)) out.push(`${r.target}: the content type of a ${kind(r.type)} is ${overrides.get(r.target) ?? 'not said'}`)
     }
     out.push(...partProblems(z, part))
+    for (const name of undeclared(strFromU8(z[part]))) out.push(`${part}: nothing declares the prefix of ${name}`)
     if (/^ppt\/slides\/[^/]+\.xml$/.test(part)) out.push(...timingProblems(z, part))
   }
   return [...new Set(out)]
