@@ -763,6 +763,7 @@ export const zhCn: Strings = {
       empty: '没有可计算的内容：最后一个参数为空。',
       rc: 'C 和 R 表示列和行：不能用作名称。',
       big: '该数值超过了 Excel 允许的范围（9.99999999999999E+307）。',
+      small: '该数值比 Excel 允许的范围更接近 0（1E-309）。',
     },
     limitChars: '公式最多可以有 8,192 个字符，这是 Excel 的限制。',
     limitNest: '公式中的函数最多可以相互嵌套 64 层，这是 Excel 的限制。',

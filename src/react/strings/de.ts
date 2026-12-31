@@ -749,6 +749,7 @@ export const de: Strings = {
       empty: 'Es gibt nichts zu berechnen: Das letzte Argument ist leer.',
       rc: 'C und R bedeuten eine Spalte und eine Zeile: Sie können keine Namen sein.',
       big: 'Die Zahl ist größer, als Excel annimmt (9,99999999999999E+307).',
+      small: 'Die Zahl liegt näher an 0, als Excel annimmt (1E-309).',
     },
     limitChars: 'Eine Formel darf höchstens 8.192 Zeichen lang sein, Excels Grenze.',
     limitNest: 'Eine Formel darf höchstens 64 Funktionen ineinander verschachteln, Excels Grenze.',

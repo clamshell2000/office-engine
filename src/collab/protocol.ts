@@ -371,7 +371,11 @@
  *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
  * - 145: a paragraph pasted from a page keeps which way its text runs (`ParaDirty.bidi`), and one of an HTML file, of a
  *   block of HTML in a Markdown file and of HTML a document holds whole runs as the page says: a copy of before holds the
- *   document without that
+ *   document without that;
+ *   more formulas that Excel does not read are the text typed where they come by a paste or without being asked
+ *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, IFS with half a pair, 1E-310), and COUNTIF
+ *   over what REDUCE gives is a formula: a copy of before holds a formula where this one holds a text, and the other
+ *   way round
  */
 export const OPS_REV = 145
 

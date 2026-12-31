@@ -1001,6 +1001,7 @@ export const FAULT_MESSAGE = {
   empty: 'There is nothing to calculate: the last argument is empty.',
   rc: 'C and R mean a column and a row: they cannot be names.',
   big: 'The number is larger than Excel takes (9.99999999999999E+307).',
+  small: 'The number is closer to 0 than Excel takes (1E-309).',
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
