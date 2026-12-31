@@ -467,7 +467,10 @@
  *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
  *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
  *   is not. A text not drawn is another number of paragraphs than a picture, so older operations do not apply to the
- *   document of a file with such diagrams: see `DRAWN_REV`
+ *   document of a file with such diagrams: see `DRAWN_REV`.
+ *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
+ *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
+ *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
  */
 export const OPS_REV = 162
 
@@ -486,6 +489,9 @@ export const MARKDOWN_REV = 111
 
 /** the same for a Markdown file with HTML in it (`OpenResult.readHtml`), which opens as another document since */
 export const MARKDOWN_HTML_REV = 138
+
+/** the same for a Markdown file with a heading as the text of a list item (`OpenResult.itemHeads`): one paragraph since, two before */
+export const MARKDOWN_ITEM_REV = 162
 
 /**
  * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
@@ -513,13 +519,14 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
   const from = info?.imported
   return Math.max(
     info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
     info?.dateColumns ? DATES_REV : 0,
     info?.readAnew ? CSV_REV : 0,
     info?.readHtml ? MARKDOWN_HTML_REV : 0,
+    info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
     from === 'markdown' ? MARKDOWN_REV : 0,
     from === 'graphviz' ? DIAGRAM_REV : 0,
     from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,
