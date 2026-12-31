@@ -13,6 +13,7 @@ import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
 import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
+import { cased } from './chart-caps'
 
 type V3 = [number, number, number]
 
@@ -353,7 +354,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const showVal = !(valAxis?.deleted ?? false) && (valAxis?.labels ?? true)
   const showCat = !(catAxis?.deleted ?? false) && (catAxis?.labels ?? true)
   const showSer = rows > 1 && !!serAxis && !serAxis.deleted && serAxis.labels
-  const names = g.series.map((s) => s.name)
+  const names = g.series.map((s) => cased(s.name, serAxis?.text?.cap))
   let marks = 0
   for (const s of g.series) marks += s.values.length
   if ((surface ? (rows > 1 ? rows - 1 : 1) * (n - 1) : marks) > MAX_3D_MARKS) throw new Error(`a 3D chart of more than ${MAX_3D_MARKS} marks`)

@@ -10,6 +10,7 @@
  * (`numCache` / `strCache`) stand in. Colors are resolved here against the workbook's theme: the view gets CSS colors.
  * A chart of the newer chartex kinds (waterfall, treemap, ...) is in another part and has no model: it stays a placeholder.
  */
+import { capRuns, cased, type Caps } from './chart-caps'
 import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
@@ -49,6 +50,8 @@ export interface TextLook {
   color?: string
   /** a font the file names */
   font?: string
+  /** written in capitals, or in small ones (`none`: not so, whatever it stands under says) */
+  cap?: Caps
 }
 
 export interface LineLook {
@@ -415,6 +418,12 @@ const within = (v: number, lo: number, hi: number, def: number) => (Number.isFin
 const on = (el: XEl | undefined, def = false) => (el ? el.a.val === undefined || el.a.val === '1' || el.a.val === 'true' : def)
 const EMU_PER_PT = 12700
 
+/** a text of one look with its capitals (`cap`) put in */
+function capText(t: ChartText, cap: Caps | undefined): ChartText {
+  const text = cased(t.text, cap)
+  return { ...t, text, ...(cap === 'small' && text !== t.text ? { runs: t.text.split('\n').map((line) => capRuns({ text: line }, cap, t.size)) } : {}) }
+}
+
 /** the text of a title / rich text body, its size and look from the first run or the body's defaults */
 function richText(el: XEl | undefined, ctx: ColorCtx, defSize: number, defBold: boolean): ChartText | undefined {
   const rich = kid(kid(el, 'tx'), 'rich')
@@ -428,14 +437,17 @@ function richText(el: XEl | undefined, ctx: ColorCtx, defSize: number, defBold: 
   const look = runLook(list, ctx, defSize, defBold)
   const own = runLook(kid(kids(paras[0], 'r')[0], 'rPr'), ctx, 0, defBold)
   const mid = runLook(para, ctx, 0, defBold)
-  const runs = richRuns(rich, ctx)
+  const size = own.size || mid.size || look.size
+  const under = lookAt(list, ctx).cap
+  const saved = richRuns(rich, ctx)
+  const runs = saved.map((p) => p.flatMap(({ cap, ...r }) => capRuns(r, cap ?? under, r.size ?? size)))
   const looks = new Set(runs.flat().map((r) => `${r.size} ${r.bold} ${r.color} ${r.font}`))
   const font = lookAt(kid(kids(paras[0], 'r')[0], 'rPr'), ctx).font ?? lookAt(para, ctx).font
   return {
     ...(looks.size > 1 ? { runs } : {}),
     ...(font ? { font } : {}),
-    text,
-    size: own.size || mid.size || look.size,
+    text: saved.some((p) => p.some((r) => cased('a', r.cap ?? under) !== 'a')) ? runs.map((p) => p.map((r) => r.text).join('')).join('\n').trim() : text,
+    size,
     bold: own.boldGiven ?? mid.boldGiven ?? look.boldGiven ?? defBold,
     color: own.color ?? mid.color ?? look.color,
   }
@@ -459,7 +471,7 @@ function txLook(el: XEl | undefined, ctx: ColorCtx) {
   const rPr = kid(kid(kids(kid(el, 'txPr'), 'p')[0], 'pPr'), 'defRPr')
   if (!rPr) return undefined
   const { size, bold, color } = runLook(rPr, ctx, 0, false)
-  return { size, bold, color }
+  return { size, bold, color, cap: lookAt(rPr, ctx).cap }
 }
 
 /** the look a run's or a default's properties say */
@@ -474,6 +486,7 @@ function lookAt(rPr: XEl | undefined, ctx: ColorCtx): TextLook {
     ...(sz ? { size: sz / 100 } : {}),
     ...(rPr?.a.b !== undefined ? { bold: rPr.a.b === '1' || rPr.a.b === 'true' } : {}),
     ...(color ? { color } : {}),
+    ...(rPr?.a.cap === 'all' || rPr?.a.cap === 'small' || rPr?.a.cap === 'none' ? { cap: rPr.a.cap } : {}),
   }
 }
 
@@ -885,7 +898,7 @@ async function referencedText(el: XEl | undefined, ctx: ColorCtx, src: Sources, 
   const text = (await source(kid(el, 'tx'), src))?.values.filter((x) => x !== null && x !== '').join(' ')
   if (!text) return undefined
   const look = textLookOf(el, ctx)
-  return { text: String(text), size: look?.size ?? size, bold: look?.bold ?? bold, ...(look?.color ? { color: look.color } : {}) }
+  return capText({ text: String(text), size: look?.size ?? size, bold: look?.bold ?? bold, ...(look?.color ? { color: look.color } : {}) }, look?.cap)
 }
 
 /** `c:builtInUnit`: what it divides by, and the label Excel writes for it */
@@ -893,6 +906,11 @@ const UNITS: Record<string, [number, string]> = dict({
   hundreds: [1e2, 'Hundreds'], thousands: [1e3, 'Thousands'], tenThousands: [1e4, 'x 10000'], hundredThousands: [1e5, 'x 100000'],
   millions: [1e6, 'Millions'], tenMillions: [1e7, 'x 10000000'], hundredMillions: [1e8, 'x 100000000'], billions: [1e9, 'Billions'], trillions: [1e12, 'Trillions'],
 })
+
+const unitsName = (text: string, look: TextLook | undefined, size: number): ChartText => {
+  const { cap, ...rest } = look ?? {}
+  return capText({ text, size, bold: true, ...rest }, cap)
+}
 
 /** an axis' title from a cell, and its display units */
 async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, size: number): Promise<ChartAxis> {
@@ -903,7 +921,7 @@ async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, siz
   if (by === undefined || !(by > 0 && Number.isFinite(by))) return a
   a.units = by
   const label = kid(units, 'dispUnitsLbl')
-  if (label) a.unitsLabel = richText(label, ctx, size, true) ?? (await spare(src, (from) => referencedText(label, ctx, from, size, true))) ?? { text: built?.[1] ?? `x ${by}`, size, bold: true, ...textLookOf(label, ctx) }
+  if (label) a.unitsLabel = richText(label, ctx, size, true) ?? (await spare(src, (from) => referencedText(label, ctx, from, size, true))) ?? unitsName(built?.[1] ?? `x ${by}`, textLookOf(label, ctx), size)
   return a
 }
 
@@ -1448,12 +1466,18 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   for (const g of groups) {
     const units = axes.find((a) => a.id === g.axIds[1])?.units
     if (units) for (const s of g.series) s.units = units
+    const cap = axes.find((a) => a.id === g.axIds[0])?.text?.cap
+    if (cap) for (const s of g.series) s.catLevels = s.catLevels?.map((l) => l.map((x) => cased(x, cap)))
   }
   // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
   // a chart of one series without a title element has that automatic title too unless it was deleted
   const single = groups.length === 1 && groups[0].series.length === 1
   const titleEl = kid(chart, 'title')
-  const auto = (): ChartText => ({ text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size: fontSize * 1.4, bold: false, ...txLook(titleEl, ctx) })
+  const auto = (): ChartText => {
+    const { cap, ...look } = txLook(titleEl, ctx) ?? {}
+    const text = { text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size: fontSize * 1.4, bold: false, ...look }
+    return capText({ ...text, size: text.size || fontSize * 1.4 }, cap)
+  }
   let title = titleEl ? (richText(titleEl, ctx, fontSize * 1.4, false) ?? (await referencedText(titleEl, ctx, src, fontSize * 1.4)) ?? auto()) : undefined
   if (!titleEl && single && !groups[0].series[0].unnamed && !on(kid(chart, 'autoTitleDeleted')) && groups[0].type !== 'scatter') title = auto()
   if (title) {
