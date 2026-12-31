@@ -363,8 +363,11 @@
  *   holds already is not stored a second time, under another name. (The other changes of that release are of bytes only, which no
  *   copy compares: how a sheet's view and a row are written, the order of defined names, `fullCalcOnLoad` after a
  *   sheet is deleted, the value of a formula taken back.)
+ * - 143: a merged cell of a document's table that says it goes on below the last row (the paste of a part of a table made
+ *   such ones) ends there: a copy of before keeps it so, cannot show the document, and lets rows put in at the end go
+ *   under it
  */
-export const OPS_REV = 142
+export const OPS_REV = 143
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

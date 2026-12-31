@@ -156,5 +156,5 @@ export async function cellRoom(names: string[] = ['Ann', 'Bob'], file = cellDoc(
   }
   const close = () => copies.forEach((c) => (c.collab.close(), c.client.destroy()))
   await settle()
-  return { copies, settle, same, enter, close }
+  return { hub, copies, settle, same, enter, close }
 }
