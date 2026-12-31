@@ -37,7 +37,7 @@ dest(
     'listname', 'objdata', 'objclass', 'objname', 'objalias', 'objsect', 'objtime', 'blipuid', 'wgrffmtfilter', 'operator',
     'password', 'passwordhash', 'hlfr', 'hlloc', 'hlsrc', 'hl', 'txfieldtext', 'mmathPict', 'oldcprops', 'oldpprops', 'oldsprops',
     'oldtprops', 'ebcstart', 'ebcend', 'factoidname', 'xmlattrname', 'xmlattrvalue', 'xmlclose', 'xmlopen', 'xmlname', 'xmlattr',
-    'mhtmltag', 'htmltag', 'svb', 'gridtbl', 'fchars', 'lchars', 'bkmkcolf', 'bkmkcoll',
+    'mhtmltag', 'htmltag', 'gridtbl', 'fchars', 'lchars', 'bkmkcolf', 'bkmkcoll',
   ],
   (r) => r.skip(),
 )
@@ -1048,6 +1048,10 @@ dest(['sn', 'sv'], (r) => {
     if (name) r.sn = v
     else r.sv = v
   }
+})
+// (bytes, in the value of a property: of the shape as later programs have it, which stay in the text of the value)
+dest('svb', (r) => {
+  if (r.sn !== 'metroBlob') r.skip()
 })
 dest('shptxt', (r) => shapeText(r))
 dest('do', (r) => drawingObject(r))

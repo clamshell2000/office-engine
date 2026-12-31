@@ -430,8 +430,13 @@
  * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
  *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
  *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
+ * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
+ *   where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and dashes; in an
+ *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
+ *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
+ *   before (each copy converts the upload itself)
  */
-export const OPS_REV = 158
+export const OPS_REV = 160
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
