@@ -88,5 +88,7 @@ describe('an argument left out', () => {
       ['IFS(TRUE,IF(TRUE,VLOOKUP(5,A1:C1,3,FALSE),))&"x"', 'x'],
       ['LAMBDA(x,COUNT(x))(IF(TRUE,,2))', '1'],
       ['LET(x,IF(TRUE,,2),COUNT(x))', '1'],
+      ['COUNT(ARRAYFORMULA(IF(TRUE,,1)))', '1'],
+      ['ARRAYFORMULA(IF(TRUE,,1))&"x"', 'x'],
     ]))
 })

@@ -1,5 +1,5 @@
 /** Logical and information functions. */
-import { A, guard, handsOn, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
+import { A, guard, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
 import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
@@ -81,7 +81,7 @@ function firstOf(a: Ast[], at: number[], tests: (Value | Value[][])[], holds: (t
 }
 
 /** IF; element-wise when the condition is an array (array formulas). */
-const IF = handsOn(L(2, 3, (a, ev, top) => {
+const IF = L(2, 3, (a, ev, top) => {
   const by = ev.evaluate(a[0], top)
   const cond = ev.operand(by, top || ev.intersects())
   const thenA = a[1]
@@ -101,11 +101,11 @@ const IF = handsOn(L(2, 3, (a, ev, top) => {
   )
   const both = (elseA ? [1, 2] : [1]).map((k): [number, Value | Value[][]] => [k, ev.operand(arg(a[k], ev, false), false)])
   return chosen(a, picked, ev, new Map(both))
-}))
+})
 
 /** IFERROR / IFNA; element-wise over arrays. */
 function iferror(naOnly: boolean) {
-  return handsOn(L(2, 2, (a, ev, top) => {
+  return L(2, 2, (a, ev, top) => {
     const raw = ev.evaluate(a[0], top)
     const v = ev.operand(raw, top || ev.intersects())
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
@@ -124,13 +124,13 @@ function iferror(naOnly: boolean) {
       return chosen(a, picked, ev, new Map([[0, v], [1, alt]]))
     }
     return hit(v) ? handedOn(raw, a[1], ev, top) : v
-  }))
+  })
 }
 
 export const LOGIC: Record<string, FnDef> = {
   IF,
   // names for values inside one formula, and functions made of formulas (the evaluator keeps the names)
-  LET: handsOn(L(3, INF, (a, ev, top) => ev.letIn(a, top))),
+  LET: L(3, INF, (a, ev, top) => ev.letIn(a, top)),
   LAMBDA: L(1, INF, (a, ev) => ev.lambda(a)),
   ISOMITTED: L(1, 1, (a, ev) => ev.omitted(a[0])),
   IFS: L(2, INF, (a, ev, top) => {
@@ -181,7 +181,7 @@ export const LOGIC: Record<string, FnDef> = {
     }
     return i < a.length ? arg(a[i], ev, top) : ERR.NA
   }),
-  CHOOSE: handsOn(L(2, INF, (a, ev, top) => {
+  CHOOSE: L(2, INF, (a, ev, top) => {
     const by = ev.evaluate(a[0], top)
     const sel = ev.operand(by, top || ev.intersects())
     if (!Array.isArray(sel)) {
@@ -200,7 +200,7 @@ export const LOGIC: Record<string, FnDef> = {
       }),
     )
     return chosen(a, picked, ev)
-  })),
+  }),
 
   ISBLANK: S(1, 1, ([x]) => x === null),
   ISNUMBER: S(1, 1, ([x]) => typeof x === 'number'),

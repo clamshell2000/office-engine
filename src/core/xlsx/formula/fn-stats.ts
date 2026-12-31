@@ -1,5 +1,5 @@
 /** Aggregate, statistical and criteria (*IF/*IFS) functions. */
-import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, omitted, sortedNums, sum, variance, visit, type Ev, type FnDef } from './fn'
+import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, sortedNums, sum, variance, visit, type Ev, type FnDef } from './fn'
 import { getDayFirst } from './dates'
 import { blockId, cellsOf, type Tally } from './kept'
 import { ERR, FormulaError, type Value } from './types'
@@ -255,11 +255,10 @@ export const STATS: Record<string, FnDef> = {
     if (t === undefined) eachNum(a, ev, add)
     return t ? numbersIn(t).sum : s
   }),
-  // (an argument left out is no factor: as an empty cell of a range)
-  PRODUCT: omitted(new ArrayV([[null]]), A(0, INF, (a, ev) => {
+  PRODUCT: A(0, INF, (a, ev) => {
     const xs = nums(a, ev)
     return xs.length ? xs.reduce((p, x) => p * x, 1) : 0
-  })),
+  }),
   AVERAGE: A(1, INF, (a, ev) => {
     const xs: number[] = []
     const add = (n: number) => xs.push(n)
@@ -285,8 +284,7 @@ export const STATS: Record<string, FnDef> = {
     if (t) m = numbersIn(t).max
     return m === -INF ? 0 : m
   }),
-  // (an argument left out is the number 0, and counted)
-  COUNT: omitted(0, A(0, INF, (a, ev) => {
+  COUNT: A(0, INF, (a, ev) => {
     let n = 0
     const add = (v: Value) => typeof v === 'number' && n++
     const t = tally(a, ev, add)
@@ -301,7 +299,7 @@ export const STATS: Record<string, FnDef> = {
             n++,
         )
     return t ? t.count : n
-  })),
+  }),
   // (an empty cell of a range is not counted; one that SORT, FILTER… took over into an array is)
   COUNTA: A(1, INF, (a, ev) => {
     let n = 0

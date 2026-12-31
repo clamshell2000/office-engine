@@ -284,8 +284,11 @@ export type SlideEl = (
       linked?: string }
   /** `geom`, `adj`, `paths`: the outline the picture is cut to */
   | { t: 'pic'; box: Box; target?: string; crop?: [number, number, number, number]; stroke?: Stroke; geom?: string; adj?: Record<string, number>; path?: string; paths?: GeomPath[]; fx?: PicFx; video?: boolean; shadow?: Shadow; effects?: Effects }
-  /** `sid`: id of the graphic frame, on the slide's own tables (cell text editing) */
-  | { t: 'table'; box: Box; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
+  /**
+   * `sid`: id of the graphic frame, on the slide's own tables (cell text editing). The box is as wide as the columns;
+   * `frameW`: what the file says of the frame, where that is something else.
+   */
+  | { t: 'table'; box: Box; frameW?: number; rtl?: boolean; cols: number[]; rows: { h: number; cells: TCell[] }[]; sid?: number }
   | { t: 'placeholder'; box: Box; label: string }
   /** a chart, drawn from the values saved with it */
   | { t: 'chart'; box: Box; model: ChartModel }

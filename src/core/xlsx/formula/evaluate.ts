@@ -7,7 +7,7 @@ import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token }
 import { binop } from './ops'
 import { INTERSECT, parseFormula, type Ast } from './parser'
 import { ofAnotherBook, sameSheet, THIS_BOOK, type RefAddr } from './refs'
-import { takesArrays } from './spill'
+import { constantLists, takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
 import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
@@ -64,6 +64,10 @@ const TAKE_EMPTY = new Set(
     'REGEXMATCH REGEXREPLACE REGEXTEST REPLACE REPLACEB REPT RIGHT RIGHTB SEARCH SEARCHB SUBSTITUTE T TEXT TEXTJOIN TRIM UNICODE UPPER VALUETOTEXT ' +
     'ISBLANK ISNONTEXT ISNUMBER ISTEXT').split(' '),
 )
+/** the functions whose value is that of the argument they evaluate last, left out if that is (see `Evaluator.filled`) */
+const GIVES_LEFT = new Set(['IF', 'CHOOSE', 'IFERROR', 'IFNA', 'LET', 'ARRAYFORMULA'])
+/** what an argument left out is to them, where no empty value: a number that counts, no factor (as an empty cell of a range) */
+const LEFT_OUT = new Map<string, Val>([['COUNT', 0], ['PRODUCT', new ArrayV([[null]])]])
 
 export class Evaluator implements Ev {
   readonly provider: CellProvider
@@ -83,6 +87,8 @@ export class Evaluator implements Ev {
   private extent: { rows: number; cols: number } | undefined
   /** the names in reach of what is being evaluated (LET, LAMBDA) */
   private scope: Scope | undefined
+  /** the INDIRECTs that take a constant list whole in the older language: looked for when one is given an array */
+  private lists: ReadonlySet<Ast[]> | undefined
   private calls = 0
   private steps = 0
 
@@ -498,28 +504,40 @@ export class Evaluator implements Ev {
         return guard(() => def.fn(args, this, top))
       } finally {
         this.arrays = arrays
-        if (!def.handsOn) this.left = false
+        if (!GIVES_LEFT.has(name)) this.left = false
       }
     }
     let refs = false
     const vals = args.map((a, i) => {
       if (a.type === 'missing' && def.omittedAsNA?.includes(i)) return ERR.NA
-      if (a.type === 'missing' && def.omittedAs !== undefined) return def.omittedAs
       const arrays = takesArrays(name, i, args) ? 1 : 0
       this.arrays += arrays
       try {
         const v = this.evaluate(a, def.scalarArgs && top)
-        if (v === null && this.left && a.type !== 'missing' && !TAKE_EMPTY.has(name)) return 0
+        if (v === null && this.left) return a.type === 'missing' ? (LEFT_OUT.get(name) ?? null) : TAKE_EMPTY.has(name) ? null : 0
         if (v instanceof RefsV) refs = true
         return v
       } finally {
         this.arrays -= arrays
       }
     })
-    const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    const list = name === 'INDIRECT' && vals[0] instanceof ArrayV && this.intersects() && this.constantList(args) ? 1 : 0
+    this.arrays += list
+    let out: Val
+    try {
+      out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    } finally {
+      this.arrays -= list
+    }
     this.left = false
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
     return out
+  }
+
+  /** whether these arguments of an INDIRECT are a constant list that gives a reference for each (see `constantLists`) */
+  private constantList(args: Ast[]): boolean {
+    this.lists ??= this.root ? constantLists(this.root, (name, sheet) => this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)) : new Set()
+    return this.lists.has(args)
   }
 
   hasSheet(name: string): boolean {

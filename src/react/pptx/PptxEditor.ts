@@ -97,8 +97,40 @@ export interface PptxNow {
 
 const TEXT_COMMANDS = ['toggle', 'setFont', 'setSize', 'stepSize', 'setColor', 'setHighlight', 'toggleBaseline', 'setAlign', 'setLineSpacing', 'toggleBullet', 'setList', 'indentLevel', 'clearFormat'] as const
 
-/** what the toolbar says of a text that is not being edited: that of its start */
-export function formatOf(body: TextBody): PptxFormat {
+type Marks = Pick<PptxFormat, 'b' | 'i' | 'u' | 'strike' | 'baseline'>
+
+/**
+ * The marks that all of these texts have: the buttons shown pressed, and what the next press takes off (text that has a
+ * mark in part gets it whole, as in PowerPoint). Undefined: there is no text.
+ */
+function sharedMarks(texts: Iterable<Partial<Marks>>): Marks | undefined {
+  let all: Marks | undefined
+  const both = (a: number | undefined, b: number | undefined) => (Math.sign(a ?? 0) === Math.sign(b ?? 0) ? a : undefined)
+  // (read for each selection, a long one too: it ends where nothing is shared)
+  for (const m of texts) {
+    all = {
+      b: !!m.b && all?.b !== false,
+      i: !!m.i && all?.i !== false,
+      u: !!m.u && all?.u !== false,
+      strike: !!m.strike && all?.strike !== false,
+      baseline: all ? both(all.baseline, m.baseline) : m.baseline,
+    }
+    if (!all.b && !all.i && !all.u && !all.strike && !all.baseline) return all
+  }
+  return all
+}
+
+/** the runs of these texts that show letters: not a line break, an equation (it takes no format), or a prompt */
+function* lettersOf(bodies: TextBody[]): Generator<TRun> {
+  for (const body of bodies) if (!body.empty) for (const p of body.paras) for (const r of p.runs) if (r.text && !r.br && !r.math) yield r
+}
+
+/**
+ * What the toolbar says of the texts of selected shapes (one at least), which are not being edited: that of the start of
+ * the first, and of the marks those that all of the text has
+ */
+export function formatOf(bodies: TextBody[]): PptxFormat {
+  const [body] = bodies
   const p = body.paras.find((x) => x.runs.some((r) => r.text && !r.br)) ?? body.paras[0]
   const r = p?.runs.find((x) => x.text && !x.br) ?? p?.end ?? p?.plain
   const sz = r?.sz ?? p?.endSz
@@ -116,6 +148,8 @@ export function formatOf(body: TextBody): PptxFormat {
     bullet: p?.buKind ?? 'none',
     lvl: p?.lvl ?? 0,
     lnPct: p?.lnPct,
+    // (no text at all, a new table: what is typed there)
+    ...(sharedMarks(lettersOf(bodies)) ?? sharedMarks(bodies.flatMap((x) => x.paras.map((q) => q.end ?? q.plain ?? {})))),
   }
 }
 
@@ -1577,6 +1611,28 @@ export class PptxEditor implements RichHost<EPara> {
     })
   }
 
+  /** the text that is selected, a run at a time: a field too, not a line break or an equation */
+  private *lettersIn(sel: Sel): Generator<RunStyle> {
+    const [a, b] = ordered(this, sel)
+    for (let i = Number(a.pa); i <= Number(b.pa); i++) {
+      const from = i > Number(a.pa) ? 0 : a.o
+      const to = i < Number(b.pa) ? Infinity : b.o
+      let end = 0
+      for (const r of this.paras[i]?.runs ?? []) {
+        const at = end
+        end += rlen(r)
+        if (end <= from || at >= to || !formats(r)) continue
+        if (r.t !== 'text' || /[^\n]/.test(r.text!.slice(Math.max(0, from - at), to - at))) yield (r.s ?? {}) as RunStyle
+      }
+    }
+  }
+
+  /** of a selection of empty paragraphs what is typed in each (see `restyle`) */
+  private marksIn(sel: Sel): RunStyle[] {
+    const empty = this.commandParas(sel).map((pa) => this.para(pa)).filter((p) => !p.runs.length)
+    return empty.map((p) => (this.mark(p).s ?? {}) as RunStyle)
+  }
+
   state(sel = this.input.sel()): PptxFormat | null {
     if (!sel || this.sid < 0) return null
     sel = this.input.placed(sel)
@@ -1605,6 +1661,7 @@ export class PptxEditor implements RichHost<EPara> {
       lvl: lvlOf(p),
       lnPct: p.pp?.lnPct ?? p.base.lnPct,
       link: linkHref(collapsed(sel) ? p.runs[spanAt(p.runs, a.o)?.[0] ?? -1] : run),
+      ...(!collapsed(sel) && (sharedMarks(this.lettersIn(sel)) ?? sharedMarks(this.marksIn(sel)))),
     }
   }
 

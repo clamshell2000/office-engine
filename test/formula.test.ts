@@ -696,31 +696,43 @@ describe('dates', () => {
 
 describe('catastrophic regular expressions', () => {
   const a40 = 'REPT("a",40)&"!"'
-  test('are refused as #VALUE! quickly', () => {
+  test('are answered quickly', () => {
     const t = Date.now()
     checks([
-      [`REGEXTEST(${a40},"(a+)+$")`, E('#VALUE!')],
-      [`REGEXTEST(${a40},"(a|aa)+$")`, E('#VALUE!')],
-      [`REGEXTEST(${a40},"(.*a){20}")`, E('#VALUE!')],
-      [`REGEXMATCH(${a40},"(a+)+$")`, E('#VALUE!')],
-      [`REGEXREPLACE(${a40},"(a+)+$","x")`, E('#VALUE!')],
-      [`REGEXEXTRACT(${a40},"(a+)+$")`, E('#VALUE!')],
+      [`REGEXTEST(${a40},"(a+)+$")`, false],
+      [`REGEXTEST(${a40},"(a|aa)+$")`, false],
+      [`REGEXTEST(${a40},"(.*a){20}")`, true],
+      [`REGEXTEST(${a40},"(.*a){41}")`, false],
+      [`REGEXMATCH(${a40},"(a+)+$")`, false],
+      [`REGEXREPLACE(${a40},"(a+)+$","x")`, 'a'.repeat(40) + '!'],
+      [`REGEXEXTRACT(${a40},"(a+)+$")`, E('#N/A')],
+      ['REGEXTEST(REPT("a",32000),".*.*.*x")', false],
+      ['REGEXTEST(REPT("a b ",8000),"^(\\w+\\s?)+$")', true],
+      ['REGEXTEST(REPT("a b ",8000)&"!","^(\\w+\\s?)+$")', false],
     ])
-    // (each is given up after its budget of steps: about 0.2 s on a slow machine, 1.1 s for the six, and three times
-    // that when the machine is busy; left to run, any one of them takes hours)
-    expect(Date.now() - t).toBeLessThan(10_000)
+    // (left to go through every way there is, any one of them takes hours)
+    expect(Date.now() - t).toBeLessThan(5_000)
+  })
+  test('are #VALUE! where a group is asked for again', () => {
+    const t = Date.now()
+    checks([
+      [`REGEXTEST(${a40},"(a+)+\\1$")`, E('#VALUE!')],
+      [`REGEXTEST(${a40},"(a|a(?1))+$")`, E('#VALUE!')],
+      ['REGEXTEST("ab","(?R)b")', E('#VALUE!')],
+    ])
+    expect(Date.now() - t).toBeLessThan(5_000)
   })
   test('with the options a pattern begins with (#1404), also on a line in the middle', () => {
     const t = Date.now()
     const lines = `"b"&CHAR(10)&${a40}&CHAR(10)&"b"`
     checks([
-      [`REGEXMATCH(${a40},"(?i)(A+)+$")`, E('#VALUE!')],
-      [`REGEXTEST(${lines},"(?m)^(a+)+$")`, E('#VALUE!')],
+      [`REGEXMATCH(${a40},"(?i)(A+)+$")`, false],
+      [`REGEXTEST(${lines},"(?m)^(a+)+$")`, false],
       [`REGEXTEST(${lines},"(?m)^(a+)+!$")`, true],
       [`REGEXTEST(${lines},"(?m)^(b+)+$")`, true],
       [`REGEXTEST(${lines},"^(a+)+$")`, false],
     ])
-    expect(Date.now() - t).toBeLessThan(10_000)
+    expect(Date.now() - t).toBeLessThan(5_000)
   })
   test('typical risky-shaped patterns still work', () => {
     const long = (s: string, n: number) => `REPT("${s}",${n})`

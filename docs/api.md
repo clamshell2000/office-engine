@@ -205,8 +205,8 @@ const f = useViewerState(ctl).format
 `TextFormat`: `bold`, `italic`, `underline`, `strike`, `font`, `size` (points), `color`, `highlight` (a cell's fill in a
 spreadsheet), `align` (`'left' | 'center' | 'right' | 'justify' | 'distribute'`; `'distribute'` is Word's scattered text,
 its last line stretched too, and documents only), `list` (`'bullet' | 'number' | null`; undefined for
-cells). In a document the four marks are `true` when all of the selected text has them, and `toggle` turns a mark on for the
-whole selection unless all of it has it; in slides and cells the start of the selection decides both. `FormatCommand`: `{ op: 'toggle', mark }`, `{ op: 'font', name }`, `{ op: 'size', pt }`, `{ op: 'color', color }`,
+cells). In documents and slides the four marks are `true` when all of the selected text has them, and `toggle` turns a mark on for the
+whole selection unless all of it has it; in cells the active cell decides both. `FormatCommand`: `{ op: 'toggle', mark }`, `{ op: 'font', name }`, `{ op: 'size', pt }`, `{ op: 'color', color }`,
 `{ op: 'highlight', color }` (`null` removes either), `{ op: 'align', align }`, `{ op: 'list', list }`, `{ op: 'clear' }`.
 Sizes must be finite and in **1–400 points**, rounded to the nearest half point, just like the built-in size box.
 Invalid sizes do nothing before mutation, dirty state or history. Font names are trimmed and must be nonempty without control characters.
