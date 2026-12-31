@@ -1094,7 +1094,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     // (a picture is picked and read meanwhile: the slide is told by its part, wherever it is by then)
     const path = meta.slides[slide]?.path
     const w = kind === 'text' ? meta.w * 0.4 : kind === 'line' ? meta.w * 0.25 : meta.w * 0.2
-    const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 1 : meta.w * 0.2
+    const h = kind === 'text' ? meta.h * 0.1 : kind === 'line' ? 0 : meta.w * 0.2
     let box: Box = { x: (meta.w - w) / 2, y: (meta.h - h) / 2, w, h }
     let rid: string | undefined
     if (kind === 'image') {
