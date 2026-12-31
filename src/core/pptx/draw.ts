@@ -20,7 +20,7 @@ import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from '.
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { firstIndent, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -708,7 +708,7 @@ class SlideDrawer {
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       ...(p.marR ? { marR: p.marR } : {}),
-      indent: p.indent,
+      indent: firstIndent(p),
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
       after: p.spcAft,

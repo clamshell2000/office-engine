@@ -5,7 +5,7 @@ import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl,
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
-import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { firstIndent, frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -394,7 +394,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
           paddingInlineEnd: p.marR || undefined,
-          textIndent: p.indent || undefined,
+          textIndent: firstIndent(p) || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
           // (what is said after the last paragraph of a cell takes no room)
@@ -414,7 +414,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         const least = p.runs.reduce<TRun | undefined>((m, x) => ((x.br || x.text || x.fld) && !x.baseline && !(m && m.sz <= x.sz) ? x : m), undefined)
         ps.fontSize = `${least?.sz ?? p.endSz}pt`
         if (least) ps.fontFamily = runStyle(least).fontFamily
-        const hang = p.indent < 0 ? -p.indent : 0
+        const hang = Math.max(0, -firstIndent(p))
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
           const at = o

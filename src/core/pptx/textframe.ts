@@ -90,6 +90,12 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
  */
 export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
 
+/**
+ * How far the first line of a paragraph starts from its margin (px). One that hangs starts at the text area's side at the
+ * furthest, whatever the file says: PowerPoint lets no line out of it.
+ */
+export const firstIndent = (p: Pick<TPara, 'indent' | 'marL'>): number => Math.max(p.indent, -p.marL)
+
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p
