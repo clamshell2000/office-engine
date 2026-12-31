@@ -44,6 +44,10 @@ export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean
   const floats: ReactNode[] = []
   let at = 0
   let textIndent: string | undefined
+  let indent: ReactNode
+  // (no float at a side after its last strip, for a text wrapping break that goes below those of that side)
+  const lastOf = (is: (b: Band) => boolean) => bands.reduce((last, b, i) => (is(b) ? i : last), -1)
+  const [lastL, lastR] = [lastOf((b) => b.left > 0), lastOf((b) => b.right > 0 && b.left < w - 0.01)]
   bands.forEach((b, i) => {
     let y = Math.max(0, b.y - top)
     let h = b.y + b.h - top - y
@@ -56,7 +60,7 @@ export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean
       floats.push(<span key={`l${i}`} className="de-wrap" aria-hidden contentEditable={false} style={{ height: n2(h) }} />)
       const ind = (ps.indFirst ?? 0) * PX
       if (ind) {
-        floats.push(<span key="in" className="de-wrap-indent" aria-hidden contentEditable={false} style={{ marginLeft: ps.bidi ? undefined : n2(ind), marginRight: ps.bidi ? n2(ind) : undefined }} />)
+        indent = <span key="in" className="de-wrap-indent" aria-hidden contentEditable={false} style={{ marginLeft: ps.bidi ? undefined : n2(ind), marginRight: ps.bidi ? n2(ind) : undefined }} />
         textIndent = '0px'
       }
       at = y + h
@@ -72,12 +76,18 @@ export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean
       <span key={key} className="de-wrap" aria-hidden contentEditable={false} style={{ float: side, clear: side, width, height: n2(height) } as CSSProperties} />
     )
     // (down to the strip by floats of no width, which take nothing: a margin above a float would be taken with it)
-    if (y - at > 0.01) floats.push(float(`a${i}`, 'left', 0, y - at), float(`b${i}`, 'right', 0, y - at))
-    floats.push(float(`l${i}`, 'left', left, h), float(`r${i}`, 'right', right, h))
+    const add = (l: string, r: string, wl: number | string, wr: number, height: number) => {
+      if (i <= lastL) floats.push(float(l, 'left', wl, height))
+      if (i <= lastR) floats.push(float(r, 'right', wr, height))
+    }
+    if (y - at > 0.01) add(`a${i}`, `b${i}`, 0, 0, y - at)
+    add(`l${i}`, `r${i}`, left, right, h)
     // the first line begins where the indent says or beside the float, whichever is further in (as in the PDF)
     const beside = ps.bidi ? b.right : b.left
     if (first && y < 1 && beside > 0 && !full) textIndent = `${n2(Math.max(beside, start + (ps.indFirst ?? 0) * PX) - Math.max(start, beside))}px`
     at = y + h
   })
+  // (after the floats: one as wide as the column that comes after it would not keep the second line free)
+  if (indent) floats.push(indent)
   return { floats, textIndent }
 }
