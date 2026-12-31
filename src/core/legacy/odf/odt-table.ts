@@ -1,5 +1,6 @@
 /** OpenDocument tables in text (table:table) → WordprocessingML tables: column grid, spans, borders, shading, padding. */
-import { children, type ONode, toHex, toPt } from './common'
+import { tblHeadXml } from '../word'
+import { children, isRtl, type ONode, toHex, toPt } from './common'
 import { bdrXml, borders, type Bdr, SIDES, tw, type Side } from './odt-props'
 
 /** what the table converter needs from the document converter */
@@ -10,6 +11,8 @@ export interface TableHost {
   cellBlocks(cell: ONode, width: number, pbb: boolean): string
   /** what a table, row or cell is marked with to be found again when the file is written back ('' when it is not) */
   mark(node: ONode): string
+  /** whether Word wrote the file */
+  readonly byWord: boolean
 }
 
 /** Word's limit */
@@ -104,6 +107,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
   const ml = toPt(tp['fo:margin-left']) ?? 0
   const mr = toPt(tp['fo:margin-right']) ?? 0
   const align = tp['table:align'] ?? 'margins'
+  const rtl = isRtl(tp)
   const relW = /^([\d.]+)%$/.exec(tp['style:rel-width'] ?? '')
   let width = toPt(tp['style:width']) ?? (relW ? (avail * Number(relW[1])) / 100 : avail - Math.max(0, ml) - Math.max(0, mr))
   width = Math.max(12, Math.min(width, 22 * 72))
@@ -209,10 +213,13 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
   })
 
   const total = grid.reduce((a, b) => a + b, 0)
-  let tblPr = `<w:tblW w:w="${total}" w:type="dxa"/>`
+  let tblPr = `${tblHeadXml(undefined, rtl)}<w:tblW w:w="${total}" w:type="dxa"/>`
+  // (in a right-to-left table w:jc and the indent count from its right side, which Word calls left in an .odt too)
+  const at = rtl && align === 'left' && host.byWord ? 'right' : align
+  const ind = rtl ? mr : ml
   if (align === 'center') tblPr += '<w:jc w:val="center"/>'
-  else if (align === 'right') tblPr += '<w:jc w:val="right"/>'
-  else if (ml) tblPr += `<w:tblInd w:w="${tw(ml)}" w:type="dxa"/>`
+  else if (at === (rtl ? 'left' : 'right')) tblPr += '<w:jc w:val="right"/>'
+  else if (ind) tblPr += `<w:tblInd w:w="${tw(ind)}" w:type="dxa"/>`
   tblPr +=
     '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar>' +
     '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="1" w:noVBand="1"/>' +

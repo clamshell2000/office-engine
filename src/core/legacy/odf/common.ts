@@ -374,6 +374,9 @@ export class OdfStyles {
 
 export const ODF_PASSWORD_MESSAGE = 'Password-protected OpenDocument files are not supported'
 
+/** whether the columns of a table with these properties go from the right to the left */
+export const isRtl = (tp: Record<string, string>) => /^rl(-tb)?$/.test(tp['style:writing-mode'] ?? '')
+
 /** An OpenDocument file: its content, styles, settings and other parts. */
 export class OdfPackage {
   private constructor(
@@ -478,8 +481,13 @@ export class OdfPackage {
    * its own; others are read as XSL-FO says, the space beside the height.
    */
   get heightsIncludeSpace(): boolean {
-    const generator = child(child(this.meta, 'office:meta'), 'meta:generator')
-    return !!generator && /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(textContent(generator))
+    return /^\s*(LibreOffice|OpenOffice|Collabora|NeoOffice|StarOffice)/i.test(this.generator)
+  }
+
+  /** the program that wrote the file, as the file says ('' when it does not) */
+  get generator(): string {
+    const said = child(child(this.meta, 'office:meta'), 'meta:generator')
+    return said ? textContent(said) : ''
   }
 
   /** a config:config-item of settings.xml by name (the first found, for the first view) */

@@ -239,6 +239,10 @@ export class OdtConverter implements DrawHost, TableHost {
     return this.marks ? mark(this.marks.id(n)) : ''
   }
 
+  get byWord(): boolean {
+    return /^\s*MicrosoftOffice/i.test(this.pkg.generator)
+  }
+
   /** the attribute naming the element an object, a link or a bookmark comes from */
   private attr(n: ONode): string {
     return this.marks ? ` oeo:n="${this.marks.inside(n, this.around)}"` : ''
@@ -467,7 +471,7 @@ export class OdtConverter implements DrawHost, TableHost {
     if (heading && info.outline !== heading && heading <= 9) outline = heading - 1
     const markRPr = rPrXml(rc.rp)
     const pPr = pPrXml(pp, { style: info.styleId, numPr, ind, markRPr, tabBase, inheritedTabs: info.tabs, sz: info.sz, outline })
-    this.push(out, `<w:p>${this.marks ? pPr.replace('<w:pPr>', '<w:pPr>' + this.mark(p)) : pPr}${runs.xml()}</w:p>`)
+    this.push(out, `<w:p>${this.marks ? pPr.replace('<w:pPr>', '<w:pPr>' + this.mark(p)) : pPr}${runs.xml(pp.bidi)}</w:p>`)
     if (ctx.top && pp.breakAfter) this.pendingBreak = pp.breakAfter
   }
 
@@ -717,7 +721,7 @@ export class OdtConverter implements DrawHost, TableHost {
             this.markedFrame = n.name === 'draw:frame' ? n : undefined
             const x = this.drawn(n, this.sty.rPr(rc))
             this.markedFrame = undefined
-            runs.raw(x)
+            runs.raw(x, true)
             if (!x) this.point(n, runs)
             runs.space = false
           } else this.within(n, runs, true, () => this.inline(n.kids, rc, runs, depth + 1))
@@ -850,9 +854,8 @@ export class OdtConverter implements DrawHost, TableHost {
       return
     }
     const instr = (page ? 'PAGE' : 'NUMPAGES') + (FIELD_SWITCH[n.attrs['style:num-format'] ?? ''] ?? '')
-    runs.raw(`<w:fldSimple w:instr=" ${instr} "><w:r>${this.rPr(rc)}<w:t>${escText(shown)}</w:t></w:r></w:fldSimple>`)
+    runs.field(shown, this.rPr(rc), (run) => `<w:fldSimple w:instr=" ${instr} ">${run}</w:fldSimple>`)
     runs.space = false
-    runs.last = shown
   }
 
   private note(n: ONode, rc: RunCtx, runs: Runs) {
@@ -895,6 +898,7 @@ export class OdtConverter implements DrawHost, TableHost {
     const bodyStyle = styleOf(conf['text:citation-body-style-name'])
     runs.raw(
       `<w:r${own}>${rPrXml(sup(bodyStyle ? {} : this.sty.direct(rc)), bodyStyle ?? rc.rStyle)}<w:${cls}Reference${label ? ' w:customMarkFollows="1"' : ''} w:id="${id}"/>${label ? `<w:t>${escText(label)}</w:t>` : ''}</w:r>`,
+      true,
     )
   }
 
