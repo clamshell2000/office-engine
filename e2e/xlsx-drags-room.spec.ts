@@ -315,3 +315,31 @@ test('the edge being dragged is that of its column or row, with the size it was 
   expect(strFromU8(unzipSync(new Uint8Array((await ann.save()).bytes))['xl/worksheets/sheet1.xml']).match(/<col /g)?.length).toBe(1)
   clean(ann, bob)
 })
+
+test('an edge let go of the moment its column is hidden by somebody else: the column stays hidden', async () => {
+  const [ann, bob] = await pair()
+  const [w] = await sizes(ann, 'col')
+  const g = await middle(ann, '[data-grip-col="3"]')
+  await ann.page.mouse.move(g.x, g.y)
+  await ann.page.mouse.down()
+  await ann.page.mouse.move(g.x + 40, g.y, { steps: 4 })
+  // (as soon as the page has it, before anything else runs)
+  await ann.page.evaluate(() => {
+    const grip = () => document.querySelector('[data-grip-col="3"]')?.getBoundingClientRect().x
+    const was = grip()
+    const seen = new MutationObserver(() => {
+      if (grip() === was) return
+      seen.disconnect()
+      window.dispatchEvent(new MouseEvent('mouseup'))
+    })
+    seen.observe(document.querySelector('[data-grip-col="3"]')!.parentElement!, { subtree: true, childList: true, attributes: true })
+  })
+  await change(bob, 'D1', 'Hide column(s)')
+  await put(bob, 'F2', 'y')
+  await ann.waitShown('F2', 'y')
+  await ann.page.mouse.up()
+  await put(ann, 'F3', 'z')
+  await bob.waitShown('F3', 'z')
+  for (const v of [ann, bob]) expect(await sizes(v, 'col')).toEqual([w, w, 0, w])
+  clean(ann, bob)
+})
