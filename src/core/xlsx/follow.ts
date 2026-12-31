@@ -1584,13 +1584,13 @@ async function editParts(pkg: OpcPackage, paths: Iterable<string>, fn: (xml: str
 }
 
 /** the defined names of the workbook part, each rewritten by `fn` */
-function definedNames(xml: string, fn: (f: string) => string): string {
+function definedNames(xml: string, fn: (f: string, name: string) => string): string {
   if (!xml.includes('definedName')) return xml
   const nodes = parseRaw(xml)
   let changed = false
   for (const n of kidsOf(kidOf(rootEl(nodes), 'definedNames'), 'definedName')) {
     const f = textContent(n)
-    const g = fn(f)
+    const g = fn(f, getAttr(n, 'name') ?? '')
     if (g === f) continue
     n.c = [escText(g)]
     changed = true
@@ -1662,6 +1662,13 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
     const next = chartFormulas(xml, formula)
     return t.kind === 'rename' ? pivotSource(next, t.from, t.to) : next
   })))
+  const names = t.kind === 'move' && t.move.over ? parts.find((p) => p.path === mainPath) : undefined
+  if (names && t.kind === 'move') {
+    // (the names Excel keeps for cells of a sheet, its filter and its print area, are places as the target of a link is: they lose no cell)
+    const place = rewriteFor({ kind: 'move', move: { ...t.move, over: false } }).name
+    names.next = definedNames(names.prev, (f, name) => (/^_xlnm\./i.test(name) ? place(f) : rw.name(f)))
+    pkg.setPart(names.path, names.next)
+  }
   const everywhere = t.kind === 'rename' || t.kind === 'drop'
   const ownPaths = new Set(own.map((s) => s.path))
   const bookRels = await Promise.all(book.map(async (s) => ({ path: s.path, name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))

@@ -33,6 +33,29 @@ const six = (more: Partial<BookSpec> = {}, tail = ''): BookSpec => ({
 })
 
 describe('a cut pasted over cells a formula reads', () => {
+  test('the filter of a sheet, its print area and its print titles stay where they are, as a link does; a name of the user follows', async () => {
+    const names = '<definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">S!$B$1:$B$6</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">S!$B$1:$B$6</definedName><definedName name="_xlnm.Print_Titles" localSheetId="0">S!$1:$2</definedName><definedName name="All">S!$B$1:$B$6</definedName>'
+    const said = async (o: Opened) => {
+      const zip = await o.save()
+      const all = [...(await zip.text('xl/workbook.xml')).matchAll(/<definedName name="(?:_xlnm\.)?([^"]*)"[^>]*>([^<]*)</g)].map((m) => [m[1], m[2]])
+      return { ...Object.fromEntries(all), ref: /<autoFilter ref="([^"]*)"/.exec(await zip.text('xl/worksheets/sheet1.xml'))?.[1] }
+    }
+    const was = { _FilterDatabase: 'S!$B$1:$B$6', Print_Area: 'S!$B$1:$B$6', Print_Titles: 'S!$1:$2', All: 'S!$B$1:$B$6', ref: 'B1:B6' }
+    const open = async () => openBook(await book(six({ names }, '<autoFilter ref="B1:B6"/>')))
+    // from beside it, and from another sheet over all of it
+    const o = await open()
+    await cut(o, 'A1:A2', 'B5')
+    expect(await said(o)).toEqual({ ...was, All: 'S!$B$1:$B$4' })
+    await undo(o)
+    expect(await said(o)).toEqual(was)
+    await cut(o, 'C1:C6', 'B1', 1, 0)
+    expect(await said(o)).toEqual({ ...was, All: 'S!#REF!' })
+    // they go along with their own cells, as before
+    const p = await open()
+    await cut(p, 'B1:B6', 'B3')
+    expect(await said(p)).toMatchObject({ _FilterDatabase: 'S!$B$3:$B$8', Print_Area: 'S!$B$3:$B$8', All: 'S!$B$3:$B$8' })
+  })
+
   test('the cases of the report: the range is where its cells are now, and the cell written over is gone', async () => {
     const o = await openBook(await book(six()))
     await cut(o, 'B1:B5', 'B4')
