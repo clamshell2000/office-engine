@@ -4,7 +4,7 @@
  * text body properties; master text styles.
  */
 import { escAttr, escText } from '../../raw'
-import { changeCase, children, toHex, toPt, type ONode, tabStops } from './common'
+import { changeCase, children, toHex, toPt, turned, type ONode, tabStops } from './common'
 import { attr, emu, fontName, isDark, overlay, solid, type OdpStyles, type Props } from './odp-style'
 import { dict } from '../../dict'
 import { autoNumType } from './number-kinds'
@@ -618,8 +618,7 @@ export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, 
   const pad = (side: string) => emu(pads[['left', 'top', 'right', 'bottom'].indexOf(side)])
   const anchor = ANCHOR[g['draw:textarea-vertical-align'] ?? ''] ?? 't'
   const wrap = opts.frame ? g['draw:auto-grow-width'] !== 'true' : g['fo:wrap-option'] !== 'no-wrap'
-  const mode = g['loext:writing-mode'] ?? g['style:writing-mode'] ?? g['draw:writing-mode'] ?? p['loext:writing-mode'] ?? p['style:writing-mode']
-  const vert = mode === 'tb-rl90' ? 'vert' : mode === 'bt-lr' ? 'vert270' : mode?.startsWith('tb') ? 'eaVert' : undefined
+  const vert = turned(g, p)?.vert
   const center = g['draw:textarea-horizontal-align'] === 'center' && !wrap
   const rot = Math.round((((opts.turn ?? 0) % 360) + 360) * 60000) % 21600000
   let fit = '<a:noAutofit/>'

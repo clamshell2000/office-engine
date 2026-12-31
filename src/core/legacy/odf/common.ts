@@ -377,6 +377,30 @@ export const ODF_PASSWORD_MESSAGE = 'Password-protected OpenDocument files are n
 /** whether the columns of a table with these properties go from the right to the left */
 export const isRtl = (tp: Record<string, string>) => /^rl(-tb)?$/.test(tp['style:writing-mode'] ?? '')
 
+/**
+ * Text turned in its cell or box, by the values of `style:writing-mode`: the w:textDirection of a table cell, the `vert`
+ * of a text body. Word writes sideways-lr for the bt-lr of LibreOffice.
+ */
+const TURNED: Record<string, { cell: string; vert: string }> = dict({
+  tb: { cell: 'tbRl', vert: 'eaVert' },
+  'tb-rl': { cell: 'tbRl', vert: 'eaVert' },
+  'tb-lr': { cell: 'tbLrV', vert: 'eaVert' },
+  'tb-rl90': { cell: 'tbRl', vert: 'vert' },
+  'sideways-rl': { cell: 'tbRl', vert: 'vert' },
+  'bt-lr': { cell: 'btLr', vert: 'vert270' },
+  'sideways-lr': { cell: 'btLr', vert: 'vert270' },
+})
+
+/** how the text of a cell or box is turned: the first of its property groups to say so counts (undefined: not at all) */
+export function turned(...groups: Record<string, string>[]): { cell: string; vert: string } | undefined {
+  // (LibreOffice writes `page` where the format has no name for it, and the value beside it)
+  for (const g of groups) {
+    const mode = g['loext:writing-mode'] ?? g['style:writing-mode'] ?? g['draw:writing-mode']
+    if (mode !== undefined) return TURNED[mode]
+  }
+  return undefined
+}
+
 /** An OpenDocument file: its content, styles, settings and other parts. */
 export class OdfPackage {
   private constructor(

@@ -4,7 +4,7 @@
  */
 import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { child, children, isEl, textContent, toHex, toPt, type ONode } from './common'
+import { child, children, isEl, textContent, toHex, toPt, turned, type ONode } from './common'
 import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
 import { frameBox, linePoints, type Box } from './transform'
 import { angleDeg, emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
@@ -583,9 +583,10 @@ export class Drawer {
       const { w, xml } = line(side)
       return `<a:${tag} w="${emu(w)}">${xml}</a:${tag}>`
     }
+    const turn = turned(g, props.p, props.c)
     return (
       `<a:txBody><a:bodyPr/><a:lstStyle/>${paras}</a:txBody>` +
-      `<a:tcPr marL="${pad('left', 7.2)}" marR="${pad('right', 7.2)}" marT="${pad('top', 3.6)}" marB="${pad('bottom', 3.6)}" anchor="${anchor}">` +
+      `<a:tcPr marL="${pad('left', 7.2)}" marR="${pad('right', 7.2)}" marT="${pad('top', 3.6)}" marB="${pad('bottom', 3.6)}"${turn ? ` vert="${turn.vert}"` : ''} anchor="${anchor}">` +
       `${border('left', 'lnL')}${border('right', 'lnR')}${border('top', 'lnT')}${border('bottom', 'lnB')}${fill ?? '<a:noFill/>'}</a:tcPr>`
     )
   }

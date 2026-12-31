@@ -1,6 +1,6 @@
 /** OpenDocument tables in text (table:table) → WordprocessingML tables: column grid, spans, borders, shading, padding. */
 import { tblHeadXml } from '../word'
-import { children, isRtl, type ONode, toHex, toPt } from './common'
+import { children, isRtl, type ONode, toHex, toPt, turned } from './common'
 import { bdrXml, border, borders, type Bdr, SIDES, tw, type Side } from './odt-props'
 
 /** what the table converter needs from the document converter */
@@ -153,9 +153,8 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     let rest = ''
     const mar = SIDES.filter((s) => pad[s])
     if (mar.length) rest += `<w:tcMar>${mar.map((s) => `<w:${s} w:w="${tw(pad[s]!)}" w:type="dxa"/>`).join('')}</w:tcMar>`
-    const wm = p['style:writing-mode']
-    if (wm === 'tb-rl' || wm === 'tb') rest += '<w:textDirection w:val="tbRl"/>'
-    else if (wm === 'bt-lr') rest += '<w:textDirection w:val="btLr"/>'
+    const turn = turned(p)
+    if (turn) rest += `<w:textDirection w:val="${turn.cell}"/>`
     const va = p['style:vertical-align']
     if (va === 'middle' || va === 'bottom') rest += `<w:vAlign w:val="${va === 'middle' ? 'center' : 'bottom'}"/>`
     l = {

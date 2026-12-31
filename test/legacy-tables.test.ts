@@ -1,8 +1,11 @@
-/** Tables of older formats: the lines of their cells, the space between cells. */
-import { describe, expect, test } from 'bun:test'
+/** Tables of older formats: the lines of their cells, turned text, the space between cells. */
+import { afterEach, describe, expect, test } from 'bun:test'
 import { type Cell, DocBuilder, sprm } from './doc-builder'
 import { bytesOf, openDoc } from './legacy-open'
+import { closeAll, open } from './odt-check'
 import { odtFile } from './odt-builder'
+
+afterEach(closeAll)
 
 const CELL = 'fo:border="0.5pt solid #000000" fo:padding="5pt"'
 /** a table of one row, a cell for each set of properties */
@@ -27,6 +30,35 @@ describe('ODT', () => {
   test('diagonal lines', async () => {
     const d = await openDoc(await odt(`${CELL} style:diagonal-tl-br="1pt solid #ff0000"`, 'style:diagonal-bl-tr="1pt solid #ff0000"'), 'a.odt')
     expect([...d.xml.matchAll(/<w:t[lr]2b[lr] [^>]*>/g)].map((m) => m[0])).toEqual(['<w:tl2br w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>', '<w:tr2bl w:val="single" w:sz="8" w:space="0" w:color="FF0000"/>'])
+  })
+
+  test('turned text, by the names LibreOffice and Word write', async () => {
+    const d = await openDoc(
+      await odt('style:writing-mode="page" loext:writing-mode="bt-lr"', 'style:writing-mode="sideways-lr"', 'style:writing-mode="sideways-rl"', 'style:writing-mode="tb-rl"', 'style:writing-mode="page" loext:writing-mode="tb-rl90"', 'style:writing-mode="tb-lr"', 'style:writing-mode="lr-tb"', 'style:writing-mode="page"'),
+      'a.odt',
+    )
+    expect(d.xml.split('<w:tc>').slice(1).map((c) => /<w:textDirection w:val="(\w+)"/.exec(c)?.[1])).toEqual(['btLr', 'btLr', 'tbRl', 'tbRl', 'tbRl', 'tbLrV', undefined, undefined])
+    expect(d.tables[0].rows[0].cells.map((c) => c.turn)).toEqual(['lr', 'lr', 'rl', 'rl', 'rl', 'rl', undefined, undefined])
+  })
+
+  test('text boxes and shapes turn theirs by the same names', async () => {
+    const style = (name: string, mode: string) => `<style:style style:name="${name}" style:family="graphic"><style:graphic-properties ${mode} draw:fill="solid" draw:fill-color="#ffff00"/></style:style>`
+    const frame = (name: string) => `<text:p><draw:frame draw:style-name="${name}" text:anchor-type="as-char" svg:width="40pt" svg:height="120pt"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p>`
+    const shape = (name: string) => `<text:p><draw:custom-shape draw:style-name="${name}" text:anchor-type="as-char" svg:width="40pt" svg:height="120pt"><text:p>shape</text:p><draw:enhanced-geometry draw:type="rectangle"/></draw:custom-shape></text:p>`
+    const d = await openDoc(await odtFile({ auto: style('A', 'style:writing-mode="page" loext:writing-mode="bt-lr"') + style('B', 'style:writing-mode="sideways-rl"') + style('C', ''), body: frame('A') + shape('B') + frame('C') }), 'a.odt')
+    expect([...d.xml.matchAll(/<wps:bodyPr [^>]*?vert="(\w+)"/g)].map((m) => m[1])).toEqual(['vert270', 'vert', 'horz'])
+  })
+
+  test('a file with turned cells, edited and saved as .odt, keeps them as they are', async () => {
+    const d = await open(await odt('style:writing-mode="page" loext:writing-mode="bt-lr"', `style:writing-mode="sideways-lr" ${CELL}`))
+    d.select('cell 1', 0)
+    d.ed.insertText('a ')
+    await d.settle()
+    const { content } = await d.save()
+    expect(content).toContain('a cell 1')
+    expect(content).toContain('style:writing-mode="page" loext:writing-mode="bt-lr"')
+    expect(content).toContain(`style:writing-mode="sideways-lr" ${CELL}`)
+    expect(d.warnings).toEqual([])
   })
 })
 

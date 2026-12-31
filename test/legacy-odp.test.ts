@@ -517,6 +517,15 @@ describe('OpenDocument presentation conversion', () => {
     expect(textOf(byText(slides[0], 'Object'))).toBe('Object')
   })
 
+  test('the text of a table cell turned up or down', async () => {
+    const mode = (name: string, m: string) => `<style:style style:name="${name}" style:family="table-cell"><style:graphic-properties ${m}/></style:style>`
+    const auto = mode('up', 'style:writing-mode="page" loext:writing-mode="bt-lr"') + mode('down', 'style:writing-mode="tb-rl90"') + mode('flat', 'style:writing-mode="lr-tb"')
+    const cells = ['up', 'down', 'flat'].map((c) => `<table:table-cell table:style-name="${c}"><text:p>${c}</text:p></table:table-cell>`).join('')
+    const { slides } = await open(fodp({ auto, body: page(`<draw:frame svg:x="1cm" svg:y="5cm" svg:width="9cm" svg:height="3cm"><table:table><table:table-column table:number-columns-repeated="3"/><table:table-row>${cells}</table:table-row></table:table></draw:frame>`) }))
+    const tbl = slides[0].els.find((e) => e.t === 'table')!
+    expect(tbl.t === 'table' && tbl.rows[0].cells.map((c) => c.text?.vert)).toEqual(['vert270', 'vert', undefined])
+  })
+
   test('shrink on overflow: a font scale for text that does not fit its frame', async () => {
     const auto = '<style:style style:name="pr1" style:family="presentation" style:parent-style-name="Default-outline1"><style:graphic-properties style:shrink-to-fit="true"/></style:style>'
     const items = Array.from({ length: 12 }, (_, i) => `<text:list-item><text:p>Point number ${i + 1} with some words</text:p></text:list-item>`).join('')

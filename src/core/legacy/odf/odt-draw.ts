@@ -6,7 +6,7 @@
 import { FIT_LEAST, svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import type { Part } from '../../ooxml'
-import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
+import { child, children, isEl, type ONode, textContent, toHex, toPt, turned } from './common'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
 import { transformedBox } from './transform'
@@ -337,10 +337,13 @@ export class OdtDraw {
     const h = h0 || 14
     const g = this.host.graphicProps(fr.attrs['draw:style-name'])
     const { pad } = borders(g)
+    const vert = turned(g)?.vert
+    // (the lines of turned text are as long as the box is high)
+    const room = vert ? h - (pad.top ?? 0) - (pad.bottom ?? 0) : w - (pad.left ?? 0) - (pad.right ?? 0)
     this.boxDepth++
     let body: string
     try {
-      body = this.host.boxBlocks(box.kids, Math.max(12, w - (pad.left ?? 0) - (pad.right ?? 0)))
+      body = this.host.boxBlocks(box.kids, Math.max(12, room))
     } finally {
       this.boxDepth--
     }
@@ -350,7 +353,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const ins = (s: 'left' | 'top' | 'right' | 'bottom') => emu(pad[s] ?? 0)
-    const graphic = this.wsp(at, 'rect', this.fill(g) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto)
+    const graphic = this.wsp(at, 'rect', this.fill(g) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto, vert)
     return this.drawing(fr, g, { at, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
   }
 
@@ -382,11 +385,12 @@ export class OdtDraw {
     if (hasText && this.boxDepth > 0) return this.flatText(el, rPr)
     const kind = child(el, 'draw:enhanced-geometry')?.attrs['draw:type']
     const prst = el.name === 'draw:ellipse' || el.name === 'draw:circle' ? 'ellipse' : (PRESET[kind ?? ''] ?? 'rect')
+    const vert = turned(g)?.vert
     let body = ''
     if (hasText) {
       this.boxDepth++
       try {
-        body = this.host.boxBlocks(el.kids.filter((k) => !isEl(k) || k.name.startsWith('text:') || k.name === 'table:table'), w)
+        body = this.host.boxBlocks(el.kids.filter((k) => !isEl(k) || k.name.startsWith('text:') || k.name === 'table:table'), vert ? h : w)
       } finally {
         this.boxDepth--
       }
@@ -395,16 +399,16 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' || !va ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const at = place(el, w, h)
-    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? '<a:ln><a:noFill/></a:ln>' : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false)
+    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? '<a:ln><a:noFill/></a:ln>' : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false, vert)
     return this.drawing(el, g, { at, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
   }
 
-  private wsp(at: Placed, prst: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean): string {
+  private wsp(at: Placed, prst: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean, vert = 'horz'): string {
     return (
       `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr${body !== undefined ? ' txBox="1"' : ''}/>` +
       `<wps:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fill}${ln}</wps:spPr>` +
       (body !== undefined ? `<wps:txbx><w:txbxContent>${body}</w:txbxContent></wps:txbx>` : '') +
-      `<wps:bodyPr rot="0" vert="horz" wrap="square" ${bodyAttrs}>${auto ? FIT_LEAST : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
+      `<wps:bodyPr rot="0" vert="${vert}" wrap="square" ${bodyAttrs}>${auto ? FIT_LEAST : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
     )
   }
 
