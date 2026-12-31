@@ -641,10 +641,10 @@ describe('auto-numbered lists (#691)', () => {
 
   test('are written in the digits of their scheme, and in plain ones in a PDF no font serves', async () => {
     const types = ['circleNumDbPlain', 'circleNumWdBlackPlain', 'arabicDbPeriod', 'thaiNumPeriod', 'hindiNumParenR', 'ea1JpnChsDbPeriod', 'ea1ChsPlain']
-    expect(await numbers(...types.map((t) => num(t, 0, ' startAt="11"')))).toEqual(['⑪', '⓫', '１１．', '๑๑.', '११)', '十一．', '十一'])
-    expect(await numbers(num('circleNumDbPlain', 0, ' startAt="21"'), num('ea1ChsPlain', 0, ' startAt="120"'), num('ea1ChsPlain', 0, ' startAt="20"'))).toEqual(['21', '120', '二十'])
+    expect(await numbers(...types.map((t) => num(t, 0, ' startAt="11"')))).toEqual(['⑪', '❶', '１１．', '๑๑.', '११)', '一一．', '十一'])
+    expect(await numbers(num('circleNumDbPlain', 0, ' startAt="21"'), num('ea1ChsPlain', 0, ' startAt="120"'), num('ea1ChsPlain', 0, ' startAt="20"'))).toEqual(['21', '一二○', '二十'])
     const { text } = await drawn(shape(['circleNumDbPlain', 'circleNumWdBlackPlain', 'arabicDbPeriod', 'thaiNumPeriod'].map((t) => para(run('x'), num(t, 0, ' startAt="12"'))).join('')))
-    expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['12', '12', '12.', '12.'])
+    expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['12', '2', '12.', '12.'])
   })
 })
 

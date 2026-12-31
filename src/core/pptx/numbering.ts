@@ -9,48 +9,80 @@ function romanize(n: number): string {
   return s
 }
 
-/** ① to ⑳, and the black ❶ to ❿, ⓫ to ⓴; past them plain digits */
-const circled = (n: number, black: boolean) =>
-  n >= 1 && n <= 20 ? String.fromCharCode(!black ? 0x2460 + n - 1 : n <= 10 ? 0x2776 + n - 1 : 0x24eb + n - 11) : String(n)
+/** ① to ⑳, then plain digits; those of Wingdings (`black`, `white`: ❶, ①) go to 10 and begin again */
+const circled = (type: string, n: number) =>
+  type.startsWith('circleNumWd') && n > 0 ? String.fromCharCode((type.includes('Black') ? 0x2776 : 0x2460) + ((n - 1) % 10))
+  : n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1)
+  : String(n)
 
 /** the digits of another script, from its zero */
 const digits = (zero: number, n: number) => String(n).replace(/\d/g, (d) => String.fromCharCode(zero + Number(d)))
 
-/** 1 to 99 as East Asian lists write them: 一, 十, 十一, 二十一 */
-function hanNumber(n: number): string {
-  if (!(n > 0 && n <= 99)) return String(n)
-  const d = '一二三四五六七八九'
+/**
+ * Numbers as East Asian lists write them, 一, 十, 十一, 二十一, up to where PowerPoint begins to write digit by digit
+ * (二一, 一○○): simplified Chinese at 100, traditional at 20, Japanese and Korean at 10
+ */
+function hanNumber(type: string, n: number): string {
+  if (!(n > 0 && Number.isInteger(n))) return String(n)
+  const d = '○一二三四五六七八九'
+  if (n >= (type.startsWith('ea1Chs') ? 100 : type.startsWith('ea1Cht') ? 20 : 10)) return String(n).replace(/\d/g, (c) => d[Number(c)])
   const tens = Math.floor(n / 10)
-  return (tens ? (tens > 1 ? d[tens - 1] : '') + '十' : '') + (n % 10 ? d[(n % 10) - 1] : '')
+  return (tens ? (tens > 1 ? d[tens] : '') + '十' : '') + (n % 10 ? d[n % 10] : '')
+}
+
+/** the letters each alphabet of the schemes counts with, as PowerPoint has them */
+const LETTERS: [scheme: string, letters: string][] = [
+  ['alphaLc', 'abcdefghijklmnopqrstuvwxyz'],
+  ['alphaUc', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'],
+  ['thaiAlpha', 'กขคงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ'],
+  ['hindiAlpha1', 'कखगघङचछजझञटठडढणतथदधनपफबभमयरलळवशषसह'],
+  ['hindiAlpha', 'अआइईउऊऋऌऍऎएऐऑऒओऔ'],
+  ['arabic1Minus', 'أبتثجحخدذرزسشصضطظعغفقكلمنهوي'],
+  ['arabic2Minus', 'أبجدهوزحطيكلمنسعفصقرشتثخذضغظ'],
+  ['hebrew2', 'אבגדהוזחטיכלמנסעפצקרשת'],
+]
+const lettersOf = (type: string) => LETTERS.find(([scheme]) => type.startsWith(scheme))?.[1]
+
+/**
+ * The letter of number `n`; after the last one they are doubled (aa, bb), then written three times. Hebrew puts one more
+ * of its last letter behind each instead. PowerPoint begins again after 780, with Arabic and Hebrew letters after 392.
+ */
+function letter(letters: string, n: number): string {
+  if (!(n > 0 && Number.isInteger(n))) return String(n)
+  const k = (n - 1) % (/^[\u0590-\u06ff]/.test(letters) ? 392 : 780)
+  const c = letters[k % letters.length]
+  const round = Math.floor(k / letters.length)
+  return letters.startsWith('\u05d0') ? c + 'ת'.repeat(round) : c.repeat(round + 1)
 }
 
 /** a number in plain digits, for where no font has its own (a PDF without one) */
-export function plainNumber(text: string): string {
+export function plainNumber(text: string, type: string): string {
+  const letters = lettersOf(type)
+  // (the number the letters stand for: the letter, and how many follow it)
+  if (letters) text = text.replace(/\p{L}+/u, (s) => String((s.length - 1) * letters.length + letters.indexOf(s[0]) + 1))
   return text
-    .replace(/[\u2776-\u277f\u24eb-\u24f4]/g, (c) => String(c.charCodeAt(0) < 0x2776 ? c.charCodeAt(0) - 0x24eb + 11 : c.charCodeAt(0) - 0x2776 + 1))
+    .replace(/[\u2776-\u277f]/g, (c) => String(c.charCodeAt(0) - 0x2776 + 1))
     .replace(/[\u0e50-\u0e59]/g, (c) => String(c.charCodeAt(0) - 0x0e50))
     .replace(/[\u0966-\u096f]/g, (c) => String(c.charCodeAt(0) - 0x0966))
     .normalize('NFKC')
 }
 
 export function autoNum(type: string, n: number): string {
-  const alpha = (k: number) => (k > 0 && k <= 2600 ? String.fromCharCode(97 + ((k - 1) % 26)).repeat(Math.floor((k - 1) / 26) + 1) : String(k))
+  const letters = lettersOf(type)
   let core = String(n)
-  if (type.startsWith('alphaLc')) core = alpha(n)
-  else if (type.startsWith('alphaUc')) core = alpha(n).toUpperCase()
+  if (letters) core = letter(letters, n)
   else if (type.startsWith('romanLc')) core = romanize(n)
   else if (type.startsWith('romanUc')) core = romanize(n).toUpperCase()
-  else if (type === 'circleNumWdBlackPlain') core = circled(n, true)
-  else if (type.startsWith('circleNum')) core = circled(n, false)
+  else if (type.startsWith('circleNum')) core = circled(type, n)
   else if (type.startsWith('arabicDb')) core = digits(0xff10, n)
   else if (type.startsWith('thaiNum')) core = digits(0x0e50, n)
   else if (type.startsWith('hindiNum')) core = digits(0x0966, n)
-  else if (type.startsWith('ea1')) core = hanNumber(n)
+  else if (type.startsWith('ea1')) core = hanNumber(type, n)
   if (type.endsWith('ParenBoth')) return `(${core})`
   if (type.endsWith('ParenR')) return `${core})`
   if (type.endsWith('DbPeriod')) return `${core}．`
   if (type.endsWith('Period')) return `${core}.`
-  if (type.endsWith('Minus')) return `- ${core} -`
+  if (type.endsWith('Minus')) return `${core}-`
   return core
 }
 

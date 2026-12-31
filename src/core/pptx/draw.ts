@@ -695,7 +695,7 @@ class SlideDrawer {
     // (a number in digits of its own, where no font has them: in plain ones)
     if (mark && p.auto && /[^\x00-\xff]/.test(mark.text)) {
       const set = await this.opts.fonts.measure({ text: mark.text, font: mark.font, size: 12, weight: 400, italic: false })
-      if (set.pieces.some((x) => !x.font)) mark = { ...mark, text: plainNumber(mark.text) }
+      if (set.pieces.some((x) => !x.font)) mark = { ...mark, text: plainNumber(mark.text, p.auto.type) }
     }
     if (mark && sym) mark = await this.symbol(mark.text, sym, mark.font, [...new Set([p.runs[0]?.font, font])].filter((f): f is string => !!f), {})
     const picture = bullet?.img ? await this.bulletPicture(bullet.img) : undefined
