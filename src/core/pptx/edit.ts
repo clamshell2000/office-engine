@@ -1349,14 +1349,14 @@ const holderOf = (ph: RNode): Placeholder => ({ type: getAttr(ph, 'type'), idx: 
 const FOOTERS = ['dt', 'ftr', 'sldNum']
 
 /** the placeholders a layout has, with their names */
-async function layoutHolders(pres: PptxPresentation, layoutPath: string | undefined): Promise<(Placeholder & { name?: string })[]> {
+async function layoutHolders(pres: PptxPresentation, layoutPath: string | undefined): Promise<(Placeholder & { name?: string; box?: Box })[]> {
   if (!layoutPath || !pres.pkg.has(layoutPath)) return []
   const nodes = parseRaw(await pres.pkg.text(layoutPath))
   const tree = kidOf(kidOf(rootEl(nodes), 'cSld'), 'spTree')
   return kidsOf(tree, 'sp').flatMap((sp) => {
     const ph = phElement(sp)
     const nv = kidOf(kidOf(sp, 'nvSpPr'), 'cNvPr')
-    return ph ? [{ ...holderOf(ph), name: nv && getAttr(nv, 'name') }] : []
+    return ph ? [{ ...holderOf(ph), name: nv && getAttr(nv, 'name'), box: emuBox(sp) }] : []
   })
 }
 
@@ -1551,7 +1551,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
+    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), box: emuBox(all[0]), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
   })
   const places = await layoutHolders(pres, layout)
   matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))

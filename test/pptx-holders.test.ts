@@ -56,6 +56,7 @@ describe('which place each shape takes', () => {
     ['content with a caption to a section', 'secHead', ['title/text', '-:1/text', 'body:2/text'], ['title', undefined, 'body:1']],
     ['content with a caption to a comparison', 'twoTxTwoObj', ['title/text', '-:1/text', 'body:2/text'], ['title', '-:2', 'body:1']],
     ['an empty one leaves its place to one with something in it', 'obj', ['title/text', '-:1/text/empty', '-:2/text'], ['title', undefined, '-:1']],
+    ['two columns to a section, the right one first on the slide: the left one takes the place', 'secHead', ['title/text', '-:2/text', '-:1/text'], ['title', undefined, 'body:1'], 'twoObj'],
     ['one content to a section', 'secHead', ['title/text', '-:1/text'], ['title', 'body:1']],
   ]
   for (const [name, layout, shapes, want, from] of cases)
@@ -237,6 +238,33 @@ describe('each column stays in its column (#1555)', () => {
     const right = seen(m)[1]
     expect(right.x).toBeGreaterThan(seen(m)[0].x)
     client.destroy()
+  })
+
+  test('through other layouts and back: each text is in its column, none on another', async () => {
+    const comparison = title + sp(3, 'type="body" idx="1"', ['Head left']) + list(4, 'sz="half" idx="2"', 'Left') + sp(5, 'type="body" sz="quarter" idx="3"', ['Head right']) + list(6, 'sz="quarter" idx="4"', 'Right')
+    const caption = title + list(3, 'idx="1"', 'Content') + sp(4, 'type="body" sz="half" idx="2"', ['Caption'])
+    const reversed = title + list(4, 'sz="half" idx="2"', 'Right') + list(3, 'sz="half" idx="1"', 'Left')
+    const ways: [number, string, string, string[][]][] = [
+      [4, 'twoObj', reversed, [['title'], ['secHead'], ['picTx', 'twoTxTwoObj']]],
+      [4, 'twoObj', title + list(3, 'sz="half" idx="1"', 'Left') + list(4, 'sz="half" idx="2"', 'Right'), [['title', 'twoTxTwoObj'], ['secHead', 'objTx']]],
+      [5, 'twoTxTwoObj', comparison, [['obj', 'title'], ['twoObj', 'secHead'], ['title', 'twoObj']]],
+      [8, 'objTx', caption, [['title', 'obj'], ['obj', 'picTx']]],
+    ]
+    for (const [n, own, shapes, tries] of ways)
+      for (const by of tries) {
+        const { client, to } = await open(deck(n, shapes))
+        const places = (m: SlideModel) => Object.fromEntries(m.els.flatMap((e) => (e.t === 'shape' && !e.text?.empty ? [[e.top, [e.box.x, e.box.y, e.box.w, e.box.h].map(Math.round).join()]] : [])))
+        const was = places((await client.call('pptx.slide', 0)) as SlideModel)
+        for (const type of by) await to(type)
+        const back = await to(own)
+        const now = places(back)
+        // (a list given a frame of its own on the way has that still: it may be a little higher than it was)
+        const column = (p: Record<string, string>) => Object.entries(p).map(([top, box]) => [top, box.split(',')[0]])
+        expect(column(now), `${own} by ${by}`).toEqual(column(was))
+        expect(new Set(Object.values(now)).size, `${own} by ${by}`).toBe(Object.keys(was).length)
+        expect(back.els.length).toBe(Object.keys(was).length)
+        client.destroy()
+      }
   })
 
   test('in a room both have the same, and Undo takes it back in both', async () => {

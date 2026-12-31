@@ -433,7 +433,10 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         above = lh - below
       }
       // a line of nothing but a break: as high as an empty paragraph
-      if (!above && !below) above = p.linePx ?? (size = p.emptySize) * (p.lineMult ?? 1.2)
+      if (!above && !below) {
+        size = p.linePx === undefined ? p.emptySize : (runs[line.from.run]?.size ?? p.emptySize)
+        above = p.linePx ?? size * (p.lineMult ?? 1.2)
+      }
       y += lead(above + below, size)
       const baseline = y + above
       const room = avail(li === 0)

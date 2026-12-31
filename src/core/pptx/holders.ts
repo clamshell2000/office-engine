@@ -29,17 +29,29 @@ export interface Held {
   holds: Holds
   /** nothing in it */
   empty?: boolean
+  /** where it says it is itself (EMU) */
+  box?: Frame
 }
+interface Frame {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+/** (a place written from the px of a slide is not that of the layout to the last EMU) */
+const sameFrame = (a: Frame | undefined, b: Frame | undefined) => !!a && !!b && (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 9525)
 
 /**
  * For each of `shapes` the one of `places` it takes, or none, as PowerPoint gives them: a picture a picture place before
- * all; then content a place for content and text one for text, the first the first, the second the second, so that each
- * column stays where it is; then a picture, table or chart any place for content; and only what is left over a place of
- * the other kind. `were`: the places of the layout the shapes are in, which say the first from the second (a number says
- * it not: the left column has 1 in one layout and 2 in another). Each place is taken once: by what is in a place of the
- * layout before what is in none of them any more (`NO_PLACE`; that says where it is itself), and by an empty shape last.
+ * all; then content a place for content and text one for text, the first the first, the second the second, whatever
+ * their order on the slide, so that each column stays where it is; then a picture, table or chart any place for content;
+ * and only what is left over a place of the other kind. `were`: the places of the layout the shapes are in, which say
+ * the first from the second (a number says it not: the left column has 1 in one layout and 2 in another). Each place is
+ * taken once: by what is in a place of the layout before what is in none of them any more (`NO_PLACE`; that says where it
+ * is itself), and by an empty shape last. Before all of that a shape that says it is just where a place is takes that
+ * one: it got its frame from there when a layout between had no place for it, and any other shape would lie on it.
  */
-export function matchHolders<F extends Placeholder>(shapes: Held[], places: F[], were?: Placeholder[]): (F | undefined)[] {
+export function matchHolders<F extends Placeholder & { box?: Frame }>(shapes: Held[], places: F[], were?: Placeholder[]): (F | undefined)[] {
   const free = [...places]
   const out: (F | undefined)[] = shapes.map(() => undefined)
   const take = (k: number, to: F | undefined) => {
@@ -48,10 +60,16 @@ export function matchHolders<F extends Placeholder>(shapes: Held[], places: F[],
     free.splice(free.indexOf(to), 1)
   }
   const before = (were ?? shapes.map((s) => s.ph)).filter((p) => p.idx !== NO_PLACE)
+  const rank = (s: Held) => (before.findIndex((p) => phClass(p) === phClass(s.ph) && sameIdx(p, s.ph)) + 1 || before.length + 1)
+  const order = shapes.map((_, k) => k).sort((a, b) => rank(shapes[a]) - rank(shapes[b]) || a - b)
+  shapes.forEach((s, k) => {
+    if (s.box && !s.empty) take(k, free.find((to) => phClass(to) === phClass(s.ph) && fits(s.holds, to) && sameFrame(s.box, to.box)))
+  })
   const turn = (s: Held) => (s.empty ? 2 : s.ph.idx === NO_PLACE ? 1 : 0)
   for (const now of [0, 1, 2]) {
     const match = (rule: (ph: Placeholder, holds: Holds, to: F) => boolean) =>
-      shapes.forEach((s, k) => {
+      order.forEach((k) => {
+        const s = shapes[k]
         if (!out[k] && turn(s) === now) take(k, free.find((to) => fits(s.holds, to) && rule(s.ph, s.holds, to)))
       })
     match((ph, holds, to) => holds === 'picture' && to.type === 'pic' && sameIdx(ph, to))

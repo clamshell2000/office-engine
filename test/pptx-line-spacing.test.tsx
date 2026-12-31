@@ -119,6 +119,8 @@ describe('line spacing, as measured in PowerPoint (#1747)', () => {
     const [s] = await screen(box([{ text: 'a|b', pts: 66 }]))
     expect(s['line-height']).toBe('88px')
     expect(px(s['inset-block-start'])).toBeCloseTo((88 - 70.4) / 2, 1)
+    // (a text that begins with a line break: its first line has nothing in it, and is where one with text would be)
+    for (const pts of [40, 66]) expect((await base([{ text: '|b', pts }], { h: 400 })).b.y).toBeCloseTo((await base([{ text: 'a|b', pts }], { h: 400 })).b.y, 1)
   })
 
   test('lines of text of two sizes go by the larger one, a bullet stands on its line', async () => {
