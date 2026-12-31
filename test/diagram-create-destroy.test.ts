@@ -148,4 +148,20 @@ describe('PlantUML', () => {
     const x = crosses(svg)[0]
     expect(bars(svg).find((b) => b.x === x.x)!.y1).toBe(x.y)
   })
+
+  test('a `return` before any message is named under the picture', () => {
+    expect(draw('plantuml', 'participant A\nreturn done\nA -> B : x').note).toBe('Not drawn: line 3 “return done”')
+  })
+})
+
+test('thousands of ends that wait for a message are not gone through at each message', () => {
+  const text = (ends: number) => [...Array.from({ length: ends }, (_, k) => `destroy X${k}`), ...Array.from({ length: 4000 }, (_, k) => `create participant P${k}\nA->>P${k}: x`)].join('\n')
+  const time = (ends: number) => {
+    const from = performance.now()
+    mermaid(text(ends))
+    return performance.now() - from
+  }
+  const least = (ends: number) => Math.min(time(ends), time(ends), time(ends))
+  least(500)
+  expect(least(8000) / least(500)).toBeLessThan(5)
 })

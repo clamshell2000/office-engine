@@ -660,11 +660,10 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
         // The next message is the one that creates or destroys: mermaid refuses a text where it is another's. (Between
         // `destroy X` and its message there may be one that creates.)
         b.settle()
-        for (const [who, at] of ending) {
-          if (who === e.from || who === to) b.push({ t: 'destroy', who })
-          else if (e.creates) continue
-          else left.add(at.line, at.l)
-          ending.delete(who)
+        for (const who of [e.from, to]) if (ending.delete(who)) b.push({ t: 'destroy', who })
+        if (!e.creates) {
+          for (const at of ending.values()) left.add(at.line, at.l)
+          ending.clear()
         }
         continue
       }

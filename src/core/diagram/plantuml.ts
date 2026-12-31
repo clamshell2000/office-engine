@@ -679,6 +679,7 @@ function sequence({ lines, nums, left }: Read) {
     if ((m = /^return\b\s*(.*)$/i.exec(l))) {
       const c = calls.pop() ?? (last ? { from: last.from, to: last.to } : null)
       if (c) b.push({ t: 'msg', from: c.to, to: c.from, text: pText(m[1]), dashed: true, head: 'filled', deactivate: true })
+      else left.add(nums[k], l)
       continue
     }
     if ((m = /^(?:\/\s*)?[rh]?note\s+(left|right|over)(?:\s+of)?\s*([^:]*?)\s*(?:#\w+)?\s*(?::\s*(.*))?$/i.exec(l)) || (m = /^ref\s+over\s+()([^:]+?)\s*(?::\s*(.*))?$/i.exec(l))) {
