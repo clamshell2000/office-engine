@@ -5,120 +5,10 @@
  */
 import { ellipseParam } from '../../pptx/geometry'
 import { PRESETS } from '../../pptx/presets'
+import { fillsFirst, PathBuilder, pathsXml, type SubPath } from '../art/path'
 import { children, toPt, type ONode } from './common'
 import { emu } from './odp-style'
 import { dict } from '../../dict'
-
-// ---------------------------------------------------------------- paths
-
-interface SubPath {
-  d: string
-  fill: boolean
-  stroke: boolean
-  /** shading of the fill: darken, darkenLess, lighten, lightenLess */
-  shade?: string
-}
-
-/** DrawingML path commands from source coordinates mapped into the shape's box (EMU) */
-class PathBuilder {
-  paths: SubPath[] = []
-  private cur: SubPath = { d: '', fill: true, stroke: true }
-  /** current point and subpath start, in source coordinates */
-  x = 0
-  y = 0
-  private sx = 0
-  private sy = 0
-  private closed = false
-  /** a subpath not closed (drawn as a line, not filled) */
-  unclosed = false
-  private started = false
-
-  constructor(private map: (x: number, y: number) => [number, number]) {}
-
-  private pt(x: number, y: number): string {
-    const [X, Y] = this.map(x, y)
-    if (!Number.isFinite(X) || !Number.isFinite(Y)) throw new Error('bad point')
-    return `<a:pt x="${Math.round(X)}" y="${Math.round(Y)}"/>`
-  }
-
-  moveTo(x: number, y: number) {
-    if (this.started && !this.closed) this.unclosed = true
-    this.cur.d += `<a:moveTo>${this.pt(x, y)}</a:moveTo>`
-    this.x = this.sx = x
-    this.y = this.sy = y
-    this.started = true
-    this.closed = false
-  }
-
-  lineTo(x: number, y: number) {
-    if (!this.started) return this.moveTo(x, y)
-    this.cur.d += `<a:lnTo>${this.pt(x, y)}</a:lnTo>`
-    this.x = x
-    this.y = y
-  }
-
-  cubic(x1: number, y1: number, x2: number, y2: number, x: number, y: number) {
-    if (!this.started) this.moveTo(this.x, this.y)
-    this.cur.d += `<a:cubicBezTo>${this.pt(x1, y1)}${this.pt(x2, y2)}${this.pt(x, y)}</a:cubicBezTo>`
-    this.x = x
-    this.y = y
-  }
-
-  quad(x1: number, y1: number, x: number, y: number) {
-    if (!this.started) this.moveTo(this.x, this.y)
-    this.cur.d += `<a:quadBezTo>${this.pt(x1, y1)}${this.pt(x, y)}</a:quadBezTo>`
-    this.x = x
-    this.y = y
-  }
-
-  close() {
-    if (!this.started) return
-    this.cur.d += '<a:close/>'
-    this.x = this.sx
-    this.y = this.sy
-    this.closed = true
-  }
-
-  /** an elliptical arc as cubic Béziers: center, radii, start parameter and sweep (radians, y down) */
-  arc(cx: number, cy: number, rx: number, ry: number, t0: number, dt: number, move: boolean) {
-    const at = (t: number): [number, number] => [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]
-    const [x0, y0] = at(t0)
-    if (move) this.moveTo(x0, y0)
-    else this.lineTo(x0, y0)
-    if (!rx || !ry || !dt) return
-    const n = Math.min(16, Math.max(1, Math.ceil(Math.abs(dt) / (Math.PI / 2) - 1e-9)))
-    const d = dt / n
-    const k = (4 / 3) * Math.tan(d / 4)
-    for (let i = 0; i < n; i++) {
-      const a = t0 + i * d
-      const b = a + d
-      const [ax, ay] = at(a)
-      const [bx, by] = at(b)
-      this.cubic(ax - k * rx * Math.sin(a), ay + k * ry * Math.cos(a), bx + k * rx * Math.sin(b), by - k * ry * Math.cos(b), bx, by)
-    }
-  }
-
-  /** ends the current path (draw:enhanced-path N) */
-  end() {
-    if (this.cur.d) this.paths.push(this.cur)
-    if (this.started && !this.closed) this.unclosed = true
-    this.cur = { d: '', fill: true, stroke: true }
-    this.started = false
-    this.closed = false
-  }
-
-  noFill() {
-    this.cur.fill = false
-  }
-
-  noStroke() {
-    this.cur.stroke = false
-  }
-
-  shade(mode: string) {
-    this.cur.shade = mode
-  }
-}
 
 export interface Geom {
   /** a:prstGeom or a:custGeom */
@@ -149,8 +39,7 @@ function custGeom(paths: SubPath[], W: number, H: number): string {
   const w = Math.max(1, Math.round(W))
   const h = Math.max(1, Math.round(H))
   const rect = '<a:rect l="l" t="t" r="r" b="b"/>'
-  const list = paths.map((p) => `<a:path w="${w}" h="${h}"${p.fill ? (p.shade ? ` fill="${p.shade}"` : '') : ' fill="none"'}${p.stroke ? '' : ' stroke="0"'}>${p.d}</a:path>`).join('')
-  return `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>${rect}<a:pathLst>${list}</a:pathLst></a:custGeom>`
+  return `<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>${rect}<a:pathLst>${pathsXml(paths, w, h)}</a:pathLst></a:custGeom>`
 }
 
 // ---------------------------------------------------------------- enhanced geometry
@@ -424,22 +313,7 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
       case 'W':
       case 'V': {
         const [x1, y1, x2, y2, x3, y3, x4, y4] = p
-        const cx = (x1 + x2) / 2
-        const cy = (y1 + y2) / 2
-        const rx = Math.abs(x2 - x1) / 2
-        const ry = Math.abs(y2 - y1) / 2
-        if (!rx || !ry) {
-          b.lineTo(x4, y4)
-          break
-        }
-        const ts = Math.atan2((y3 - cy) / ry, (x3 - cx) / rx)
-        const te = Math.atan2((y4 - cy) / ry, (x4 - cx) / rx)
-        let dt = te - ts
-        const cw = cmd === 'W' || cmd === 'V'
-        if (cw) {
-          if (dt <= 0) dt += 2 * Math.PI
-        } else if (dt >= 0) dt -= 2 * Math.PI
-        b.arc(cx, cy, rx, ry, ts, dt, cmd === 'B' || cmd === 'V')
+        b.arcBetween(x1, y1, x2, y2, x3, y3, x4, y4, cmd === 'W' || cmd === 'V', cmd === 'B' || cmd === 'V')
         break
       }
       case 'X':
@@ -447,12 +321,7 @@ function runEnhanced(path: string, eq: Equations, b: PathBuilder): boolean {
         // a quarter ellipse from the current point, starting along x (X) or y (Y); the direction alternates
         const along = (cmd === 'X') === (quadrant % 2 === 0)
         quadrant++
-        const [x, y] = p
-        const x0 = b.x
-        const y0 = b.y
-        const k = 0.5522847498
-        if (along) b.cubic(x0 + k * (x - x0), y0, x, y + k * (y0 - y), x, y)
-        else b.cubic(x0, y0 + k * (y - y0), x + k * (x0 - x), y, x, y)
+        b.quadrant(p[0], p[1], along)
         break
       }
       case 'G': {
@@ -534,7 +403,7 @@ export function customGeom(eg: ONode | undefined, w: number, h: number): Geom {
           if (area.every((x) => Number.isFinite(x) && x >= 0) && area[0] + area[2] < w && area[1] + area[3] < h) textArea = area as [number, number, number, number]
         }
         const open = b.paths.every((p) => !p.fill)
-        return { xml: custGeom(b.paths, W, H), flipH: false, flipV: false, open, turn, textArea }
+        return { xml: custGeom(fillsFirst(b.paths), W, H), flipH: false, flipV: false, open, turn, textArea }
       }
     } catch {
       // unreadable path: the preset by name below
