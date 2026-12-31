@@ -374,6 +374,8 @@ export interface RangeValues {
   hidden: boolean[]
   /** the columns of a reference of one area: the shape of a category range of several levels, and of the values */
   cols?: number
+  /** what the cells say that hold neither a number nor a text (TRUE, #N/A), by index */
+  words?: Record<number, string>
 }
 
 /**
@@ -578,13 +580,19 @@ function ownLine(spPr: XEl | undefined, ctx: ColorCtx, defWidth: number): LineLo
   return { color: l.color, width: l.width ?? defWidth, ...(l.dash ? { dash: l.dash } : {}) }
 }
 
+/** the text the cell at `k` of what was read shows */
+export function cellText(cells: Omit<RangeValues, 'hidden'>, k: number, date1904: boolean): string {
+  const v = cells.values[k]
+  return cells.words?.[k] ?? (typeof v === 'number' ? (Number.isFinite(v) ? formatValue(v, cells.formats[k] || 'General', date1904).text : '') : (v ?? ''))
+}
+
 /** whether labels of these settings show anything */
 export const anyLabel = (l: DataLabels) => l.value || l.percent || l.category || l.series || !!l.bubbleSize || !!l.range || !!l.rich
 
 /** the newer settings an element keeps in its extensions (`c:extLst`), as `c15:showLeaderLines` */
 const extension = (el: XEl | undefined, name: string) => kids(kid(el, 'extLst'), 'ext').map((e) => kid(e, name)).find(Boolean)
 
-async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources): Promise<DataLabels | undefined> {
+async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources, date1904: boolean): Promise<DataLabels | undefined> {
   if (!el) return undefined
   // (labels deleted show nothing, but a point's own that stand beside the word)
   const l = on(kid(el, 'delete')) ? { value: false, percent: false, category: false, series: false } : labelOf(el, ctx, undefined)
@@ -600,7 +608,7 @@ async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources): Promi
     const own = labelOf(d, ctx, l)
     const tx = kid(d, 'tx')
     const rich = kid(tx, 'rich')
-    if (rich) own.rich = richRuns(rich, ctx)
+    if (rich) own.rich = await cellFields(richRuns(rich, ctx), d, src, date1904)
     else if (kid(tx, 'strRef')) {
       const text = (await source(tx, src))?.values.filter((x) => x !== null && x !== '').join(' ')
       if (text) own.rich = [[{ text: String(text) }]]
@@ -642,6 +650,25 @@ function labelOf(el: XEl, ctx: ColorCtx, under: DataLabels | undefined): DataLab
     ...(sep ? { sep } : {}),
     ...(text ? { text } : {}),
   }
+}
+
+/**
+ * The runs of a label's own text with each field that shows a cell (`CELLREF`) as the text of that cell, else as the
+ * one saved: a table beside the text says which cell a field is of. The text saved in the field is no more than its kind.
+ */
+async function cellFields(paras: TextRun[][], label: XEl, src: Sources, date1904: boolean): Promise<TextRun[][]> {
+  if (!paras.some((p) => p.some((r) => r.field === 'CELLREF'))) return paras
+  const table = kids(extension(label, 'dlblFieldTable'), 'dlblFTEntry').slice(0, MAX_RUNS)
+  const fields = kids(kid(kid(label, 'tx'), 'rich'), 'p').flatMap((p) => kids(p, 'fld')).filter((f) => f.a.type === 'CELLREF')
+  const shown = await Promise.all(fields.map(async (f) => {
+    const entry = table.find((e) => textOf(kid(e, 'txfldGUID')) === f.a.id)
+    const at = textOf(kid(entry, 'f'))
+    const cells = at ? await src.read(at).catch(() => null) : null
+    if (cells) take(src, cells.values.length)
+    return entry && (cells?.values.length ? cellText(cells, 0, date1904) : textOf(kid(kid(kid(entry, 'dlblFieldTableCache'), 'pt'), 'v')))
+  }))
+  let k = 0
+  return paras.map((p) => p.map((r) => (r.field === 'CELLREF' ? { ...r, text: shown[k++] ?? r.text } : r)))
 }
 
 /** the most paragraphs and runs read of one rich text */
@@ -725,7 +752,7 @@ function sparePoints(m: ChartModel): number {
 function bare(m: ChartModel): ChartModel {
   const groups = m.groups.map((g) => ({
     ...g,
-    series: g.series.map(({ catLevels, labelRange, errors, ...s }) => ({ ...s, ...(errors ? { errors: errors.filter((e) => e.kind !== 'cust') } : {}) })),
+    series: g.series.map(({ catLevels, labelRange, errors, ...s }) => ({ ...s, ...(labelRange ? { labelRange: [] } : {}), ...(errors ? { errors: errors.filter((e) => e.kind !== 'cust') } : {}) })),
   }))
   return { ...m, groups, ...(m.key !== undefined ? { key: `${m.key} bare` } : {}) }
 }
@@ -1071,8 +1098,10 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
     if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
   }
-  const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read), shownAt)
-  const labelRange = await spare(read, (from) => rangeTexts(ser, from, shownAt && hidden))
+  const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
+  const ranged = extension(ser, 'datalabelsRange')
+  // (texts there is no room for are none: a field of the label's text would say its kind)
+  const labelRange = ranged && ((await spare(read, (from) => rangeTexts(ranged, from, plotVisOnly, date1904))) ?? [])
   const trends = trendsOf(ser, ctx, style.text, line?.color ?? fill ?? color)
   const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
   const explosion = num(val(kid(ser, 'explosion')))
@@ -1105,15 +1134,17 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   }
 }
 
-/** the texts of a series' points from the range of cells its labels name, the hidden rows' left out */
-async function rangeTexts(ser: XEl, src: Sources, hidden: boolean[] | undefined): Promise<string[] | undefined> {
-  const el = extension(ser, 'datalabelsRange')
-  if (!el) return undefined
+/**
+ * The texts of a series' points from the range of cells its labels name (`el`), as the cells show them. The points
+ * shown take them in turn: the hidden cells of the range are left out where the chart shows visible cells only, not
+ * those beside hidden points.
+ */
+async function rangeTexts(el: XEl, src: Sources, plotVisOnly: boolean, date1904: boolean): Promise<string[] | undefined> {
   const f = textOf(kid(el, 'f'))
   const got = f ? await src.read(f).catch(() => null) : null
-  if (got) take(src, got.values.length)
-  const values = got?.values ?? cacheOf(kid(el, 'dlblRangeCache'), src)?.values
-  return values?.filter((_, k) => !hidden?.[k]).map((v) => String(v ?? ''))
+  if (!got) return cacheOf(kid(el, 'dlblRangeCache'), src)?.values.map((v) => v ?? '')
+  take(src, got.values.length)
+  return got.values.map((_, k) => cellText(got, k, date1904)).filter((_, k) => !(plotVisOnly && got.hidden[k]))
 }
 
 /** the most trend lines read of one series */
@@ -1326,7 +1357,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const places: number[] = []
     const inFile = seriesIndex
     const sers = kids(g, 'ser').map((ser, at) => ({ ser, at, order: num(val(kid(ser, 'order')), at)! })).sort((a, b) => a.order - b.order || a.at - b.at)
-    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src)
+    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src, opts.date1904)
     for (const { ser, at } of sers) {
       const s = await seriesOf(ser, inFile + at, type, varyColors, sc)
       // (a series with an element of its own for its labels never takes those of its group, whatever that says)

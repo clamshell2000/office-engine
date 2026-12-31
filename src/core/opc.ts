@@ -831,12 +831,17 @@ export class OpcPackage {
   }
 
   /** Parsed XML part (cached). Missing parts resolve to undefined. */
-  xml(path: string, cache = true): Promise<XEl | undefined> {
-    const load = async () => (this.has(path) ? parseXml(await this.text(path), SKIP_EXT) : undefined)
+  xml(path: string, cache = true, skip: Set<string> | null = SKIP_EXT): Promise<XEl | undefined> {
+    const load = async () => (this.has(path) ? parseXml(await this.text(path), skip ?? undefined) : undefined)
     if (!cache) return load()
     let p = this.xmlCache.get(path)
     if (!p) this.xmlCache.set(path, (p = load()))
     return p
+  }
+
+  /** A chart part (cached), with the extensions other parts are read without: the texts of its labels taken from cells are in one. */
+  chartXml(path: string): Promise<XEl | undefined> {
+    return this.xml(path, true, null)
   }
 
   /** A part parsed anew for a reader that understands `understood` of what `mc:AlternateContent` offers. */

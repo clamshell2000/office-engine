@@ -186,7 +186,7 @@ function anchored(place: Pick<SheetDrawing, 'from' | 'to' | 'size'>, current: ()
 async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: PointBudget): Promise<{ chart: string; title: string; model: ChartModel | null }> {
   let root: XEl | undefined
   try {
-    root = await wb.pkg.xml(part)
+    root = await wb.pkg.chartXml(part)
   } catch (e) {
     // (a broken chart part costs the sheet that chart, not its pictures and other charts)
     console.warn('[office-engine] chart not read:', (e as Error).message)
@@ -278,6 +278,9 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
           while (row && k < row.length && (row[k] as number) < c) k += 4
           const there = !!row && row[k] === c
           out.values.push(there ? cellValue(wb, row![k + 1] as number, row![k + 2]) : null)
+          const type = there ? row![k + 1] : undefined
+          if (type === T_BOOL) (out.words ??= {})[out.values.length - 1] = row![k + 2] ? 'TRUE' : 'FALSE'
+          else if (type === T_ERR) (out.words ??= {})[out.values.length - 1] = String(row![k + 2])
           out.formats.push(there ? wb.styles.xfs[row![k + 3] as number]?.numFmt : undefined)
           out.hidden.push(rowHidden || hiddenCols.has(c))
         }
