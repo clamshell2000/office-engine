@@ -175,6 +175,8 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
     return out
   }
   const ownSide = (r: number, c: number, side: Side) => own(r, c)[SIDES.indexOf(side)]
+  // (`own` has read the row)
+  const held = (r: number, c: number) => (own(r, c), read[r].cells.has(c))
 
   const merged = new Map<number, Merge>()
   const endR = Math.max(lastR, rows.next[lastR] ?? 0)
@@ -183,7 +185,7 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
   /** what (r, c) says of its side `SIDES[i]`, which it turns to the row or column `next` */
   const facing = (r: number, c: number, i: number, next: number) => {
     const m = merged.size ? merged.get(r * 16384 + c) : undefined
-    return m ? facingBorder(r, c, SIDES[i], next, m, ownSide) : own(r, c)[i]
+    return m ? facingBorder(r, c, SIDES[i], next, m, ownSide, held) : own(r, c)[i]
   }
   /** the line of the edge at side `SIDES[i]` of (r, c): top, bottom, left, right */
   const edge = (r: number, c: number, i: number): BorderLine | undefined => {

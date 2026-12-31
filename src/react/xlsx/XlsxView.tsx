@@ -2930,11 +2930,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const said = store.look(sheet, r, c)?.css
       return lineOf(said?.[side] !== undefined ? said : styles[styleAt(r, c)], side)
     }
+    const held = (r: number, c: number) => {
+      const row = store.row(sheet, r)
+      return !!row && rowIndex(row).at.has(c)
+    }
     return borderLines(rows, cols, (r) => rowAxis.pos(r), (c) => colAxis.pos(c), (r, c, side, next) => {
       // (nothing across a freeze line that does not show beside this pane: `paneSide`)
       if (r < Math.max(0, rowSide[0]) || r > rowSide[1] || c < Math.max(0, colSide[0]) || c > colSide[1]) return undefined
       // (a merged cell's edge rows / columns may be hidden: theirs is the edge all the same)
-      return facingBorder(r, c, side, next, merged.get(r * 16384 + c), own)
+      return facingBorder(r, c, side, next, merged.get(r * 16384 + c), own, held)
     }, ox, oy)
   }
 

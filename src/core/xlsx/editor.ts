@@ -5561,12 +5561,22 @@ export class XlsxEditor {
         const clear: CellInput[] = []
         const moved = new Map<number, number>()
         let dropped = 0
+        // The right and bottom lines of the first cell of a block are its right and bottom edge from now on, where the
+        // cells that are along those have none: they are given them, for an edge shows what its own cells say (`givenBorder`)
+        const xfs = this.wb.styles.xfs
+        const lines = new Map<number, { st: number; right: boolean; bottom: boolean }>()
+        const far: { key: number; st: number; from: number; right: boolean; bottom: boolean }[] = []
         if (op.op === 'merge') {
           const stays = (r: number, c: number) => (r === R.r0 || op.mode === 'across') && (c === R.c0 || op.mode === 'down')
           await this.denyHidden(d, R, HIDDEN_MERGE, (r, c) => !stays(r, c))
           // (what a merged cell covers already is not seen: it gives way to the first value that is, and is not counted)
           const over = mergeAt(d.merges)
           const covered = (r: number, c: number) => [over(r, c)].some((m) => m && (m.r0 !== r || m.c0 !== c))
+          const lineOf = (block: number, st: number) => {
+            const x = { st, right: !!xfs[st]?.css.borderRight, bottom: !!xfs[st]?.css.borderBottom }
+            lines.set(block, x)
+            return x
+          }
           /** the blocks that have their value, by their row or column (rows come in order: of those merged each by itself, only the one at hand) */
           const have = new Set<number>()
           /** the first formula that shows nothing (`=""`) of a block without a value so far: it goes along where none comes */
@@ -5578,6 +5588,14 @@ export class XlsxEditor {
             const block = op.mode === 'across' ? r : op.mode === 'down' ? c : 0
             const formula = d.formulas.has(r * MAX_COL + c)
             const shows = row[k + 1] !== T_EMPTY && row[k + 2] !== ''
+            if (op.mode === 'across' && !lines.has(block)) lines.clear()
+            const has = lines.get(block) ?? lineOf(block, stays(r, c) ? (row[k + 3] as number) : this.defaultAt(d, op.mode === 'across' ? r : R.r0, op.mode === 'down' ? c : R.c0))
+            if (!stays(r, c) && (has.right || has.bottom)) {
+              const css = xfs[row[k + 3] as number]?.css
+              const right = has.right && (op.mode === 'down' || c === R.c1) && !css?.borderRight
+              const bottom = has.bottom && (op.mode === 'across' || r === R.r1) && !css?.borderBottom
+              if (right || bottom) far.push({ key: r * MAX_COL + c, st: row[k + 3] as number, from: has.st, right, bottom })
+            }
             const to = (op.mode === 'across' ? r : R.r0) * MAX_COL + (op.mode === 'down' ? c : R.c0)
             const free = !have.has(block) && !covered(r, c)
             // (a value a formula spilled here is not the cell's own: it stays the formula's, and is not moved as a constant.
@@ -5596,6 +5614,8 @@ export class XlsxEditor {
           for (const to of moved.keys()) clear.push({ r: Math.floor(to / MAX_COL), c: to % MAX_COL, input: '' })
         }
         const redo = this.redoStack
+        const ed = far.length ? await this.styles() : undefined
+        if (far.length) await this.writable(d, Math.floor(far[0].key / MAX_COL), Math.floor(far[far.length - 1].key / MAX_COL))
         const res = lay(() => {
           setMerge(d, R, false)
           if (op.op === 'merge') for (const b of blocks) setMerge(d, b, true)
@@ -5618,6 +5638,19 @@ export class XlsxEditor {
           // (and with the values the links of the cells, for Undo too)
           Object.assign(merged, { links: last.links, relinked: last.relinked })
           if (last.lay?.rows) merged.lay = { ...merged.lay, rows: [...(merged.lay?.rows ?? []), ...last.lay.rows] }
+        }
+        if (ed) {
+          const known = this.wb.styles.xfs.length
+          const made = far.map((x) => ed.withSides(x.st, { ...(x.right ? { right: ed.lineAt(x.from, 'right') } : {}), ...(x.bottom ? { bottom: ed.lineAt(x.from, 'bottom') } : {}) }))
+          const restyle = { keys: Float64Array.from(far, (x) => x.key), before: Int32Array.from(far, (x) => x.st), after: Int32Array.from(made) }
+          const merged = this.undoStack[this.undoStack.length - 1]
+          // (the cells emptied above are written after the formats when the step is made again)
+          const to = new Map(far.map((x, i) => [x.key, made[i]]))
+          merged.cells = merged.cells.map((x) => (to.has(x.key) ? { ...x, next: [x.next?.[0] ?? T_EMPTY, x.next?.[1] ?? '', to.get(x.key)!] } : x))
+          merged.restyle = restyle
+          this.restyle(d, restyle, 'next')
+          const added = this.restyled(ed, known)
+          if (added.length) Object.assign(res, { styles: [...((res as XlsxEditResult).styles ?? []), ...added] })
         }
         return res
       }
