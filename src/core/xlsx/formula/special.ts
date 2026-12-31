@@ -230,7 +230,11 @@ export function betaI(x: number, a: number, b: number, y = 1 - x): number {
   // the fraction ends soon for an x below (a + 1) / (a + b + 2): asked this way, for an x that differs from 1 in `y` only
   const below = a * y - b * x + 1 > 2 * x
   if (p === 0) return below ? 0 : 1
-  return below ? p / betaCf(x, y, a, b) : 1 - p / betaCf(y, x, b, a)
+  if (below) return Math.min(p / betaCf(x, y, a, b), 1)
+  const rest = 1 - p / betaCf(y, x, b, a)
+  // (next to nothing all the same, for a very small b: only the rounding of 1 is left there. Near x = 1 the fraction asked
+  // the other way does not end)
+  return rest < 0.01 && y > 1e-4 ? p / betaCf(x, y, a, b) : Math.max(rest, 0)
 }
 
 /** I_x(a, b) below the mean */
@@ -248,13 +252,15 @@ function betaTail(x: number, y: number, a: number, b: number): number {
 function betaCf(x: number, y: number, a: number, b: number): number {
   const d = a * y - b * x
   let h = (a * (d + 1)) / (a + 1)
-  if (Math.abs(h) < TINY) h = TINY
+  if (h === 0) h = TINY
   let c = h
   let e = 0
   for (let m = 1; m < 100000; m++) {
     const k = a + 2 * m
-    const t = (m * (b - m) * x) / (k - 1)
-    const an = (((a + m - 1) / (k - 1)) * (a + b + m - 1) * x) * t
+    // (m - 1 first: an `a` of 1e-20 is lost in a + 1)
+    const before = a + (2 * m - 1)
+    const t = (m * (b - m) * x) / before
+    const an = (((a + (m - 1)) / before) * (a + b + (m - 1)) * x) * t
     const bn = m + t + ((a + m) / (k + 1)) * (d + 1 + m * (1 + y))
     e = bn + an * e
     if (Math.abs(e) < TINY) e = TINY
@@ -311,10 +317,14 @@ export function normInv(p: number): number {
 /**
  * The x in [lo, hi] where the increasing function `f` is `target`: bisection, for the inverses of distribution
  * functions (always converges, to neighbouring numbers). `lo` may be -Infinity: the bracket is grown first. From 0 on
- * the size of the result is found before its digits, so one of 1e-200 or 1e200 has as many as one near 1.
+ * the size of the result is found before its digits, so one of 1e-200 or 1e200 has as many as one near 1. Infinity: it is
+ * larger than any number.
  */
 export function invert(f: (x: number) => number, target: number, lo: number, hi: number): number {
-  hi = Math.min(hi, Number.MAX_VALUE)
+  if (hi === Infinity) {
+    hi = Number.MAX_VALUE
+    if (f(hi) < target) return Infinity
+  }
   if (!Number.isFinite(lo)) {
     lo = Math.min(-1, hi - 1)
     for (let k = 0; k < 2000 && f(lo) > target; k++) {

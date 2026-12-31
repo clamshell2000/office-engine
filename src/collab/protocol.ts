@@ -403,8 +403,11 @@
  * - 150: a formula rounds as Excel does: a SUM or AVERAGE of numbers that balance is 0 and 1E+15 less 999999999999999
  *   is 1, INT, LEFT, DATE… take 28.999999999999996 for 29, MOD and QUOTIENT round nothing, and a number in a formula is
  *   read to its 15th digit: a copy of before works out other values from the same edit
+ * - 149: what counts with gaps, cut positions and very many degrees of freedom comes out as in Excel (T.TEST, CHISQ.TEST,
+ *   HYPGEOM.DIST, T.INV and others): a copy of before has other values, and sorts and filters by them where it
+ *   works the rows out itself (a sort made at the moment another person inserts a row)
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

@@ -39,6 +39,8 @@ export function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
   const p = flat(grid(a, ev))
   const q = flat(grid(b, ev))
   if (p.length !== q.length) throw ERR.NA
+  // (one cell against one, and one of them empty)
+  if (p.length === 1 && (p[0] === null || q[0] === null)) throw ERR.VALUE
   const xs: number[] = []
   const ys: number[] = []
   for (let i = 0; i < p.length; i++) {

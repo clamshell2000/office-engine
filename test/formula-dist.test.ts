@@ -315,7 +315,7 @@ describe('Student t family', () => {
     errors([
       ['T.DIST(1,0,TRUE)', '#NUM!'],
       ['T.DIST(1,0.9,FALSE)', '#DIV/0!'],
-      ['T.DIST(1,-1,FALSE)', '#NUM!'],
+      ['T.DIST(1,-2,FALSE)', '#NUM!'],
       ['T.DIST("a",5,TRUE)', '#VALUE!'],
       ['T.DIST.2T(-1,5)', '#NUM!'],
       ['T.DIST.2T(1,0)', '#NUM!'],
@@ -433,6 +433,11 @@ describe('chi-square family', () => {
       ['CHISQ.TEST({5,7,8},{-6,8,8})', '#NUM!'],
       ['CHISQ.TEST({5,#N/A,8},{0,8,8})', '#N/A'],
       ['CHISQ.TEST({5,7},{6})', '#N/A'],
+      // one cell against one
+      ['CHISQ.TEST(Gaps!A3,Gaps!B2)', '#VALUE!'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!A3)', '#VALUE!'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!F1)', '#N/A'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!A2)', '#N/A'],
     ])
   })
 
@@ -682,6 +687,14 @@ describe('discrete distributions', () => {
       ['PROB(M1:M4,{0.2,0.3,-0.1,0.6},2)', '#NUM!'],
       ['PROB(M1:M4,{0.2,0.3,1.1,0.4},2)', '#NUM!'],
       ['PROB(M1:M4,N1:N4,"a")', '#VALUE!'],
+      // no number at all in one of them; numbers in both that never meet; one empty cell
+      ['PROB({"a","b"},{0.5,0.5},1)', '#DIV/0!'],
+      ['PROB({1,2},{"a","b"},1)', '#DIV/0!'],
+      ['PROB({"a",1},{1,"b"},1)', '#NUM!'],
+      ['PROB(Gaps!A3,Gaps!A1,1)', '#VALUE!'],
+      // of errors in both, that of the values
+      ['PROB({1,#DIV/0!},{#N/A,1},1)', '#DIV/0!'],
+      ['PROB({1,2},{#N/A,1},1)', '#N/A'],
     ])
   })
 
@@ -827,6 +840,10 @@ describe('discrete distributions', () => {
       ['HYPGEOM.DIST(1,4,8,0,TRUE)', '#NUM!'],
       ['HYPGEOMDIST(-1,4,8,20)', '#NUM!'],
       ['HYPGEOMDIST(1,21,8,20)', '#NUM!'],
+      // every argument is read before a number is refused
+      ['HYPGEOM.DIST(-1,NA(),4,10,TRUE)', '#N/A'],
+      ['HYPGEOM.DIST(-1,2,4,10,"a")', '#VALUE!'],
+      ['HYPGEOMDIST(-1,2,4,NA())', '#N/A'],
       ['NEGBINOM.DIST(10,5,1.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(10,5,-0.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(-1,5,0.5,TRUE)', '#NUM!'],
@@ -912,6 +929,35 @@ describe('very large parameters', () => {
       ['HYPGEOM.DIST(1000,2000,1000000,2000000,FALSE)', 0.017847937344402775],
     ] as [string, number][])
       rel(f, want, 1e-12)
+  })
+
+  test('a very small parameter of the beta law', () => {
+    for (const [f, want] of [
+      ['BETA.DIST(0.9,2,1E-8,TRUE)', 1.4025850872078197e-8],
+      ['BETA.DIST(0.9,6.5,1E-20,TRUE)', 4.25175387985862e-21],
+      ['BETA.DIST(0.1,1E-12,2,TRUE)', 0.9999999999985973],
+      ['BETADIST(0.1,1E-20,4)', 1],
+      ['BETA.DIST(0.5,1E-300,3,TRUE)', 1],
+      ['BETA.DIST(0.5,3,1E-300,TRUE)', 6.814718055994697e-302],
+    ] as [string, number][])
+      rel(f, want, 1e-10)
+    // never outside of 0 to 1
+    for (const a of ['1E-300', '1E-20', '1E-9', '0.001', '0.7', '6.5', '40'])
+      for (const b of ['1E-300', '1E-20', '1E-9', '0.001', '0.7', '6.5', '40'])
+        for (const x of ['1E-9', '0.1', '0.5', '0.9', '0.999999999']) {
+          const p = ev(`BETA.DIST(${x},${a},${b},TRUE)`) as number
+          expect([x, a, b, p >= 0 && p <= 1]).toEqual([x, a, b, true])
+        }
+  })
+
+  test('an inverse past the largest number is #NUM!', () => {
+    errors([
+      ['F.INV.RT(1E-160,1,1)', '#NUM!'],
+      ['F.INV.RT(1E-160,2,1)', '#NUM!'],
+    ])
+    rel('F.INV.RT(1E-154,1,1)', 4.0528473456935103e307, 1e-12)
+    rel('F.INV.RT(1E-153,2,1)', 5e305, 1e-12)
+    rel('T.INV.2T(1E-307,1)', 6.366197723675814e306, 1e-12)
   })
 
   test('take no longer than small ones', () => {

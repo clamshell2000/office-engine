@@ -21,10 +21,11 @@ function df(v: Value): number {
   return d
 }
 
-/** a count of the hypergeometric law: truncated, but one below 0 is refused before that (-0.5 is no 0) */
-function count(v: Value): number {
-  if (num(v) < 0) throw ERR.NUM
-  return int(v)
+/** the counts of the hypergeometric law: truncated, but one below 0 is refused before that (-0.5 is no 0) */
+function counts(vs: Value[]): number[] {
+  // (all are read first: an error among them comes before what is wrong with a number)
+  if (vs.map(num).some((n) => n < 0)) throw ERR.NUM
+  return vs.map(int)
 }
 
 /** a probability: [0, 1], or open at either end */
@@ -154,7 +155,8 @@ function chiInv(p: number, k: number, right: boolean): number {
 /** the x of the beta law for a ratio of variances, and 1 - x */
 function fShares(x: number, d1: number, d2: number): [number, number] {
   const r = (d1 / d2) * x
-  return [1 / (1 + 1 / r), 1 / (1 + r)]
+  // (x next to the largest number: r is past it)
+  return [1 / (1 + 1 / r), r < 1e300 ? 1 / (1 + r) : d2 / d1 / x]
 }
 
 function fCdf(x: number, d1: number, d2: number): number {
@@ -463,7 +465,8 @@ function chiTest(a: Val[], ev: Ev): number {
   // column, which is read down to its last used cell only)
   const { h: r, w: c } = a[0] instanceof RangeV ? a[0] : { h: act.length, w: act[0].length }
   const k = r > 1 && c > 1 ? (r - 1) * (c - 1) : r * c - 1
-  if (k < 1) throw ERR.NA
+  // (one cell against one, and one of them empty)
+  if (k < 1) throw [...xs, ...es].includes(null) ? ERR.VALUE : ERR.NA
   for (const v of [...xs, ...es]) if (v instanceof FormulaError) throw v
   if (![xs, es].every((d) => d.some((v) => typeof v === 'number'))) throw ERR.DIV0
   let chi = 0
@@ -480,7 +483,12 @@ function chiTest(a: Val[], ev: Ev): number {
 }
 
 function probFn(a: Val[], ev: Ev): number {
+  const values = flat(grid(a[0], ev))
+  // (of errors in both, that of the values)
+  const wrong = values.find((v) => v instanceof FormulaError)
+  if (wrong) throw wrong
   const [xs, ps] = pairs(a[0], a[1], ev)
+  if (![values, flat(grid(a[1], ev))].every((d) => d.some((v) => typeof v === 'number'))) throw ERR.DIV0
   let total = 0
   for (const p of ps) {
     if (p < 0 || p > 1) throw ERR.NUM
@@ -545,7 +553,12 @@ const gammaInvF = N(3, 3, ([p, a, b]) => gammaInv(num(p), num(a), num(b)))
 
 const binomDistF = N(4, 4, ([k, n, p, c]) => binomDist(int(k), int(n), num(p), bool(c)))
 const binomInvF = N(3, 3, ([n, p, al]) => binomInv(int(n), num(p), num(al)))
-const hypgeomDistF = N(5, 5, ([x, n, K, M, c]) => hypgeomDist(count(x), count(n), count(K), count(M), bool(c)))
+const hypgeomDistF = N(5, 5, (a) => {
+  a.slice(0, 4).forEach(num)
+  const cum = bool(a[4])
+  const [x, n, K, M] = counts(a.slice(0, 4))
+  return hypgeomDist(x, n, K, M, cum)
+})
 const negbinomDistF = N(4, 4, ([f, s, p, c]) => negbinomDist(int(f), int(s), num(p), bool(c)))
 const poissonF = N(3, 3, ([x, m, c]) => poisson(int(x), num(m), bool(c)))
 const exponF = N(3, 3, ([x, l, c]) => expon(num(x), num(l), bool(c)))
@@ -669,7 +682,10 @@ export const DIST: Record<string, FnDef> = {
   'BINOM.INV': binomInvF,
   CRITBINOM: binomInvF,
   'HYPGEOM.DIST': hypgeomDistF,
-  HYPGEOMDIST: N(4, 4, ([x, n, K, M]) => hypgeomDist(count(x), count(n), count(K), count(M), false)),
+  HYPGEOMDIST: N(4, 4, (a) => {
+    const [x, n, K, M] = counts(a)
+    return hypgeomDist(x, n, K, M, false)
+  }),
   'NEGBINOM.DIST': negbinomDistF,
   NEGBINOMDIST: N(3, 3, ([f, s, p]) => negbinomDist(int(f), int(s), num(p), false)),
   POISSON: poissonF,
