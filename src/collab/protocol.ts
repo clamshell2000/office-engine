@@ -394,8 +394,11 @@
  *   calendars and digits, a second point, minutes after the seconds, TRUE, a minus before a text), and #VALUE! where a
  *   letter of a date is beside the digits of a number: a copy of before computes other texts. The drag of the fill handle
  *   counts up a lone number beside a text or a date, and `2 pcs`, and repeats dates at uneven steps
+ * - 149: the regular expressions of formulas are those of PCRE2 (`\w` with every letter, `[[:digit:]]`, `\K`, `${1}` and
+ *   `\U` in a replacement), REGEXEXTRACT works on each cell of a range, XLOOKUP and XMATCH have the match mode 3: a copy of
+ *   before computes other values
  */
-export const OPS_REV = 148
+export const OPS_REV = 149
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

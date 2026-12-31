@@ -2,7 +2,7 @@
 import { A, INF, lift, opt, S, visit, type Ev, type FnDef } from './fn'
 import { fixedDecimal, formatText, roundHalf } from './format'
 import { MAX_CELL_TEXT } from '../limits'
-import { regexTooCostly } from './regex-guard'
+import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, num, parseNumberText, RangeV, str, wildcard, type Val } from './values'
 
@@ -211,32 +211,25 @@ export const TEXT: Record<string, FnDef> = {
     return str(ev.cell(v.sheet, v.r0, v.c0))
   }),
 
-  REGEXTEST: S(2, 3, (a) => regex(str(a[1]), opt(a, 2, 0) !== 0, false, str(a[0])).test(str(a[0]))),
-  REGEXMATCH: S(2, 2, (a) => regex(str(a[1]), false, false, str(a[0])).test(str(a[0]))),
-  REGEXREPLACE: S(3, 5, (a) => {
-    const text = str(a[0])
-    const re = regex(str(a[1]), opt(a, 4, 0) !== 0, true, text)
-    const by = str(a[2])
-    const nth = Math.trunc(opt(a, 3, 0))
-    if (nth === 0) return text.replace(re, by)
-    const all = [...text.matchAll(re)]
-    const m = all[nth > 0 ? nth - 1 : all.length + nth]
-    if (!m) return text
-    return replaceAt(text, new RegExp(re.source, re.flags.replace('g', '') + 'y'), m.index, by)
-  }),
-  REGEXEXTRACT: A(2, 4, (a, ev) => {
+  REGEXTEST: S(2, 3, (a) => regexOf(str(a[1]), { anyCase: opt(a, 2, 0) !== 0 }).test(str(a[0]))),
+  // (of Google Sheets, where `\w` and its like are of ASCII)
+  REGEXMATCH: S(2, 2, (a) => regexOf(str(a[1]), { ascii: true }).test(str(a[0]))),
+  REGEXREPLACE: S(3, 5, (a) => regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0)))),
+  REGEXEXTRACT: A(2, 4, lift(() => true, (a, ev) => {
     const text = str(ev.scalar(a[0]))
     const mode = a.length > 2 ? Math.trunc(num(ev.scalar(a[2]))) : 0
-    const re = regex(str(ev.scalar(a[1])), a.length > 3 && num(ev.scalar(a[3])) !== 0, true, text)
+    const re = regexOf(str(ev.scalar(a[1])), { anyCase: a.length > 3 && num(ev.scalar(a[3])) !== 0 })
     if (mode < 0 || mode > 2) throw ERR.VALUE
-    const all = [...text.matchAll(re)]
-    if (!all.length) throw ERR.NA
-    if (mode === 0) return all[0][0]
     // along a row, as in Excel: 1: every match; 2: the groups of the first match
-    if (mode === 1) return new ArrayV([all.map((m) => m[0])])
-    if (all[0].length < 2) throw ERR.NA
-    return new ArrayV([all[0].slice(1).map((g) => g ?? '')])
-  }),
+    if (mode === 1) {
+      const all = re.all(text)
+      if (!all.length) throw ERR.NA
+      return new ArrayV([all])
+    }
+    const first = re.first(text)
+    if (!first || (mode === 2 && first.length < 2)) throw ERR.NA
+    return mode ? new ArrayV([first.slice(1)]) : first[0]
+  })),
 
   TEXTBEFORE: A(2, 6, lift((i) => i === 0, (a, ev) => around(a, ev, true))),
   TEXTAFTER: A(2, 6, lift((i) => i === 0, (a, ev) => around(a, ev, false))),
@@ -337,47 +330,6 @@ function numberValue(text: string, dec: string, grp: string): number {
   const n = ((neg || sign === '-' ? -1 : 1) * Number(t)) / Math.pow(100, pct)
   if (!Number.isFinite(n)) throw ERR.VALUE
   return n === 0 ? 0 : n
-}
-
-/**
- * The options a pattern begins with, as PCRE2 and RE2 write them (`(?i)`, `(?s)`, `(?m)`, `(?is)`, `(?-i)`, or several
- * one after another): a RegExp takes them as flags only. Gives the pattern without them, and `flags` changed by them.
- */
-export function leadingOptions(pattern: string, flags: string): [string, string] {
-  for (;;) {
-    const m = /^\(\?(?=-?[ims])([ims]*)(?:-([ims]+))?\)/.exec(pattern)
-    if (!m) return [pattern, flags]
-    pattern = pattern.slice(m[0].length)
-    // (a letter on both sides of the hyphen is off)
-    flags = [...new Set(flags + m[1])].filter((f) => !m[2]?.includes(f)).join('')
-  }
-}
-
-/** a pattern as a RegExp: with the Unicode classes when it reads so, without when only so (`\-` outside a class) */
-function regex(written: string, ignoreCase: boolean, global: boolean, text: string): RegExp {
-  const [pattern, flags] = leadingOptions(written, (global ? 'g' : '') + (ignoreCase ? 'i' : ''))
-  let re: RegExp
-  try {
-    re = new RegExp(pattern, flags + 'u')
-  } catch {
-    try {
-      re = new RegExp(pattern, flags)
-    } catch {
-      throw ERR.VALUE
-    }
-  }
-  // a pattern that would backtrack without end on this text is an error: the worker cannot interrupt a running RegExp
-  if (regexTooCostly(re, text, global)) throw ERR.VALUE
-  return re
-}
-
-/** `text` with the match of `re` that starts at `at` replaced by `by` (`$1`… are its groups) */
-function replaceAt(text: string, re: RegExp, at: number, by: string): string {
-  re.lastIndex = at
-  const m = re.exec(text)
-  if (!m) return text
-  const sub = m[0].replace(new RegExp(re.source, re.flags.replace('y', '')), by)
-  return text.slice(0, at) + sub + text.slice(at + m[0].length)
 }
 
 /** the delimiters an argument gives (one, or each value of an array), longest first */

@@ -2,6 +2,7 @@
 import { A, flat, grid, guard, lift, pick, type Ev, type FnDef } from './fn'
 import { cellsOf, type Cells } from './kept'
 import { INTERSECT } from './parser'
+import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
 import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, wildcard, type Val } from './values'
@@ -34,6 +35,18 @@ function findExact({ list, kept }: Line, x: Value, wild: boolean, last = false):
   }
   const known = kept?.ready() ? kept.find(x, last) : undefined
   return known ?? findWhere(list, last, (v) => valueEq(v, x))
+}
+
+/** the first text (the last, searching from the end) in which the regular expression `x` finds something; -1 if none */
+function findRegex({ list }: Line, x: Value, last: boolean): number {
+  const re = regexOf(str(x))
+  // (what the search may cost grows with the texts it goes through)
+  const meter = { left: 1_000_000 }
+  return findWhere(list, last, (v) => {
+    if (typeof v !== 'string') return false
+    meter.left += 100 + 50 * v.length
+    return re.test(v, meter)
+  })
 }
 
 /**
@@ -131,6 +144,7 @@ function xlookup(a: Val[], ev: Ev): Val {
   let i = -1
   if (mode === 0 || mode === 2) i = findExact(list, x, mode === 2, last)
   else if (mode === 1 || mode === -1) i = findNear(list, x, mode, last)
+  else if (mode === 3) i = findRegex(list, x, last)
   else throw ERR.VALUE
   if (i < 0) {
     if (notFound !== undefined) return notFound
@@ -152,6 +166,7 @@ function xmatch(a: Val[], ev: Ev): number {
   let i = -1
   if (mode === 0 || mode === 2) i = findExact(list, x, mode === 2, last)
   else if (mode === 1 || mode === -1) i = findNear(list, x, mode, last)
+  else if (mode === 3) i = findRegex(list, x, last)
   else throw ERR.VALUE
   if (i < 0) throw ERR.NA
   return i + 1

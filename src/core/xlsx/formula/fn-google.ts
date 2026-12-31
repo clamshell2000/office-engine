@@ -1,11 +1,10 @@
 /** Functions Google Sheets has and Excel does not: the operators as functions, the format converters, QUERY. */
 import { dateToSerial, parseDateText, serialSeconds, serialToYmd } from './dates'
 import { A, S, type Ev, type FnDef } from './fn'
-import { leadingOptions } from './fn-text'
 import { binop } from './ops'
 import type { BinOp } from './parser'
 import { colIndex } from './refs'
-import { regexTooCostly } from './regex-guard'
+import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, num, numToText, RangeV, str, UnionV, type Val } from './values'
 
@@ -247,15 +246,6 @@ const hasAgg = (e: Expr): boolean =>
 
 const sameExpr = (a: Expr, b: Expr) => JSON.stringify(a) === JSON.stringify(b)
 
-/** `matches`: the whole of the text, as the regular expression of the query reads it (with the options it begins with) */
-function matchesWhole(text: string, written: string): boolean {
-  const [pattern, flags] = leadingOptions(written, '')
-  // (with `(?m)` a `^` stands at every line: the ends of the text are where no character is before or after)
-  const re = new RegExp(flags.includes('m') ? `(?<![^])(?:${pattern})(?![^])` : `^(?:${pattern})$`, flags)
-  if (regexTooCostly(re, text, false, false)) throw ERR.VALUE
-  return re.test(text)
-}
-
 const likeRe = (pat: string) => new RegExp(`^${pat.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '[\\s\\S]*').replace(/_/g, '[\\s\\S]')}$`)
 
 function scalarFn(name: string, a: Value[], ev: Ev): Value {
@@ -346,7 +336,7 @@ function evalExpr(e: Expr, row: Value[], rows: Value[][] | undefined, ev: Ev): V
         case 'ends':
           return typeof l === 'string' && l.endsWith(str(r))
         case 'matches':
-          return typeof l === 'string' && matchesWhole(l, str(r))
+          return typeof l === 'string' && regexOf(str(r), { ascii: true }).matches(l)
         case 'like':
           return typeof l === 'string' && likeRe(str(r)).test(l)
       }
