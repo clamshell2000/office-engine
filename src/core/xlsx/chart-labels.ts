@@ -51,7 +51,8 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
     CATEGORYNAME: () => s.cats[k] ?? '',
     XVALUE: () => (s.xs ? (s.xs[k] === null || s.xs[k] === undefined ? '' : fmt(s.xs[k]!, s.xFormat, m.date1904)) : (s.cats[k] ?? '')),
     PERCENTAGE: percent,
-    CELLRANGE: () => s.labelRange?.[k],
+    // (a point past the end of the range has no text; without a range the field says its kind, as in Excel)
+    CELLRANGE: () => s.labelRange && (s.labelRange[k] ?? ''),
     BUBBLESIZE: () => (s.sizes?.[k] === null || s.sizes?.[k] === undefined ? '' : fmt(s.sizes[k]!, l.format, m.date1904)),
   })
   const look = { size: (l.text?.size ?? m.fontSize) * PX, bold: l.text?.bold, color: l.text?.color, font: l.text?.font && cssFont(l.text.font) }
@@ -67,7 +68,7 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
     lines = l.rich.flatMap((p): (string | Span[])[] => {
       const spans = p.map(span)
       // a line break inside a field or a cell's text starts a line of its own
-      return spans.some((x) => x.text.includes('\n')) ? spans.map((x) => x.text).join('').split('\n') : [spans]
+      return spans.some((x) => x.text.includes('\n')) ? spans.map((x) => x.text).join('').split(/\r?\n/) : [spans]
     })
   } else {
     const parts: string[] = []
@@ -78,8 +79,10 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
     if (l.percent && share !== undefined) parts.push(percent())
     if (l.bubbleSize && s.sizes) parts.push(fields.BUBBLESIZE()!)
     if (!parts.length) return undefined
-    lines = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split('\n')
+    lines = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split(/\r?\n/)
   }
+  // (nothing but empty cells)
+  if (lines.every((line) => (typeof line === 'string' ? !line : line.every((x) => !x.text)))) return undefined
   return { settings: l, lines, ...look }
 }
 

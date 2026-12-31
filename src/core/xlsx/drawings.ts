@@ -17,13 +17,15 @@ import { dict } from '../dict'
 import { isWebImage, type Rels } from '../opc'
 import { desc, descAll, kid, textOf, type XEl, SHEET_UNDERSTOOD } from '../xml'
 import { MAX_COL, MAX_ROWS, MAX_SHEET_WIDTH_PX, MAX_SHEET_HEIGHT_PX, ooxmlInt } from './limits'
-import { parseFormula, references } from './formula'
+import { parseFormula, references, type PivotInfo } from './formula'
 import type { ShownSigns } from './numfmt'
 import { isoToSerial } from './formula/dates'
-import { pointBudget, readChart, type ChartModel, type PointBudget, type RangeReader, type RangeValues } from './chart'
+import { quoteSheet } from './formula/refs'
+import { cellText, MAX_LEVELS, pointBudget, readChart, type ChartModel, type PivotReader, type PointBudget, type RangeReader, type RangeValues } from './chart'
 import { measureOf, type Measure } from './anchors'
-import { T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, type SheetData, type XlsxWorkbook } from './workbook'
+import { colName, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM, T_SST, type SheetData, type XlsxWorkbook } from './workbook'
 import { chartTheme } from './chart-theme'
+import { pivotLines } from './pivot'
 
 /** A cell corner: 0-based column and row, and the offset into that cell in CSS pixels */
 export interface DrawingCorner {
@@ -186,7 +188,7 @@ function anchored(place: Pick<SheetDrawing, 'from' | 'to' | 'size'>, current: ()
 async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: PointBudget): Promise<{ chart: string; title: string; model: ChartModel | null }> {
   let root: XEl | undefined
   try {
-    root = await wb.pkg.xml(part)
+    root = await wb.pkg.chartXml(part)
   } catch (e) {
     // (a broken chart part costs the sheet that chart, not its pictures and other charts)
     console.warn('[office-engine] chart not read:', (e as Error).message)
@@ -198,7 +200,7 @@ async function chartOf(wb: XlsxWorkbook, sheet: number, part: string, budget: Po
   // a bar chart is drawn with upright columns unless its direction says bars
   if (type?.n.startsWith('bar') && attr(kid(type, 'barDir'), 'val') !== 'bar') chart = 'column'
   const title = desc(kid(root, 'chart'), 'title')
-  const model = await readChart(root, { theme: await chartTheme(wb.pkg, part, wb.theme), date1904: wb.date1904, read: workbookReader(wb, sheet), budget }).catch((e: Error) => {
+  const model = await readChart(root, { theme: await chartTheme(wb.pkg, part, wb.theme), date1904: wb.date1904, read: workbookReader(wb, sheet), pivot: pivotReader(wb, sheet), budget }).catch((e: Error) => {
     console.warn('[office-engine] chart not read:', e.message)
     return null
   })
@@ -278,6 +280,9 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
           while (row && k < row.length && (row[k] as number) < c) k += 4
           const there = !!row && row[k] === c
           out.values.push(there ? cellValue(wb, row![k + 1] as number, row![k + 2]) : null)
+          const type = there ? row![k + 1] : undefined
+          if (type === T_BOOL) (out.words ??= {})[out.values.length - 1] = row![k + 2] ? 'TRUE' : 'FALSE'
+          else if (type === T_ERR) (out.words ??= {})[out.values.length - 1] = String(row![k + 2])
           out.formats.push(there ? wb.styles.xfs[row![k + 3] as number]?.numFmt : undefined)
           out.hidden.push(rowHidden || hiddenCols.has(c))
         }
@@ -285,6 +290,59 @@ export function workbookReader(wb: XlsxWorkbook, self: number): RangeReader {
       if (refs.length === 1) out.cols = c1 - c0 + 1
     }
     return out
+  }
+}
+
+/**
+ * Reads the series of PivotCharts. Excel draws one from its PivotTable, whatever the ranges in the file cover and its
+ * saved values say: a point for each row that stands for a member of the innermost field (or for one folded up), named
+ * by the members it is of; not for a subtotal, a grand total or the heading of a group. Hidden cells count.
+ */
+export function pivotReader(wb: XlsxWorkbook, self: number): PivotReader {
+  const read = workbookReader(wb, self)
+  // (every series of a chart reads the same table)
+  const tables = new Map<PivotInfo, Promise<RangeValues | null>>()
+  return async (ref) => {
+    let at
+    try {
+      const refs = references(parseFormula(ref))
+      if (refs.length !== 1) return undefined
+      at = refs[0]
+    } catch {
+      return undefined
+    }
+    const sheet = (at.sheet ?? wb.sheets[self]?.name ?? '').toLowerCase()
+    const [r, c] = 'r' in at ? [at.r, at.c] : [at.r0, at.c0]
+    const p = wb.pivots.find((x) => x.sheet.toLowerCase() === sheet && r >= x.r0 && r <= x.r1 && c >= x.c0 && c <= x.c1)
+    if (!p) return undefined
+    const [top, left] = [p.r0 + p.firstDataRow, p.c0 + p.firstDataCol]
+    // (a table that its program left to Excel to fill does not say what its rows are)
+    if (c < left || p.rows.length !== p.r1 - top + 1 || p.cols.length !== p.c1 - left + 1) return undefined
+    const column = pivotLines(p.cols).find((x) => x.at === c - left)
+    if (!column) return 'total'
+    let cells = tables.get(p)
+    if (!cells) tables.set(p, (cells = read(`${quoteSheet(p.sheet)}!${colName(p.c0)}${p.r0 + 1}:${colName(p.c1)}${p.r1 + 1}`)))
+    const got = await cells
+    if (!got) return undefined
+    const index = (row: number, col: number) => (row - p.r0) * (p.c1 - p.c0 + 1) + (col - p.c0)
+    const pick = (at: (number | null)[]) => ({ values: at.map((k) => (k === null ? null : got.values[k])), formats: at.map((k) => (k === null ? undefined : got.formats[k])) })
+    const lines = pivotLines(p.rows)
+    const depth = lines.reduce((n, l) => Math.max(n, l.from.length), 0)
+    const head = top - p.colFields.length
+    return {
+      // (without a field on its columns Excel calls the series "Total", in its own language: the chart's saved name)
+      ...(column.from.length ? { name: column.from.map((from, d) => cellText(got, index(head + d, left + from), wb.date1904)).join(' - ') } : { field: cellText(got, index(top - 1, c), wb.date1904) }),
+      values: pick(lines.map((l) => index(top + l.at, c))),
+      // the innermost first, a member of an outer field at the first point it has
+      levels: !p.rowFields.length ? [] : Array.from({ length: Math.min(depth, MAX_LEVELS) }, (_, i) => depth - 1 - i).map((d) =>
+        pick(
+          lines.map(({ from }, k) => {
+            const row = from[d]
+            return row === undefined || (d < depth - 1 && row === lines[k - 1]?.from[d]) ? null : index(top + row, p.c0 + Math.min(p.rowCols[d], p.firstDataCol - 1))
+          }),
+        ),
+      ),
+    }
   }
 }
 

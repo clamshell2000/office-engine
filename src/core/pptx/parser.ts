@@ -787,7 +787,7 @@ export class PptxPresentation {
     if (!c) {
       c = (async () => {
         const model = this.pkg.has(target)
-          ? await readSavedChart(await this.pkg.xml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, budget: this.chartPoints })
+          ? await readSavedChart(await this.pkg.chartXml(target), { theme: await chartTheme(this.pkg, target, theme), clrMap, clear: true, slides: true, budget: this.chartPoints })
           : null
         return model && { ...model, key: this.chartKey(as) }
       })().catch((e: Error) => {

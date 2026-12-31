@@ -49,6 +49,16 @@ test('two columns are two levels, stored as numbers, as texts or as levels', asy
   expect(read((await chart(ref('Data!$A$2:$B$9'), 'Data!$C$2:$C$9', { year: (y) => `FY${y}` })).series)).toEqual([QUARTERS, [['FY2025', '', '', '', 'FY2026', '', '', '']]])
 })
 
+test('each level has the format of its own cells: years over days are no days', async () => {
+  const { o } = await chart(ref('Data!$A$2:$B$9'), 'Data!$C$2:$C$9')
+  await o.engine.call('xlsx.set' as never, [0, Array.from({ length: 8 }, (_, k) => ({ r: k + 1, c: 1, input: String(46023 + k) }))] as never)
+  await o.engine.call('xlsx.format' as never, [0, { r0: 1, c0: 1, r1: 8, c1: 1 }, { numFmt: 'yyyy-mm-dd' }] as never)
+  const [d] = (await o.engine.call('xlsx.drawings' as never, [0] as never)) as unknown as SheetDrawing[]
+  const s = d.model!.groups[0].series[0]
+  expect([s.cats[0], s.cats[7]]).toEqual(['2026-01-01', '2026-01-08'])
+  expect(s.catLevels).toEqual(OUTER)
+})
+
 test('categories in rows', async () => {
   expect(read((await chart(ref('Data!$E$1:$L$2'), 'Data!$E$3:$L$3')).series)).toEqual([QUARTERS, OUTER])
 })

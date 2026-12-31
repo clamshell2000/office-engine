@@ -145,7 +145,7 @@ describe('#725 #728 a duplicated sheet takes what belongs to it', () => {
     const z = await unzipBlob(await save(o))
     const below = text(z, 'xl/drawings/_rels/drawing2.xml.rels')
     expect(below).toContain('Target="../charts/chartEx2.xml"')
-    expect(text(z, 'xl/charts/chart2.xml')).toContain("<c:name>[0]'Data (2)'!PivotTable1</c:name>")
+    expect(text(z, 'xl/charts/chart2.xml')).toContain('<c:name>[0]Data (2)!PivotTable1</c:name>')
     expect(text(z, 'xl/charts/chartEx2.xml')).toContain("<cx:f>'Data (2)'!$A$2:$A$3</cx:f>")
   })
 
