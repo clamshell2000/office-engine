@@ -989,7 +989,7 @@ const toNum = (v: number | string | null | undefined): number | null => {
 /** whether these are dates, blanks aside: numbers in a format with a day, month or year (one of hours alone names no date) */
 function datesOnly(r: Read | null): boolean {
   if (!r?.format || !isDateFormat(r.format)) return false
-  const bare = r.format.replace(/"[^"]*"|[\\_*].|\[[^\]]*\]/g, '')
+  const bare = r.format.replace(/"[^"]*"|[\\_*].|\[(?![hms]+\])[^\]]*\]/gi, '')
   if (!/[yd]/i.test(bare) && /[hs]/i.test(bare)) return false
   // (values saved with the chart are texts all; a cell with a text is no date, whatever it says)
   const given = r.values.filter((v) => v !== null && v !== '')
@@ -1464,13 +1464,6 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!groups.length || !groups.some((g) => g.series.length)) return null
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
-  // An automatic axis is one of dates where the categories of its first series are dates. (A table of values under the
-  // plot has a column for each category, not for each day; a label on every n-th category says nothing of days.)
-  if (!kid(plot, 'dTable'))
-    for (const a of axes) if (a.auto && groups.find((g) => g.axIds[0] === a.id && TIMED.has(g.type))?.series[0].dated) {
-      a.kind = 'date'
-      delete a.skip
-    }
   for (const g of groups) {
     const units = axes.find((a) => a.id === g.axIds[1])?.units
     if (units) for (const s of g.series) s.units = units
@@ -1486,6 +1479,16 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     if (!title.size) title.size = fontSize * 1.4
     title.color ??= textColor
   }
+  // An automatic axis is one of dates where the categories of its first series are dates, be they another's that it
+  // shares. (A table of values under the
+  // plot has a column for each category, not for each day; a label on every n-th category says nothing of days.)
+  if (!kid(plot, 'dTable'))
+    for (const a of axes.filter((a) => a.auto)) {
+      const on = groups.filter((g) => g.axIds[0] === a.id && TIMED.has(g.type)).flatMap((g) => g.series)
+      if (!on.some((s) => s.dated && s.catValues === on[0].catValues)) continue
+      a.kind = 'date'
+      delete a.skip
+    }
   const legend = kid(chart, 'legend')
   const legendText = textLookOf(legend, ctx)
   const spPr = kid(root, 'spPr')

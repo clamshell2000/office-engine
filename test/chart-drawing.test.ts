@@ -416,6 +416,9 @@ describe('an automatic axis of categories (#1611)', () => {
     expect(await part([46027, 46034, 46041])).toBe(15)
     // 1 Jan 2024, 1 Jan 2025, 1 Jan 2027
     expect(await part([45292, 45658, 46388])).toBe(4)
+    // no two dates on one spot: the 1st and the 30th of January, the first and the last day of 2028
+    expect(await part([46023, 46052, 46082])).toBe(60)
+    expect(await part([46753, 47118])).toBe(12)
   })
 
   test('other categories, and an axis of text, are one step apart', async () => {
@@ -432,6 +435,7 @@ describe('an automatic axis of categories (#1611)', () => {
     expect(await same(ranged(['Jan 26', 'Feb 26', 'Mar 26', 'Apr 26', 'Jan 27', 'Feb 27'], '', 'str'))).toBe(true)
     expect(await same(ranged([null, null, null, null, null, null], 'mmm yy'))).toBe(true)
     expect(await same(ranged(STOCK, 'mmm yy'), '<c:auto val="0"/>')).toBe(true)
+    expect(await same(ranged([0.25, 1, 1.5, 2.6, 2.7, 3.9], '[h]:mm'))).toBe(true)
     // (a blank among dates is no other category)
     expect(await same(ranged([46027, null, 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(false)
   })
