@@ -366,8 +366,11 @@
  * - 143: a merged cell of a document's table that says it goes on below the last row (the paste of a part of a table made
  *   such ones) ends there: a copy of before keeps it so, cannot show the document, and lets rows put in at the end go
  *   under it
+ * - 144: in a group of a binary presentation (.ppt) that counts in EMU the frames are written as they are, a group of one
+ *   level or upright line has it in its place, and WordArt in a group has the size it is shown at: another document
+ *   than that of a copy of before (each copy converts the upload itself)
  */
-export const OPS_REV = 143
+export const OPS_REV = 144
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

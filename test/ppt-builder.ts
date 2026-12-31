@@ -266,6 +266,12 @@ export const msoArray = (elems: Bytes[], size: number) => cat(u16(elems.length),
 
 let nextSpid = 0x400
 
+/** where a shape stands on the slide: in 16 bits a side, in 32 where they do not hold it */
+const clientAnchor = (x: number, y: number, w: number, h: number) => {
+  const sides = [y, x, x + w, y + h]
+  return rec(0xf010, cat(...sides.map(sides.some((v) => Math.abs(v) > 0x7fff) ? u32 : u16)))
+}
+
 /** an OfficeArtSpContainer */
 export function shape(s: ShapeSpec): Shape {
   const spid = nextSpid++
@@ -273,7 +279,7 @@ export function shape(s: ShapeSpec): Shape {
   const kids: Bytes[] = [rec(0xf00a, cat(u32(spid), u32(0xa00 | (s.child ? 2 : 0) | (s.master !== undefined ? 0x20 : 0) | (s.flags ?? 0))), s.spt ?? 1, 2)]
   const props = [...(s.props ?? []), ...(s.master !== undefined ? ([[P.hspMaster, s.master]] as [number, number][]) : [])]
   if (props.length || s.complex?.length) kids.push(fopt(props, s.complex ?? []))
-  kids.push(s.child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : rec(0xf010, cat(u16(y), u16(x), u16(x + w), u16(y + h))))
+  kids.push(s.child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h))
   const data: Bytes[] = []
   if (s.ph) data.push(rec(0x0bc3, cat(u32(s.ph[1]), u8(s.ph[0]), u8(0), u16(0))))
   if (s.click !== undefined) data.push(box(0x0ff2, [rec(0x0ff3, cat(u32(0), u32(s.click), u8(4), u8(0), u8(0), u8(0), u8(8), [0, 0, 0]))]))
@@ -289,7 +295,7 @@ export function group(at: [number, number, number, number], coords: [number, num
   const [x, y, w, h] = at
   const [cx, cy, cw, ch] = coords
   const spid = nextSpid++
-  const anchor = child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : rec(0xf010, cat(u16(y), u16(x), u16(x + w), u16(y + h)))
+  const anchor = child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h)
   const self = box(0xf004, [rec(0xf009, cat(u32(cx), u32(cy), u32(cx + cw), u32(cy + ch)), 0, 1), rec(0xf00a, cat(u32(spid), u32(0x201 | (child ? 2 : 0) | (look.flags ?? 0))), 0, 2), ...(look.props ? [fopt(look.props)] : []), anchor])
   return box(0xf003, [self, ...kids])
 }
