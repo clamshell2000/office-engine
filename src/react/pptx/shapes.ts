@@ -98,11 +98,15 @@ export function aligned(boxes: Box[], to: AlignTo, slide: Box): Box[] {
   })
 }
 
-/** the boxes with equal gaps between them along one side; the first and the last stay */
+/**
+ * The boxes with equal gaps between them along one side (they overlap equally where there is no room), in the order of
+ * their centers, as in PowerPoint; the first and the last stay.
+ */
 export function distributed(boxes: Box[], side: 'x' | 'y'): Box[] {
   if (boxes.length < 3) return boxes
   const size = side === 'x' ? 'w' : 'h'
-  const all = boxes.map((b, i) => ({ i, e: extentOf(b) })).sort((a, b) => a.e[side] - b.e[side])
+  const center = (e: Box) => e[side] + e[size] / 2
+  const all = boxes.map((b, i) => ({ i, e: extentOf(b) })).sort((a, b) => center(a.e) - center(b.e))
   const last = all[all.length - 1].e
   const gap = (last[side] + last[size] - all[0].e[side] - all.reduce((n, x) => n + x.e[size], 0)) / (all.length - 1)
   const out = [...boxes]
