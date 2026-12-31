@@ -1442,7 +1442,7 @@ export async function followChange(
 }
 
 /** what takes `edits` back (`which` 'prev') or makes them again */
-export const turned = (edits: SectionEdit[], which: 'prev' | 'next'): SectionEdit[] => (which === 'next' ? edits : edits.map((e) => ({ ...e, changes: inverted(e.changes) })))
+export const turned = (edits: SectionEdit[], which: 'prev' | 'next'): SectionEdit[] => (which === 'next' ? edits : edits.map((e) => ({ ...e, changes: inverted(e.changes) })).reverse())
 
 /** the sheet of `s` without the entries of `<tableParts>` that name the relationships `ids`: its tables are gone */
 export function dropTableParts(s: TailOf, ids: Set<string>): SectionEdit[] {

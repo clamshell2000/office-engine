@@ -85,6 +85,119 @@ describe('a row put in at the end of a table that has a totals row', () => {
   })
 })
 
+describe('ranges made to be filled, wherever they stand', () => {
+  /** the formulas of `cells`, `other` (of the sheet Other) after a row is put in at the end of the table, by either way */
+  const after = async (cells: Record<string, string>, other: Record<string, string> = {}) => {
+    for (const totals of [true, false]) {
+      const o = await open({ totals, cells, other })
+      if (totals) await above(o)
+      await type(o, 'B6', '9')
+      const down = (x: string) => (totals && Number(x.slice(1)) >= 6 ? `${x[0]}${Number(x.slice(1)) + 1}` : x)
+      const got = [...(await Promise.all(Object.keys(cells).map((x) => f(o, down(x))))), ...(await Promise.all(Object.keys(other).map((x) => f(o, x, 1))))]
+      if (!totals) return got
+      expect(got).toEqual([...Object.values(cells), ...Object.values(other)].map((x) => '=' + x))
+    }
+    return []
+  }
+  const same = async (cells: Record<string, string>, other: Record<string, string> = {}) => expect(await after(cells, other)).toEqual([...Object.values(cells), ...Object.values(other)].map((x) => '=' + x))
+  const from = (to: number, col: string, make: (r: number) => string, at = 0) => Object.fromEntries(Array.from({ length: to - 1 }, (_, i) => [`${col}${i + 2 + at}`, make(i + 2)]))
+
+  test('a running total on another sheet, in its row or not, and one a row lower or higher beside the table', async () => {
+    await same({}, { ...from(5, 'A', (r) => `SUM(Data!B$2:B${r})`), ...from(5, 'C', (r) => `SUM(Data!B$2:B${r})`, 7), ...from(5, 'D', (r) => `SUM(Data!$B$2:$B${r})`) })
+    await same(from(5, 'F', (r) => `SUM(B$2:B${r})`, 1))
+    await same(from(5, 'F', (r) => `SUM($A$1:$B${r})`, 4))
+  })
+
+  test('what is left from a row on, on another sheet and one row lower', async () => {
+    await same({}, from(5, 'A', (r) => `SUM(Data!B${r}:B$5)`))
+    await same(from(5, 'F', (r) => `SUM(B${r}:B$5)`, 1))
+  })
+
+  test('a range over all rows of a column with both ends fixed, or neither, takes the row in there, too', async () => {
+    const o = await open({ totals: false, cells: { F7: 'SUM(B2:B5)', F8: 'SUM($B$2:$B$5)', F9: 'SUM(B$2:B$5)', F10: 'SUM($B2:$B5)' }, other: { A5: 'SUM(Data!B2:B5)', A6: 'SUM(Data!B$2:B$5)' } })
+    await type(o, 'B6', '9')
+    expect(await Promise.all(['F7', 'F8', 'F9', 'F10'].map((x) => f(o, x)))).toEqual(['=SUM(B2:B6)', '=SUM($B$2:$B$6)', '=SUM(B$2:B$6)', '=SUM($B2:$B6)'])
+    expect(await Promise.all(['A5', 'A6'].map((x) => f(o, x, 1)))).toEqual(['=SUM(Data!B2:B6)', '=SUM(Data!B$2:B$6)'])
+  })
+
+  test('a table with one row of data: the sum of that row stays, a sum of its column takes the row in', async () => {
+    const cells = { F2: 'SUM(A2:B2)', G2: 'SUM($A2:B2)', H2: 'SUM($A2:$B2)', F3: 'SUM(B2:B2)', G3: 'SUM($B$2:$B$2)', H3: 'SUM(B1:B2)' }
+    for (const totals of [true, false]) {
+      const o = await open({ data: 1, totals, cells, other: { A2: 'SUM(Data!A2:B2)', A9: 'SUM(Data!A2:B2)' } })
+      if (totals) await above(o, 1, 3)
+      await type(o, 'B3', '9')
+      const at = totals ? 4 : 3
+      expect(await Promise.all(['F2', 'G2', 'H2', `F${at}`, `G${at}`, `H${at}`].map((x) => f(o, x)))).toEqual(['=SUM(A2:B2)', '=SUM($A2:B2)', '=SUM($A2:$B2)', '=SUM(B2:B3)', '=SUM($B$2:$B$3)', '=SUM(B1:B3)'])
+      expect(await Promise.all(['A2', 'A9'].map((x) => f(o, x, 1)))).toEqual(['=SUM(Data!A2:B2)', '=SUM(Data!A2:B3)'])
+    }
+  })
+
+  test('a name and a chart with one end fixed stay', async () => {
+    const o = await open({ totals: false, names: '<definedName name="Run">Data!$B$2:$B5</definedName><definedName name="Left">Data!$B2:$B$5</definedName><definedName name="All">Data!$B$2:$B$5</definedName>', chart: 'Data!$B$2:$B5' })
+    await type(o, 'B6', '9')
+    const x = await texts(o)
+    expect([...x['xl/workbook.xml'].matchAll(/<definedName [^>]*>([^<]*)</g)].map((m) => m[1])).toEqual(['Data!$B$2:$B5', 'Data!$B2:$B$5', 'Data!$B$2:$B$6'])
+    expect(x['xl/charts/chart1.xml']).toContain('<c:f>Data!$B$2:$B5</c:f>')
+  })
+})
+
+describe('a total typed right under its column that reads it by another way', () => {
+  const Q = '<definedName name="Q">Data!$B$2:$B$5</definedName>'
+  const cases: [string, TableSpec, string, string][] = [
+    ['a name', { names: Q }, '=SUM(Q)', '10'],
+    ['a name of a name', { names: Q + '<definedName name="QQ">Q</definedName>' }, '=SUM(QQ)*2', '20'],
+    ['a name that computes', { names: '<definedName name="Mid">SUM(Data!$B$2:$B$5)</definedName>' }, '=Mid', '10'],
+    ['a name with OFFSET over the column', { names: '<definedName name="Off">OFFSET(Data!$B$2:$B$5,0,0)</definedName>' }, '=SUM(Off)', '10'],
+    ['a name of the sheet itself', { names: '<definedName name="Q" localSheetId="0">Data!$B$2:$B$5</definedName><definedName name="Q">Data!$A$1</definedName>' }, '=SUM(Q)', '10'],
+    ['a name of another sheet', { names: '<definedName name="Q" localSheetId="1">Data!$B$2:$B$5</definedName>' }, '=SUM(Other!Q)', '10'],
+    ['a name of the column it is used in', { names: '<definedName name="Col">Data!A$2:A$5</definedName>' }, '=SUM(Col)', '10'],
+    ['a cell', { cells: { F2: 'SUM(B2:B5)' } }, '=F2', '10'],
+    ['a cell of a cell on another sheet', { cells: { F2: 'Other!A1+1' }, other: { A1: 'SUM(Data!B2:B5)' } }, '=F2', '11'],
+    ['a range that holds such a cell', { cells: { F2: 'SUM(B2:B5)', F3: '1' } }, '=SUM(F1:F4)', '11'],
+    ['a name with a formula around a cell', { names: '<definedName name="Q">Data!$F$2</definedName>', cells: { F2: 'SUM(B2:B5)' } }, '=Q', '10'],
+    ['a structured reference', {}, '=SUM(List[Qty])', '10'],
+    ['a cell with a structured reference', { cells: { F2: 'SUM(List[Qty])' } }, '=F2', '10'],
+  ]
+  test.each(cases)('%s', async (_, spec, input, want) => {
+    const o = await open({ ...spec, totals: false })
+    await type(o, 'B6', input)
+    expect([await f(o, 'B6'), await v(o, 'B6')]).toEqual([input, want])
+    expect((await texts(o))['xl/tables/table1.xml']).toContain('ref="A1:B5"')
+  })
+
+  test('a cell a formula beside it spills into', async () => {
+    const o = await open({ totals: false })
+    await o.set(0, 'F2', '=B2:B5*2')
+    await type(o, 'B6', '=F4')
+    expect([await v(o, 'B6'), await v(o, 'F5')]).toEqual(['6', '8'])
+  })
+
+  test('pasted there, too: the rows above it are the table’s, the total is not', async () => {
+    const o = await open({ totals: false, names: Q, cells: { F9: 'SUM(B2:B5)' } })
+    const cells = [[[0, 7, 0]], [[0, 8, 0]], [[0, 10, 0, 'SUM(Q)']]]
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: 5, c0: 1, r1: 7, c1: 1 }, cells, from: { sheet: '', r0: 5, c0: 5 }, grow: true }])
+    expect([await v(o, 'B8'), await v(o, 'F9')]).toEqual(['25', '25'])
+    const p = await open({ totals: false, cells: { G2: 'SUM(B2:B5)' } })
+    // (copied from F2: the cell right of it, then the one right of B6)
+    await p.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: 5, c0: 1, r1: 5, c1: 1 }, cells: [[[0, 10, 0, '$G$2+H1']]], from: { sheet: '', r0: 1, c0: 5 }, grow: true }])
+    expect(await v(p, 'B6')).toBe('10')
+  })
+
+  test('what reads something else is a row of the table as before', async () => {
+    const names = Q + '<definedName name="Items">Data!$A$2:$A$5</definedName><definedName name="Text">INDIRECT("Data!B2:B5")</definedName>'
+    const cells = { F2: 'SUM(B2:B4)', F5: 'SUM(B$2:B5)', G2: 'COUNTA(A2:A5)' }
+    for (const [input, want] of [['=B5+1', '5'], ['=COUNTA(Items)', '4'], ['=F2', '6'], ['=F5+1', '11'], ['=G2', '4'], ['=SUM(Text)', '10']]) {
+      const o = await open({ totals: false, names, cells })
+      await type(o, 'B6', input)
+      expect({ input, got: await v(o, 'B6'), table: /ref="(A1:B\d)"/.exec((await texts(o))['xl/tables/table1.xml'])![1] }).toEqual({ input, got: want, table: 'A1:B6' })
+    }
+    // a share of the whole typed in the new row beside a calculated column of shares
+    const p = await open({ totals: false, share: (r) => `B${r}/SUM(B$2:B$5)` })
+    await type(p, 'B6', '=B5+6')
+    expect([await v(p, 'B6'), await v(p, 'C6')]).toEqual(['10', '0.5'])
+  })
+})
+
 describe('what is not a cell', () => {
   const spec: TableSpec = {
     names: '<definedName name="Qty">Data!$B$2:$B$5</definedName><definedName name="Part">Data!$B$2:$B$4</definedName><definedName name="_xlnm.Print_Area" localSheetId="0">Data!$A$1:$B$5</definedName>',
@@ -189,7 +302,7 @@ test('random rows at every place, typing, undo and redo: the ranges over the col
   }
 }, 60_000)
 /** the formulas and the table's range in the saved parts */
-const places = (all: string) => [...all.matchAll(/<(?:f|c:f|formula|definedName [^>]*)>([^<]*)<|<table [^>]*?(ref=\\"[^"]*)"/g)].map((m) => m[1] ?? m[2])
+const places = (all: string) => [...all.matchAll(/<(?:f|c:f|xm:f|formula1?|definedName [^>]*)>([^<]*)<|<table [^>]*?(ref=\\"[^"]*)"|<(?:conditionalFormatting|dataValidation) [^>]*?(sqref=\\"[^"]*)"/g)].map((m) => m[1] ?? m[2] ?? m[3])
 
 describe('in a room', () => {
   async function room(blob: Blob, people: number) {
@@ -249,6 +362,45 @@ describe('in a room', () => {
     r.close()
   })
 
+  // every kind of thing that names the cells, on the rows it names: one step changes its place and its formula
+  const cf = (sqref: string, ...f: string[]) => `<conditionalFormatting sqref="${sqref}">${f.map((x, i) => `<cfRule type="expression" priority="${i + 1}"><formula>${x}</formula></cfRule>`).join('')}</conditionalFormatting>`
+  const list = (sqref: string, f: string) => `<dataValidations count="1"><dataValidation type="list" sqref="${sqref}"><formula1>${f}</formula1></dataValidation></dataValidations>`
+  const spark = (f: string) => `<extLst><ext uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:sparklineGroups xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:sparklineGroup><x14:sparklines><x14:sparkline><xm:f>${f}</xm:f><xm:sqref>D9</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>`
+  const kinds: [string, TableSpec][] = [
+    ['a rule on the rows whose formula reads them', { tail: cf('B2:B5', 'B2=MAX($B$2:$B$5)') }],
+    ['two rules on them, with two ranges each', { tail: cf('A2:B5', 'B2=MAX($B$2:$B$5)-MIN($B$1:$B$5)', 'COUNTIF($A$2:$A$5,A2)&gt;1') }],
+    ['a list on the rows that reads them', { tail: list('A2:A5', '$A$2:$A$5') }],
+    ['a rule and a list of the other sheet, with two tables in one formula', { twin: true, otherTail: cf('B2:B5', 'B2=MAX(Data!$B$2:$B$5)+MAX(Data!$K$2:$K$5)') + list('C2', 'Data!$K$2:$K$5') }],
+    ['a rule on the rows, two tables in it', { twin: true, tail: cf('B2:B5', 'B2=MAX($B$2:$B$5)+MAX($K$2:$K$5)') }],
+    ['names, one of both tables', { twin: true, names: '<definedName name="Both">Data!$B$2:$B$5,Data!$K$2:$K$5</definedName><definedName name="One">SUM(Data!$B$2:$B$5)+SUM(Data!$B$1:$B$5)</definedName>', cells: { F2: 'SUM(Both)+One' } }],
+    ['a chart of the rows', { chart: 'Data!$B$2:$B$5' }],
+    ['a sparkline', { otherTail: spark('Data!B2:B5') }],
+    ['formulas, one of both tables', { twin: true, cells: { F2: 'SUM(B2:B5)+SUM(K2:K5)*SUM($B$1:$B$5)' }, other: { A1: 'SUM(Data!B2:B5,Data!K2:K5)' } }],
+    ['the calculated column of the table', { share: (r) => `B${r}/SUM(B$2:B$5)` }],
+  ]
+  for (const totals of [false, true])
+    test.each(kinds)(`${totals ? 'a row above the totals row' : 'a row typed under the table'}, taken back and made again: %s`, async (_, spec) => {
+      const r = await room(await tableBook({ ...spec, totals }), 2)
+      const [a, b] = r.copies.map((c) => c.client)
+      const first = await r.same()
+      for (const how of [1, 2]) {
+        if (totals) await a.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 5, n: how })
+        else await a.call('xlsx.set', 0, [{ ...at('B6'), input: '9' }], { grow: true })
+        const grown = await r.same()
+        expect(grown).not.toEqual(first)
+        await b.call('xlsx.set', 0, [{ ...at('M9'), input: '1' }])
+        await r.settle()
+        await a.call('xlsx.undo')
+        expect(await r.same()).toEqual(first)
+        await a.call('xlsx.redo')
+        expect(await r.same()).toEqual(grown)
+        await a.call('xlsx.undo')
+        expect(await r.same()).toEqual(first)
+        if (!totals) await a.call('xlsx.undo')
+      }
+      r.close()
+    })
+
   test('a sum somebody typed before the row was put in is still theirs to take back', async () => {
     const r = await room(await tableBook(spec), 2)
     const [a, b] = r.copies.map((c) => c.client)
@@ -265,6 +417,35 @@ describe('in a room', () => {
     expect((await r.same()).filter((x) => x === 'SUM(B2:B7)').length).toBe(3)
     r.close()
   })
+
+  // (no rows deleted: that cannot be taken back in a room)
+  test('random steps of one person beside another who watches: all taken back, the file says what it said at first', async () => {
+    const rounds = Number(process.env.OE_ROUNDS ?? 8)
+    for (let seed = 1; seed <= rounds; seed++) {
+      const pick = rng(seed * 31)
+      const totals = pick(2) > 0
+      const r = await room(await tableBook({
+        totals, twin: true, chart: 'Data!$B$2:$B$5', cells: { F1: 'SUM(B2:B5)', G1: 'SUM(Whole)' }, other: { A1: 'SUM(Data!B$1:B$5,Data!K2:K5)' },
+        names: '<definedName name="Whole">Data!$B$2:$B$5</definedName>',
+        tail: cf('B2:B5', 'B2=MAX($B$2:$B$5)+MAX($K$2:$K$5)', 'B2=MIN($B$2:$B$5)') + list('A2:A5', '$A$2:$A$5'), otherTail: cf('B2', 'B2=MAX(Data!$B$2:$B$5)') + spark('Data!B2:B5'),
+      }), 2)
+      const a = r.copies[0].client
+      const first = await r.same()
+      let end = 5
+      for (let i = 0; i < 6; i++) {
+        const how = pick(4)
+        if (how < 2 && !totals) await a.call('xlsx.set', 0, [{ r: end++, c: pick(3) ? 1 : 10, input: String(pick(90)) }], { grow: true })
+        else if (how < 2) await a.call('xlsx.sheetOp', 0, { op: 'insertRows', at: end, n: 1 }).then(() => end++)
+        else if (how === 2) await a.call('xlsx.sheetOp', 0, { op: 'insertRows', at: 2 + pick(3), n: 1 }).then(() => end++)
+        else await a.call('xlsx.set', 0, [{ ...at('B3'), input: String(pick(90)) }])
+        await r.settle()
+      }
+      // (a step that has nothing left to take back answers null, those before it are still there)
+      for (let i = 0; i < 12; i++) await a.call('xlsx.undo')
+      expect({ seed, now: await r.same() }).toEqual({ seed, now: first })
+      r.close()
+    }
+  }, 60_000)
 
   test('random edits of three people at once: every copy ends alike', async () => {
     const rounds = Number(process.env.OE_ROUNDS ?? 6)

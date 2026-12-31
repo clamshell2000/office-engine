@@ -8,16 +8,17 @@ import { ANY_NAME, parseFormula, parseStructured, type Ast, type TableInfo } fro
 import type { Range, SheetOp } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
-/** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`) */
+/** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`), `pasted`: one pasted */
 export interface Written {
   r: number
   c: number
   filled: boolean
   formula?: string
+  pasted?: string
 }
 
-/** whether a formula reads all of the data of column `c` of `t` (rows `first` to `end`): a total of it, no row of it */
-function totals(formula: string, t: TableInfo, c: number, first: number, end: number): boolean {
+/** whether a formula of the sheet `home` reads all of the data of column `c` of `t` (rows `first` to `end`): a total of it, no row of it */
+export function totals(formula: string, t: TableInfo, c: number, first: number, end: number, home = t.sheet): boolean {
   let ast: Ast
   try {
     ast = parseFormula(formula, undefined, ANY_NAME)
@@ -32,7 +33,7 @@ function totals(formula: string, t: TableInfo, c: number, first: number, end: nu
       const a = n.ref
       const rows = a.kind === 'cols' || (a.r0 <= first && a.r1 >= end)
       // (its own sheet named is its own sheet)
-      const own = a.sheet === undefined || a.sheet.toLowerCase() === t.sheet.toLowerCase()
+      const own = (a.sheet ?? home).toLowerCase() === t.sheet.toLowerCase()
       return own && a.kind !== 'cell' && rows && (a.kind === 'rows' || (a.c0 <= c && a.c1 >= c))
     }
     if (n.type === 'name') {
@@ -49,9 +50,10 @@ function totals(formula: string, t: TableInfo, c: number, first: number, end: nu
 /**
  * The operation the tables of a sheet ask for after `written`, told from the sheet as it is before them (`filled`:
  * whether a cell holds a value or a formula there). `inWay`: the cells something else than table `t` has (`obstacles`).
- * Undefined: no table grows and no column is filled.
+ * `loops`: whether what is written under table `t`, down to row `end`, reads itself once the table and the ranges over it
+ * end there. Undefined: no table grows and no column is filled.
  */
-export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r: number, c: number) => boolean, inWay: (t: TableInfo) => Range[]): SheetOp | undefined {
+export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r: number, c: number) => boolean, inWay: (t: TableInfo) => Range[], loops?: (t: TableInfo, end: number) => boolean): SheetOp | undefined {
   const typed = written.filter((w) => w.filled)
   if (!typed.length) return
   let r0 = Infinity
@@ -86,6 +88,14 @@ export function tableGrowth(tables: TableInfo[], written: Written[], filled: (r:
       // (a sum of a column typed under it is its total, not one more of what it adds up)
       if (cells.some((w) => w.formula !== undefined && totals(w.formula, t, w.c, first, t.r1))) break
       r1++
+    }
+    // (a total by another way, a name or a cell that reads the column, is one too: `=SUM(Qty)` typed under it)
+    if (r1 > t.r1 && loops?.(t, r1)) {
+      for (rowEnd = r1, r1 = t.r1; rowEnd > r1 + 1; ) {
+        const mid = (r1 + rowEnd) >> 1
+        if (loops(t, mid)) rowEnd = mid
+        else r1 = mid
+      }
     }
     let colEnd = MAX_COL - 1
     for (const g of others) if (g.r0 <= r1 && g.r1 >= t.r0 && g.c1 > t.c1) colEnd = Math.min(colEnd, Math.max(g.c0, t.c1 + 1) - 1)
