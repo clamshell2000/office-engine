@@ -281,6 +281,9 @@ function sizePt(v: string, around: number): number | undefined {
   }
 }
 
+/** the size text of `pt` points is given: a page's smallest and largest (text that is there for a program to read, a letter as a picture) are none here */
+const given = (pt: number): number | undefined => (pt >= 4 && pt <= 200 ? Math.round(pt * 2) / 2 : undefined)
+
 /**
  * The size of the text a paste begins in, when the page's element that gives it was not copied: Chrome gives the
  * text that stood in it an element of its own with that size, and what stood beside it (`0.6em`) none.
@@ -424,7 +427,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
     // (`1em` and `100%`: that of the text around it)
     const same = part && pt === around
     if (said || same) s.sz = base.sz
-    else if (pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
+    else s.sz = given(pt) ?? s.sz
   }
   if (st.fontFamily && base.paste) s.fontName = pastedFont(st.fontFamily) ?? s.fontName
   else if (st.fontFamily) s.fontName = st.fontFamily.split(',')[0].replace(/['"]/g, '').trim()
@@ -647,7 +650,7 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   // (Excel and Word write their style sheet in the head)
   const look = rich?.paste ? pastedLook(page?.documentElement ?? body) : undefined
   const size = look && textAround(body)
-  return convert(body, look ? { paste: true, look, ...(size ? { sz: Math.round(size * 2) / 2, page: size } : {}) } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
+  return convert(body, look ? { paste: true, look, ...(size ? { sz: given(size), page: size } : {}) } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
     bidi: page ? bidiOf(page.body, look?.(page.body)) ?? bidiOf(page.documentElement, look?.(page.documentElement)) : undefined,
     picture: rich?.picture,
     outside: rich?.pictures,

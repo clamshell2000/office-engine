@@ -37,6 +37,14 @@ describe('pasted', () => {
     for (const size of ['larger', 'em', '-1em', '.em', '1.2.3em', '12vw', '0', '0%', '0.1em', '9999%']) expect(paste(`<p style="font-size:12pt"><span style="font-size:${size}">b</span></p>`)).toBe('b[12]')
   })
 
+  test('a size too small or too large for a document is none, as Chrome copies it too; parts are of it', () => {
+    for (const size of ['900px', '3px']) {
+      expect(paste(`<p style="font-size:${size}">a</p>`)).toBe('a[]')
+      expect(paste(bare(size, 'a'))).toBe('a[]')
+    }
+    expect(paste(`${bare('300px', 'a ')}<span style="font-size:0.1em">b</span>`)).toBe('a []b[22.5]')
+  })
+
   test('in a heading they are of its size, which the document gives it', () => {
     expect(paste('<h1>a <small style="font-size:50%">b</small></h1>')).toBe('a []b[10]')
     expect(paste('<div style="font-size:12pt"><h1 style="font-size:2em">a <span style="font-size:.5em">b</span></h1></div>')).toBe('a [24]b[12]')
