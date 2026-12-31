@@ -348,9 +348,12 @@ function legendEntries(m: ChartModel): LegendEntry[] {
       if (deleted.has(k++) || out.length >= MAX_LEGEND) continue
       out.push(lined(g) ? { label: s.name, line: s.line, marker: s.marker } : { label: s.name, fill: s.fill, look: s.look })
     }
-    // stacked columns and areas listed beside the plot: from the top of the stack down
-    const upward = !m.axes.find((a) => a.id === g.axIds[1])?.reverse
-    if (side && upward && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))) out.push(...out.splice(from).reverse())
+    // stacked columns and areas listed beside the plot: from the top of the stack down; horizontal bars side by side,
+    // wherever the legend is: from the top one of a cluster down, which is the last series unless the axis is reversed
+    const reversed = (i: number) => !!m.axes.find((a) => a.id === g.axIds[i])?.reverse
+    const stack = side && !reversed(1) && isStacked(g) && (g.type === 'area' || (g.type === 'bar' && g.dir === 'col'))
+    const cluster = g.type === 'bar' && g.dir === 'bar' && !isStacked(g) && !(g.three && g.grouping === 'standard') && !reversed(0)
+    if (stack || cluster) out.push(...out.splice(from).reverse())
   }
   // the trend lines' entries come after the series' (or the points')
   for (const g of m.groups)
