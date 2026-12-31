@@ -1,0 +1,10 @@
+@startuml
+Browser -> Server : login(user, password)
+Server -> Database : find user
+Database --> Server : user record
+Server --> Browser : token (valid 1 hour)
+Browser -> Server : get orders
+Server -> Database : read orders
+Database --> Server : 3 orders
+Server --> Browser : list
+@enduml

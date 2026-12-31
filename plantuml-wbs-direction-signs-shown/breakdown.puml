@@ -1,0 +1,9 @@
+@startwbs
+* Project
+** Plan
+***< Budget
+***> Team
+** Build
+***< Tools
+***> Tests
+@endwbs
