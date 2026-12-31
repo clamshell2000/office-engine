@@ -1156,11 +1156,40 @@ function pie(head: string, body: string[], nums: number[], left: Undrawn, title?
 
 const UNIT: Record<string, number> = dict({ ms: 1, s: 1e3, m: 60e3, h: 3600e3, d: 864e5, w: 7 * 864e5, M: 30 * 864e5, y: 365 * 864e5 })
 
+/** `n` units after `at`: whole months and years by the calendar, the 31st to the last day of a shorter month */
+function later(at: number, n: number, unit: string): number {
+  if (!/[My]/.test(unit) || !Number.isInteger(n)) return at + n * UNIT[unit]
+  const d = new Date(at)
+  const day = d.getUTCDate()
+  d.setUTCMonth(d.getUTCMonth() + n * (unit === 'y' ? 12 : 1), 1)
+  const last = new Date(d)
+  last.setUTCMonth(d.getUTCMonth() + 1, 0)
+  return d.setUTCDate(Math.min(day, last.getUTCDate()))
+}
+
+const MONTH_NAME = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i
+
+/**
+ * A date in another form than the chart's, which mermaid leaves to the browser: `2024-01-05 10:00`, `5 Jan 2024`. One
+ * that names no time zone is UTC like all the others: read as local time, it had another place on every computer. One
+ * without a year (`Jan 5`) is in 2001, as browsers have it; a word with a number is none (Chrome takes `a1` for January).
+ */
+function otherDate(s: string): number | undefined {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?$/.exec(s)
+  if (iso) {
+    const [y, mo, d, h, mi, sec] = iso.slice(1, 7).map((x) => Number(x ?? 0))
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 25 && mi < 60 && sec < 60 ? Date.UTC(y, mo - 1, d, h, mi, sec, Number((iso[7] ?? '').padEnd(3, '0'))) : undefined
+  }
+  if (!(MONTH_NAME.test(s) && /\d/.test(s)) && !/^(?:\d{4}$|\d+[-/.]\d)/.test(s)) return undefined
+  const zone = /(?:\dZ|:\d{2}(?:\.\d+)?\s*[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[ECMP][SD]T)(?:[+-]\d{1,2}(?::?\d{2})?)?)(?:\s*\([^()]*\))?$/i.test(s)
+  const t = Date.parse(zone ? s : `${s} UTC`)
+  return Number.isFinite(t) ? t : undefined
+}
+
 /** a date in `fmt` (dayjs-style tokens), UTC */
 export function parseDate(s: string, fmt: string): number | undefined {
   s = s.trim()
-  if (fmt === 'X') return Number(s) * 1000
-  if (fmt === 'x') return Number(s)
+  if (/^x$/i.test(fmt)) return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) * (fmt === 'X' ? 1000 : 1) : undefined
   const order: string[] = []
   const re = fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss|SSS|[.*+?^${}()|[\]\\]/g, (t) => {
     if (/^[.*+?^${}()|[\]\\]$/.test(t)) return '\\' + t
@@ -1168,10 +1197,7 @@ export function parseDate(s: string, fmt: string): number | undefined {
     return t === 'YYYY' ? '(\\d{4})' : t === 'SSS' ? '(\\d{3})' : t.length === 1 ? '(\\d{1,2})' : '(\\d{2})'
   })
   const m = new RegExp(`^${re}$`).exec(s)
-  if (!m) {
-    const t = Date.parse(s.length === 10 ? s + 'T00:00:00Z' : s)
-    return Number.isFinite(t) ? t : undefined
-  }
+  if (!m) return otherDate(s)
   const v: Record<string, number> = {}
   order.forEach((t, k) => (v[t[0]] = Number(m[k + 1])))
   const year = v.Y !== undefined ? (order.includes('YY') ? 2000 + v.Y : v.Y) : 1970
@@ -1190,10 +1216,11 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   const sections: { name: string; tasks: GanttTask[] }[] = []
   const byId = new Map<string, GanttTask>()
   let last: GanttTask | undefined
-  const today = (() => {
+  /** the day of a task that says none; with times of day, seconds or milliseconds there is one day only, the first */
+  const today = () => {
     const d = new Date()
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-  })()
+    return /[YMD]/.test(fmt) ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : 0
+  }
   // `excludes` / `includes`: days of the week, `weekends`, dates
   const excluded = new Set<string>()
   const included = new Set<string>()
@@ -1247,10 +1274,12 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
       const name = mText(m[1])
       const parts = m[2].split(',').map((x) => x.trim()).filter(Boolean)
       const task: GanttTask = { name, start: 0, end: 0 }
+      let vert = false
       while (parts.length && /^(done|active|crit|milestone|vert)$/.test(parts[0])) {
         const tag = parts.shift() as 'done' | 'active' | 'crit' | 'milestone' | 'vert'
         // (a `vert` marker is drawn as a milestone)
         task[tag === 'vert' ? 'milestone' : tag] = true
+        vert ||= tag === 'vert'
       }
       let id: string | undefined
       if (parts.length >= 3) id = parts.shift()
@@ -1260,13 +1289,13 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
       else endRaw = parts[0]
       // "id, duration": an id is a word that is not a duration, a date or a dependency
       const startAt = (s: string | undefined): number => {
-        if (!s) return last ? last.end : today
+        if (!s) return last ? last.end : today()
         const after = /^after\s+(.+)$/.exec(s)
         if (after) {
           const ends = after[1].split(/\s+/).map((x) => byId.get(x)?.end).filter((x): x is number => x !== undefined)
-          return ends.length ? Math.max(...ends) : last ? last.end : today
+          return ends.length ? Math.max(...ends) : last ? last.end : today()
         }
-        return parseDate(s, fmt) ?? (last ? last.end : today)
+        return parseDate(s, fmt) ?? (last ? last.end : today())
       }
       if (parts.length === 2 && !/^after\s/.test(startRaw!) && parseDate(startRaw!, fmt) === undefined && !/^\d/.test(startRaw!)) {
         id = startRaw
@@ -1275,23 +1304,26 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
       task.start = startAt(startRaw)
       const dur = endRaw && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(endRaw)
       const until = endRaw && /^until\s+(.+)$/.exec(endRaw)
-      if (dur) task.end = task.start + Number(dur[1]) * UNIT[dur[2]]
+      if (dur) task.end = later(task.start, Number(dur[1]), dur[2])
       else if (until) task.end = byId.get(until[1].trim())?.start ?? task.start
       else if (endRaw) {
         const date = parseDate(endRaw, fmt)
-        task.end = date === undefined ? task.start + 864e5 : inclusive ? date + 864e5 : date
+        task.end = date === undefined ? task.start + (task.milestone ? 0 : 864e5) : inclusive ? date + 864e5 : date
       } else task.end = task.start + 864e5
-      if (task.milestone) task.end = task.start
       // (a task that ends on a date written YYYY-MM-DD ends there; mermaid counts the days of any other)
-      else if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
+      if (task.milestone) task.shown = vert ? task.start : task.end
       if (id) byId.set(id, task)
       if (!sections.length) sections.push({ name: '', tasks: [] })
       sections[sections.length - 1].tasks.push(task)
       last = task
     } else left.add(line, written)
   }
-  // (times of day only: the axis names no date)
-  return { title: t ? mText(t) : undefined, sections, timesOnly: !/[YMD]/.test(fmt) }
+  // times of day only, or seconds counted from the beginning (those of a real date are 1970 only on its first day): the
+  // axis names no date
+  const counted = /^x$/i.test(fmt)
+  const timesOnly = counted ? sections.every((s) => s.tasks.every((x) => x.start >= 0 && x.start < 864e5)) : !/[YMD]/.test(fmt)
+  return { title: t ? mText(t) : undefined, sections, timesOnly }
 }
 
 // ---------------------------------------------------------------- mindmap
