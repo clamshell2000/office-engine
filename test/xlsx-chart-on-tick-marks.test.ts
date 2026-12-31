@@ -143,8 +143,9 @@ describe('a category axis on tick marks', () => {
 
   test('in 3D an area fills its box from end to end', async () => {
     const view = '<c:view3D><c:rotX val="15"/><c:rotY val="0"/><c:rAngAx val="1"/></c:view3D>'
+    // (without names, for which the plot leaves room at its sides)
     const width = async (cross: string) => {
-      const { svg } = await draw(group('area3DChart', [1, 2], ser(0, 5)) + axes(1, 2, cross), view)
+      const { svg } = await draw(group('area3DChart', [1, 2], ser(0, 5)) + axes(1, 2, cross, { hidden: true }), view)
       const xs = [...svg.matchAll(/<polygon points="([^"]*)"[^>]*>/g)].filter((p) => /FF0000/i.test(p[0])).flatMap((p) => p[1].match(PAIR)!.map((q) => +q.split(/[ ,]/)[0]))
       return Math.max(...xs) - Math.min(...xs)
     }
