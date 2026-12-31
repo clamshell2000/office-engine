@@ -67,6 +67,21 @@ describe('a handle (#229)', () => {
   })
 })
 
+test('the end of a level line pulled straight stays level, an upright one upright (#1744)', () => {
+  const level = { x: 100, y: 200, w: 100, h: 0 }, upright = { x: 100, y: 200, w: 0, h: 100 }
+  expect(resizeBox(level, 'se', 50, 0, false, true)).toEqual({ x: 100, y: 200, w: 150, h: 0 })
+  expect(resizeBox(level, 'nw', 50, 0, false, true)).toEqual({ x: 150, y: 200, w: 50, h: 0 })
+  expect(resizeBox(level, 'se', -150, 0, false, true)).toEqual({ x: 50, y: 200, w: 50, h: 0, flipH: true })
+  expect(resizeBox(upright, 'se', 0, 50, false, true)).toEqual({ x: 100, y: 200, w: 0, h: 150 })
+  // with Shift it is held so; without, it goes where it is pulled
+  expect(resizeBox(level, 'se', 50, 3, true, true)).toEqual({ x: 100, y: 200, w: 150, h: 0 })
+  expect(resizeBox(upright, 'ne', 3, -50, true, true)).toEqual({ x: 100, y: 150, w: 0, h: 150 })
+  expect(resizeBox(level, 'se', 50, 3, false, true)).toEqual({ x: 100, y: 200, w: 150, h: 3 })
+  // (turned: its other end stays where it is)
+  const turned = resizeBox({ ...level, rot: 90 }, 'se', ...alongBox(90, 0, 50), false, true)
+  expect([turned.w, turned.h, turned.x + turned.w / 2, turned.y - turned.w / 2]).toEqual([150, 0, 150, 150])
+})
+
 describe('align and distribute (#383)', () => {
   const slide = { x: 0, y: 0, w: 1000, h: 500 }
   const a = { x: 10, y: 10, w: 100, h: 50 }

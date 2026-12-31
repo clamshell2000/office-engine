@@ -1009,7 +1009,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         return turnBox(b, angle(e.clientX, e.clientY) - angle(drag.sx, drag.sy), e.shiftKey ? 15 : 1)
       }
       // a corner keeps the proportions of a picture unless Shift is held, of another shape while it is
-      return resizeBox(b, drag.mode, ...alongBox(b.rot, dx, dy), picture ? !e.shiftKey : e.shiftKey, flips)
+      return resizeBox(b, drag.mode, ...alongBox(b.rot, dx, dy), picture && b.w && b.h ? !e.shiftKey : e.shiftKey, flips)
     }
     const move = (e: PointerEvent) => {
       let dx = (e.clientX - drag.sx) / scale
