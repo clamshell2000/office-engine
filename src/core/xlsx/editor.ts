@@ -55,6 +55,7 @@ import { calculatedColumns, fitTotals, obstacles, reach, readableGrowth, reshape
 import { applyXtra, moveHeld, oneCellArray, putCell, readHeld, readLink, readXtra, SheetLinks, takeCell, text, typedAddress } from './cellholds'
 import { safeHref } from '../url'
 import { copySheet } from './sheet-copy'
+import { namesColumns, sameFormula } from './column-formula'
 import { cellAsks, cellFit, fontRowHeight } from './rowfit'
 import { MergeIndex } from './merge-index'
 import { declared, dropTableParts, outside, followChange, followParts, placedTable, renameTableColumns, followRest, followTail, MAX_SPLIT, partPatch, patchPart, placeRels, resizeRules, rewriteFor, type Made, sheetTail, tailNow, tailOfXml, tailSteps, turned, withPlaces, type PartEdit, type Namespaces, type PartPatch, type RefChange, type SectionEdit, type TailOf, type Transform } from './follow'
@@ -3403,16 +3404,58 @@ export class XlsxEditor {
     return tableGrowth(tables, written, (r, c) => this.filledCell(d, r, c), (t) => this.inWay(d, t))
   }
 
+  /**
+   * A calculated column gets another formula, the one typed in `w`: the column has a formula, and every row holds it (a
+   * row that holds something else is an exception, and then what is typed is one more). Undefined: it does not.
+   */
+  private async givenAnew(sheet: number, w: Written): Promise<SheetOp | undefined> {
+    const d = this.sheet(sheet)
+    const t = w.formula === undefined || d.protection ? undefined : this.wb.tables.find((t) => t.sheet === this.wb.sheets[sheet].name && w.r >= t.r0 + t.headers && w.r <= t.r1 - t.totals && w.c >= t.c0 && w.c <= t.c1)
+    if (!t?.part || t.bound || !this.wb.pkg.has(t.part)) return
+    const own = calculatedColumns(await this.wb.pkg.text(t.part))[w.c - t.c0]
+    if (own === undefined) return
+    const holds = this.holdsFormula(d, t, w.c, own)
+    for (let r = t.r0 + t.headers; r <= t.r1 - t.totals; r++) if (!holds(r)) return
+    const next = this.columnFormula(t, w.formula!, w.r)
+    if (next === undefined || sameFormula(next, this.columnFormula(t, own, t.r0 + t.headers) ?? own) || !namesColumns(next, t, this.wb.tables)) return
+    // (what it would do in an empty column: a total of the column, typed in it, fills none)
+    const fills = t.r1 - t.totals === t.r0 + t.headers || tableGrowth([t], [w], () => false, () => [])
+    return fills ? { op: 'table', table: t.name, calc: { r: w.r, c: w.c, f: w.formula!, over: true } } : undefined
+  }
+
+  /** the formula `f` of row `r` as the part of table `t` says it for a column: written for the first data row, as the file spells it */
+  private columnFormula(t: TableInfo, f: string, r: number): string | undefined {
+    const column = formulaForFile(translateFormula(f, t.r0 + t.headers - r, 0), this.wb.formulaBook(), t.name)
+    return 'f' in column ? column.f : undefined
+  }
+
+  /** whether the cell of column `c` in a row holds the formula `own` of that column of table `t`, whatever its spelling */
+  private holdsFormula(d: SheetData, t: TableInfo, c: number, own: string): (r: number) => boolean {
+    const want = this.columnFormula(t, own, t.r0 + t.headers)
+    // (most rows hold the same text, or the text of the row above moved down)
+    let last: string | undefined
+    return (r) => {
+      const key = r * MAX_COL + c
+      const f = d.formulas.get(key)
+      if (f === undefined || want === undefined || d.dynamic.has(key) || d.arrays.has(key)) return false
+      const here = translateFormula(f, t.r0 + t.headers - r, 0)
+      if (here !== last && !sameFormula(this.columnFormula(t, here, t.r0 + t.headers) ?? '', want)) return false
+      last = here
+      return true
+    }
+  }
+
   /** `growthOf` a `setCells` of `inputs` */
   async growthOfInputs(sheet: number, inputs: CellInput[]): Promise<SheetOp | undefined> {
     await this.ready()
     const d = this.sheet(sheet)
     const xfs = this.wb.styles.xfs
-    return this.growthOf(sheet, inputs.map(({ r, c, input, read }) => {
+    const written = inputs.map(({ r, c, input, read }): Written => {
       // (a Text cell keeps what looks like a formula as text)
       const formula = input.length > 1 && input[0] === '=' && (read === undefined || read[0] === 'f') && xfs[getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)]?.numFmt !== '@'
       return { r, c, filled: input !== '', ...(formula ? { formula: input.slice(1) } : {}) }
-    }))
+    })
+    return (await this.growthOf(sheet, written)) ?? (written.length === 1 ? this.givenAnew(sheet, written[0]) : undefined)
   }
 
   /** `growthOf` a `paste` (no other operation makes a table grow) */
@@ -3538,12 +3581,15 @@ export class XlsxEditor {
     const formulas = new Map<number, string | null>()
     const set: Grown['calc'] = []
     const calc = op.calc
-    if (calc && calc.r >= first && calc.r <= end && calc.c >= t.c0 && calc.c <= to.c1 && !d.dynamic.has(calc.r * MAX_COL + calc.c)) {
+    const before = calc && calcs[calc.c - t.c0]
+    if (calc && !(calc.over && before === undefined) && calc.r >= first && calc.r <= end && calc.c >= t.c0 && calc.c <= to.c1 && !d.dynamic.has(calc.r * MAX_COL + calc.c)) {
       // (the cell typed holds it already; a sort made at the same moment may have moved it, and the rest is relative)
-      for (let r = first; r <= end; r++) if (!filled(r, calc.c)) fill(r, calc.c, translateFormula(calc.f, r - calc.r, 0))
+      // (over the formula of the column: only where a row holds that one, not where somebody put something else meanwhile)
+      const takes = calc.over ? this.holdsFormula(d, t, calc.c, before!) : (r: number) => !filled(r, calc.c)
+      for (let r = first; r <= end; r++) if (takes(r)) fill(r, calc.c, translateFormula(calc.f, r - calc.r, 0))
       const column = formulaForFile(translateFormula(calc.f, first - calc.r, 0), this.wb.formulaBook(), t.name)
       const own = 'f' in column ? column.f : null
-      const had = calcs[calc.c - t.c0] ?? null
+      const had = before ?? null
       if (own !== null && own !== had) {
         formulas.set(calc.c - t.c0, own)
         set.push([calc.c, had, own])

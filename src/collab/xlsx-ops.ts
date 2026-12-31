@@ -293,9 +293,9 @@ function mapFormulas(op: XOp, fn: (f: string, r?: number, c?: number) => string)
     return changed ? { ...op, op: { ...op.op, cells } } : op
   }
   if (op.t === 'sheet' && op.op.op === 'table' && typeof op.op.calc?.f === 'string') {
-    const { r, c, f } = op.op.calc
+    const { r, c, f, ...rest } = op.op.calc
     const g = fn(f, r, c)
-    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g } } }
+    return g === f ? op : { ...op, op: { ...op.op, calc: { r, c, f: g, ...rest } } }
   }
   // the cells a list names
   if (op.t === 'sheet' && op.op.op === 'validate' && op.op.rule?.source !== undefined) {
