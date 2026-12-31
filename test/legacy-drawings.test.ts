@@ -4,6 +4,7 @@ import { Cfb } from '../src/core/legacy/cfb'
 import { colorRef, P, Props, shapeColors } from '../src/core/legacy/art/props'
 import { docToDocx } from '../src/core/legacy/doc'
 import { rtfToDocx } from '../src/core/legacy/rtf'
+import { FIT_LEAST } from '../src/core/ooxml'
 import { Engine } from '../src/core/worker/engine'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
@@ -296,8 +297,9 @@ describe('RTF drawings', () => {
 
   test('a text box grows with its text unless the file says it keeps its size', async () => {
     const box = (props: string) => rtf(String.raw`\pard\plain Text{\shp{\*\shpinst` + place + props + String.raw`{\shptxt\pard\plain Box\par}}}\par`)
-    expect((await box(sp({ shapeType: 202 }))).drawn[0]).toContain('<a:spAutoFit/>')
-    expect((await box(sp({ shapeType: 202, fFitShapeToText: 1 }))).drawn[0]).toContain('<a:spAutoFit/>')
+    // (one that says nothing is never lower than its own height; one that fits its text is as high as that)
+    expect((await box(sp({ shapeType: 202 }))).drawn[0]).toContain(FIT_LEAST)
+    expect((await box(sp({ shapeType: 202, fFitShapeToText: 1 }))).drawn[0]).toContain('<a:spAutoFit/></wps:bodyPr>')
     expect((await box(sp({ shapeType: 202, fFitShapeToText: 0 }))).drawn[0]).toContain('<a:noAutofit/>')
   })
 

@@ -142,11 +142,13 @@ function floatPressed(t: HTMLElement, x: number, y: number, through = false): { 
   if (!el) {
     const page = t.closest('.de-page')
     if (!page || t.closest('.de-hf, .de-page-notes, .de-endnote') || (!through && t.closest('[data-pa]'))) return null
-    el =
-      [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((f) => {
-        const r = f.getBoundingClientRect()
-        return x >= r.left && x < r.right && y >= r.top && y < r.bottom
-      }).at(-1) ?? null
+    // (the one that is drawn on top there: of those with one place in the order the later one)
+    let top = -Infinity
+    for (const f of page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')) {
+      const r = f.getBoundingClientRect()
+      const z = Number(f.style.zIndex)
+      if (z >= top && x >= r.left && x < r.right && y >= r.top && y < r.bottom) [el, top] = [f, z]
+    }
   }
   return el && (through || !onText(el, x, y)) ? { el, behind: el.hasAttribute('data-behind') } : null
 }

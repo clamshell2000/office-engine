@@ -26,7 +26,8 @@ import type { DocumentClient } from '../../core/worker/client'
 import { chartUrl } from '../common/chart'
 import { useIsoLayoutEffect, useMediaUrl } from '../common/hooks'
 import { DiagramView, PicView } from '../pptx/Slide'
-import { framesOf, groupElement, grown, pictureElement, turnedSize } from '../../core/docx/shapes'
+import { asHighAsText } from '../../core/docx/rel-size'
+import { aroundText, fitToText, framesOf, groupElement, pictureElement, turnedSize } from '../../core/docx/shapes'
 import { FloatOnPage } from './float'
 import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './flow'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
@@ -561,43 +562,59 @@ function Picture({ ctx, x }: { ctx: RenderCtx; x: Extract<Inline, { t: 'img' }> 
 }
 
 /**
- * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that grows with its text is drawn at
- * the height the text takes; the others keep their size, and what does not fit is cut.
+ * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that fits its text is drawn at the
+ * height the text takes; the others keep their size, and what does not fit is cut.
  */
 function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
   const host = useRef<HTMLSpanElement>(null)
   const frames = framesOf(x)
   const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
-  const [tall, setTall] = useState(0)
-  const watched = !!grows && !!x.drawing && !ctx.measuring
+  /** how high the text is, with its insets */
+  const [need, setNeed] = useState(0)
+  const watched = !!grows && !!x.drawing && !ctx.flow
+  const measuring = !!ctx.measuring
   useIsoLayoutEffect(() => {
-    const el = host.current
+    const el = host.current?.querySelector<HTMLElement>(':scope > .de-tframe')
     if (!el || !watched) return
-    const read = () => setTall(el.offsetHeight)
-    read()
-    const seen = sizeObserver(el, read)
+    // (not as on screen, where the page may be zoomed)
+    const read = () => parseFloat(getComputedStyle(el).height) || 0
+    if (measuring) {
+      // (what is measured is read before it could be drawn again)
+      const h = read()
+      const [top, below] = aroundText(fitToText(x.drawing, grows, h, x.h * PX), h)
+      el.style.marginTop = `${top}px`
+      el.style.marginBottom = `${below}px`
+      return
+    }
+    setNeed(read())
+    const seen = sizeObserver(el, () => setNeed(read()))
     seen.observe(el)
     return () => seen.disconnect()
-  }, [watched])
-  const drawing = x.drawing && grows && tall > (x.h * 4) / 3 + 1 ? grown(x.drawing, grows, tall).drawing : x.drawing
+  }, [watched, measuring, x])
+  const fitted = watched && need ? fitToText(x.drawing, grows, need, x.h * PX) : undefined
+  const drawing = fitted ? fitted.drawing : x.drawing
   if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} />
   let at = 0
   return (
-    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
       {drawing && !ctx.measuring && (
         <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
           <DiagramView el={drawing} client={ctx.client} live />
         </span>
       )}
-      {frames.map((f, k) => {
-        const [l, t, r, b] = f.margins
+      {frames.map((own, k) => {
+        // (its lines are those of the box as the file has it, as in the PDF)
+        const width = x.w ? Math.max(0, own.box.w - own.margins[0] - own.margins[2]) : undefined
+        const f = fitted?.frame ?? own
+        const l = f.margins[0]
+        const [t, b] = fitted ? aroundText(fitted, need) : [f.margins[1], f.margins[3]]
         const [il, it, ir, ib] = f.ins
         // (the shape's text rectangle; turned with the shape, and upside down with one mirrored top to bottom)
-        const area = { width: x.w ? Math.max(0, f.box.w - l - r) : undefined, height: Math.max(0, f.box.h - t - b) }
+        const area = { width, height: Math.max(0, own.box.h - own.margins[1] - own.margins[3]) }
         const turn = (f.box.rot ?? 0) + (f.box.flipV ? 180 : 0)
         const style: CSSProperties = {
           ...(f.grow
-            ? { position: 'relative', margin: `${t}px 0 ${b}px ${l}px`, width: area.width, minHeight: area.height }
+            ? { position: 'relative', margin: `${t}px 0 ${b}px ${l}px`, width, ...(f.least ? { minHeight: area.height } : {}) }
             : { position: 'absolute', left: f.box.x + l, top: f.box.y + t, ...area, overflow: 'hidden' }),
           padding: `${it}px ${ir}px ${ib}px ${il}px`,
           justifyContent: f.anchor === 'ctr' ? 'safe center' : f.anchor === 'b' ? 'safe flex-end' : undefined,
@@ -649,7 +666,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
       ...(g.vert ? { writingMode: g.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl' } : {}),
       ...(turn % 360 ? { transform: `rotate(${turn}deg)`, transformOrigin: `${g.box.w / 2 - l}px ${g.box.h / 2 - t}px` } : {}),
       ...(g.color ? { color: cssColor(g.color) } : inkOver(g.fill)),
-      ...(one ? { position: 'relative', margin: `${t}px ${r}px ${b}px ${l}px`, minHeight: Math.max(0, g.box.h - t - b) } : { position: 'absolute', left: g.box.x + l, top: g.box.y + t, width: Math.max(0, g.box.w - l - r), height: Math.max(0, g.box.h - t - b) }),
+      ...(one ? { position: 'relative', margin: `${t}px ${r}px ${b}px ${l}px`, ...(g.grow && !g.least ? {} : { minHeight: Math.max(0, g.box.h - t - b) }) } : { position: 'absolute', left: g.box.x + l, top: g.box.y + t, width: Math.max(0, g.box.w - l - r), height: Math.max(0, g.box.h - t - b) }),
     }
   }
   if (one)
@@ -718,7 +735,7 @@ function Floating({ x, ctx, o, obj, mark }: { x: Extract<Inline, { t: 'img' | 'b
   if (ctx.measuring && !mark && x.t === 'box' && wrapsText(x))
     return (
       <span {...obj} className="de-float de-float-mark">
-        <span data-grown={o} style={{ position: 'absolute', visibility: 'hidden', width: w, minHeight: h }}>
+        <span data-grown={o} style={{ position: 'absolute', visibility: 'hidden', width: w, ...(asHighAsText(x) ? {} : { minHeight: h }) }}>
           <InlineView x={x} ctx={heldIn(ctx)} o={o} bare />
         </span>
       </span>
@@ -726,7 +743,7 @@ function Floating({ x, ctx, o, obj, mark }: { x: Extract<Inline, { t: 'img' | 'b
   if (ctx.measuring || mark) return <span {...obj} className="de-float de-float-mark" />
   const style: CSSProperties = { fontSize: pt(ctx.sz), fontFamily: ctx.font }
   return (
-    <FloatOnPage fl={x.fl} w={w} h={h} lean={lean} grows={x.t === 'box'} edge={ctx.float === 'hf'} obj={obj} label={x.t === 'shape' ? x.alt : undefined} className={x.t === 'img' ? (x.beside ? 'de-float-row' : 'de-float-pic') : undefined} style={style}>
+    <FloatOnPage fl={x.fl} w={w} h={h} lean={lean} grows={asHighAsText(x) ? 'text' : x.t === 'box' ? 'least' : undefined} edge={ctx.float === 'hf'} obj={obj} label={x.t === 'shape' ? x.alt : undefined} className={x.t === 'img' ? (x.beside ? 'de-float-row' : 'de-float-pic') : undefined} style={style}>
       {cut ? (
         // (cut where the cell's text ends, a little past it for the lines of its outline)
         <span style={{ display: 'block', width: '100%', height: '100%', clipPath: 'inset(-6px)' }}>
@@ -1114,7 +1131,10 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   }
   // (a shape behind the text is behind the shading too: that one is not kept inside the paragraph)
   // (nor is a float kept inside it: it goes over and under what its own place says)
-  const boxed = frame && !markOnly(p) ? (p.ps.shd ? (floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind) ? 'under' : 'shd') : '') : undefined
+  // (and beside a floating table or a drop cap the box is under that)
+  const held = floats.length || p.runs.some((x) => 'fl' in x && x.fl?.behind)
+  const near = strips !== undefined && ctx.float === 'body' && !ctx.cell
+  const boxed = frame && !markOnly(p) ? (near || (p.ps.shd && held) ? 'under' : p.ps.shd ? 'shd' : '') : undefined
   if (boxed !== undefined) Object.assign(style, paraBoxCss(p, readFrame(frame), style, from === 0, to === undefined, !!ctx.flow))
   // the mark left behind a page break takes no line of its page, as in the PDF (the caret still goes there)
   if (markOnly(p)) Object.assign(style, { height: 0, minHeight: 0, marginTop: 0, marginBottom: 0, paddingTop: 0, paddingBottom: 0 })
@@ -1642,6 +1662,10 @@ export const placeOf = (places: Map<ListMarker, ListPlace> | undefined, b: Block
   return at && `${at.level} ${at.pos} ${at.size}`
 }
 
+/** whether something in the cells of a table takes no room there (see `takesNoRoom`) */
+const holdsFloats = (t: Table): boolean =>
+  t.rows.some((r) => r.cells.some((c) => c.blocks.some((b) => (b.t === 'tbl' ? holdsFloats(b) : b.t === 'p' && b.runs.some(takesNoRoom)))))
+
 export const BlockView = memo(function BlockView({ block, ctx, pa, above, below, frame = '', nested, from, to, head, height, gone, place, strips, stand, down, fromRow, toRow, units }: BlockViewProps) {
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
@@ -1652,7 +1676,8 @@ export const BlockView = memo(function BlockView({ block, ctx, pa, above, below,
       if (ctx.flow) return <FlowTable t={block} ctx={ctx} />
       // a floating one takes no height, and stands where its page puts it
       const at = stand?.split(',').map(Number)
-      const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
+      // (over the text beside it; not one that holds floats, which are over and under those of the page: see `levelOf`)
+      const style: CSSProperties = at ? { overflow: 'visible', position: 'relative', zIndex: holdsFloats(block) ? undefined : 1, height: 0, left: at[0], top: at[1] } : { overflow: 'visible', paddingTop: down }
       return (
         <div className={goneBlock(block) ? 'de-gone' : at ? 'de-float-tbl' : undefined} style={style} contentEditable={ctx.editable && (nested || pa === undefined) ? false : undefined}>
           <TableView t={block} ctx={ctx} pa={nested ? undefined : pa} from={from} to={to} head={head} fromRow={fromRow} toRow={toRow} units={units} floated={!!at} />

@@ -80,6 +80,20 @@ export function holdOnPage(box: Box, fl: Float, s: Pick<PageSetup, 'w' | 'h'>): 
   if (box.x + box.w > W && fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
 }
 
+/** how many places each layer of floats has: the `z` of one (see `Float`) is below it, as Word has them */
+export const PLACES = 503316480
+
+/**
+ * Where a float is drawn, as one number (a `z-index`: it fits one): below zero those behind the text, under its shading
+ * too, which has -1 for itself; above zero those over it. In both the higher `z` is on top, whatever paragraph it is
+ * of; of those with one `z` the later one. The header and footer have an order of their own: with their text they are
+ * under all of the body.
+ */
+export const levelOf = (fl: Float): number => (fl.z ?? 1) - (fl.behind ? PLACES + 1 : 0)
+
+/** what floats draw, in the order to draw it in; `level`: that of the float each is of (see `levelOf`) */
+export const stacked = <T>(items: readonly T[], level: ReadonlyMap<T, number>): T[] => [...items].sort((a, b) => level.get(a)! - level.get(b)!)
+
 type Floating = Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }
 
 /**
@@ -123,13 +137,15 @@ export const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
 
 /**
  * How far (px) the first line of a paragraph, `lh` high, is taken down by the paragraph's own floats that no text stands
- * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit.
+ * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit. `tall`: how
+ * high a text box is with its text in it.
  */
-export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6]): number {
+export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6], tall: (x: Floating) => number | undefined): number {
   const floats: Placed[] = []
   for (const x of p.runs) {
     if (!wrapsText(x) || !BY_PARAGRAPH.has(x.fl.vRel)) continue
-    const { w, h, lean } = floatSize(x)
+    const { w, h: own, lean } = floatSize(x)
+    const h = tall(x) ?? own
     floats.push({ ...placeObject(x.fl, w, h, colX, colW, 0, s, false, lean), w, h, fl: x.fl })
   }
   return floats.length ? lineRoom(floats, colX, colW, 0, lh).top : 0

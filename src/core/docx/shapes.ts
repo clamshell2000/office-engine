@@ -5,21 +5,15 @@
  */
 import { frameOfText, heightFor } from '../pptx/textframe'
 import type { SlideEl } from '../pptx/types'
+import { elBy } from './rel-size'
 import type { DiagramModel, Inline, TextFrame } from './types'
 
 /** Word's default insets of a text box, px: 0.1 in left and right, 0.05 in above and below */
 const INSETS: TextFrame['ins'] = [9.6, 4.8, 9.6, 4.8]
 
-/** a text box of no drawing that is read: its text over the whole of `w` × `h` pt, which grows with it */
+/** a text box of no drawing that is read: its text over the whole of `w` × `h` pt, which is the least it has */
 export function plainFrame(w: number, h: number, n: number): TextFrame {
-  return { n, box: { x: 0, y: 0, w: (w * 4) / 3, h: (h * 4) / 3 }, margins: [0, 0, 0, 0], ins: INSETS, anchor: 't', grow: true }
-}
-
-/** the height of a growing box whose text is `need` px high, insets included: that of its shape's text rectangle */
-export function grownHeight(d: DiagramModel | undefined, frame: TextFrame, need: number): number {
-  const el = frame.el === undefined ? undefined : d?.els[frame.el]
-  const h = el?.t === 'shape' ? heightFor(el, frame.box.w, need) : undefined
-  return h ?? need + frame.margins[1] + frame.margins[3]
+  return { n, box: { x: 0, y: 0, w: (w * 4) / 3, h: (h * 4) / 3 }, margins: [0, 0, 0, 0], ins: INSETS, anchor: 't', grow: true, least: true }
 }
 
 /** the texts of a box: those it says, else one over the whole of it */
@@ -28,15 +22,29 @@ export function framesOf(x: Extract<Inline, { t: 'box' }>): TextFrame[] {
 }
 
 /**
- * A box grown to `height` with its text: its one shape drawn that high, and the text where that shape has it
+ * A growing box of `own` px, its one text `need` px high with its insets: the height it takes, its shape drawn so high,
+ * and the text where that shape has it. Word adds to the text what the shape's text rectangle leaves above and below it
+ * at the box's own height, and not at the new one: an oval lower than that has room to spare, and in a higher one the
+ * end of the text is past the rectangle.
  */
-export function grown(d: DiagramModel | undefined, frame: TextFrame, height: number): { drawing: DiagramModel | undefined; frame: TextFrame; height: number } {
+export function fitToText(d: DiagramModel | undefined, frame: TextFrame, need: number, own: number): { drawing: DiagramModel | undefined; frame: TextFrame; height: number } {
+  const el = frame.el === undefined ? undefined : d?.els[frame.el]
+  const word = need + frame.margins[1] + frame.margins[3]
+  const height = frame.least ? Math.max(own, (el?.t === 'shape' && heightFor(el, frame.box.w, need)) || word) : word
+  if (own && Math.abs(height - own) <= 0.5) return { drawing: d, frame, height: own }
   const box = { ...frame.box, h: height }
-  if (!d || frame.el === undefined) return { drawing: d, frame: { ...frame, box }, height }
-  const els = d.els.map((e, i) => (i === frame.el ? { ...e, box: { ...e.box, h: height } } : e))
-  const el = els[frame.el]
-  const margins = el.t === 'shape' ? frameOfText(el) : undefined
-  return { drawing: { ...d, h: height, box: { ...d.box, h: height }, els }, frame: { ...frame, box, ...(margins ? { margins } : {}) }, height }
+  if (!d || !el) return { drawing: d, frame: { ...frame, box }, height }
+  const drawn = { ...elBy(el, 1, el.box.h ? height / el.box.h : 1), box: { ...el.box, h: height } } as SlideEl
+  const margins = drawn.t === 'shape' ? frameOfText(drawn) : undefined
+  return { drawing: { ...d, h: height, box: { ...d.box, h: height }, els: d.els.map((e) => (e === el ? drawn : e)) }, frame: { ...frame, box, ...(margins ? { margins } : {}) }, height }
+}
+
+/** how far (px) below the top of such a box the text starts, with its insets, and how far above its foot it ends */
+export function aroundText({ frame, height }: { frame: TextFrame; height: number }, need: number): [top: number, below: number] {
+  const [, t, , b] = frame.margins
+  const free = Math.max(0, height - t - b - need)
+  const top = t + (frame.anchor === 'ctr' ? free / 2 : frame.anchor === 'b' ? free : 0)
+  return [top, height - top - need]
 }
 
 type Img = Extract<Inline, { t: 'img' }>

@@ -1,5 +1,6 @@
 import { gone } from '../../core/docx/hidden'
 import { BY_PARAGRAPH, floatSize, floatsTable, placeObject, placeTableFloat, takenDown, wrapsText } from '../../core/docx/layout/place'
+import { asHighAsText } from '../../core/docx/rel-size'
 import { beside, spaceOf } from '../../core/docx/spacing'
 import { anchorComes, bandsOf, belowSolid, rides, type Placed, capFloat, capOf } from '../../core/docx/wrap'
 import { columnWidths } from '../../core/docx/table-fit'
@@ -320,6 +321,12 @@ export function floatsOf(b: Block): { x: Extract<Inline, { t: 'img' | 'box' | 's
   return out
 }
 
+/** how high a floating text box is by its text, as measured: as high as that, or not lower */
+function tallOf(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }, o: number | undefined, l: Lines | undefined): number | undefined {
+  const text = (o !== undefined && l?.grown?.[o]) || 0
+  return text ? (asHighAsText(x) ? text : Math.max(floatSize(x).h, text)) : undefined
+}
+
 const EPS = 0.01
 const PX = 96 / 72
 /** px: a line, where only that one is there at all counts */
@@ -612,8 +619,7 @@ function cutPages(
       for (const { x, o } of mine) {
         if (early.at.has(`${i}:${o}`)) continue
         const size = floatSize(x)
-        // (a text box is as high as its text where that is more, as measured)
-        const h = Math.max(size.h, plain.l?.grown?.[o] ?? 0)
+        const h = tallOf(x, o, plain.l) ?? size.h
         const at = placeObject(x.fl, size.w, h, left, width, paraTop, box, !!box.mirror && (number?.number ?? pages.length + 1) % 2 === 0, size.lean)
         const stand = { ...at, w: size.w, h, fl: x.fl }
         floats.push(stand)
@@ -781,7 +787,8 @@ function cutPages(
       let down = 0
       if (m > kept && wraps && setup && b.t === 'p' && !(uneven && setup.widths)) {
         const { box, left, width } = column()
-        down = takenDown(b, LINE, left, width, box)
+        const [mine, l] = [floatsOf(b), wraps.plain(b)?.l]
+        down = takenDown(b, LINE, left, width, box, (x) => tallOf(x, mine.find((f) => f.x === x)?.o, l))
       }
       /** nothing after this block is kept with it */
       let last = false

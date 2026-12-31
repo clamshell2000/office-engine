@@ -5,7 +5,7 @@
  * whenever the page changes.
  */
 import { useRef, type CSSProperties, type ReactNode } from 'react'
-import { byCell, holdOnPage, placeInCell, placeObject } from '../../core/docx/layout/place'
+import { byCell, holdOnPage, levelOf, placeInCell, placeObject, PLACES } from '../../core/docx/layout/place'
 import type { Float } from '../../core/docx/types'
 import { useIsoLayoutEffect } from '../common/hooks'
 import { isElement, sizeObserver } from '../common/dom'
@@ -79,8 +79,8 @@ interface FloatProps {
   /** the size it is drawn in (px): of a turned picture its turned frame. No width: the line's */
   w: number
   h: number
-  /** it is higher than `h` where its content is (a text box that grows with its text) */
-  grows?: boolean
+  /** its height is that of its content (a text box that fits its text): `h` at the least, or whatever that is */
+  grows?: 'least' | 'text'
   /** how far a turned picture's frame reaches past the unturned one, left and above */
   lean?: [number, number]
   /** in a header or footer */
@@ -116,7 +116,7 @@ export function FloatOnPage({ fl, w, h, grows, lean, edge, obj, label, className
       // (where the paragraph starts in the PDF: below the space before it)
       const paraTop = (para.getBoundingClientRect().top - from.top) / z + Number(para.dataset.above ?? 0) * PX
       const wide = w || column[1]
-      const tall = grows ? Math.max(h, el.getBoundingClientRect().height / z) : h
+      const tall = grows ? Math.max(grows === 'least' ? h : 0, el.getBoundingClientRect().height / z) : h
       let at: { x: number; y: number }
       const own = cell && across(cell)
       if (own && byCell(fl)) {
@@ -144,10 +144,10 @@ export function FloatOnPage({ fl, w, h, grows, lean, edge, obj, label, className
     places.set(el, place)
     return watch(page, el, place)
   })
-  // (of the PDF's page: a header's are under all of the body, its floats with text round them over its other ones, both
-  // under the body's text; of the body's, those behind are under its text and shading, the others over it)
-  const z = edge ? (fl.behind || fl.wrap === 'none' ? -3 : -1) : fl.behind ? -2 : 1
-  const size: CSSProperties = { left: 0, top: 0, zIndex: z, ...(w ? { width: `${w}px` } : {}), ...(grows ? { minHeight: `${h}px` } : { height: `${h}px` }) }
+  // (those behind the text are under its shading too, the others over it, as in the PDF; those of a header or footer are
+  // under all of the body's also where it has no layer of its own, see `.de-hf`)
+  const z = levelOf(fl) - (edge && fl.behind ? PLACES + 1 : 0)
+  const size: CSSProperties = { left: 0, top: 0, zIndex: z, ...(w ? { width: `${w}px` } : {}), ...(grows === 'text' ? {} : { [grows ? 'minHeight' : 'height']: `${h}px` }) }
   return (
     <span {...obj} ref={host} className={className ? `de-float ${className}` : 'de-float'} data-behind={z < 0 ? '' : undefined} style={{ ...style, ...size }} {...(label ? { role: 'img', 'aria-label': label } : {})}>
       {children}
