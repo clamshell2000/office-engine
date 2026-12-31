@@ -390,6 +390,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           // (`marL` is from the side the paragraph begins at)
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
+          paddingInlineEnd: p.marR || undefined,
           textIndent: p.indent || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
