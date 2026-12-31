@@ -314,7 +314,8 @@ describe('Student t family', () => {
   test('errors', () =>
     errors([
       ['T.DIST(1,0,TRUE)', '#NUM!'],
-      ['T.DIST(1,0.9,FALSE)', '#NUM!'],
+      ['T.DIST(1,0.9,FALSE)', '#DIV/0!'],
+      ['T.DIST(1,-1,FALSE)', '#NUM!'],
       ['T.DIST("a",5,TRUE)', '#VALUE!'],
       ['T.DIST.2T(-1,5)', '#NUM!'],
       ['T.DIST.2T(1,0)', '#NUM!'],
@@ -518,7 +519,8 @@ describe('F family', () => {
       ['F.DIST("a",3,4,TRUE)', '#VALUE!'],
       ['F.DIST.RT(-1,3,4)', '#NUM!'],
       ['F.DIST.RT(1,0,4)', '#NUM!'],
-      ['FDIST(1,3,10000000000)', '#NUM!'],
+      ['FDIST(1,3,10000000001)', '#NUM!'],
+      ['F.INV.RT(0.5,10000000001,3)', '#NUM!'],
       ['F.INV(-0.1,3,4)', '#NUM!'],
       ['F.INV(1.1,3,4)', '#NUM!'],
       ['F.INV(0.5,0,4)', '#NUM!'],
@@ -813,6 +815,77 @@ describe('discrete distributions', () => {
       ['PERMUTATIONA(2,-1)', '#NUM!'],
       ['PERMUTATIONA(10,400)', '#NUM!'],
     ]))
+})
+
+// ---------------------------------------------------------------- large parameters
+
+describe('very large parameters', () => {
+  // the values are those of the laws, worked out with 40 digits
+  test('t, F and chi-square with very many degrees of freedom', () => {
+    for (const [f, want] of [
+      ['T.DIST.2T(1.96,1E+10)', 0.049995790324169745],
+      ['T.DIST.2T(2,1E+5)', 0.045502963457506464],
+      ['T.DIST.RT(5,1E+7)', 2.8665640375042696e-7],
+      ['TDIST(1.96,1E+9,1)', 0.0249978952868648],
+      ['T.DIST(-3,1E+6,TRUE)', 0.0013499312707108985],
+      ['T.DIST(1,1E+10,FALSE)', 0.24197072450704482],
+      ['F.DIST.RT(2,5,1E+10)', 0.07523524624568312],
+      ['F.DIST(1.0001,1E+7,1E+7,TRUE)', 0.5628133533168825],
+      ['F.DIST(1.5,3,1E+9,FALSE)', 0.2675931505022975],
+      ['FDIST(1.01,1E+5,1E+5)', 0.05782719932715407],
+      ['F.DIST(0.5,1E+10,4,TRUE)', 0.09157819453158597],
+      ['CHISQ.DIST(1E+9,1E+9,TRUE)', 0.5000059470803873],
+      ['CHISQ.DIST.RT(1E+7,1E+7)', 0.4999405291960622],
+      ['CHIDIST(1.01E+6,1E+6)', 9.068528823262077e-13],
+      ['CHISQ.DIST(1E+10,1E+10,FALSE)', 2.8209479176917655e-6],
+      ['CHISQ.DIST(99000,1E+5,TRUE)', 0.012478315638082799],
+    ] as [string, number][])
+      rel(f, want, 1e-12)
+  })
+
+  test('their inverses, also next to 0 and 1', () => {
+    for (const [f, want] of [
+      ['T.INV.2T(0.05,1E+10)', 1.9599639847772814],
+      ['T.INV.2T(0.999999,1000000)', 1.2533144506804417e-6],
+      ['T.INV(0.4999999,1E+9)', -2.5066282753297635e-7],
+      ['TINV(1E-20,1E+6)', 9.336250623538483],
+      ['T.INV(0.975,1E+5)', 1.9599877075346093],
+      ['F.INV(0.95,5,1E+10)', 2.2140995395967145],
+      ['F.INV.RT(0.05,1E+7,1E+7)', 1.0010408381216422],
+      ['FINV(0.975,4,100000)', 0.12110372156552432],
+      ['CHISQ.INV(0.95,1E+9)', 1000073561.2274694],
+      ['CHISQ.INV.RT(0.001,1E+6)', 1004375.9487461417],
+      ['CHIINV(0.05,1E+10)', 10000232618.567759],
+      ['CHISQ.INV(1E-20,1E+5)', 95914.10044127541],
+      // (few degrees of freedom, a result next to 0)
+      ['CHISQ.INV(1E-9,1)', 1.5707963267948968e-18],
+    ] as [string, number][])
+      rel(f, want, 1e-13)
+  })
+
+  test('the gamma, beta, binomial, Poisson and hypergeometric laws', () => {
+    for (const [f, want] of [
+      ['GAMMA.DIST(1E+8,1E+8,1,TRUE)', 0.5000132980760141],
+      ['GAMMA.DIST(1E+8,1E+8,1,FALSE)', 3.989422800689808e-5],
+      ['GAMMA.INV(0.1,1E+8,1)', 99987184.69848843],
+      ['BETA.DIST(0.5001,1E+7,1E+7,TRUE)', 0.8144533146406578],
+      ['BETA.DIST(0.5,1E+8,1E+8,FALSE)', 11283.791656850386],
+      ['BETA.INV(0.9,1E+7,1E+7)', 0.5001432818197109],
+      ['BINOM.DIST(500000000,1E+9,0.5,FALSE)', 2.5231325213893768e-5],
+      ['POISSON.DIST(1E+8,1E+8,FALSE)', 3.989422800689808e-5],
+      ['HYPGEOM.DIST(1000,2000,1000000,2000000,FALSE)', 0.017847937344402775],
+    ] as [string, number][])
+      rel(f, want, 1e-12)
+  })
+
+  test('take no longer than small ones', () => {
+    const t = performance.now()
+    for (const v of ['1E+4', '19999', '20001', '1E+6', '1E+10'])
+      for (const p of ['1E-300', '0.3', '0.999999'])
+        for (const f of [`T.INV.2T(${p},${v})`, `F.INV(${p},${v},${v})`, `F.INV.RT(${p},3,${v})`, `CHISQ.INV(${p},${v})`, `BETA.INV(${p},${v},7)`])
+          expect([f, typeof ev(f)]).toEqual([f, 'number'])
+    expect(performance.now() - t).toBeLessThan(2000)
+  })
 })
 
 // ---------------------------------------------------------------- Google Sheets

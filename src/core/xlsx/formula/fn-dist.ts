@@ -1,7 +1,7 @@
 /** Statistical distributions and their tests: normal, t, chi-square, F, beta, gamma, and the discrete ones. */
 import { A, flat, grid, INF, nums, opt, S, type Ev, type FnDef } from './fn'
 import { pairs } from './fn-describe'
-import { betaI, choose, erf, factorial, gamma, gammaln, gammaP, gammaQ, invert, lnBeta, lnChoose, normCdf, normInv, normPdf } from './special'
+import { betaI, betaPower, choose, erf, factorial, gamma, gammaln, gammaP, gammaPower, gammaQ, invert, lnBeta, normCdf, normInv, normPdf } from './special'
 import { ERR, FormulaError, type Value } from './types'
 import { bool, int, num, RangeV, whole, type Val } from './values'
 
@@ -14,10 +14,10 @@ function fin(x: number): number {
 /** a scalar function returning a number */
 const N = (min: number, max: number, f: (a: Value[]) => number): FnDef => S(min, max, (a) => fin(f(a)))
 
-/** degrees of freedom: truncated, at least 1 (and below 1e10 where `strict`, as the compatibility F functions say) */
-function df(v: Value, strict = false): number {
+/** degrees of freedom: truncated, 1 to 1e10 */
+function df(v: Value): number {
   const d = int(v)
-  if (d < 1 || d > 1e10 || (strict && d === 1e10)) throw ERR.NUM
+  if (d < 1 || d > 1e10) throw ERR.NUM
   return d
 }
 
@@ -74,7 +74,16 @@ function confidenceNorm(alpha: number, sd: number, size: number): number {
 
 /** P(|T| > t) for t >= 0 */
 function tTwoTail(t: number, v: number): number {
-  return betaI(v / (v + t * t), v / 2, 0.5)
+  // (t² would overflow: the first term of the series, there is no other)
+  if (t > 1e150) return (2 / v) * Math.exp(v * (0.5 * Math.log(v) - Math.log(t)) - lnBeta(v / 2, 0.5))
+  // (a t this small, 0.0001 with 1e10 degrees of freedom, gives 1 in Excel, where a little less is right)
+  if (v + t * t === v) return 1
+  return betaI(1 / (1 + (t * t) / v), v / 2, 0.5, 1 / (1 + v / (t * t)))
+}
+
+/** P(|T| <= t) for t >= 0: near 0 the one with the digits */
+function tMiddle(t: number, v: number): number {
+  return betaI(1 / (1 + v / (t * t)), 0.5, v / 2, 1 / (1 + (t * t) / v))
 }
 
 /** P(T > t) */
@@ -88,13 +97,13 @@ function tCdf(t: number, v: number): number {
 }
 
 function tPdf(t: number, v: number): number {
-  return Math.exp(gammaln((v + 1) / 2) - gammaln(v / 2) - 0.5 * Math.log(v * Math.PI) - ((v + 1) / 2) * Math.log1p((t * t) / v))
+  return Math.exp(-lnBeta(v / 2, 0.5) - 0.5 * Math.log(v) - ((v + 1) / 2) * Math.log1p((t * t) / v))
 }
 
 /** the t >= 0 with a two-tailed probability q, 0 < q <= 1 */
 function tInv2(q: number, v: number): number {
   if (q === 1) return 0
-  return invert((t) => -tTwoTail(t, v), -q, 0, INF)
+  return q > 0.5 ? invert((t) => tMiddle(t, v), 1 - q, 0, INF) : invert((t) => -tTwoTail(t, v), -q, 0, INF)
 }
 
 function tInv(p: number, v: number): number {
@@ -123,9 +132,8 @@ const chiCdf = (x: number, k: number) => gammaP(k / 2, x / 2)
 const chiSf = (x: number, k: number) => gammaQ(k / 2, x / 2)
 
 function chiPdf(x: number, k: number): number {
-  const a = k / 2
   if (x === 0) return k < 2 ? INF : k === 2 ? 0.5 : 0
-  return Math.exp((a - 1) * Math.log(x) - x / 2 - a * Math.LN2 - gammaln(a))
+  return gammaPower(k / 2, x / 2) / x
 }
 
 function chiInv(p: number, k: number, right: boolean): number {
@@ -137,12 +145,26 @@ function chiInv(p: number, k: number, right: boolean): number {
 
 // ---------------------------------------------------------------- F
 
-const fCdf = (x: number, d1: number, d2: number) => betaI((d1 * x) / (d1 * x + d2), d1 / 2, d2 / 2)
-const fSf = (x: number, d1: number, d2: number) => betaI(d2 / (d2 + d1 * x), d2 / 2, d1 / 2)
+/** the x of the beta law for a ratio of variances, and 1 - x */
+function fShares(x: number, d1: number, d2: number): [number, number] {
+  const r = (d1 / d2) * x
+  return [1 / (1 + 1 / r), 1 / (1 + r)]
+}
+
+function fCdf(x: number, d1: number, d2: number): number {
+  const [p, q] = fShares(x, d1, d2)
+  return betaI(p, d1 / 2, d2 / 2, q)
+}
+
+function fSf(x: number, d1: number, d2: number): number {
+  const [p, q] = fShares(x, d1, d2)
+  return betaI(q, d2 / 2, d1 / 2, p)
+}
 
 function fPdf(x: number, d1: number, d2: number): number {
   if (x === 0) return d1 < 2 ? INF : d1 === 2 ? 1 : 0
-  return Math.exp((d1 / 2) * Math.log(d1) + (d2 / 2) * Math.log(d2) + (d1 / 2 - 1) * Math.log(x) - ((d1 + d2) / 2) * Math.log(d2 + d1 * x) - lnBeta(d1 / 2, d2 / 2))
+  const [p, q] = fShares(x, d1, d2)
+  return betaPower(p, q, d1 / 2, d2 / 2) / x
 }
 
 function fInv(p: number, d1: number, d2: number, right: boolean): number {
@@ -157,7 +179,7 @@ function fInv(p: number, d1: number, d2: number, right: boolean): number {
 function betaPdf(t: number, a: number, b: number): number {
   if (t === 0) return a < 1 ? INF : a === 1 ? b : 0
   if (t === 1) return b < 1 ? INF : b === 1 ? a : 0
-  return Math.exp((a - 1) * Math.log(t) + (b - 1) * Math.log1p(-t) - lnBeta(a, b))
+  return betaPower(t, 1 - t, a, b) / (t * (1 - t))
 }
 
 /** BETA.DIST / BETADIST on [A, B] */
@@ -173,7 +195,7 @@ function betaInv(p: number, a: number, b: number, A_: number, B_: number): numbe
   if (p <= 0 || p > 1) throw ERR.NUM
   if (A_ >= B_) throw ERR.NUM
   if (p === 1) return B_
-  const t = invCdf((x) => betaI(x, a, b), (x) => betaI(1 - x, b, a), p, false, 0, 1)
+  const t = invCdf((x) => betaI(x, a, b), (x) => betaI(1 - x, b, a, x), p, false, 0, 1)
   return A_ + t * (B_ - A_)
 }
 
@@ -182,7 +204,7 @@ function gammaDist(x: number, a: number, b: number, cum: boolean): number {
   if (a <= 0 || b <= 0) throw ERR.NUM
   if (cum) return gammaP(a, x / b)
   if (x === 0) return a < 1 ? INF : a === 1 ? 1 / b : 0
-  return Math.exp((a - 1) * Math.log(x) - x / b - a * Math.log(b) - gammaln(a))
+  return gammaPower(a, x / b) / x
 }
 
 function gammaInv(p: number, a: number, b: number): number {
@@ -216,14 +238,16 @@ function binomPmf(k: number, n: number, p: number): number {
     const r = choose(n, k) * Math.pow(p, k) * Math.pow(1 - p, n - k)
     if (r > 0) return r
   }
-  return Math.exp(lnChoose(n, k) + k * Math.log(p) + (n - k) * Math.log1p(-p))
+  if (k === 0) return Math.exp(n * Math.log1p(-p))
+  if (k === n) return Math.exp(n * Math.log(p))
+  return (betaPower(p, 1 - p, k, n - k) * (n / k)) / (n - k)
 }
 
 function binomCdf(k: number, n: number, p: number): number {
   if (k >= n || p === 0) return 1
   if (p === 1) return 0
   // the direct form where the cdf is the small side, the complement where it is the large one
-  return k < n * p ? betaI(1 - p, n - k, k + 1) : 1 - betaI(p, k + 1, n - k)
+  return k < n * p ? betaI(1 - p, n - k, k + 1, p) : 1 - betaI(p, k + 1, n - k)
 }
 
 function binomDist(k: number, n: number, p: number, cum: boolean): number {
@@ -237,8 +261,11 @@ function binomRange(n: number, p: number, s: number, s2: number | undefined): nu
   if (s2 === undefined) return binomPmf(s, n, p)
   if (s2 < s || s2 > n) throw ERR.NUM
   if (s2 - s > 1e6) return binomCdf(s2, n, p) - (s > 0 ? binomCdf(s - 1, n, p) : 0)
-  let sum = 0
-  for (let k = s; k <= s2; k++) sum += binomPmf(k, n, p)
+  // from the likeliest count to both sides, until a term adds nothing
+  const top = Math.min(Math.max(Math.floor((n + 1) * p), s), s2)
+  let sum = binomPmf(top, n, p)
+  for (let k = top + 1, term = 1; k <= s2 && term > sum * 1e-18; k++) sum += term = binomPmf(k, n, p)
+  for (let k = top - 1, term = 1; k >= s && term > sum * 1e-18; k--) sum += term = binomPmf(k, n, p)
   return Math.min(sum, 1)
 }
 
@@ -258,9 +285,12 @@ function binomInv(n: number, p: number, alpha: number): number {
 }
 
 function hypgeomPmf(x: number, n: number, K: number, M: number): number {
-  // exact products while the binomials fit a number, logarithms past that
+  // exact products while the binomials fit a number
   if (M <= 500) return (choose(K, x) * choose(M - K, n - x)) / choose(M, n)
-  return Math.exp(lnChoose(K, x) + lnChoose(M - K, n - x) - lnChoose(M, n))
+  if (n === 0 || n === M) return 1
+  // past that three binomial laws, with a share of successes that makes each of them likely (it cancels out)
+  const p = n / M
+  return (binomPmf(x, K, p) * binomPmf(n - x, M - K, p)) / binomPmf(n, M, p)
 }
 
 /** terms one cumulative sum may add: past it the result is #NUM! (a worker cannot stop a loop of 1e15 turns) */
@@ -286,7 +316,7 @@ function negbinomDist(f: number, s: number, p: number, cum: boolean): number {
   if (p === 0) return 0
   if (cum) return betaI(p, s, f + 1)
   if (p === 1) return f === 0 ? 1 : 0
-  return Math.exp(gammaln(f + s) - gammaln(f + 1) - gammaln(s) + s * Math.log(p) + f * Math.log1p(-p))
+  return f === 0 ? Math.pow(p, s) : betaPower(p, 1 - p, s, f) / f
 }
 
 function poisson(x: number, mean: number, cum: boolean): number {
@@ -297,7 +327,7 @@ function poisson(x: number, mean: number, cum: boolean): number {
     const r = (Math.exp(-mean) * Math.pow(mean, x)) / factorial(x)
     if (Number.isFinite(r) && r > 0) return r
   }
-  return Math.exp(-mean + x * Math.log(mean) - gammaln(x + 1))
+  return x === 0 ? Math.exp(-mean) : gammaPower(x, mean) / x
 }
 
 function expon(x: number, lambda: number, cum: boolean): number {
@@ -487,13 +517,13 @@ const chiInvRT = N(2, 2, ([p, d]) => chiInv(num(p), df(d), true))
 const chiTestF = A(2, 2, (a, ev) => fin(chiTest(a, ev)))
 
 const fDistRT = N(3, 3, ([x, d1, d2]) => {
-  const a = df(d1, true)
-  const b = df(d2, true)
+  const a = df(d1)
+  const b = df(d2)
   const v = num(x)
   if (v < 0) throw ERR.NUM
   return fSf(v, a, b)
 })
-const fInvRT = N(3, 3, ([p, d1, d2]) => fInv(num(p), df(d1, true), df(d2, true), true))
+const fInvRT = N(3, 3, ([p, d1, d2]) => fInv(num(p), df(d1), df(d2), true))
 const fTestF = A(2, 2, (a, ev) => fin(fTest(a, ev)))
 
 const betaInvF = N(3, 5, (a) => betaInv(num(a[0]), num(a[1]), num(a[2]), lowB(a, 3), upB(a, 4)))
@@ -540,7 +570,7 @@ export const DIST: Record<string, FnDef> = {
     if (s <= 0) throw ERR.NUM
     if (size === 1) throw ERR.DIV0
     if (size < 1) throw ERR.NUM
-    return (tInv2(alpha, size - 1) * s) / Math.sqrt(size)
+    return (tInv2(alpha, df(size - 1)) * s) / Math.sqrt(size)
   }),
   'Z.TEST': zTestF,
   ZTEST: zTestF,
@@ -553,9 +583,12 @@ export const DIST: Record<string, FnDef> = {
 
   // Student t
   'T.DIST': N(3, 3, ([x, d, c]) => {
-    const v = df(d)
     const t = num(x)
-    return bool(c) ? tCdf(t, v) : tPdf(t, v)
+    if (bool(c)) return tCdf(t, df(d))
+    // the density knows no upper limit
+    const v = int(d)
+    if (v < 1) throw v < 0 ? ERR.NUM : ERR.DIV0
+    return tPdf(t, v)
   }),
   'T.DIST.2T': N(2, 2, ([x, d]) => {
     const v = df(d)
