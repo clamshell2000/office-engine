@@ -9,6 +9,7 @@ import type { Part } from '../../ooxml'
 import { child, children, isEl, type ONode, textContent, toHex, toPt, turned } from './common'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
+import { pictureLook } from './picture'
 import { transformedBox } from './transform'
 
 // ---------------------------------------------------------------- media
@@ -101,6 +102,7 @@ interface Placed {
   y?: number
   /** clockwise, degrees */
   rot: number
+  flipH?: boolean
   flipV: boolean
 }
 
@@ -113,7 +115,7 @@ function place(el: ONode, w: number, h: number): Placed {
 /** the attributes of a:xfrm that turn and mirror */
 function turn(p: Placed): string {
   const rot = Math.round(p.rot * 60000) % 21600000
-  return (rot ? ` rot="${rot}"` : '') + (p.flipV ? ' flipV="1"' : '')
+  return (rot ? ` rot="${rot}"` : '') + (p.flipH ? ' flipH="1"' : '') + (p.flipV ? ' flipV="1"' : '')
 }
 
 /** an offset in EMU, within what wp:posOffset holds */
@@ -166,6 +168,8 @@ const PRESET: Record<string, string> = dict({
 })
 
 const A_NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+const NO_LINE = '<a:ln><a:noFill/></a:ln>'
 
 /** Converts drawing objects to w:drawing runs. */
 export class OdtDraw {
@@ -264,7 +268,10 @@ export class OdtDraw {
       w ||= 72
       h ||= 72
     }
-    const at = place(fr, w, h)
+    const g = this.host.graphicProps(fr.attrs['draw:style-name'])
+    const look = pictureLook(g, g['draw:image-opacity'])
+    const spot = place(fr, w, h)
+    const at = { ...spot, flipH: look.flipH, flipV: spot.flipV !== look.flipV }
     const part = this.host.part
     const rid = part.rel('image', 'media/' + pick.name)
     const svgExt =
@@ -274,13 +281,11 @@ export class OdtDraw {
     const n = ++this.id
     const title = textContent(child(fr, 'svg:title') ?? '').trim()
     const desc = textContent(child(fr, 'svg:desc') ?? '').trim() || title
-    const g = this.host.graphicProps(fr.attrs['draw:style-name'])
-    const ln = this.line(g)
     const graphic =
       '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
       `<pic:nvPicPr><pic:cNvPr id="${n}" name="Image ${n}"${desc ? ` descr="${escAttr(desc)}"` : ''}/><pic:cNvPicPr/></pic:nvPicPr>` +
-      `<pic:blipFill><a:blip r:embed="${rid}">${svgExt}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-      `<pic:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? ''}</pic:spPr>` +
+      `<pic:blipFill><a:blip r:embed="${rid}">${look.effects}${svgExt}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+      `<pic:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${this.border(g) ?? ''}</pic:spPr>` +
       '</pic:pic></a:graphicData></a:graphic>'
     const name = fr.attrs['draw:name'] || `Image ${n}`
     return this.drawing(fr, g, { at, n, name, descr: desc, graphic, href })
@@ -301,7 +306,17 @@ export class OdtDraw {
     return this.drawing(fr, this.host.graphicProps(fr.attrs['draw:style-name']), { at, n, name: fr.attrs['draw:name'] || `${label} ${n}`, descr, graphic })
   }
 
-  /** a:ln of a frame's border (undefined: none said) */
+  /**
+   * a:ln of the border of a frame (undefined: none said). A frame has the border of its own properties: `draw:stroke` is
+   * the line of drawn shapes, which the default style of Word's files says for every graphic.
+   */
+  private border(g: Record<string, string>): string | undefined {
+    const b = border(g['fo:border'] ?? g['fo:border-top'])
+    if (b && b.val !== 'nil') return `<a:ln w="${emu(b.sz / 8)}"><a:solidFill><a:srgbClr val="${b.color}"/></a:solidFill></a:ln>`
+    return b && NO_LINE
+  }
+
+  /** a:ln of a shape: its own line, else its border (undefined: none said) */
   private line(g: Record<string, string>): string | undefined {
     const stroke = g['draw:stroke']
     if (stroke === 'solid' || stroke === 'dash') {
@@ -309,10 +324,14 @@ export class OdtDraw {
       const w = toPt(g['svg:stroke-width']) || 0.75
       return `<a:ln w="${emu(w)}"><a:solidFill><a:srgbClr val="${c}"/></a:solidFill></a:ln>`
     }
-    const b = border(g['fo:border'] ?? g['fo:border-top'])
-    if (b && b.val !== 'nil') return `<a:ln w="${emu(b.sz / 8)}"><a:solidFill><a:srgbClr val="${b.color}"/></a:solidFill></a:ln>`
-    if (stroke === 'none' || g['fo:border'] === 'none') return '<a:ln><a:noFill/></a:ln>'
-    return undefined
+    return this.border(g) ?? (stroke === 'none' ? NO_LINE : undefined)
+  }
+
+  /** the fill of a text box: like its border, that of its own properties before that of drawn shapes */
+  private background(g: Record<string, string>): string | undefined {
+    const bg = g['fo:background-color']
+    if (bg === undefined || ['gradient', 'hatch', 'bitmap'].includes(g['draw:fill'])) return this.fill(g)
+    return this.fill({ 'fo:background-color': bg })
   }
 
   private fill(g: Record<string, string>): string | undefined {
@@ -353,7 +372,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const ins = (s: 'left' | 'top' | 'right' | 'bottom') => emu(pad[s] ?? 0)
-    const graphic = this.wsp(at, 'rect', this.fill(g) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto, vert)
+    const graphic = this.wsp(at, 'rect', this.background(g) ?? '<a:noFill/>', this.border(g) ?? this.line(g) ?? NO_LINE, body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto, vert)
     return this.drawing(fr, g, { at, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
   }
 
@@ -399,7 +418,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' || !va ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const at = place(el, w, h)
-    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? '<a:ln><a:noFill/></a:ln>' : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false, vert)
+    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? NO_LINE : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false, vert)
     return this.drawing(el, g, { at, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
   }
 
