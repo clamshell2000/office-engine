@@ -1074,7 +1074,8 @@ export class PptxEditor implements RichHost<EPara> {
   /**
    * What the list items of a paste say of their lists beside being bulleted or numbered, where it is not what the paragraph
    * they are pasted into has: `copied`, the paragraphs as they were in another text of a deck; `at`, the paragraph pasted
-   * into; `whole`: which of them end as themselves. An item keeps the number it has on its page, whatever stands before it.
+   * into; `whole`: which of them end as themselves. An item keeps the number it has on its page, but in a numbered list
+   * of this text it is one of that: the items after it would begin anew.
    */
   private listsOf(from: ClipPara[], copied: EPara[] | undefined, at: number, whole: (i: number) => boolean): (Pick<NonNullable<EPara['pp']>, 'mark' | 'auto'> | undefined)[] {
     const count = listCounter()
@@ -1082,6 +1083,11 @@ export class PptxEditor implements RichHost<EPara> {
     const listed = (p: EPara) => count({ lvl: lvlOf(p), auto: autoOf(p), plain: bulletOf(p) === 'none', text: hasText(p) })
     this.paras.slice(0, at).forEach(listed)
     const [kind, had] = [bulletOf(dest), autoOf(dest)]
+    /** the numbering of the list that runs through the paragraph pasted into, at level `lvl` */
+    const running = (lvl: number) => {
+      const last = this.paras.slice(0, at + 1).filter((p) => lvlOf(p) <= lvl).at(-1)
+      return last && lvlOf(last) === lvl && bulletOf(last) === 'number' ? autoOf(last) : undefined
+    }
     return from.map((p, i) => {
       if (!whole(i)) return void count({ lvl: lvlOf(dest), auto: had, plain: kind === 'none', text: true })
       const { list, lvl } = p
@@ -1093,7 +1099,7 @@ export class PptxEditor implements RichHost<EPara> {
       }
       // (of a part of a list in a deck: it counts from where that list does, as in PowerPoint)
       const own = src && autoOf(src)
-      const said = own ? (own.type === 'arabicPeriod' && own.startAt === 1 ? undefined : own) : p.type ? { type: p.type, startAt: Math.max(1, count.startFor(lvl, p.type, p.n ?? 1)) } : undefined
+      const said = running(lvl) ?? (own ? (own.type === 'arabicPeriod' && own.startAt === 1 ? undefined : own) : p.type ? { type: p.type, startAt: Math.max(1, count.startFor(lvl, p.type, p.n ?? 1)) } : undefined)
       const auto = said ?? had ?? { type: 'arabicPeriod', startAt: 1 }
       count({ lvl, auto, plain: false, text: !!p.runs.length })
       return said && !sameAuto(said, had) ? { auto: said } : undefined

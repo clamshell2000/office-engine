@@ -110,13 +110,38 @@ describe('a pasted list', () => {
     // (one that begins at the number that comes next, too)
     const e = await (await open(para('one', NUMBERED) + para('two', NUMBERED) + para('', NUMBERED) + para('last', NUMBERED))).edit()
     expect(await e.paste('<ol start="3"><li>a</li><li>b</li></ol>', { pa: '2', o: 0 })).toEqual(['1. one', '2. two', '3. a', '4. b', '5. last'])
-    const f = await (await open(para('one', NUMBERED) + para('', NUMBERED))).edit()
-    expect(await f.paste('<ol start="8"><li>a</li><li>b</li></ol>', { pa: '1', o: 0 })).toEqual(['1. one', '8. a', '9. b'])
+    const f = await (await open(para('one', NUMBERED) + para('two', NUMBERED) + para(''))).edit()
+    expect(await f.paste('<ol start="8"><li>a</li><li>b</li></ol>', { pa: '2', o: 0 })).toEqual(['1. one', '2. two', '8. a', '9. b'])
     // (into the text of an item: the first joins it)
     const g = await (await open(para('one ', NUMBERED) + para('last', NUMBERED))).edit()
     expect(await g.paste('<ol><li>a</li><li>b</li></ol>', { pa: '0', o: 4 })).toEqual(['1. one a', '2. b', '3. last'])
     const h = await (await open(para('Steps: '))).edit()
     expect(await h.paste('<ol start="4"><li>a</li><li>b</li></ol>', { pa: '0', o: 7 })).toEqual(['Steps: a', '5. b'])
+  })
+
+  test('in a numbered list they are items of it, whatever they are on the page: the items after them go on', async () => {
+    const SUB = NUMBERED.replace('<a:pPr', '<a:pPr lvl="1"').replace('arabicPeriod', 'alphaLcParenR')
+    const three = para('n1', NUMBERED) + para('n2', NUMBERED) + para('n3', NUMBERED)
+    const into = async (paras: string, html: string, pa: string, o: number) => {
+      const d = await (await open(paras)).edit()
+      return [lines(d.editor.text()!), await d.paste(html, { pa, o })]
+    }
+    const was = ['1. n1', '2. n2', '3. n3']
+    // (at the end of an item)
+    expect(await into(three, '<ol start="3"><li>x</li><li>y</li></ol>', '0', 2)).toEqual([was, ['1. n1x', '2. y', '3. n2', '4. n3']])
+    // (on a new line after the second)
+    const line = para('n1', NUMBERED) + para('n2', NUMBERED) + para('', NUMBERED) + para('n3', NUMBERED)
+    for (const list of ['<ol start="3">', '<ol type="A" start="27">', '<ol type="i">', '<ol reversed>']) {
+      expect(await into(line, `${list}<li>x</li><li>y</li></ol>`, '2', 0)).toEqual([['1. n1', '2. n2', '', '3. n3'], ['1. n1', '2. n2', '3. x', '4. y', '5. n3']])
+    }
+    // (lists of letters, and one below another)
+    const nested = para('n1', NUMBERED) + para('s1', SUB) + para('s2', SUB) + para('n2', NUMBERED)
+    const before = ['1. n1', '  a) s1', '  b) s2', '2. n2']
+    expect(await into(nested, '<ol start="7"><li>x</li><li>y</li></ol>', '1', 2)).toEqual([before, ['1. n1', '  a) s1x', '2. y', '  a) s2', '3. n2']])
+    expect(await into(nested, '<ol start="7"><li>x<ol start="5"><li>y</li></ol></li></ol>', '1', 2)).toEqual([before, ['1. n1', '  a) s1x', '  b) y', '  c) s2', '2. n2']])
+    // (under a bullet of the list)
+    const mixed = para('n1', NUMBERED) + para('b', DASHED.replace('<a:pPr', '<a:pPr lvl="1"')) + para('n2', NUMBERED)
+    expect(await into(mixed, '<ol start="7"><li>x</li><li>y</li></ol>', '1', 1)).toEqual([['1. n1', '  – b', '2. n2'], ['1. n1', '  – bx', '2. y', '3. n2']])
   })
 
   test('a bulleted paragraph keeps the mark of its deck unless the page says another', async () => {
