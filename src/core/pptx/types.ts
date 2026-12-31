@@ -201,6 +201,8 @@ export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
   algn: 'left' | 'center' | 'right' | 'justify'
+  /** the paragraph says how it is aligned itself, not its style or layout (editor state) */
+  algnOwn?: true
   /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
   rtl?: boolean
   marL: number
@@ -501,6 +503,10 @@ export interface PParaSpec {
   /** outline level 0-8 */
   lvl?: number
   bullet?: 'none' | 'bullet' | 'number'
+  /** with `bullet: 'bullet'`: its character (•) */
+  mark?: string
+  /** with `bullet: 'number'`: the scheme of the number and where the list starts (1., from 1) */
+  auto?: { type: string; startAt: number }
   /** line spacing multiplier */
   lnPct?: number
   runs: PRunSpec[]
