@@ -773,8 +773,13 @@ class Flow {
     return !!b.ps.keepLines && fitH(pb, 0, pb.lines.length) > this.page.bottom - this.page.top + 0.01
   }
 
-  /** the last block placed in `frame`, which has nothing but paragraphs that keep with the next from its top down to it */
-  private head: { frame: Frame; block: Block } | null = null
+  /** how far down its own floats push the first line of a paragraph that is not placed yet */
+  private pushed(b: Paragraph, pb: PBox): number {
+    return takenDown(b, LINE, this.frame.x, this.frame.w, this.page.setup, (x) => pb.m.floats.find((fo) => fo.inl === x)?.h)
+  }
+
+  /** the last block placed on `page`, which has nothing but paragraphs that keep with the next from the top of its column down to it */
+  private head: { page: PageState; block: Block } | null = null
 
   /**
    * Whether block `i` has the top of its column, or nothing above it there but what keeps with it: a paragraph longer
@@ -784,9 +789,11 @@ class Flow {
     if (this.page.y <= this.frame.top + 0.01 && this.frame.top <= this.page.top + 0.01) return true
     let k = i - 1
     while (k >= 0 && (gone(blocks, k) || (rides(blocks[k]) && anchorComes(blocks, k, blocks.length)))) k--
+    // (the first of a section that begins on the page: what is above it is the section before)
+    if (k < 0) return this.head?.page === this.page
     const b = blocks[k]
-    if (b?.t === 'tbl') return rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)
-    return !!b && this.head?.block === b && this.head.frame === this.frame
+    if (b.t === 'tbl') return rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)
+    return this.head?.block === b && this.head.page === this.page
   }
 
   /**
@@ -841,11 +848,11 @@ class Flow {
         last = !b.ps.keepNext
         const bb = mine && !last ? mine : await this.box(b, blocks, end, frame, null)
         if (end > from && this.tooLong(b, bb)) {
-          need += Math.max(this.firstPart(b, bb), low)
+          need += Math.max(this.firstPart(b, bb) + this.pushed(b, bb), low)
           return { need, end, fresh: true }
         }
         h = last ? this.firstPart(b, bb) : partH(bb, 0, bb.lines.length)
-        if (!mine) h += takenDown(b, LINE, frame.x, frame.w, page.setup, (x) => bb.m.floats.find((fo) => fo.inl === x)?.h)
+        if (!mine) h += this.pushed(b, bb)
       }
       h = Math.max(h, low)
       low = 0
@@ -1057,7 +1064,7 @@ class Flow {
         for (const r of riding) r.draw()
         this.riders = []
       }
-      if (p.ps.keepNext && (k > 0 || this.leads(blocks, i))) this.head = { frame, block: p }
+      this.head = p.ps.keepNext && (k > 0 || this.leads(blocks, i)) ? { page, block: p } : null
       // (where the text ends, the space below its last line and the paragraph left out: its notes may stand in it)
       const end = page.y + fitH(box, k, j)
       // (in text columns line by line: columns are balanced by their lines)
@@ -1399,6 +1406,7 @@ class Flow {
   private notesLaid = new WeakSet<object>()
 
   private async placeTable(blocks: Block[], i: number) {
+    this.head = null
     const t = blocks[i] as Table
     await this.dropRiders()
     let tb = await this.tableBox(t)

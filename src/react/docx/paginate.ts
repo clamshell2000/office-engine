@@ -758,7 +758,7 @@ function cutPages(
     const top = cur.cols?.[cur.cols.length - 1]?.[0] ?? cur.start
     for (let m = i - 1; m >= top; m--) {
       const b = blocks[m]
-      if (gone(blocks, m) || (wraps && rides(b) && anchorComes(blocks, m, count, (j) => gone(blocks, j)))) continue
+      if (gone(blocks, m) || b.t === 'sect' || (wraps && rides(b) && anchorComes(blocks, m, count, (j) => gone(blocks, j)))) continue
       if (b.t === 'tbl') return rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)
       if (b.t !== 'p' || !b.ps.keepNext) return false
     }
