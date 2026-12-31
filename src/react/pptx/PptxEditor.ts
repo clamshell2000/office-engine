@@ -1,7 +1,7 @@
 import { cssFont } from '../../core/fonts'
 import { listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
 import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
@@ -296,6 +296,9 @@ export function toTPara(p: EPara, num?: string): TPara {
   const look = base.bullet ?? (hasText(p) ? base.emptyBullet : undefined)
   let bullet = !relisted ? look : p.pp?.bullet === 'none' ? undefined : { text: '•', sz, color: look?.color }
   if (num !== undefined && bullet) bullet = { ...bullet, text: num }
+  // (bold, slanted or struck through as its text is now; one before a line break looks as that does, which the slide says)
+  const lead = p.runs.find((r) => r.t === 'fld' || r.text)
+  if (bullet && lead && !lead.text?.startsWith('\n')) bullet = { ...bullet, b: undefined, i: undefined, spc: undefined, strike: undefined, ...markLook(drawnStyle(p, lead), num !== undefined) }
   const shift = (lvl - (base.lvl ?? 0)) * 48
   const hang = relisted && p.pp?.bullet !== 'none' && !look ? 27 : 0
   // (a list switched off: all lines start at the level's place, see `applyPPr`)

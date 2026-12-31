@@ -323,6 +323,12 @@ const bulletStyle = (b: Bullet, room: number): CSSProperties => ({
   fontSize: `${b.sz}pt`,
   color: cssColor(b.color),
   fontFamily: b.font,
+  ...(b.b ? { fontWeight: 700 } : {}),
+  ...(b.i ? { fontStyle: 'italic' } : {}),
+  ...(b.spc ? { letterSpacing: `${b.spc}pt` } : {}),
+  // (the box of a mark has no height, see `.de-bul`: its edge is where a line through the text goes, and reaches the text.
+  // As thick as that line, whose thickness a browser rounds and an edge's it cuts)
+  ...(b.strike && !b.img ? { borderBlockEnd: 'calc(0.07em + 0.5px) solid' } : {}),
   ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}),
 })
 
@@ -338,7 +344,7 @@ function EditPara({ bullet, room = 0, client, live = false, style, ...rest }: { 
   const vars: Record<string, string | number | undefined> = {}
   if (bullet) {
     const look = bulletStyle(bullet, room)
-    Object.assign(vars, { '--bul-w': room ? `${room}px` : undefined, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
+    Object.assign(vars, { '--bul-w': room ? `${room}px` : undefined, '--bul-b': look.fontWeight, '--bul-i': look.fontStyle, '--bul-spc': look.letterSpacing, '--bul-line': look.borderBlockEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)

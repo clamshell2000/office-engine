@@ -1,6 +1,6 @@
 /**
- * The marks of lists on a slide: the lines keep their distance however large a mark is (#1659), and a mark stands at the
- * start of its indent however the text is aligned (#1787); the same while it is edited
+ * The marks of lists on a slide: the lines keep their distance however large a mark is (#1659), a mark stands at the start
+ * of its indent however the text is aligned (#1787), and a number looks as its text (#1783); the same while it is edited
  */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -99,5 +99,21 @@ test('a mark keeps the whole indent before a centered, right-aligned or right-to
   near(await gaps(14), [left, left, left], 3)
   near(await gaps(12), [left, left, left], 3)
   for (const id of [11, 12, 13]) await edited(v, id)
+  expect(v.errors).toEqual([])
+})
+
+test('the number of a bold, slanted, struck-through item is drawn so, also as soon as the text is made bold', async () => {
+  const v = await open(box(10, 20, 60, NUM, { r: ' b="1" i="1" strike="sngStrike"' }) + box(11, 340, 60, NUM))
+  const style = () => v.page.evaluate(() => [...document.querySelectorAll('.de-slide-frame [data-top="10"] .de-bul, .de-slide-frame [data-top="11"] .de-bul')].map((e) => [getComputedStyle(e).fontWeight, getComputedStyle(e).fontStyle].join(' ')))
+  expect(await style()).toEqual([...Array(3).fill('700 italic'), ...Array(3).fill('400 normal')])
+  // the line goes through the number and the gap behind it, up to the text
+  const { marks } = await look(v, 10)
+  near(marks.flatMap((m) => [m.from, m.to]), [0, 60, 0, 60, 0, 60])
+  await edited(v, 10)
+  await v.page.locator('.de-slide-frame [data-top="11"]').getByText('one').click()
+  await v.page.locator('.de-txt-edit').waitFor()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.press('ControlOrMeta+b')
+  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-txt-edit [data-bul]')].every((p) => getComputedStyle(p, '::before').fontWeight === '700'))
   expect(v.errors).toEqual([])
 })

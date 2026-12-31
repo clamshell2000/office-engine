@@ -4,7 +4,7 @@
  * box of a shape that grows to its text on the rectangle, so the size is solved for, not worked out in one step.
  */
 import { textMargins, type Adj, type GeomDef } from './geometry'
-import type { TPara } from './types'
+import type { Bullet, TPara, TRun } from './types'
 
 /** how far in from the box's left, top, right and bottom the text stands, before its own insets (px) */
 export type Margins = [number, number, number, number]
@@ -89,6 +89,18 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
  * (a box it made as high as its text is saved without it), in a shape and in a table cell.
  */
 export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+
+/**
+ * What a list's mark takes from `r`, the first text of its paragraph (or a line break before that): PowerPoint strikes any
+ * mark through with its text, and draws a number bold, slanted and spaced as the text is. Not underlined, not in capitals,
+ * not raised, not highlighted.
+ */
+export const markLook = (r: Partial<Pick<TRun, 'b' | 'i' | 'strike' | 'spc'>> | undefined, number: boolean): Pick<Bullet, 'b' | 'i' | 'strike' | 'spc'> => ({
+  ...(number && r?.b ? { b: true } : {}),
+  ...(number && r?.i ? { i: true } : {}),
+  ...(number && r?.spc ? { spc: r.spc } : {}),
+  ...(r?.strike ? { strike: true } : {}),
+})
 
 /**
  * Where a list item's mark begins, px from the side its paragraph begins at, and how much room it has: the text begins

@@ -1,6 +1,6 @@
 /**
- * The marks of lists on a slide, as PowerPoint draws them: the letters of every numbering scheme (#1791), where
- * a mark stands (#1787) and that it does not move the lines (#1659)
+ * The marks of lists on a slide, as PowerPoint draws them: the letters of every numbering scheme (#1791), what a mark takes
+ * from its text (#1783), where it stands (#1787) and that it does not move the lines (#1659)
  */
 import { describe, expect, test } from 'bun:test'
 import { FontBook } from '../src/core/font/book'
@@ -8,7 +8,9 @@ import { slidePage } from '../src/core/pptx/draw'
 import type { DrawItem } from '../src/core/draw/types'
 import { autoNum, plainNumber } from '../src/core/pptx/numbering'
 import type { SlideModel } from '../src/core/pptx/types'
+import type { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
+import { PptxEditor } from '../src/react/pptx/PptxEditor'
 import { buildDeck } from './pptx-delete-deck'
 
 const emu = (px: number) => Math.round(px * 9525)
@@ -26,6 +28,10 @@ async function slide(paras: string, lst = '') {
   if (el?.t !== 'shape' || !el.text) throw new Error('no text')
   return { engine, model, text: el.text }
 }
+/** b, i, s (struck through), the letter spacing and the font of each paragraph's mark */
+const looks = async (paras: string, lst = '') =>
+  (await slide(paras, lst)).text.paras.map(({ bullet: b }) => b && [b.b && 'b', b.i && 'i', b.strike && 's', b.spc, b.sz].filter(Boolean).join(' '))
+
 /** what the PDF draws: each piece of text and each line, where it is on the page */
 async function drawn(paras: string) {
   const page = await slidePage((await slide(paras)).model, { fonts: new FontBook([]), part: async () => null })
@@ -85,6 +91,53 @@ describe('the numbers of every scheme (#1791)', () => {
     for (const type of ['thaiAlphaPeriod', 'hindiAlphaPeriod', 'hindiAlpha1Period', 'arabic1Minus', 'arabic2Minus', 'hebrew2Minus']) for (const n of [1, 2, 17, 45, 120]) expect([type, parseInt(plainNumber(autoNum(type, n), type))]).toEqual([type, n])
     const { text } = await drawn(item(run('x'), '<a:buAutoNum type="thaiAlphaParenBoth" startAt="43"/>') + item(run('x'), '<a:buAutoNum type="hebrew2Minus" startAt="3"/>'))
     expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['(43)', '3-'])
+  })
+})
+
+describe('what a mark takes from its text (#1783)', () => {
+  test('a number is bold, slanted, struck through and spaced as the first text is; a character is struck through only', async () => {
+    const all = ' b="1" i="1" strike="sngStrike" spc="300" u="sng" cap="all" baseline="30000"'
+    expect(await looks(item(run('a', all)) + item(run('a', all), DOT) + item(run('a')))).toEqual(['b i s 3 15', 's 15', '15'])
+    expect(await looks(item(run('a') + run('b', all)) + item(run('a', ' b="1"') + run('b')))).toEqual(['15', 'b 15'])
+  })
+
+  test('a run without characters decides nothing, a line break and a field do, and so does a style', async () => {
+    const br = '<a:br><a:rPr lang="en-US" sz="1500" b="1"/></a:br>'
+    const field = '<a:fld id="{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}" type="slidenum"><a:rPr lang="en-US" sz="1500" b="1"/><a:t>1</a:t></a:fld>'
+    expect(await looks(item('<a:r><a:rPr lang="en-US" sz="4000" b="1"/><a:t></a:t></a:r>' + run('a')) + item(run('') + run('a', ' i="1"')) + item(br + run('a')) + item(field + run('a')))).toEqual(['15', 'i 15', 'b 15', 'b 15'])
+    const lst = '<a:lvl1pPr><a:defRPr b="1" strike="sngStrike"/></a:lvl1pPr>'
+    expect(await looks(item(run('a')) + item(run('a', ' b="0"')) + item(run('a'), DOT), lst)).toEqual(['b s 15', 's 15', 's 15'])
+  })
+
+  test('a number is in the font of its text, not in `buFont`, and what is said of the mark goes over the text', async () => {
+    const red = '<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>'
+    const { text } = await slide(item(run('a', ' b="1"', red), '<a:buClr><a:srgbClr val="00FF00"/></a:buClr><a:buSzPct val="200000"/><a:buFont typeface="Courier New"/>' + NUM) + item(run('', '', red) + run('a')) + item(run('a', '', red)))
+    const [said, none, plain] = text.paras.map((p) => p.bullet!)
+    expect(said).toMatchObject({ b: true, sz: 30, color: '#00ff00' })
+    expect(said.font).toContain('Arial')
+    expect(none.color).not.toBe('#ff0000')
+    expect(plain.color).toBe('#ff0000')
+  })
+
+  test('while it is edited the number follows the text at once', async () => {
+    const { engine, text } = await slide(item(run('a')) + item(run('b'), DOT))
+    const editor = new PptxEditor({ call: (m: string, ...a: unknown[]) => engine.call(m as 'save', a) } as unknown as DocumentClient)
+    ;(editor as unknown as { adopt: () => void }).adopt = () => {}
+    editor.begin(0, 2, text)
+    editor.input.lastSel = { a: { pa: '0', o: 0 }, f: { pa: '1', o: 1 } }
+    const marks = () => editor.text()!.paras.map((p) => [!!p.bullet!.b, !!p.bullet!.i, !!p.bullet!.strike])
+    editor.toggle('b')
+    editor.toggle('strike')
+    expect(marks()).toEqual([[true, false, true], [false, false, true]])
+    editor.toggle('b')
+    expect(marks()).toEqual([[false, false, true], [false, false, true]])
+  })
+
+  test('the PDF draws it so, the line through the text over the gap too', async () => {
+    const { text, lines } = await drawn(item(run('a', ' b="1" i="1" strike="sngStrike"')))
+    expect(text[0].s).toBe('1.')
+    expect(text[0].font).toBe('Helvetica-BoldOblique')
+    expect(lines.some((l) => Math.abs(l.x) < 0.01 && Math.abs(l.w - 40) < 0.01)).toBe(true)
   })
 })
 

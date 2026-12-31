@@ -334,7 +334,9 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     y += p.before
     const rtl = !!p.rtl
     const runs = await measureRuns(book, p.runs, opts, rtl)
-    const marks = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRuns(book, [{ text: p.bullet.text, style: p.bullet.style }], opts, rtl) : undefined
+    // (its strikethrough is drawn over all of its room, not over its characters alone)
+    const struck = !!p.bullet?.style.strike && !p.bullet.picture
+    const marks = p.bullet && p.runs.some((r) => r.text || r.br) ? await measureRuns(book, [{ text: p.bullet.text, style: { ...p.bullet.style, strike: false } }], opts, rtl) : undefined
     const bullet = marks?.[0]
     const markWidth = marks?.reduce((w, m) => w + m.adv.reduce((a, b) => a + b, 0), 0) ?? 0
     // the bullet takes the room the indents give it, or its own width (see `markPlace` in pptx/textframe.ts)
@@ -406,6 +408,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
         const h = Math.min(pictureH, pictureW / picture.ratio)
         items.push({ t: 'image', image: picture.image, x: markX, y: baseline - (pictureH + h) / 2, w: pictureW, h })
       } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, markX, baseline)
+      if (li === 0 && struck && bullet) items.push({ t: 'path', d: rectPath(rtl ? width - along - bulletW : along, baseline - bullet.size * 0.3, bulletW, Math.max(0.5, bullet.size / 15)), fill: { t: 'color', color: p.bullet!.style.color } })
       let parts: [Measured, number, number][] = []
       forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
       let trail = new Set<[Measured, number, number]>()
