@@ -139,4 +139,21 @@ describe('what a chart on a slide has where its file says nothing', () => {
     expect((await read(columns(3))).groups[0].varyColors).toBe(false)
     expect((await read(columns(1))).groups[0].varyColors).toBe(true)
   })
+
+  test('a dark chart style brings its background, black with round corners (#1650)', async () => {
+    const styled = (n: number, after = '') => columns(2).replace('<c:chart>', `<c:style val="${n}"/><c:chart>`).replace('</c:chartSpace>', `${after}</c:chartSpace>`)
+    for (const n of [41, 42, 48]) {
+      const m = await read(styled(n))
+      expect([m.bg, m.textColor, m.rounded]).toEqual(['#000000', '#ffffff', true])
+      expect(renderChart(m, 480, 320)).toMatch(/<rect [^>]*rx="[^"]+"[^>]*fill="#000000"|<rect [^>]*fill="#000000"[^>]*rx=/)
+    }
+    // a light style is as clear as before, and what the file says goes first
+    expect((await read(styled(2))).bg).toBeNull()
+    expect((await read(styled(42, '<c:spPr><a:noFill/></c:spPr>'))).bg).toBeNull()
+    expect((await read(styled(42, '<c:spPr><a:solidFill><a:srgbClr val="123456"/></a:solidFill></c:spPr>'))).bg).toBe('#123456')
+    expect((await read(styled(42).replace('<c:style', '<c:roundedCorners val="0"/><c:style'))).rounded).toBeUndefined()
+    // a document's: as it was
+    expect(await read(styled(42), false)).toMatchObject({ bg: '#262626' })
+    expect((await read(styled(42), false)).rounded).toBeUndefined()
+  })
 })
