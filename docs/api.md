@@ -216,7 +216,8 @@ Other CSS syntax, including names (`red`), functions (`rgb(...)`), and transluce
 The snapshot may still contain other CSS colors read from the original file.
 
 `list` commands **set every selected paragraph** to `'bullet'` or `'number'`, including mixed selections; `list: null`
-explicitly removes lists. Repeating a setter is idempotent. The built-in toolbar buttons still toggle.
+explicitly removes lists (a paragraph of a Word document's style *List Paragraph* gets the default style with it, as from
+the button). Repeating a setter is idempotent. The built-in toolbar buttons still toggle.
 The snapshot reports the first selected paragraph's list, without aggregating mixed selections: `list: null` means no list;
 `list: undefined` means lists are unsupported (cells). Other optional `TextFormat` fields may be undefined when unspecified
 or unsupported; `format: null` means there is no formatting target. Unknown operations and invalid arguments do nothing.
