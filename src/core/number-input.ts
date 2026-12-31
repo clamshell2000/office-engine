@@ -114,7 +114,7 @@ const grammars = new WeakMap<NumberSyntax, Grammar>()
 /**
  * The forms a number is typed in (with ASCII digits, '-' and '%' by then), as a cell reads them: a number with an
  * exponent but no grouping (-1.5, .5, 5., 1.5e3); a percentage (12.5%); an amount, grouped or with a currency sign
- * before or after it (1,234.50, $50, -$3.75, 50 ₫). The locale's decimal and grouping separators in place of the
+ * before or after it (1,234.50, $50, -$3.75, $-3.75, 50 ₫). The locale's decimal and grouping separators in place of the
  * point and the comma.
  */
 function grammarOf(s: NumberSyntax): Grammar {
@@ -127,7 +127,7 @@ function grammarOf(s: NumberSyntax): Grammar {
   g = {
     plain: new RegExp(`^[-+]?${num}(?:e[-+]?\\d+)?$`, 'i'),
     percent: new RegExp(`^[-+]?${num}${s.percentSpace ? '\\s?' : ''}%$`),
-    amount: new RegExp(`^([-+]?)\\s*([${MONEY}]?)\\s*(${grouped}\\d+)(${D}\\d+)?\\s*([${MONEY}]?)$`),
+    amount: new RegExp(`^([-+]?)\\s*(?:([${MONEY}])\\s*(?:([-+])\\s*)?)?(${grouped}\\d+)(${D}\\d+)?\\s*([${MONEY}]?)$`),
   }
   grammars.set(s, g)
   return g
@@ -196,19 +196,21 @@ export function readTyped(text: string, locale?: string | null): TypedNumber | n
     return { value, kind: 'percent', canon: canon(body), decimals: decimals(body), grouped: false }
   }
   const m = g.amount.exec(t)
-  if (!m || (m[2] && m[5])) return null
-  const grouped = /\D/.test(m[3])
+  if (!m) return null
+  const [, sign, before, second, whole, part, after] = m
+  if ((before && after) || (sign && second)) return null
+  const grouped = /\D/.test(whole)
   // (a plain number without a currency was read before; grouped by one character throughout, not "1 234.567")
-  if ((!m[2] && !m[5] && !grouped) || new Set(m[3].replace(/\d/g, '')).size > 1) return null
-  if (!m[4] && foreignDecimal(m[3])) return null
-  const c = (m[1] === '-' ? '-' : '') + m[3].replace(/\D/g, '') + (m[4] ? '.' + m[4].slice(1) : '')
+  if ((!before && !after && !grouped) || new Set(whole.replace(/\d/g, '')).size > 1) return null
+  if (!part && foreignDecimal(whole)) return null
+  const c = ((sign || second) === '-' ? '-' : '') + whole.replace(/\D/g, '') + (part ? '.' + part.slice(1) : '')
   const value = Number(c)
   if (!Number.isFinite(value)) return null
-  return { value, kind: 'amount', canon: c, decimals: m[4] ? m[4].length - 1 : 0, grouped, ...(m[2] || m[5] ? { currency: m[2] || m[5], after: !!m[5] } : {}) }
+  return { value, kind: 'amount', canon: c, decimals: part ? part.length - 1 : 0, grouped, ...(before || after ? { currency: before || after, after: !!after } : {}) }
 }
 
 /** currencies written in places that group thousands with a point, or that have no thousandths to write */
-const EITHER_WAY = '€₫₩¥₽'
+export const EITHER_WAY = '€₫₩¥₽'
 
 /**
  * Whether `n`, read without a locale, may as well have been meant a thousand times as large: "100.000 ₫", "€1.500",

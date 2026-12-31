@@ -882,12 +882,12 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
     if (other) return { e: [T_NUM, other.value, style], want: general ? (other.fmt ?? plain) : undefined }
   }
   // A date typed is a date whatever number format the cell has, and the cell then shows it as one (Excel stores the
-  // date there too). A file's field is one only where the cell already takes it. Two numbers without a year are no
-  // day in such a cell ("1/2" there is a half: `cellNumber`): a day is written with its year or its month's name.
+  // date there too). A file's field is one only where the cell already takes it. Two numbers alone are no day in such
+  // a cell ("1/2" there is a half: `cellNumber`; "1/2026" may be one too): it is written with all three, or its month's name.
   const dated = isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || date.fmt !== 'd-mmm' || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
+    if (date && (general || dated || !/^(?:d-mmm|mmm-yy)$/.test(date.fmt) || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }

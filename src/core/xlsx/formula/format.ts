@@ -31,7 +31,8 @@ export function formatText(v: Value, fmt: string): string {
   if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE'
   let n: number
   if (typeof v === 'string') {
-    const p = parseNumberText(v)
+    // (`@` shows a text as it is: not `Mar 5` as the number of the day)
+    const p = parseNumberText(v, fmt.trim() !== '@')
     if (p === null) return formatTextCell(v, fmt)
     n = p
   } else n = v ?? 0

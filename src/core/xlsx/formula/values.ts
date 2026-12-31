@@ -1,4 +1,5 @@
 /** Runtime values (references, arrays), coercions, comparison, wildcard & criteria matching. */
+import { EITHER_WAY, MONEY } from '../../number-input'
 import { parseDateText } from './dates'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type ErrorCode, type Value } from './types'
 
@@ -66,19 +67,26 @@ export const isErr = (v: unknown): v is FormulaError => v instanceof FormulaErro
 
 // ---------------------------------------------------------------- numbers <-> text
 
+/** begins with a sign, after a currency sign too */
+const SIGNED = new RegExp(`^[${MONEY}]?\\s*[+-]`)
+
 /** a mixed number: 1 1/2, -3 3/4 */
 const MIXED_RE = /^([+-])?\s*(\d+)\s+(\d+)\/(\d+)$/
 
-const NUM_RE = /^([+-])?\s*\$?\s*((?:\d{1,3}(?:,\d{3})+|\d*)(?:\.\d*)?(?:[eE][+-]?\d+)?)\s*(%?)$/
+/** a sign, a currency sign with one after it perhaps, the number, `%` or a currency sign: those a cell reads too (`MONEY`) */
+const NUM_RE = new RegExp(`^([+-])?\\s*(?:([${MONEY}])\\s*(?:([+-])\\s*)?)?(?=[\\d.])((?:\\d{1,3}(?:,\\d{3})+|\\d*)(?:\\.\\d*)?(?:[eE][+-]?\\d+)?)\\s*([%${MONEY}])?$`)
 
-/** Numeric text -> number (plain, 1,234.5, (5), 50%, $3, 1E3, 1 1/2, dates, times); null when not numeric. */
-export function parseNumberText(s: string): number | null {
+/**
+ * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
+ * `ofThisYear` false: not a day without its year (`2-Jan`).
+ */
+export function parseNumberText(s: string, ofThisYear = true): number | null {
   const t = s.trim()
   if (!t) return null
   // (5) is -5, the way accounting writes a negative
   if (t[0] === '(' && t[t.length - 1] === ')' && t.length > 2) {
     const inner = t.slice(1, -1).trim()
-    const n = /^[+-]/.test(inner) ? null : parseNumberText(inner)
+    const n = SIGNED.test(inner) ? null : parseNumberText(inner, ofThisYear)
     return n === null ? null : -n
   }
   const mixed = MIXED_RE.exec(t)
@@ -89,11 +97,16 @@ export function parseNumberText(s: string): number | null {
     return mixed[1] === '-' ? -n : n
   }
   const m = NUM_RE.exec(t)
-  if (m && /\d/.test(m[2])) {
-    const n = Number(m[2].replace(/,/g, ''))
-    if (!Number.isNaN(n)) return ((m[1] === '-' ? -n : n) / (m[3] ? 100 : 1))
+  if (m && /\d/.test(m[4])) {
+    const [, sign, before, second, digits, after] = m
+    const percent = after === '%'
+    const money = before ?? (percent ? undefined : after)
+    // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
+    if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
+    const n = Number(digits.replace(/,/g, ''))
+    if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
   }
-  return parseDateText(t)
+  return parseDateText(t, ofThisYear)
 }
 
 /** Excel "General" text of a number (15 significant digits). */

@@ -30,6 +30,15 @@ export function setDayFirst(v: DayFirst): DayFirst {
   return before
 }
 
+/** what tells the year a day without one is of (`2-Jan`): that of the evaluation in progress, asked when such a text is read */
+let year: () => number = () => new Date().getFullYear()
+/** gives back what was set before, to be put back */
+export function setThisYear(v: () => number): () => number {
+  const before = year
+  year = v
+  return before
+}
+
 function utc(y: number, m: number, d: number): number {
   const t = new Date(0)
   t.setUTCFullYear(y, m - 1, d)
@@ -86,16 +95,23 @@ export function dateToSerial(dt: Date): number {
   return day + secs / 86400
 }
 
-const TIME_RE = /^(\d{1,4}):(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?\s*([ap]m?)?$/i
+const TIME_RE = /^(\d{1,4})(?::(\d{1,2})(?::(\d{1,2}(?:\.\d+)?))?\s*([ap]m?)?|\s+([ap]m))$/i
 const ISO_RE = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(.+))?$/i
 /** two numbers and a year: month first, or day first (`getDayFirst`) */
 const MD_RE = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4}|\d{2})(?:\s+(.+))?$/
-// 15-Jan-2024, 15 January 2024, 15/Jan/24
-const DMY_NAME_RE = /^(\d{1,2})[-\s/]+([A-Za-z]{3,9})\.?[-\s/,]+(\d{4}|\d{2})(?:\s+(.+))?$/
+// 1/2026: the first of the month (a year of our time: `1/5000` is a scale)
+const MY_RE = /^(\d{1,2})[-/]((?:19|20)\d{2})$/
+// 15-Jan-2024, 15 January 2024, 15/Jan/24, 15Jan2024
+const DMY_NAME_RE = /^(\d{1,2})[-\s/]*([A-Za-z]{3,9})\.?[-\s/,]*(\d{4}|\d{2})(?:\s+(.+))?$/
 // Jan 15, 2024, January 15th 2024, Jan-15-2024
-const MDY_NAME_RE = /^([A-Za-z]{3,9})\.?[-\s/]+(\d{1,2})(?:st|nd|rd|th)?[-\s/,]+(\d{4}|\d{2})(?:\s+(.+))?$/
-// Jan 2024: the first of the month
-const MY_NAME_RE = /^([A-Za-z]{3,9})\.?[-\s/,]+(\d{4})$/
+const MDY_NAME_RE = /^([A-Za-z]{3,9})\.?[-\s/]*(\d{1,2})(?:st|nd|rd|th)?[-\s/,]+(\d{4}|\d{2})(?:\s+(.+))?$/
+// Jan 2024, Jan2024: the first of the month
+const MY_NAME_RE = /^([A-Za-z]{3,9})\.?[-\s/,]*(\d{4})$/
+// 15-Jan, 15January; Jan 15, Jan-26 (a day, not a year), January1: of this year
+const DM_NAME_RE = /^(\d{1,2})[-\s/]*([A-Za-z]{3,9})\.?(?:\s+(.+))?$/
+const MD_NAME_RE = /^([A-Za-z]{3,9})\.?[-\s/]*(\d{1,2})(?:st|nd|rd|th)?(?:\s+(.+))?$/
+/** no date is longer: what is is not tried */
+const LONGEST = 64
 
 const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
 
@@ -110,16 +126,18 @@ function monthOf(name: string): number {
 /** a year typed with two digits, as Windows has Excel read it: 00 to 29 of this century, 30 to 99 of the last */
 export const year2 = (y: string) => (y.length === 2 ? Number(y) + (Number(y) < 30 ? 2000 : 1900) : Number(y))
 
+/** A time of day (`6:30 PM`, `6 PM`, `18:30:15`) or a duration. Minutes over 59 go on in the next hour: `12:60` is 13:00. */
 export function parseTime(s: string): number | null {
   const m = TIME_RE.exec(s.trim())
   if (!m) return null
   let h = Number(m[1])
-  const mi = Number(m[2])
+  const mi = m[2] ? Number(m[2]) : 0
   const sec = m[3] ? Number(m[3]) : 0
-  if (mi > 59 || sec >= 60) return null
-  if (m[4]) {
+  const half = m[4] ?? m[5]
+  if (sec >= 60 || (mi > 59 && (h > 23 || half))) return null
+  if (half) {
     if (h < 1 || h > 12) return null
-    const pm = m[4][0].toLowerCase() === 'p'
+    const pm = half[0].toLowerCase() === 'p'
     h = (h % 12) + (pm ? 12 : 0)
   }
   return (h * 3600 + mi * 60 + sec) / 86400
@@ -154,36 +172,51 @@ export function hasOrder(text: string): boolean {
   return dateSerial(y, a, b) !== dateSerial(y, b, a)
 }
 
-/** Parse date/time text: `yyyy-mm-dd [time]`, `m/d/yyyy [time]` (or `d/m/yyyy`, see `writtenOrder`), `15-Jan-2024`, `Jan 15, 2024`, `Jan 2024`, `hh:mm[:ss] [AM/PM]`. */
-export function parseDateText(s: string): number | null {
-  let m = ISO_RE.exec(s)
-  let day: number | null = null
-  let rest: string | undefined
-  if (m) {
-    day = dateSerial(Number(m[1]), Number(m[2]), Number(m[3]))
-    rest = m[4]
-  } else if ((m = MD_RE.exec(s))) {
-    let y = Number(m[3])
-    if (m[3].length === 2) y += y < 30 ? 2000 : 1900
-    const [mo, d] = getDayFirst() ? [m[2], m[1]] : [m[1], m[2]]
-    day = dateSerial(y, Number(mo), Number(d))
-    rest = m[4]
-  } else if ((m = DMY_NAME_RE.exec(s))) {
-    const mo = monthOf(m[2])
-    day = mo ? dateSerial(year2(m[3]), mo, Number(m[1])) : null
-    rest = m[4]
-  } else if ((m = MDY_NAME_RE.exec(s))) {
-    const mo = monthOf(m[1])
-    day = mo ? dateSerial(year2(m[3]), mo, Number(m[2])) : null
-    rest = m[4]
-  } else if ((m = MY_NAME_RE.exec(s))) {
-    const mo = monthOf(m[1])
-    day = mo ? dateSerial(Number(m[2]), mo, 1) : null
-  } else return parseTime(s)
-  if (day === null) return null
-  if (rest === undefined) return day
+/** a day and what is written after it, a time (null: it is none) */
+const at = (day: number | null, rest: string | undefined): number | null => {
+  if (day === null || rest === undefined) return day
   const t = parseTime(rest)
   return t === null ? null : day + t
+}
+
+/** a date with the name of its month */
+function namedDate(s: string, ofThisYear: boolean): number | null {
+  // (`Jan 5 12 PM` is no day of 2012: what does not read in one form is tried in the next)
+  const read = (re: RegExp, day: (m: RegExpExecArray) => [y: number, month: string, d: number], rest = 4): number | null => {
+    const m = re.exec(s)
+    if (!m) return null
+    const [y, month, d] = day(m)
+    const mo = monthOf(month)
+    return mo ? at(dateSerial(y, mo, d), m[rest]) : null
+  }
+  return (
+    read(DMY_NAME_RE, (m) => [year2(m[3]), m[2], Number(m[1])]) ??
+    read(MDY_NAME_RE, (m) => [year2(m[3]), m[1], Number(m[2])]) ??
+    read(MY_NAME_RE, (m) => [Number(m[2]), m[1], 1]) ??
+    (ofThisYear ? (read(DM_NAME_RE, (m) => [year(), m[2], Number(m[1])], 3) ?? read(MD_NAME_RE, (m) => [year(), m[1], Number(m[2])], 3)) : null)
+  )
+}
+
+/**
+ * Parse date/time text: `yyyy-mm-dd [time]`, `m/d/yyyy [time]` (or `d/m/yyyy`, see `writtenOrder`), `m/yyyy`, `15-Jan-2024`,
+ * `Jan 15, 2024`, `Jan 2024`, `hh:mm[:ss] [AM/PM]`, `6 PM`; also a day of a named month without its year (`2-Jan`,
+ * `March1`), which is of this year, unless `ofThisYear` is false. Two numbers alone (`1/2`) are none: they may be a half, a
+ * score, or either of two days.
+ */
+export function parseDateText(s: string, ofThisYear = true): number | null {
+  if (s.length > LONGEST || !/\d/.test(s)) return null
+  if (/[A-Za-z]{3}/.test(s)) {
+    const n = namedDate(s, ofThisYear)
+    if (n !== null) return n
+  }
+  let m = ISO_RE.exec(s)
+  if (m) return at(dateSerial(Number(m[1]), Number(m[2]), Number(m[3])), m[4])
+  if ((m = MD_RE.exec(s))) {
+    const [mo, d] = getDayFirst() ? [m[2], m[1]] : [m[1], m[2]]
+    return at(dateSerial(year2(m[3]), Number(mo), Number(d)), m[4])
+  }
+  if ((m = MY_RE.exec(s))) return dateSerial(Number(m[2]), Number(m[1]), 1)
+  return parseTime(s)
 }
 
 /** Serial of an ISO date / date-time as a `t="d"` cell holds it (`2024-01-15`, `2024-01-15T06:00:00Z`, `12:30:00`); null when it is not one. */
@@ -192,7 +225,7 @@ export function isoToSerial(iso: string, date1904: boolean): number | null {
   setDate1904(date1904)
   const order = setDayFirst(false)
   try {
-    return parseDateText(iso.trim().replace(/(?:Z|[+-]\d{2}:?\d{2})$/i, ''))
+    return parseDateText(iso.trim().replace(/(?:Z|[+-]\d{2}:?\d{2})$/i, ''), false)
   } finally {
     setDate1904(prev)
     setDayFirst(order)
