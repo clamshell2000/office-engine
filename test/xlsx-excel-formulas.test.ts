@@ -107,6 +107,11 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=SUMIF(A1:A2,1,)', 'SUMIF: This argument'],
     ['=RANK(4,#N/A,1)', 'RANK: This argument'],
     ['=COUNTIF((#N/A),1)', 'COUNTIF: This argument'],
+    // half a pair
+    ['=IFS(B2>=50,"pass","fail")', 'IFS: Too few'],
+    ['=SORTBY(A1:A2,B1:B2,1,A1:A2)', 'SORTBY: Too few'],
+    ['=REDUCE(B1:B2,LAMBDA(a,x,a+x))', 'REDUCE: Too few'],
+    ['=SCAN(B1:B2,LAMBDA(a,x,a+x))', 'SCAN: Too few'],
     ['=1E-310+1', 'The number is closer to 0'],
     ['=-1E-400', 'The number is closer to 0'],
     ['=SUM({-1E-310,1})', 'The number is closer to 0'],
@@ -223,6 +228,14 @@ describe('what Excel opens is taken', () => {
     for (const f of ['ROW()', 'COLUMN()', 'CELL("row")', 'OFFSET(A2,,)', 'ROWS(IFERROR(A2:A4,0))', 'INDEX(IFNA(A2:A4,0),1)', 'ISREF(IFERROR(A2,0))']) expect(excelFault(f), f).toBeUndefined()
   })
 
+  test('pairs, and a start that is left empty', () => {
+    for (const f of [
+      'IFS(A2>1,"p")', 'IFS(A2>1,"p",TRUE,"f")', 'IFS(A2>1,)', 'SORTBY(A2:A4,B2:B4)', 'SORTBY(A2:A4,B2:B4,-1)', 'SORTBY(A2:A4,B2:B4,)', 'SORTBY(A2:A4,B2:B4,,A2:A4,-1)',
+      'REDUCE(,A2:A4,LAMBDA(a,x,a+x))', 'SCAN(,A2:A4,LAMBDA(a,x,a+x))', 'REDUCE(0,A2:A4,SUM)', 'SWITCH(1,1,2,3)', 'SWITCH(1,1,2,3,4)', 'MAP(A2:A4,B2:B4,LAMBDA(x,y,x+y))',
+    ])
+      expect(excelFault(f), f).toBeUndefined()
+  })
+
   test('small numbers down to 1E-309, and a 0 with a power of ten', () => {
     for (const f of ['2.2E-308', '1E-308', '1E-309', '-9.9E-309', '22E-309', '10000E-311', '{1E-309,1}', '0E-308', '0E308', '0.0E-307', '0.000', '"1E-310"+1']) expect(excelFault(f), f).toBeUndefined()
   })
@@ -267,6 +280,7 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
     expect(file('ROUND(C4)')).toEqual({ f: '_xludf.ROUND(C4)' })
     expect(file('_xlfn.XLOOKUP(1)')).toEqual({ f: '_xludf.XLOOKUP(1)' })
     expect(file('COUNTIF(IFERROR(A1:A3,0),1)')).toEqual({ f: '_xludf.COUNTIF(IFERROR(A1:A3,0),1)' })
+    expect(file('IFS(A1>0,1,2)')).toEqual({ f: '_xludf.IFS(A1>0,1,2)' })
     expect(file('IF (A1,1)')).toEqual({ f: 'IF(A1,1)' })
     expect(file('SUM(A1)\u00a0')).toEqual({ f: 'SUM(A1) ' })
     expect(file('SUM(T1\u2013T6!A1)')).toEqual({ f: "SUM('T1\u2013T6'!A1)" })
@@ -277,7 +291,7 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
   })
 
   test('a formula Excel does not read stays what it is in the file it was opened from, also after an edit beside it', async () => {
-    const theirs = ['COUNTIF(IFERROR(A1:A2,0),1)', 'SUBTOTAL(9,,A1:A2)', '1E-310+1']
+    const theirs = ['COUNTIF(IFERROR(A1:A2,0),1)', '_xlfn.IFS(A1&gt;0,1,2)', 'SUBTOTAL(9,,A1:A2)', '1E-310+1']
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: `<row r="1"><c r="A1"><v>1</v></c>${theirs.map((f, i) => `<c r="${'CDEF'[i]}1"><f>${f}</f><v>7</v></c>`).join('')}</row>` }] }))
     const kept = async () => {
       const xml = await (await o.save()).text(SHEET)
@@ -338,11 +352,9 @@ describe('the functions of Excel and their counts of arguments', () => {
   })
 
   test('what Excel takes is computed: the counts here are no narrower than Excel’s', () => {
-    // (the documentation writes the first argument of these two as optional; here it has to be given)
-    const known = ['REDUCE', 'SCAN']
     const narrower = Object.entries(FUNCTIONS).flatMap(([name, def]) => {
       const excel = excelArity(name)
-      return excel && !known.includes(name) && (def.min > excel[0] || Math.min(def.max, 255) < excel[1]) ? [`${name} ${def.min}-${def.max} / ${excel[0]}-${excel[1]}`] : []
+      return excel && (def.min > excel[0] || Math.min(def.max, 255) < excel[1]) ? [`${name} ${def.min}-${def.max} / ${excel[0]}-${excel[1]}`] : []
     })
     expect(narrower).toEqual([])
   })

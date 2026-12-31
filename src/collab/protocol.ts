@@ -367,8 +367,9 @@
  *   such ones) ends there: a copy of before keeps it so, cannot show the document, and lets rows put in at the end go
  *   under it
  * - 144: more formulas that Excel does not read are the text typed where they come by a paste or without being asked
- *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, 1E-310), and COUNTIF over what REDUCE
- *   gives is a formula: a copy of before holds a formula where this one holds a text, and the other way round.
+ *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, IFS with half a pair, 1E-310), and COUNTIF
+ *   over what REDUCE gives is a formula: a copy of before holds a formula where this one holds a text, and the other
+ *   way round.
  */
 export const OPS_REV = 144
 

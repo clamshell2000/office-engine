@@ -13,7 +13,10 @@ import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_CHARS } from '../types'
 
 /** functions whose arguments come in pairs: an odd count (1) or an even one (0) */
-const PAIRS: Record<string, number> = { COUNTIFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1 }
+const PAIRS: Record<string, number> = { COUNTIFS: 0, IFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1, SORTBY: 1 }
+
+/** whether a count of arguments leaves a pair half given (the order of SORTBY may be left out after a single array) */
+const halfPair = (name: string, n: number) => PAIRS[name] !== undefined && n % 2 !== PAIRS[name] && !(name === 'SORTBY' && n === 2)
 
 /**
  * The arguments that have to be cells: Excel takes no value, sum or array there. (Not here: AGGREGATE, and the criteria
@@ -352,7 +355,7 @@ function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | '
     if (args.length < count[0]) each(t, 'few')
     // (more than any function takes is said by the limits of a formula)
     else if (args.length > count[1] && count[1] < 255) each(t, 'many')
-    else if (PAIRS[t.v] !== undefined && args.length % 2 !== PAIRS[t.v]) each(t, 'few')
+    else if (halfPair(t.v, args.length)) each(t, 'few')
     else if (t.v === 'LET' || t.v === 'LAMBDA') {
       const seen = new Set<string>()
       for (let a = 0; a < args.length - 1; a += t.v === 'LET' ? 2 : 1) {
