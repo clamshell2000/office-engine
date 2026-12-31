@@ -645,6 +645,7 @@ function sequence({ lines, nums, left }: Read) {
       for (const [name, label] of ends) b.participant(name, { label })
       const activate = act === '++' || act === '--++'
       const deactivate = act === '--' || act === '--++' || act === '++--'
+      if (act === '**') b.create(to, () => {})
       b.push({ t: 'msg', from, to, text, dashed, head, both, activate, deactivate })
       last = { from, to }
       if (deactivate && calls.length) calls.pop()
@@ -655,19 +656,17 @@ function sequence({ lines, nums, left }: Read) {
     let m: RegExpExecArray | null
     // the time between two marked messages
     if (/^\{\w+\}\s*<-+>/.test(l)) continue
-    if ((m = /^create\s+("[^"]+"|[\w.$\u00C0-\uFFFF]+)$/i.exec(l))) {
-      b.participant(id(m[1]))
-      continue
-    }
-    if ((m = /^(?:create\s+)?(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$/i.exec(l))) {
-      const order = /\s+order\s+(-?\d+)/.exec(m[2])
-      let rest = (order ? m[2].replace(order[0], '') : m[2]).trim()
+    if ((m = /^(create\s+)?(?:(participant|actor|boundary|control|entity|database|collections|queue)\s+|(?<=\s))(.+)$/i.exec(l))) {
+      const order = /\s+order\s+(-?\d+)/.exec(m[3])
+      let rest = (order ? m[3].replace(order[0], '') : m[3]).trim()
       const col = /\s+(#\w+)\s*$/.exec(rest)
       if (col) rest = rest.slice(0, col.index).trim()
       const kinds = (rest.match(/<<[^>]*>>/g) ?? []).map(stereotype).filter(Boolean)
       rest = rest.replace(/<<[^>]*>>/g, '').trim()
       const { id: pid, label } = nameAlias(rest)
-      b.participant(pid, { kind: KIND[m[1].toLowerCase()], label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      b.participant(pid, { kind: m[2] ? KIND[m[2].toLowerCase()] : undefined, label: [...kinds, pText(label)].join('\n'), order: order ? Number(order[1]) : undefined, fill: col ? color(col[1].slice(1)) ?? color(col[1]) : undefined })
+      // (PlantUML refuses a text where another message comes first: here the line is named)
+      if (m[1]) b.create(pid, () => left.add(nums[k], l))
       continue
     }
     if ((m = /^autonumber(?![\w-])\s*(.*)$/i.exec(l)) && autonumber(b, m[1])) continue
@@ -754,6 +753,7 @@ function sequence({ lines, nums, left }: Read) {
     // (among them messages with one end outside the diagram: `[-> A`, `A ->]`, `?-> A`)
     left.add(nums[k], l)
   }
+  b.settle()
   // (the lines of a note that nothing closes are in no drawing)
   for (const x of [...frames, ...grouped, ...(noteLines ? [noteAt] : [])]) left.unclosed(x.line, x.l)
   // (sorting leaves those of one place as they were declared)
