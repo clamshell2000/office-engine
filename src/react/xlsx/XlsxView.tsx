@@ -3095,7 +3095,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       // (a word wider than its cell breaks, as on the printed page)
       if (whiteSpace) Object.assign(style, { whiteSpace, overflowWrap: 'break-word' })
       // a merged cell hides the gridlines inside it (its own right / bottom edge lines stay visible)
-      if (merged && !css.background) style.background = `linear-gradient(#fff, #fff) ${s.rtl ? '100%' : '0'} 0 / calc(100% - 1px) calc(100% - 1px) no-repeat`
+      if (merged && (!css.background || css.background === 'transparent')) style.background = `linear-gradient(#fff, #fff) ${s.rtl ? '100%' : '0'} 0 / calc(100% - 1px) calc(100% - 1px) no-repeat`
       if (over) Object.assign(style, { overflow: 'visible', clipPath: over.clipPath })
       // tilted text goes out over the cells to the right, not over the rows above and below
       const tilt = !!text && rot !== 0 && Math.abs(rot) < 90 && !whiteSpace && justify === 'flex-start'
