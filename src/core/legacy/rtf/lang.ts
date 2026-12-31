@@ -37,3 +37,6 @@ const complexOf = (tag: string | undefined): number | undefined => (tag === unde
 
 /** (Vietnamese is written in Latin letters: complex script text only where a file says so) */
 export const isComplexLang = (tag: string | undefined): boolean => complexOf(tag) !== undefined && !tag!.startsWith('vi')
+
+/** the code page of complex script text in a language, undefined where the language has none */
+export const complexCp = (tag: string | undefined): number | undefined => complexOf(tag) || undefined

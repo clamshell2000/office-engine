@@ -8,6 +8,7 @@ import { escAttr } from '../../raw'
 import { charsetCp, CP_SYMBOL, fontOfSet, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
+import { complexCp } from './lang'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
 import { directed, Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
 import { Media, type Image, type Pict } from './pictures'
@@ -459,6 +460,12 @@ export class RtfReader {
       const font = this.tables.fonts.get(f)
       cp = font ? (font.cpg ?? charsetCp(font.charset, this.ansi)) : this.ansi
       this.cpCache.set(f, cp)
+    }
+    // Complex script text in a font of the Western character set, or of none (Arial in a file of Word): the bytes are of
+    // the code page of its language. Other text goes by the font alone.
+    if ((s.rtl || s.cs1) && s.ch.lang) {
+      const font = this.tables.fonts.get(f)
+      if (!font?.cpg && !((font?.charset ?? 0) > 1)) return complexCp(s.ch.lang) ?? cp
     }
     return cp
   }
