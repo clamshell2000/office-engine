@@ -888,6 +888,108 @@ describe('xlsx charts: hostile input', () => {
   })
 })
 
+describe('xlsx charts: capitals, and turned labels of a value axis (#1726)', () => {
+  const texts = (svg: string) => [...svg.matchAll(/<text [^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]*>/g, ''))
+  const tx = (rPr: string, body = '') => `<c:txPr><a:bodyPr${body}/><a:p><a:pPr><a:defRPr${rPr}/></a:pPr></a:p></c:txPr>`
+  const rich = (rPr: string, text: string, def = '') => `<c:title><c:tx><c:rich><a:p><a:pPr><a:defRPr${def}/></a:pPr><a:r><a:rPr${rPr}/><a:t>${text}</a:t></a:r></a:p></c:rich></c:tx></c:title>`
+  const axes = (cat: string, value: string) => AXES.replace('<c:axPos val="b"/>', `<c:axPos val="b"/>${cat}`).replace('<c:axPos val="l"/>', `<c:axPos val="l"/>${value}`)
+  const withAxes = (cat: string, value: string, dir = 'col') => CLUSTERED.replace(AXES, axes(cat, value)).replace('<c:barDir val="col"/>', `<c:barDir val="${dir}"/>`)
+
+  test('titles, axis labels and data labels are in capitals where their text says so', async () => {
+    const labels = `<c:dLbls>${tx(' cap="all"')}<c:showSerName val="1"/></c:dLbls>`
+    const { model } = await modelOf(await withChart(withAxes(rich(' cap="all"', 'Forecast revenue') + tx(' cap="all"'), rich('', 'In euros', ' cap="all"')).replace('<c:cat>', `${labels}<c:cat>`), { titleXml: rich(' cap="none"', 'Kept', ' cap="all"') }))
+    model!.legend!.text = { cap: 'all' }
+    model!.groups[0].series[0].cats = ['Jan', 'straße', 'Mar']
+    const all = texts(renderChart(model!, 600, 400))
+    for (const t of ['FORECAST REVENUE', 'IN EUROS', 'Kept', 'JAN', 'STRASSE', 'SALES', 'COST']) expect(all).toContain(t)
+    expect(all.filter((t) => t === 'SALES')).toHaveLength(4)
+    expect(all).not.toContain('Sales')
+  })
+
+  test('small capitals of a title and of a data label are smaller than the others', async () => {
+    const labels = `<c:dLbls>${tx(' cap="small" sz="1000"')}<c:showSerName val="1"/></c:dLbls>`
+    const { model } = await modelOf(await withChart(CLUSTERED.replace('<c:cat>', `${labels}<c:cat>`), { titleXml: rich(' cap="small" sz="2000"', 'Net Income 2026') }))
+    expect(model!.title!.runs!.flat().map((r) => [r.text, r.size])).toEqual([['N', 20], ['ET', 16], [' I', 20], ['NCOME', 16], [' 2026', 20]])
+    const all = texts(renderChart(model!, 600, 400))
+    expect(all).toContain('NET INCOME 2026')
+    expect(all.filter((t) => t === 'SALES')).toHaveLength(3)
+  })
+
+  const turned = (svg: string) => [...svg.matchAll(/<g transform="rotate\((-?[\d.]+) (\d+) (\d+)\)"><text x="([\d.]+)" y="[\d.]+"([^>]*)>([\d.]+)</g)].map((m) => ({ by: Number(m[1]), x: Number(m[2]), y: Number(m[3]), anchor: m[5].match(/text-anchor="(\w+)"/)?.[1] ?? 'start', text: m[6] }))
+
+  test('the numbers under horizontal bars are turned as the file says, each at its gridline, and the plot leaves them room', async () => {
+    const plain = await modelOf(await withChart(withAxes('', '', 'bar')))
+    const foot = (svg: string) => {
+      const b = svg.match(/<clipPath id="de-plot"><rect x="[\d.-]+" y="([\d.-]+)" width="[\d.]+" height="([\d.]+)"/)!
+      return Number(b[1]) + Number(b[2])
+    }
+    for (const by of [-90, 90, -45]) {
+      const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`), 'bar')))
+      model!.axes.find((a) => a.kind === 'val')!.format = '0000'
+      const svg = renderChart(model!, 500, 300)
+      const at = turned(svg)
+      expect(at.length).toBeGreaterThan(3)
+      expect(at.map((t) => t.by)).toEqual(at.map(() => by))
+      expect(at[0].anchor).toBe(by < 0 ? 'end' : 'start')
+      const grid = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"/g)].map((m) => Number(m[1]))
+      for (const t of at) expect(grid.some((x) => Math.abs(x - t.x) <= 1)).toBe(true)
+      expect(foot(svg)).toBeLessThan(foot(renderChart(plain.model!, 500, 300)) - 5)
+    }
+  })
+
+  test('those beside columns too: fewer where they would lie over each other; none are turned without an angle', async () => {
+    const { model } = await modelOf(await withChart(withAxes('', tx('', ' rot="-5400000"'))))
+    const v = model!.axes.find((a) => a.kind === 'val')!
+    Object.assign(v, { min: 0, max: 20, major: 1, format: '0000.00' })
+    const at = turned(renderChart(model!, 500, 260))
+    expect(at.length).toBeGreaterThan(1)
+    for (const [k, t] of at.entries()) if (k) expect(at[k - 1].y - t.y).toBeGreaterThan(textWidth(t.text, (model!.fontSize * 96) / 72))
+    v.rot = 0
+    expect(turned(renderChart(model!, 500, 260))).toEqual([])
+  })
+
+  test('X values of a scatter chart are turned as well', async () => {
+    const xy = `<c:scatterChart><c:scatterStyle val="marker"/><c:ser><c:idx val="0"/><c:order val="0"/><c:marker><c:symbol val="circle"/></c:marker><c:xVal>${numRef('Data!$B$2:$B$4', [0, 0, 0])}</c:xVal><c:yVal>${numRef('Data!$C$2:$C$4', [0, 0, 0])}</c:yVal></c:ser><c:axId val="1"/><c:axId val="2"/></c:scatterChart><c:valAx><c:axId val="1"/><c:axPos val="b"/><c:numFmt formatCode="0000" sourceLinked="0"/>${tx('', ' rot="-5400000"')}<c:crossAx val="2"/></c:valAx><c:valAx><c:axId val="2"/><c:axPos val="l"/><c:crossAx val="1"/></c:valAx>`
+    const { model } = await modelOf(await withChart(xy))
+    const at = turned(renderChart(model!, 500, 300))
+    expect(at.length).toBeGreaterThan(2)
+    for (const t of at) expect([t.by, t.anchor, t.text.length]).toEqual([-90, 'end', 4])
+  })
+
+  test('a number is never cut: a long one has its room, and where the plot would have too little left none is turned', async () => {
+    for (const dir of ['col', 'bar'])
+      for (const by of [-90, -45, 60]) {
+        const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`), dir)))
+        const v = model!.axes.find((a) => a.kind === 'val')!
+        Object.assign(v, { min: 0, max: 20, format: '0000000000.00' })
+        const at = turned(renderChart(model!, 480, 320))
+        expect(at.length).toBeGreaterThan(1)
+        for (const t of at) expect(t.text).toHaveLength(13)
+        v.format = '0" kilograms of apples and of pears, sold in all the shops of the year"'
+        const svg = renderChart(model!, 480, 320)
+        expect(svg).not.toContain('…')
+        expect(svg).not.toContain('rotate(')
+      }
+
+    // (under horizontal bars, where level ones would lie over each other, they may take more of the chart)
+    const { model } = await modelOf(await withChart(withAxes('', tx('', ' rot="-5400000"'), 'bar')))
+    model!.axes.find((a) => a.kind === 'val')!.format = '0,000.00" dollars a year"'
+    expect(renderChart(model!, 480, 280)).toMatch(/rotate\(-90 \d+ \d+\)"><text [^>]*>[\d,.]+ dollars a year</)
+  })
+
+  test('beside an upright axis a slanted label ends at its tick, whatever its length', async () => {
+    for (const by of [-45, 45]) {
+      const { model } = await modelOf(await withChart(withAxes('', tx('', ` rot="${by * 60000}"`))))
+      const v = model!.axes.find((a) => a.kind === 'val')!
+      Object.assign(v, { min: 0, max: 20, format: '[=0]0;00000.00' })
+      const at = turned(renderChart(model!, 500, 300))
+      expect(at.length).toBeGreaterThan(3)
+      expect(new Set(at.map((t) => t.text.length)).size).toBe(2)
+      for (const t of at) expect([t.anchor, t.x]).toEqual(['end', at[0].x])
+    }
+  })
+})
+
 describe('xlsx charts: as Excel draws them', () => {
   test('automatic bounds leave 5 % of the span past the values, in as many steps as the axis has room for', () => {
     expect(niceScale(1, 4, { ticks: 10 })).toMatchObject({ min: 0, max: 4.5 })

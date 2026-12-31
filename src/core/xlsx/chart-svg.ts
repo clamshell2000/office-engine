@@ -20,6 +20,7 @@ import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
 import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
 import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
+import { cased } from './chart-caps'
 
 export const PX = 96 / 72
 const PAD = 8
@@ -53,7 +54,7 @@ export const linePaint = (l: LineLook): Paint => ({ stroke: l.color, sw: Math.ma
 export const fmt = (v: number, f: string | undefined, date1904: boolean) => (Number.isFinite(v) ? formatValue(v, f || 'General', date1904).text : '')
 
 /** a value axis' tick labels: in its format, divided by its display units */
-export const tickLabels = (ticks: number[], a: ChartAxis | undefined, f: string | undefined, date1904: boolean) => ticks.map((t) => fmt(a?.units ? t / a.units : t, f, date1904))
+export const tickLabels = (ticks: number[], a: ChartAxis | undefined, f: string | undefined, date1904: boolean) => ticks.map((t) => cased(fmt(a?.units ? t / a.units : t, f, date1904), a?.text?.cap))
 
 /**
  * The most characters a chart's picture may hold. A browser lays a picture out on the main thread, for about a quarter
@@ -797,7 +798,7 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
   let area: Box = { x: PAD, y: top, w: W - PAD * 2, h: H - top - PAD }
 
   // legend: its own strip beside the plot, unless it lies over it
-  const entries = m.legend ? legendEntries(m) : []
+  const entries = m.legend ? legendEntries(m).map((e) => ({ ...e, label: cased(e.label, m.legend!.text?.cap) })) : []
   if (m.legend && entries.length) {
     const lt = textOf(m, m.legend.text)
     const pos = m.legend.pos
@@ -970,7 +971,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const pct = on.some((g) => g.grouping === 'percentStacked')
     const scale = a?.logBase
       ? logFor(on.flatMap((g) => g.series.flatMap((s) => s.values)), a.logBase, a)
-      : axisScale(m, a, [lo, hi], lengthFor(a), horizontal, roomFor(on))
+      : axisScale(m, a, [lo, hi], lengthFor(a), horizontal || Math.abs(a?.rot ?? 0) > 45, roomFor(on))
     const f = a?.format ?? (pct ? '0%' : on[0]?.series.find((s) => s.format)?.format)
     plans.set(id, { axis: a ?? fallbackAxis(id, horizontal ? 'b' : 'l'), scale: { ...scale, format: f }, labels: tickLabels(scale.ticks, a, f, m.date1904) })
   }
@@ -1023,13 +1024,45 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
 
   // room for labels and axis titles
   const shows = (p: AxisPlan | undefined) => !!p && !p.axis.deleted && p.axis.labels
-  const valW = (p: AxisPlan | undefined) => (shows(p) ? highest(p!.labels.map((l) => textWidth(l, look(p!.axis).size, look(p!.axis).bold))) + 6 : 0)
+  const widestOf = (p: AxisPlan) => highest(p.labels.map((l) => textWidth(l, look(p.axis).size, look(p.axis).bold)))
+  const turns = new Map<AxisPlan, number>()
+  /**
+   * The angle a value axis' labels are turned by, in radians: 0 where the file gives none, or where they are so long that
+   * the plot would have too little room beside them (a number is never cut: it would read as another one).
+   */
+  const turn = (p: AxisPlan) => {
+    const known = turns.get(p)
+    if (known !== undefined) return known
+    let a = ((p.axis.rot ?? 0) * Math.PI) / 180
+    if (a && shows(p)) {
+      const [sin, cos, lh, long] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(look(p.axis).size), widestOf(p)]
+      // (the other axis of two has its own labels on the other side. Level ones under bars would lie over each other: turned
+      // they may take more of the chart)
+      const [high, wide] = !pp || !sp || p === xPlan ? [horizontal ? 0.7 : 0.5, 0.5] : horizontal ? [0.35, 0.5] : [0.5, 0.35]
+      if (long * sin + lh * cos > area.h * high || long * cos + lh * sin > area.w * wide) a = 0
+    }
+    turns.set(p, a)
+    return a
+  }
+  /** every how many turned labels, `apart` px from each other along their axis, are written so that none lies over the next */
+  const everyNth = (p: AxisPlan, apart: number, across: boolean) => {
+    const [sin, cos] = [Math.abs(Math.sin(turn(p))), Math.cos(turn(p))]
+    // (they are clear of each other a line apart, or one after the other)
+    const [aside, along] = across ? [apart * sin, apart * cos] : [apart * cos, apart * sin]
+    const n = Math.min(look(p.axis).size / Math.max(1e-6, aside), (widestOf(p) + 2) / Math.max(1e-6, along))
+    return Number.isFinite(n) ? Math.max(1, Math.ceil(n)) : 1
+  }
+  /** beside its axis, a label that stands (nearly) upright is centered on its tick; another one has its end there */
+  const centered = (p: AxisPlan) => Math.cos(turn(p)) < 0.02
+  // the room they take beside an upright axis, and below or above one that lies
+  const valW = (p: AxisPlan | undefined) => (shows(p) ? widestOf(p!) * Math.cos(turn(p!)) + lineHeight(look(p!.axis).size) * Math.abs(Math.sin(turn(p!))) + 6 : 0)
+  const rowH = (p: AxisPlan) => (turn(p) ? widestOf(p) * Math.abs(Math.sin(turn(p))) : 0) + lineHeight(look(p.axis).size) * Math.cos(turn(p)) + 4
   // the table of values under the plot takes the place of the category labels: its first row is them
   const table = m.table && !horizontal && !scatter && cats.length ? tableLayout(m, groups, cats.length, area) : undefined
   const levels = showCats && !table && !catAxis?.oneLevel ? (catGroups[0]?.series[0]?.catLevels ?? []) : []
   // (beside horizontal bars a date axis has names of dates between the points too)
   const dateFormat = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
-  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => fmt(t.date, dateFormat, m.date1904)) : []
+  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => cased(fmt(t.date, dateFormat, m.date1904), catAxis?.text?.cap)) : []
   const catTextW = showCats ? highest([...cats, ...between].map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
   const catW = showCats ? Math.min(area.w * 0.35, catTextW) + 6 : 0
   const levelW = levels.map((l) => Math.min(area.w * 0.2, highest(l.map((c) => textWidth(c.slice(0, 200), catT.size, catT.bold)))) + 8)
@@ -1055,7 +1088,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
     const k = major && ticks.length > 1 ? every(space, (ticks[1].i - ticks[0].i) * band) : 1
-    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, dateFormat, m.date1904) }))
+    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: cased(fmt(t.date, dateFormat, m.date1904), catAxis?.text?.cap) }))
   }
   const wide = (lines: string[]) => highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
   // (two that touch by less than half a pixel are two still)
@@ -1134,16 +1167,15 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (!t) return
     hang[across ? (side.dir < 0 ? 'bottom' : 'top') : side.dir < 0 ? 'left' : 'right'].push({ t, d: side.dir < 0 ? side.lab : 1 - side.lab })
   }
-  const rowH = (a: ChartAxis) => lineHeight(look(a).size) + 4
   if (horizontal) {
     add(false, catSide, catThick)
-    for (const p of [pp, sp]) if (p && shows(p)) add(true, valSide(p), rowH(p.axis))
+    for (const p of [pp, sp]) if (p && shows(p)) add(true, valSide(p), rowH(p))
   } else {
     for (const p of [pp, sp]) if (p && shows(p)) add(false, valSide(p), valW(p))
     if (table) {
       hang.bottom.push({ t: table.height, d: 0 })
       hang.left.push({ t: table.names, d: 0 })
-    } else if (xPlan) add(true, catSide, shows(xPlan) ? rowH(xPlan.axis) : 0)
+    } else if (xPlan) add(true, catSide, shows(xPlan) ? rowH(xPlan) : 0)
     else add(true, catSide, catThick)
     if (!sp) hang.right.push({ t: textWidth(cats.at(-1)?.slice(0, 200) ?? '', catT.size) / 3, d: 0 })
   }
@@ -1153,15 +1185,23 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const chartSize = chartSizes.get(svg)!
   const margin: Record<Edge, number> = { left: area.x, right: chartSize.w - area.x - area.w, top: area.y, bottom: chartSize.h - area.y - area.h }
   const ends = (p: AxisPlan, across: boolean) => {
+    const up = (p === xPlan ? catSide : valSide(p)).dir > 0
     const t = look(p.axis)
-    for (const k of new Set([0, p.scale.ticks.length - 1])) {
+    const a = turn(p)
+    // (a longer label beside the first or the last one may reach further than it, where they are turned)
+    for (const k of a ? p.scale.ticks.keys() : new Set([0, p.scale.ticks.length - 1])) {
       if (k < 0) continue
       const f = p.axis.reverse ? 1 - frac(p.scale, p.scale.ticks[k]) : frac(p.scale, p.scale.ticks[k])
       // (bounds past what a double can tell apart give no place)
       if (!Number.isFinite(f)) continue
-      const half = across ? textWidth(p.labels[k], t.size, t.bold) / 2 : lineHeight(t.size) / 2
+      const long = textWidth(p.labels[k], t.size, t.bold)
+      const [sin, cos, lh] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(t.size)]
+      const half = across ? (a ? (lh / 2) * sin : long / 2) : (lh * cos + (a && centered(p) ? long * sin : 0)) / 2
+      // (a turned one ends at its tick, and reaches to one side: `turnedLabel`)
+      const reach = !a ? half : across ? half + long * cos : centered(p) ? half : half + long * sin
+      const far = a < 0 !== up
       for (const [e, d] of across ? ([['left', f], ['right', 1 - f]] as const) : ([['bottom', f], ['top', 1 - f]] as const)) {
-        const need = half - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
+        const need = (e === (across ? (far ? 'left' : 'right') : far ? 'bottom' : 'top') ? reach : half) - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
         if (need > 0) hang[e].push({ t: need, d })
       }
     }
@@ -1248,17 +1288,30 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the axes' labels go on a layer over the series: an axis in the middle of the plot has its labels among them
   const words = new Svg(svg.max)
   words.font = svg.font
+  // a value label turned about its end next to the axis `side`, which is at its tick; about its middle where it stands upright
+  // beside the axis
+  const turnedLabel = (p: AxisPlan, text: string, at: number, side: ReturnType<typeof placeAxis>, across: boolean) => {
+    const t = look(p.axis)
+    const a = turn(p)
+    const [sin, cos, lh] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(t.size)]
+    const up = side.dir > 0
+    const [x, y] = across ? [at, acrossY(side.lab) - side.dir * (4 + (lh / 2) * cos)] : [acrossX(side.lab) + side.dir * (4 + (lh / 2) * sin), at]
+    const anchor = across ? (a < 0 !== up ? 'end' : 'start') : centered(p) ? 'middle' : up ? 'start' : 'end'
+    words.raw(`<g transform="rotate(${Math.round(p.axis.rot! * 100) / 100} ${Math.round(x)} ${Math.round(y)})">`).text(x, y, text, { ...t, anchor }).raw('</g>')
+  }
   // gridlines and value labels
   for (const id of valIds) {
     const p = plans.get(id)!
     const side = valSide(p)
     const t = look(p.axis)
     const grid = gridPaint(m, p.axis)
+    const nth = turn(p) ? everyNth(p, Math.abs(valPos(p, p.scale.ticks[1] ?? 0) - valPos(p, p.scale.ticks[0] ?? 0)), horizontal) : 1
     for (let k = 0; k < p.scale.ticks.length; k++) {
       const pos = valPos(p, p.scale.ticks[k])
       if (grid) horizontal ? svg.line(pos, inner.y, pos, inner.y + inner.h, grid) : svg.line(inner.x, pos, inner.x + inner.w, pos, grid)
       if (!shows(p)) continue
-      if (horizontal) words.text(acrossLabel(pos, p.labels[k], t), rowY(side, lineHeight(t.size)), p.labels[k], { ...t, anchor: 'middle' })
+      if (turn(p)) k % nth || turnedLabel(p, p.labels[k], pos, side, horizontal)
+      else if (horizontal) words.text(acrossLabel(pos, p.labels[k], t), rowY(side, lineHeight(t.size)), p.labels[k], { ...t, anchor: 'middle' })
       else {
         const wide = textWidth(p.labels[k], t.size, t.bold)
         const x = acrossX(side.lab) + side.dir * 4
@@ -1276,10 +1329,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   if (xPlan) {
     const t = look(xPlan.axis)
     const grid = gridPaint(m, xPlan.axis)
+    const nth = turn(xPlan) ? everyNth(xPlan, Math.abs(xPos(xPlan.scale.ticks[1] ?? 0) - xPos(xPlan.scale.ticks[0] ?? 0)), true) : 1
     for (let k = 0; k < xPlan.scale.ticks.length; k++) {
       const x = xPos(xPlan.scale.ticks[k])
       if (grid) svg.line(x, inner.y, x, inner.y + inner.h, grid)
-      if (shows(xPlan)) words.text(acrossLabel(x, xPlan.labels[k], t), rowY(catSide, lineHeight(t.size)), xPlan.labels[k], { ...t, anchor: 'middle' })
+      if (shows(xPlan) && turn(xPlan)) k % nth || turnedLabel(xPlan, xPlan.labels[k], x, catSide, true)
+      else if (shows(xPlan)) words.text(acrossLabel(x, xPlan.labels[k], t), rowY(catSide, lineHeight(t.size)), xPlan.labels[k], { ...t, anchor: 'middle' })
     }
   }
   // category labels: flat, wrapped or turned, and every k-th where they overlap even so
@@ -1495,8 +1550,8 @@ const labelLayers = new WeakMap<Svg, Svg>()
 export function catLabels(s: ChartSeries | undefined, a: ChartAxis | undefined, date1904: boolean): string[] {
   if (!s) return []
   const f = a?.format
-  if (!f || !s.catValues) return s.cats
-  return s.cats.map((c, k) => (s.catValues![k] !== null && s.catValues![k] !== undefined ? fmt(s.catValues![k]!, f, date1904) : c))
+  const cats = !f || !s.catValues ? s.cats : s.cats.map((c, k) => (s.catValues![k] !== null && s.catValues![k] !== undefined ? fmt(s.catValues![k]!, f, date1904) : c))
+  return a?.text?.cap ? cats.map((c) => cased(c, a.text!.cap)) : cats
 }
 
 /** where the category axis crosses the value axis: as the file says (`crosses`, `crossesAt`), else zero or the bound nearest it */
@@ -1931,7 +1986,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     if (t.line && drawn.length > 1) svg.path(linePath(drawn, false), linePaint(t.line))
     if (!fit || !drawn.length || !(t.equation || t.rSquared)) continue
     const num = (v: number) => (t.format ? fmt(v, t.format, m.date1904) : String(Number(v.toPrecision(5))))
-    const lines = [...(t.equation ? [fit.equation(num)] : []), ...(t.rSquared ? [`R² = ${t.format ? num(fit.r2) : Number(fit.r2.toFixed(4))}`] : [])]
+    const lines = [...(t.equation ? [fit.equation(num)] : []), ...(t.rSquared ? [`R² = ${t.format ? num(fit.r2) : Number(fit.r2.toFixed(4))}`] : [])].map((line) => cased(line, t.text?.cap))
     const look = textOf(m, t.text)
     const end = drawn[drawn.length - 1]
     // by the line's end, kept inside the plot
@@ -1984,7 +2039,7 @@ function tableLayout(m: ChartModel, groups: ChartGroup[], columns: number, area:
   const row = lineHeight(look.size) + 4
   const height = (rows.length + 1) * row
   if ((rows.length + 1) * columns > MAX_TABLE_CELLS || height > area.h * 0.7) return undefined
-  const names = Math.min(area.w * 0.3, highest(rows.map((s) => textWidth(s.name.slice(0, 200), look.size, look.bold))) + (m.table!.keys ? look.size + 6 : 0) + 8)
+  const names = Math.min(area.w * 0.3, highest(rows.map((s) => textWidth(cased(s.name.slice(0, 200), m.table!.text?.cap), look.size, look.bold))) + (m.table!.keys ? look.size + 6 : 0) + 8)
   return { rows, row, height, names }
 }
 
@@ -1995,7 +2050,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
   const top = inner.y + inner.h
   const left = inner.x - t.names
   const right = inner.x + inner.w
-  const cell = (text: string, x: number, y: number, width: number) => svg.text(x, y, ellipsis(text, Math.max(4, width - 4), look.size, look.bold), { ...look, anchor: 'middle' })
+  const cell = (text: string, x: number, y: number, width: number) => svg.text(x, y, ellipsis(cased(text, spec.text?.cap), Math.max(4, width - 4), look.size, look.bold), { ...look, anchor: 'middle' })
   cats.forEach((c, k) => cell(c, unitMid(k), top + t.row / 2, band))
   t.rows.forEach((s, i) => {
     const y = top + (i + 1.5) * t.row
@@ -2006,7 +2061,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
       else svg.rect(x, y - sw / 2, sw, sw, { fill: fillPaint(svg, s.fill, s.look) })
       x += look.size + 6
     }
-    svg.text(x, y, ellipsis(s.name, Math.max(4, inner.x - x - 2), look.size, look.bold), look)
+    svg.text(x, y, ellipsis(cased(s.name, spec.text?.cap), Math.max(4, inner.x - x - 2), look.size, look.bold), look)
     cats.forEach((_, k) => {
       const v = s.values[k]
       if (v !== null && v !== undefined) cell(fmt(v, s.format, m.date1904), unitMid(k), y, band)
@@ -2030,7 +2085,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
 function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: number) {
   const a = m.axes.find((x) => x.id === g.axIds[1])
   const catAxis = m.axes.find((x) => x.id === g.axIds[0])
-  const cats = g.series[0]?.cats ?? []
+  const cats = (g.series[0]?.cats ?? []).map((c) => cased(c, catAxis?.text?.cap))
   const n = Math.max(3, highest(g.series.map((s) => s.values.length)))
   const catT = textOf(m, catAxis?.text)
   const valT = textOf(m, a?.text)
@@ -2132,8 +2187,8 @@ function drawSurface(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: B
   const serT = textOf(m, serAxis?.text)
   const showCats = !(catAxis?.deleted ?? false) && (catAxis?.labels ?? true)
   const showSer = !(serAxis?.deleted ?? false) && (serAxis?.labels ?? true)
-  const names = g.series.map((s) => s.name)
-  const cats = g.series[0]?.cats ?? []
+  const names = g.series.map((s) => cased(s.name, serAxis?.text?.cap))
+  const cats = (g.series[0]?.cats ?? []).map((c) => cased(c, catAxis?.text?.cap))
   const left = showSer ? Math.max(0, highest(names.map((x) => textWidth(x, serT.size, serT.bold)))) + 8 : 0
   const bottom = showCats ? lineHeight(catT.size) + 6 : 0
   if (measure) return { left, right: 0, top: 0, bottom }

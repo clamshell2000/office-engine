@@ -9,6 +9,7 @@ import { cssFont } from '../fonts'
 import { labelsAt, type ChartModel, type ChartSeries, type DataLabels, type Fill, type FillLook, type TextRun } from './chart'
 import { fillPaint, linePaint } from './chart-svg'
 import { formatValue } from './numfmt'
+import { capRuns, cased } from './chart-caps'
 
 const PX = 96 / 72
 
@@ -60,14 +61,14 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
   let lines: (string | Span[])[]
   if (l.rich) {
     const span = (r: TextRun): Span => ({
-      text: ((r.field ? fields[r.field.toUpperCase()]?.() : undefined) ?? r.text).slice(0, MAX_TEXT),
+      text: r.text,
       ...(r.color ? { color: r.color } : {}),
       ...(r.size ? { size: r.size * PX } : {}),
       ...(r.bold !== undefined ? { bold: r.bold } : {}),
       ...(r.font ? { font: cssFont(r.font) } : {}),
     })
     lines = l.rich.flatMap((p): (string | Span[])[] => {
-      const spans = p.map(span)
+      const spans = p.flatMap((r) => capRuns({ ...r, text: ((r.field ? fields[r.field.toUpperCase()]?.() : undefined) ?? r.text).slice(0, MAX_TEXT) }, r.cap ?? l.text?.cap, r.size ?? l.text?.size ?? m.fontSize)).map(span)
       // a line break inside a field or a cell's text starts a line of its own
       return spans.some((x) => x.text.includes('\n')) ? spans.map((x) => x.text).join('').split(/\r?\n/) : [spans]
     })
@@ -80,7 +81,8 @@ export function pointLabel(m: ChartModel, s: ChartSeries, k: number, facts: Poin
     if (l.percent && share !== undefined) parts.push(percent())
     if (l.bubbleSize && s.sizes) parts.push(fields.BUBBLESIZE()!)
     if (!parts.length) return undefined
-    lines = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split(/\r?\n/)
+    const said = parts.map((p) => p.slice(0, MAX_TEXT)).join(l.sep ?? sep).split(/\r?\n/)
+    lines = l.text?.cap === 'small' ? said.map((text) => capRuns<TextRun>({ text }, 'small', l.text!.size ?? m.fontSize).map((r): Span => ({ text: r.text, ...(r.size ? { size: r.size * PX } : {}) }))) : said.map((x) => cased(x, l.text?.cap))
   }
   // (nothing but empty cells)
   if (lines.every((line) => (typeof line === 'string' ? !line : line.every((x) => !x.text)))) return undefined
