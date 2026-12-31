@@ -7,6 +7,7 @@ import { shownBlocks } from '../../core/docx/hidden'
 import { own } from '../../core/dict'
 import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
+import { slantedBy } from '../../core/docx/marks'
 import { wholeLook } from '../../core/docx/scripts'
 import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
 import { plainLine } from '../../core/docx/border-lines'
@@ -433,15 +434,19 @@ class Places {
 /** what a paragraph is made of, as far as Markdown tells looks apart */
 type Seg = { t: 'text'; text: string; b: boolean; i: boolean; s: boolean; code: boolean; va?: 'sup' | 'sub'; href?: string } | { t: 'raw'; md: string; note?: boolean }
 
-/** a heading is in italics by its style (Word's *Heading 4*): they are its look, not emphasis */
-function slanted(p: Paragraph, { marks }: MdCtx): boolean {
+/** which text of a heading is in italics by its style (Word's *Heading 4*): they are its look, not emphasis */
+function slanted(p: Paragraph, { marks }: MdCtx): (s: RunStyle) => boolean {
   // (not said what the styles have: of the style where all of it is)
-  if (!marks) return !p.runs.some((r) => (r.t === 'text' || r.t === 'field' || r.t === 'ref') && !!(r.t === 'field' ? r.result : r.text)?.trim() && !wholeLook(r.s).i)
-  return (own(marks, p.sid) ?? own(marks, '') ?? '').split(' ').includes('i')
+  if (!marks) {
+    const all = !p.runs.some((r) => (r.t === 'text' || r.t === 'field' || r.t === 'ref') && !!(r.t === 'field' ? r.result : r.text)?.trim() && !wholeLook(r.s).i)
+    return () => all
+  }
+  const styled = own(marks, p.sid) ?? own(marks, '') ?? ''
+  return (s) => slantedBy(styled, !!(s.rtl || s.cs))
 }
 
-/** `slanted`: its italics are not written, see there */
-function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx, slanted: boolean): Seg[] {
+/** `slanted`: the text whose italics are not written, see there */
+function segments(runs: Inline[], heading: boolean, maths: string[], { images, cited, places }: MdCtx, slanted?: (s: RunStyle) => boolean): Seg[] {
   const out: Seg[] = []
   /** the mark still to be passed over after a reference written as `[^n]`; '': it is a symbol */
   let mark: string | undefined
@@ -478,7 +483,7 @@ function segments(runs: Inline[], heading: boolean, maths: string[], { images, c
     if (own && text.startsWith(own)) text = text.slice(own.length)
     if (!text) continue
     const look = wholeLook(r.s)
-    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !slanted, s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
+    const seg: Seg = { t: 'text', text, b: !!look.b && !heading, i: !!look.i && !slanted?.(r.s), s: !!r.s.strike, code: !!r.s.font && MONO.test(r.s.font), va: r.s.va, href }
     const last = out[out.length - 1]
     // runs that look alike here are one, however they differ otherwise: no `**a****b**`
     if (last?.t === 'text' && last.b === seg.b && last.i === seg.i && last.s === seg.s && last.code === seg.code && last.va === seg.va && last.href === seg.href) last.text += seg.text
@@ -614,7 +619,7 @@ function mdSegs(segs: Seg[], before = ''): string {
 }
 
 /** `heading`: bold is the heading's own look, not emphasis (`slanted`: so are its italics); `images`: pictures written as ![alt](data:…) */
-const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx, slanted = false) => mdSegs(segments(runs, heading, maths, ctx, slanted))
+const mdInline = (runs: Inline[], heading: boolean, maths: string[], ctx: MdCtx, slanted?: (s: RunStyle) => boolean) => mdSegs(segments(runs, heading, maths, ctx, slanted))
 
 /** the lines of a paragraph or list item, its breaks written so that they read as breaks */
 function mdLines(text: string, indent = ''): string {
@@ -743,7 +748,7 @@ function markdown(blocks: Block[], ctx: MdCtx, saved: boolean): string {
     const b = i.p
     const level = headingOf(b)
     const maths: string[] = []
-    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx, !!level && slanted(b, ctx)))
+    const text = trimBreaks(mdInline(b.runs, !!level, maths, ctx, level ? slanted(b, ctx) : undefined))
     const list = levels.item(b, !level)
     // a numbered heading stays a heading, its number in front as text
     if (list) {

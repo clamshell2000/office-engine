@@ -13,6 +13,10 @@ const STYLES = [
   '<w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>',
   '<w:style w:type="paragraph" w:styleId="H4"><w:name w:val="heading 4"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="3"/></w:pPr><w:rPr><w:i/><w:iCs/></w:rPr></w:style>',
   '<w:style w:type="paragraph" w:styleId="Up4"><w:name w:val="My 4"/><w:basedOn w:val="H4"/><w:rPr><w:i w:val="0"/><w:iCs w:val="0"/></w:rPr></w:style>',
+  // (what is said of Latin text and of complex scripts differs)
+  '<w:style w:type="paragraph" w:styleId="Half4"><w:name w:val="Half 4"/><w:basedOn w:val="H4"/><w:rPr><w:i w:val="0"/></w:rPr></w:style>',
+  '<w:style w:type="paragraph" w:styleId="H2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:iCs/></w:rPr></w:style>',
+  '<w:style w:type="paragraph" w:styleId="H3"><w:name w:val="heading 3"/><w:basedOn w:val="Normal"/><w:pPr><w:outlineLvl w:val="2"/></w:pPr><w:rPr><w:i/></w:rPr></w:style>',
   '<w:style w:type="character" w:styleId="Em"><w:name w:val="Emphasis"/><w:rPr><w:i/></w:rPr></w:style>',
 ].join('')
 const I = '<w:rPr><w:i/></w:rPr>'
@@ -46,6 +50,22 @@ test('italics of the text of a heading are kept, those of its style are its look
     [1, 'By [a character style]'],
     [1, 'un[believ]able'],
   ])
+})
+
+test('a style in italics for one kind of script only', async () => {
+  const AR = '\u0645\u0631\u062d\u0628\u0627'
+  const rtl = (more = '') => `<w:rPr>${more}<w:rtl/></w:rPr>`
+  expect(
+    await down(
+      p('Half4', r('A '), r('name', I)),
+      p('Half4', r('A '), r('name', EM)),
+      p('Half4', r(AR, rtl())),
+      p('H2', r('A '), r('name', I)),
+      p('H2', r(AR, rtl())),
+      p('H3', r('A name')),
+      p('H3', r(`${AR} `, rtl()), r(AR, rtl('<w:iCs/>'))),
+    ),
+  ).toEqual(['#### A *name*', '#### A *name*', `#### ${AR}`, '## A *name*', `## ${AR}`, '### A name', `### ${AR} *${AR}*`])
 })
 
 test('italics put in a heading, and a style changed or chosen while the document is open', async () => {
