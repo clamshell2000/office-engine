@@ -196,7 +196,7 @@ const first = para('one') + P(ins(1, 'two'), `<w:rPr><w:ins ${by(3)}/></w:rPr>`)
 
 for (const [what, x] of [
   ['a table in a table', inTable(inTable(P(T('in ') + ins(2, 'ner'))) + para('x'))],
-  ['a table', inTable(P(T('in ') + ins(2, 'ner')))],
+  ['the columns of a table', `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${para('in')}</w:tc><w:tc><w:tcPr><w:cellIns ${by(2)}/></w:tcPr>${para('new')}</w:tc></w:tr></w:tbl>`],
 ] as const)
   test(`Reject all and Undo at once, then typing in a paragraph it would have taken away, with a change in ${what}: the letters are where they were typed, and Undo takes them out`, async () => {
     const [ann, bob] = await room(first + x + para('end'), 20)
