@@ -40,7 +40,7 @@ import { arraysOf, cutBy, resultsAmong, resultsLeft, wholeArrays, writtenOver, t
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, plainAt, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
+import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, growRanges, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type GrowOp, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -280,7 +280,8 @@ export interface XRec {
 /**
  * What `growTable` made of a table, as content: the rows and the columns it took in (spans of the sheet's: what is
  * inserted among them later is none of them), the calculated column formulas it set, by the sheet's column (null: none),
- * and the names of the columns it got. `cf`: conditional formats grew with it.
+ * and the names of the columns it got. `cf`: conditional formats grew with it; `refs`: ranges over its whole columns
+ * outside of cells did (of names, charts, rules…, see `growRefs`).
  */
 export interface Grown {
   table: string
@@ -289,6 +290,7 @@ export interface Grown {
   calc: [col: number, prev: string | null, next: string | null][]
   names: [col: number, name: string][]
   cf?: boolean
+  refs?: boolean
 }
 
 type Restyle = NonNullable<Change['restyle']>
@@ -2916,6 +2918,61 @@ export class XlsxEditor {
     }
   }
 
+  /**
+   * After the table of `op` took rows in at its end: every range over whole columns of it, in cells of any sheet, names,
+   * charts, rules and what else names cells, ends where the table does now (see `growRanges`). Recorded on `ch`, as
+   * `followColumns` does. Returns the cells whose formula is another one now.
+   */
+  private async growRefs(ch: Change, op: GrowOp): Promise<{ sheet: number; key: number }[]> {
+    const out: { sheet: number; key: number }[] = []
+    const written = new Map(ch.cells.map((c) => [c.key, c]))
+    const others = new Map((ch.others ?? []).map((o) => [`${o.sheet},${o.key}`, o]))
+    const row = String(op.from + 1)
+    await this.allSheets()
+    for (const [sheet, d] of this.wb.sheetsData) {
+      expandShared(d)
+      const name = this.wb.sheets[sheet].name
+      const edits: [number, string, string][] = []
+      for (const [key, f] of d.formulas) {
+        if (!f.includes(row)) continue
+        const g = growRanges(f, op, name, { r: Math.floor(key / MAX_COL), c: key % MAX_COL })
+        if (g !== f) edits.push([key, f, g])
+      }
+      for (const [key, prev, next] of edits) {
+        setFormula(d, key, next)
+        this.formulaTouched = true
+        out.push({ sheet, key })
+        // (a change that holds the sheet whole holds its own formulas)
+        if (sheet === ch.sheet && ch.full) continue
+        const mine = sheet === ch.sheet ? written.get(key) : undefined
+        const other = others.get(`${sheet},${key}`)
+        if (mine) {
+          mine.nextF = next
+          if (mine.next?.[1] === '=' + prev) mine.next = [T_STR, '=' + next, mine.next[2]]
+        } else if (other) other.next = next
+        else (ch.others ??= []).push({ sheet, key, prev, next })
+      }
+      const after = mapValidations(d.validations, (f) => growRanges(f, op, name, undefined, true))
+      if (after.every((v, i) => v === d.validations[i])) continue
+      if (!(sheet === ch.sheet && ch.full)) {
+        const had = ch.rules?.find((v) => v.sheet === sheet)
+        if (had) had.after = after
+        else (ch.rules ??= []).push({ sheet, byRule: true, before: d.validations, after })
+      }
+      setValidations(d, after)
+    }
+    const t: Transform = { kind: 'grow', op }
+    const { parts } = await followParts(this.wb.pkg, t, this.wb.sheets, this.wb.mainPath)
+    addParts(ch, parts)
+    const sections = await followChange(await this.tailsOf(), t, async () => undefined)
+    this.addSections(ch, sections)
+    if (parts.length) this.bookChanged = true
+    if (ch.grown && (parts.length || sections.length)) ch.grown.refs = true
+    // (the names formulas go by are those of the part as it is now)
+    if (parts.some((p) => p.path === this.wb.mainPath)) await this.wb.loadNames()
+    return out
+  }
+
   /** everything that names columns of tables, after they were renamed or went: recorded on `ch` */
   private async followColumns(ch: Change, renames: ColumnRename[], own = ch): Promise<void> {
     this.renameInCells(ch, renames, own)
@@ -3588,8 +3645,13 @@ export class XlsxEditor {
     this.apply(d, ch.cells, 'next')
     this.addSections(ch, cf)
     this.formulaTouched = true
+    const names = this.wb.names
+    const readers = to.r1 > t.r1 ? await this.growRefs(ch, growOf(t, end)) : []
+    const named = this.wb.names !== names
+    if (named && ch.book) ch.book.after = { names: this.wb.names, tables: this.wb.tables, pivots: this.wb.pivots }
+    for (const { sheet: on, key } of named ? [] : readers) this.wb.calc.formulaChanged(on, key)
     this.newStep(ch)
-    return { sheet, range: to, sheetwide: true, layout: this.layout(sheet), recalc: this.recalcResized(tables) }
+    return { sheet, range: to, sheetwide: true, layout: this.layout(sheet), recalc: named ? this.recalcAll() : this.recalcResized(tables, readers) }
   }
 
   /** the workbook's tables and names before and after table `t`'s part reads `xml` */
@@ -3602,11 +3664,12 @@ export class XlsxEditor {
   /**
    * After tables that were `before` took rows or columns in, or gave them back: a recalculation like the one after any
    * edit of cells, of the cells that came in or went out (and of the volatile formulas, whatever those read), plus the
-   * formulas that read what changed of a table. Returns the sheets computed in, the last change's included.
+   * formulas that read what changed of a table, and those of `grew` (see `growRefs`). Returns the sheets computed in, the
+   * last change's included.
    */
-  private recalcResized(before: TableInfo[]): number[] {
+  private recalcResized(before: TableInfo[], grew: { sheet: number; key: number }[] = []): number[] {
     const changed: { sheet: number; key: number }[] = []
-    const readers: { sheet: number; key: number }[] = []
+    const readers = [...grew]
     for (const now of this.wb.tables) {
       const was = before.find((x) => x.part === now.part)
       if (!was || was === now) continue
@@ -3653,7 +3716,10 @@ export class XlsxEditor {
       if (!within(g.rows, r) && !within(g.cols, c)) return true
       return (r <= to.r1 && c <= to.c1) === take
     })
-    if (g.rows.length && to.r1 === t.r1) delete ch.rules
+    if (g.rows.length && to.r1 === t.r1) {
+      delete ch.rules
+      delete ch.others
+    }
     const calcs = calculatedColumns(xml)
     const formulas = new Map<number, string | null>()
     for (const [col, prev, next] of g.calc) {
@@ -3672,10 +3738,25 @@ export class XlsxEditor {
       ch.book = which === 'prev' ? { before: book.after, after: book.before } : book
       ch.grown = g
     }
-    if (g.cf && to.r1 !== t.r1) {
-      const edits = await this.cfResized(ch.sheet, t, t.c1, t.r1 - t.totals, to.r1 - t.totals)
-      if (edits.length) ch.ref = { kind: 'sections', edits: turned(edits, which) }
+    if (to.r1 === t.r1) return
+    const edits = g.cf ? await this.cfResized(ch.sheet, t, t.c1, t.r1 - t.totals, to.r1 - t.totals) : []
+    if (g.refs) {
+      const by: Transform = { kind: 'grow', op: growOf(t, to.r1 - t.totals) }
+      // (on what the growth itself changes, which is not in place yet)
+      const ref: RefChange = { kind: 'sections', edits }
+      const made: Change = { sheet: ch.sheet, cells: [], range: ch.range, ...(next !== xml ? { parts: [{ path: t.part, prev: xml, next }] } : {}) }
+      if (next !== xml) this.wb.pkg.setPart(t.part, next)
+      if (edits.length) this.follow(ref)
+      addParts(made, (await followParts(this.wb.pkg, by, this.wb.sheets, this.wb.mainPath)).parts)
+      edits.push(...(await followChange(await this.tailsOf(), by, async () => undefined)))
+      this.unfollow(ref)
+      for (const p of made.parts ?? []) this.wb.pkg.setPart(p.path, p.prev)
+      if (made.parts) {
+        ch.parts = which === 'prev' ? made.parts.map((p) => ({ path: p.path, prev: p.next, next: p.prev })) : made.parts
+        if (made.parts.some((p) => p.path === this.wb.mainPath)) ch.book = await this.bookAfter(ch.parts, which)
+      }
     }
+    if (edits.length) ch.ref = { kind: 'sections', edits: which === 'prev' ? turned(edits, which).reverse() : edits }
   }
 
   /**
@@ -4444,7 +4525,7 @@ export class XlsxEditor {
       this.wb.tables = b.tables
       this.wb.pivots = b.pivots
       // (a table that only grew or shrank: the formulas that read it are looked up again, see `recalcResized`)
-      if (!ch.grown) this.wb.calc.namesChanged()
+      if (!ch.grown || namesDiffer(ch)) this.wb.calc.namesChanged()
     }
   }
 
@@ -4496,7 +4577,7 @@ export class XlsxEditor {
     if (ch.restyle) this.reshow(d, ch.sheet, ch.restyle.keys)
     if (which === 'next') headed()
     if (ch.lay) applyDelta(d, ch.lay, which)
-    const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
+    const all = ch.full || ch.others?.length || ch.sort || (ch.book && (!ch.grown || namesDiffer(ch))) || ch.follow
     const recalc = all || (this.later?.owed && !this.later.more) ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
       ch.moved ?? (ch.sort ? { kind: 'sort', sheet: this.wb.sheets[ch.sheet].path, range: ch.range } : ch.ref?.kind === 'shift' ? { kind: 'shift', sheet: ch.ref.path, axis: ch.ref.shift.axis, at: ch.ref.shift.at, n: ch.ref.shift.delta, ...(ch.ref.shift.rows ? { rows: ch.ref.shift.rows } : {}) } : undefined)
@@ -5509,6 +5590,22 @@ export class XlsxEditor {
         const ch: Change = { sheet, cells: [], range: all, sheetwide: true, full: { before, after: before }, cm, ref }
         if (edits.length) ch.others = edits.map((e) => ({ sheet: this.indexOf(e.d), key: e.key, prev: e.prev, next: e.next }))
         if (followed.parts.length) ch.parts = followed.parts
+        // the lists of the other sheets that name cells of this one
+        const followLists = () => {
+          for (const o of others) {
+            if (o.d === d || !o.d.validations.length) continue
+            const moved = mapValidations(o.d.validations, (f) => shiftFormula(f, { sheet: name, formulaSheet: o.name, axis, at, delta, rows: d.rowLimit }))
+            if (moved.every((v, i) => v === o.d.validations[i])) continue
+            const had = ch.rules?.find((v) => v.sheet === this.indexOf(o.d))
+            if (had) had.after = moved
+            else (ch.rules ??= []).push({ sheet: this.indexOf(o.d), before: o.d.validations, after: moved })
+            setValidations(o.d, moved)
+          }
+        }
+        // (rows put in right above the totals row of a table are the last of its data: the ranges over its columns take them in)
+        const grows = axis === 'row' && delta > 0 ? book.tables.filter((t) => t.sheet === name && t.totals && t.r1 === at && at > t.r0 + t.headers).map((t) => growOf(t, at + delta - 1)) : []
+        if (grows.length) followLists()
+        for (const g of grows) await this.growRefs(ch, g)
         // tables that are gone leave their sheet, and what named them, or a column deleted, reads #REF!
         const ids = new Set(followed.removed.filter((x) => x.path === this.wb.sheets[sheet].path).map((x) => x.id))
         if (ids.size) this.addSections(ch, dropTableParts(this.tailEntry(this.wb.sheets[sheet], await this.tailOf(this.wb.sheets[sheet].path)), ids))
@@ -5523,16 +5620,7 @@ export class XlsxEditor {
         }
         const recalc = this.recalcAll()
         ch.full!.after = snapshot(d)
-        // the lists of the other sheets that name cells of this one
-        for (const o of others) {
-          if (o.d === d || !o.d.validations.length) continue
-          const moved = mapValidations(o.d.validations, (f) => shiftFormula(f, { sheet: name, formulaSheet: o.name, axis, at, delta, rows: d.rowLimit }))
-          if (moved.every((v, i) => v === o.d.validations[i])) continue
-          const had = ch.rules?.find((v) => v.sheet === this.indexOf(o.d))
-          if (had) had.after = moved
-          else (ch.rules ??= []).push({ sheet: this.indexOf(o.d), before: o.d.validations, after: moved })
-          setValidations(o.d, moved)
-        }
+        if (!grows.length) followLists()
         // what the other sheets keep after their rows (conditional formats, links…) may name the cells that moved: they are written again,
         // with the rows / columns of this one counted (`followTail`)
         for (const o of others) if (o.d !== d) await this.markIfNames(o.d, name)
@@ -5541,7 +5629,7 @@ export class XlsxEditor {
         }
         this.newStep(ch)
         await this.relink(sheet, ch, unlink)
-        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc, relocated: { kind: 'shift', sheet: this.wb.sheets[sheet].path, axis, at, n: delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}) }, ...(kept === undefined ? {} : { keptRow: true }) }
+        return { sheet, range: all, sheetwide: true, layout: this.layout(sheet), recalc, relocated: { kind: 'shift', sheet: this.wb.sheets[sheet].path, axis, at, n: delta, ...(d.rowLimit > MAX_ROWS ? { rows: d.rowLimit } : {}) }, ...(kept === undefined ? {} : { keptRow: true }), ...(grows.length ? { grows } : {}) }
       }
       case 'merge':
       case 'unmerge': {
@@ -8395,6 +8483,12 @@ function xText(s: string): string {
 
 /** whether all of `g` is in `outer` */
 const holdsRange = (outer: Range, g: Range) => g.r0 >= outer.r0 && g.r1 <= outer.r1 && g.c0 >= outer.c0 && g.c1 <= outer.c1
+
+/** a table whose data goes down to `to` now: what the ranges over its columns are told by */
+const growOf = (t: TableInfo, to: number): GrowOp => ({ sheet: t.sheet, r0: t.r0, first: t.r0 + t.headers, c0: t.c0, c1: t.c1, from: t.r1 - t.totals, to })
+
+/** whether defined names are others after a change than before it */
+const namesDiffer = (ch: Change) => !!ch.book && ch.book.before.names !== ch.book.after.names
 
 /** whether `g` is over columns of `t` (to `c1`) only and covers its data rows down to `end` */
 function covers(g: Range, t: TableInfo, c1: number, end: number): boolean {
