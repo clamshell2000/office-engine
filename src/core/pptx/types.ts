@@ -4,6 +4,23 @@ import type { GeomDef, GeomPath } from './geometry'
 /** Geometry in px (96 dpi, EMU/9525); font sizes in pt. */
 
 /**
+ * A gradient as the file gives it (`a:gradFill`). What is painted of it is worked out in one place, for the screen and for
+ * pages (gradient.ts).
+ */
+export interface Gradient {
+  /** the colors (`#rrggbb` or `rgba()`), each at its place, 0-1, in order */
+  stops: { at: number; c: string }[]
+  /** a straight one: the way it runs, degrees clockwise from left to right (absent: from left to right) */
+  ang?: number
+  /**
+   * One around a place: the first color is in the rectangle that lies `to` in from the left, top, right and bottom
+   * (fractions of the box; it may be a point, and outside), the last is reached at the corners of the box, or of the
+   * rectangle `tile` in from its sides. `rect`: along the four sides instead of in circles (`shape` is drawn in circles)
+   */
+  path?: { kind: 'circle' | 'rect' | 'shape'; to: [number, number, number, number]; tile?: [number, number, number, number] }
+}
+
+/**
  * `under`: the fill is the slide's background and spans the slide, not the shape: what of it lies under the shape shows
  * (a shape of *Slide background fill*, `useBgFill`)
  */
@@ -12,12 +29,7 @@ export type Fill = FillPaint & { under?: true }
 type FillPaint =
   /** `patt`: a pattern fill, `c` its foreground (what a renderer without patterns paints) */
   | { t: 'solid'; c: string; patt?: { prst: string; bg: string } }
-  /**
-   * `rect`: a gradient along the four sides (`a:path path="rect"`), from the rectangle that lies this far in from the
-   * left, top, right and bottom (fractions of the box). CSS has no such gradient: `css` is the round one with its
-   * colors and centre, and both renderers draw the sides themselves (`rectGradient`)
-   */
-  | { t: 'grad'; css: string; rect?: [number, number, number, number] }
+  | { t: 'grad'; grad: Gradient }
   /**
    * `tiling`: how a tiled picture is laid (`tile` set): offset px, scale 0-1, mirroring, the corner it starts from;
    * `at`: where a stretched picture lies when not exactly over the box, in fractions of it (see `stretched`);
@@ -54,7 +66,9 @@ export interface Tiling {
 export type EndSize = 'sm' | 'med' | 'lg'
 
 export interface Stroke {
+  /** its color; of a gradient the first: what is drawn where a line can have one color only (the lines of a table) */
   c: string
+  grad?: Gradient
   w: number
   /** dash and gap lengths, px, one after the other, as the file says them (with the caps in the dashes: `dashArray`) */
   dash?: string
@@ -135,12 +149,12 @@ export interface TRun {
   u?: boolean
   strike?: boolean
   color?: string
-  /** the outline of the characters: its width in px and its color */
-  line?: { w: number; c: string }
+  /** the outline of the characters: its width in px and its color (of a gradient the first) */
+  line?: { w: number; c: string; grad?: Gradient }
   /** the characters have no fill (`a:noFill`): their outline, if any, is all that is drawn of them */
   hollow?: true
-  /** a gradient over the characters, as a fill's `css`; `color` is its first stop */
-  grad?: string
+  /** a gradient over the characters; `color` is its first stop */
+  grad?: Gradient
   /** the color of the underline, where it is not the text's */
   uColor?: string
   font?: string

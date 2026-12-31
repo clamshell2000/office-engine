@@ -14,6 +14,12 @@ const COMPOUND: Record<string, [w: number, off: number][]> = Object.assign(Objec
   tri: [[1 / 6, 5 / 12], [1 / 3, 0], [1 / 6, -5 / 12]],
 })
 
+/**
+ * What the gradient of the line `s` of a `w` × `h` box spans: the box with the line on it, which reaches `out` past its
+ * sides (half of the line on an outline)
+ */
+export const lineArea = (s: Stroke, w: number, h: number, out = s.w / 2) => ({ x: -out, y: -out, w: w + 2 * out, h: h + 2 * out })
+
 export const isCompound = (cmpd: string | undefined): boolean => !!cmpd && cmpd in COMPOUND
 
 type Pt = { x: number; y: number }

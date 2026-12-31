@@ -36,6 +36,8 @@ export interface RunStyle {
   highlight?: Rgba
   /** an outline of the characters; with `hollow` it is all that is drawn of them */
   outline?: { color: Rgba; width: number }
+  /** a gradient the outline is drawn with, over the same box as `gradient` */
+  outlineGradient?: RunStyle['gradient']
   hollow?: boolean
   /** a gradient over the characters, spanning the box it is given: that of the run's part of a line */
   gradient?: (box: { x: number; y: number; w: number; h: number }) => Extract<Paint, { t: 'linear' | 'radial' }> | null
@@ -671,8 +673,14 @@ function emit(items: DrawItem[], r: Measured, a: number, b: number, x: number, b
     if (st.highlight) items.splice(mark, 0, { t: 'path', d: rectPath(startX, top, w, h), fill: { t: 'color', color: st.highlight } })
     // the lines a browser draws: under the baseline by a tenth of the size, through it at a third
     const thick = Math.max(0.5, r.size / 15)
-    const paint = !st.hollow && st.gradient?.({ x: startX, y: top, w, h })
-    if (paint) for (let i = mark; i < items.length; i++) if (items[i].t === 'text') items[i] = { ...(items[i] as Extract<DrawItem, { t: 'text' }>), paint }
+    const box = { x: startX, y: top, w, h }
+    const paint = !st.hollow && st.gradient?.(box)
+    const edge = st.outline && st.outlineGradient?.(box)
+    if (paint || edge)
+      for (let i = mark; i < items.length; i++) {
+        const it = items[i]
+        if (it.t === 'text') items[i] = { ...it, ...(paint ? { paint } : {}), ...(edge && it.outline ? { outline: { ...it.outline, paint: edge } } : {}) }
+      }
     if (st.underline) items.push(...underline(st, startX, y + r.size * 0.1, w, thick))
     if (st.strike) items.push({ t: 'path', d: rectPath(startX, y - r.size * 0.3, w, thick), fill: { t: 'color', color: st.color } })
     if (st.dest) items.push({ t: 'link', x: startX, y: top, w, h, url: '', dest: st.dest })

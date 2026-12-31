@@ -1,3 +1,4 @@
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import type { DocComment } from '../src/core/comments'
@@ -431,7 +432,7 @@ describe('OpenDocument presentation conversion', () => {
     })
     const { slides, part } = await open(xml)
     expect(slides[0].bg).toMatchObject({ t: 'grad' })
-    expect((slides[0].bg as { css: string }).css).toContain('#000080 0%')
+    expect(said(slides[0].bg)).toContain('#000080 0%')
     const s1 = shapes(slides[0])
     expect(s1[0]).toMatchObject({ fill: { t: 'solid', c: '#123456' } })
     expect(s1.map(textOf).filter(Boolean)).toEqual(['March 2026', 'Quarterly review', '#1'])
