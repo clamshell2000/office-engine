@@ -135,6 +135,11 @@ describe('math', () => {
     expect(ev('SUMX2PY2({2,3,9,1,8,7,5},{6,5,11,7,5,4,4})')).toBe(521)
     expect(ev('SUMXMY2({2,3,9,1,8,7,5},{6,5,11,7,5,4,4})')).toBe(79)
     expect(ev('SUMXMY2({1,2},{1,2,3})')).toEqual(E('#N/A'))
+    // numbers in both that never meet are a sum of nothing; no number at all in one of them is none
+    expect(ev('SUMXMY2({"a",1},{1,"b"})')).toBe(0)
+    expect(ev('SUMXMY2({"a","b"},{1,2})')).toEqual(E('#DIV/0!'))
+    expect(ev('SUMX2PY2({1,2},{"a","b"})')).toEqual(E('#DIV/0!'))
+    expect(ev('SUMX2MY2({1,#DIV/0!},{#N/A,1})')).toEqual(E('#DIV/0!'))
     near('SERIESSUM(PI()/4,0,2,{1,-0.5,0.041666667,-0.001388889})', 0.707103, 5)
     near('PERCENTOF(C2:C3,C2:C5)', 320 / 550)
     expect(ev('COUNTUNIQUE(1,1,2,"a","b","a")')).toBe(4)

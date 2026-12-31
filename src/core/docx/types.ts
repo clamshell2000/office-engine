@@ -1084,6 +1084,8 @@ export interface DocxMeta {
   styles?: StyleInfo[]
   /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */
   marks?: Record<string, string>
+  /** the style *List Paragraph* of the document, by its id: what Word gives an item and takes from it with its number */
+  listPara?: string
   header?: Block[]
   footer?: Block[]
   firstHeader?: Block[]

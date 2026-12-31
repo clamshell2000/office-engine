@@ -1,5 +1,5 @@
 /** Descriptive statistics and regression. */
-import { A, type Ev, type FnDef, INF, below, flat, grid, lift, nums, sortedNums, sum, variance, visit } from './fn'
+import { A, type Ev, type FnDef, INF, below, flat, grid, lift, mean, nums, sortedNums, sum, total, variance, visit } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, maxOf, minOf, num, type Val } from './values'
 
@@ -8,9 +8,8 @@ import { ArrayV, bool, maxOf, minOf, num, type Val } from './values'
 /** mean; the callers have checked for emptiness */
 const avg = (xs: number[]) => sum(xs) / xs.length
 
-/** Sum of squared deviations, centred on the mean (two passes keep it exact for near-constant data). */
-function devSq(xs: number[]): number {
-  const m = avg(xs)
+/** Sum of squared deviations, centred on the mean `m` (two passes keep it exact for near-constant data). */
+function devSq(xs: number[], m = avg(xs)): number {
   let ss = 0
   for (const x of xs) ss += (x - m) * (x - m)
   return ss
@@ -36,10 +35,12 @@ function numsA(args: Val[], ev: Ev): number[] {
 }
 
 /** Pairs of numbers from two data arrays: same number of points, a pair with a non-number is dropped. */
-function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
+export function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
   const p = flat(grid(a, ev))
   const q = flat(grid(b, ev))
   if (p.length !== q.length) throw ERR.NA
+  // (one cell against one, and one of them empty)
+  if (p.length === 1 && (p[0] === null || q[0] === null)) throw ERR.VALUE
   const xs: number[] = []
   const ys: number[] = []
   for (let i = 0; i < p.length; i++) {
@@ -81,10 +82,10 @@ function moments(xs: number[], ys: number[]): Moments {
   return { n, mx, my, sxx, syy, sxy }
 }
 
-/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no data points at all is #N/A. */
+/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no pair of numbers at all is #DIV/0!. */
 function paired(a: Val[], ev: Ev): Moments {
   const [ys, xs] = pairs(a[0], a[1], ev)
-  if (!ys.length) throw ERR.NA
+  if (!ys.length) throw ERR.DIV0
   return moments(xs, ys)
 }
 
@@ -111,8 +112,9 @@ const kArg = (a: Val[], ev: Ev) => num(ev.scalar(a[1]))
 
 function quartile(a: Val[], ev: Ev, exclusive: boolean): number {
   const xs = sortedNums(a[0], ev)
-  const q = Math.trunc(num(ev.scalar(a[1])))
-  if (q < 0 || q > 4) throw ERR.NUM
+  const k = num(ev.scalar(a[1]))
+  const q = Math.trunc(k)
+  if (k < 0 || q > 4) throw ERR.NUM
   return exclusive ? percentExc(xs, q / 4) : percentInc(xs, q / 4)
 }
 
@@ -499,13 +501,12 @@ export const DESCRIBE: Record<string, FnDef> = {
   AVEDEV: A(1, INF, (a, ev) => {
     const xs = nums(a, ev)
     if (!xs.length) throw ERR.NUM
-    const m = avg(xs)
+    const m = mean(xs, total)
     return avg(xs.map((x) => Math.abs(x - m)))
   }),
   AVERAGEA: A(1, INF, (a, ev) => {
     const xs = numsA(a, ev)
-    if (!xs.length) throw ERR.DIV0
-    return avg(xs)
+    return mean(xs, total)
   }),
   'AVERAGE.WEIGHTED': A(2, INF, weighted),
   CORREL: A(2, 2, correl),
@@ -521,7 +522,7 @@ export const DESCRIBE: Record<string, FnDef> = {
   DEVSQ: A(1, INF, (a, ev) => {
     const xs = nums(a, ev)
     if (!xs.length) throw ERR.NUM
-    return devSq(xs)
+    return devSq(xs, mean(xs, total))
   }),
   SLOPE: A(2, 2, (a, ev) => {
     const m = paired(a, ev)

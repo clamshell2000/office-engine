@@ -421,6 +421,8 @@ export class Calc {
   private running = new Map<number, Map<number, Run[]>>()
   /** a recalculation is on: nothing is kept outside one (an edit between two readings would not be noticed) */
   private passing = false
+  /** the records chosen for the database functions of a recalculation (see `CellProvider.chosen`) */
+  private chosen = new Map<string, Value[][]>()
   /** a clock of the values stored in this pass, and when one was last stored in a column (sheet * MAX_COL + column) */
   private clock = 0
   private stored = new Map<number, number>()
@@ -1425,6 +1427,7 @@ export class Calc {
     this.wide.clear()
     this.runs.clear()
     this.running.clear()
+    this.chosen.clear()
     this.wideCells = 0
   }
 
@@ -1566,6 +1569,14 @@ export class Calc {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
         return d ? formulaAt(d, r * MAX_COL + c) : undefined
       },
+      parsed: (sheetName, r, c) => {
+        const s = this.sheetIndex(sheetName, this.cur)
+        const d = this.wb.sheetsData.get(s)
+        const key = r * MAX_COL + c
+        const ast = d?.formulas.has(key) ? this.ast(s, key) : null
+        return ast ? { ast, legacy: !d!.dynamic.has(key) && !this.arrayAt(s, key) } : undefined
+      },
+      chosen: () => (this.passing ? this.chosen : undefined),
       formulaHidden: (sheetName, r, c) => {
         const d = this.wb.sheetsData.get(this.sheetIndex(sheetName, this.cur))
         return !!d && this.wb.hides(d, r * MAX_COL + c)
@@ -2896,6 +2907,7 @@ export class Calc {
     }
     const provider: CellProvider = {
       ...base,
+      chosen: undefined,
       // (as far as there is something now, see `endOf`; an input cell may be past that)
       bounds: (name) => {
         const s = this.sheetIndex(name, this.cur)
@@ -3138,6 +3150,7 @@ export class Calc {
     }
     return {
       ...p,
+      chosen: undefined,
       value: (on, r, c) => seen(p.value(on, r, c), on, r, c, r, c),
       read: (on, r0, c0, r1, c1, cb) => seen(p.read!(on, r0, c0, r1, c1, cb), on, r0, c0, r1, c1),
       block: (on, r0, c0, r1, c1, whole) => seen(p.block!(on, r0, c0, r1, c1, whole), on, r0, c0, r1, c1),

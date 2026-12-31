@@ -1,7 +1,7 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
 import { A, INF, L, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, valueEq, type Val } from './values'
+import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, valueEq, whole, type Val } from './values'
 
 /** cells an array made from nothing may have (SEQUENCE, MAKEARRAY, EXPAND…): past it #NUM!, not a tab out of memory */
 const MAX_CELLS = 10_000_000
@@ -25,7 +25,7 @@ function one(v: Val, ev: Ev): Value {
 const given = (a: Val[], i: number) => a.length > i && a[i] !== null
 
 /** whole number argument `i`, or `def` when it is left out */
-function whole(a: Val[], i: number, ev: Ev, def: number): number {
+function cut(a: Val[], i: number, ev: Ev, def: number): number {
   return given(a, i) ? Math.trunc(num(one(a[i], ev))) : def
 }
 
@@ -76,7 +76,7 @@ function sortRows(d: Grid, keys: { by: Value[]; dir: number }[]): Grid {
 }
 
 const direction = (v: Value) => {
-  const n = Math.trunc(num(v))
+  const n = whole(v)
   if (n !== 1 && n !== -1) throw ERR.VALUE
   return n
 }
@@ -91,7 +91,7 @@ function sort(a: Val[], ev: Ev): Val {
   let d = grid(a[0], ev)
   const byCol = flag(a, 3, ev)
   if (byCol) d = transpose(d)
-  const idx = given(a, 1) ? list(a[1], ev).map((v) => Math.trunc(num(v))) : [1]
+  const idx = given(a, 1) ? list(a[1], ev).map(whole) : [1]
   const dirs = given(a, 2) ? list(a[2], ev).map(direction) : [1]
   if (dirs.length !== 1 && dirs.length !== idx.length) throw ERR.VALUE
   const keys = idx.map((k, i) => {
@@ -198,8 +198,8 @@ function span(n: number, k: number | undefined, drop: boolean): [number, number]
 
 function takeDrop(a: Val[], ev: Ev, drop: boolean): Val {
   const d = grid(a[0], ev)
-  const [r0, r1] = span(d.length, given(a, 1) ? whole(a, 1, ev, 0) : undefined, drop)
-  const [c0, c1] = span(d[0].length, given(a, 2) ? whole(a, 2, ev, 0) : undefined, drop)
+  const [r0, r1] = span(d.length, given(a, 1) ? cut(a, 1, ev, 0) : undefined, drop)
+  const [c0, c1] = span(d[0].length, given(a, 2) ? cut(a, 2, ev, 0) : undefined, drop)
   if (r1 <= r0 || c1 <= c0) throw ERR.CALC
   const src = a[0]
   // of a range, a range: what takes a reference (OFFSET, ROW…) still can
@@ -219,7 +219,7 @@ function stack(a: Val[], ev: Ev, vertical: boolean): Val {
 /** TOCOL / TOROW: the values one after another (`ignore` 1: not the empty ones, 2: not the errors, 3: neither) */
 function flatten(a: Val[], ev: Ev): Value[] {
   const d = grid(a[0], ev)
-  const ignore = whole(a, 1, ev, 0)
+  const ignore = cut(a, 1, ev, 0)
   if (ignore < 0 || ignore > 3) throw ERR.VALUE
   const src = flag(a, 2, ev) ? transpose(d) : d
   const res: Value[] = []
@@ -237,7 +237,7 @@ function wrap(a: Val[], ev: Ev, byRows: boolean): Val {
   const d = grid(a[0], ev)
   if (d.length > 1 && d[0].length > 1) throw ERR.VALUE
   const xs = d.length === 1 ? d[0] : d.map((r) => r[0])
-  const n = whole(a, 1, ev, 0)
+  const n = cut(a, 1, ev, 0)
   if (n < 1) throw ERR.NUM
   const pad: Value = a.length > 2 ? ev.scalar(a[2]) : ERR.NA
   // (a vector shorter than a line is one line, as long as it is)
@@ -253,8 +253,8 @@ function wrap(a: Val[], ev: Ev, byRows: boolean): Val {
 
 function expand(a: Val[], ev: Ev): Val {
   const d = grid(a[0], ev)
-  const h = given(a, 1) ? whole(a, 1, ev, 0) : d.length
-  const w = given(a, 2) ? whole(a, 2, ev, 0) : d[0].length
+  const h = given(a, 1) ? cut(a, 1, ev, 0) : d.length
+  const w = given(a, 2) ? cut(a, 2, ev, 0) : d[0].length
   if (h < d.length || w < d[0].length) throw ERR.VALUE
   sized(h, w)
   const pad: Value = a.length > 3 ? ev.scalar(a[3]) : ERR.NA
@@ -264,8 +264,8 @@ function expand(a: Val[], ev: Ev): Val {
 function trimRange(a: Val[], ev: Ev): Val {
   const src = a[0]
   const d = grid(src, ev)
-  const rows = whole(a, 1, ev, 3)
-  const cols = whole(a, 2, ev, 3)
+  const rows = cut(a, 1, ev, 3)
+  const cols = cut(a, 2, ev, 3)
   if (rows < 0 || rows > 3 || cols < 0 || cols > 3) throw ERR.VALUE
   const emptyRow = (i: number) => d[i].every((v) => v === null)
   const emptyCol = (j: number) => d.every((row) => row[j] === null)
@@ -437,7 +437,7 @@ function inverse(src: number[][]): number[][] {
 /** the headers an argument has: 0 none, 1 yes (not shown), 2 none (made up), 3 yes (shown); left out: yes when the values start with a text over a number */
 function headerMode(a: Val[], i: number, ev: Ev, values: Grid): { has: boolean; show: boolean } {
   if (given(a, i)) {
-    const n = whole(a, i, ev, 0)
+    const n = cut(a, i, ev, 0)
     if (n < 0 || n > 3) throw ERR.VALUE
     return { has: n === 1 || n === 3, show: n >= 2 }
   }
@@ -509,7 +509,7 @@ function groupBy(a: Val[], ev: Ev): Val {
   const fields = split(a[0], ev, mode.has)
   const values = split(a[1], ev, mode.has)
   if (fields.body.length !== values.body.length) throw ERR.VALUE
-  const depth = given(a, 4) ? whole(a, 4, ev, 0) : 1
+  const depth = given(a, 4) ? cut(a, 4, ev, 0) : 1
   if (depth < -2 || depth > 2) throw ERR.VALUE
   const nf = fields.body[0]?.length ?? 0
   const nv = values.body[0]?.length ?? 0
@@ -553,8 +553,8 @@ function pivotBy(a: Val[], ev: Ev): Val {
   const n = values.body.length
   if (rf.body.length !== n || cf.body.length !== n) throw ERR.VALUE
   if ((values.body[0]?.length ?? 0) !== 1) throw ERR.VALUE
-  const rowDepth = given(a, 5) ? whole(a, 5, ev, 0) : 1
-  const colDepth = given(a, 7) ? whole(a, 7, ev, 0) : 1
+  const rowDepth = given(a, 5) ? cut(a, 5, ev, 0) : 1
+  const colDepth = given(a, 7) ? cut(a, 7, ev, 0) : 1
   const rows = included(a, 9, ev, n, mode.has)
   const nr = rf.body[0]?.length ?? 0
   const nc = cf.body[0]?.length ?? 0
@@ -595,8 +595,8 @@ function pivotBy(a: Val[], ev: Ev): Val {
 
 export const ARRAY: Record<string, FnDef> = {
   SEQUENCE: A(1, 4, (a, ev) => {
-    const h = whole(a, 0, ev, 1)
-    const w = whole(a, 1, ev, 1)
+    const h = given(a, 0) ? whole(one(a[0], ev)) : 1
+    const w = given(a, 1) ? whole(one(a[1], ev)) : 1
     const start = given(a, 2) ? num(one(a[2], ev)) : 1
     const step = given(a, 3) ? num(one(a[3], ev)) : 1
     if (h < 0 || w < 0) throw ERR.VALUE
@@ -604,8 +604,8 @@ export const ARRAY: Record<string, FnDef> = {
     return out(Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j) => start + step * (i * w + j))))
   }),
   RANDARRAY: A(0, 5, (a, ev) => {
-    const h = whole(a, 0, ev, 1)
-    const w = whole(a, 1, ev, 1)
+    const h = given(a, 0) ? whole(one(a[0], ev)) : 1
+    const w = given(a, 1) ? whole(one(a[1], ev)) : 1
     const lo = given(a, 2) ? num(one(a[2], ev)) : 0
     const hi = given(a, 3) ? num(one(a[3], ev)) : 1
     const int = flag(a, 4, ev)
@@ -650,8 +650,8 @@ export const ARRAY: Record<string, FnDef> = {
   BYROW: A(2, 2, (a, ev) => byLine(a, ev, true)),
   BYCOL: A(2, 2, (a, ev) => byLine(a, ev, false)),
   MAKEARRAY: A(3, 3, (a, ev) => {
-    const h = whole(a, 0, ev, 0)
-    const w = whole(a, 1, ev, 0)
+    const h = cut(a, 0, ev, 0)
+    const w = cut(a, 1, ev, 0)
     const f = fn(a[2])
     if (h < 1 || w < 1) throw ERR.VALUE
     sized(h, w)
@@ -691,15 +691,15 @@ export const ARRAY: Record<string, FnDef> = {
   FLATTEN: A(1, INF, (a, ev) => out(a.flatMap((x) => grid(x, ev).flat()).map((v) => [v]))),
   ARRAY_CONSTRAIN: A(3, 3, (a, ev) => {
     const d = grid(a[0], ev)
-    const h = whole(a, 1, ev, 0)
-    const w = whole(a, 2, ev, 0)
+    const h = cut(a, 1, ev, 0)
+    const w = cut(a, 2, ev, 0)
     if (h < 1 || w < 1) throw ERR.VALUE
     return out(d.slice(0, h).map((row) => row.slice(0, w)))
   }),
   SORTN: A(1, INF, (a, ev) => {
     const d = grid(a[0], ev)
-    const n = whole(a, 1, ev, 1)
-    const ties = whole(a, 2, ev, 0)
+    const n = cut(a, 1, ev, 1)
+    const ties = cut(a, 2, ev, 0)
     if (n < 0 || ties < 0 || ties > 3) throw ERR.VALUE
     const keys: { by: Value[]; dir: number }[] = []
     for (let i = 3; i < a.length; i += 2) {

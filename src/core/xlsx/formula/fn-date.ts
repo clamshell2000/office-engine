@@ -3,7 +3,7 @@ import { dateToSerial, daysInMonth, getDate1904, parseDateText, serialSeconds, s
 import { days360, yearfrac } from './daycount'
 import { A, opt, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { bool, num, RangeV, str, UnionV, type Val } from './values'
+import { bool, num, RangeV, str, UnionV, whole, type Val } from './values'
 
 /** 31/12/9999: past it Excel has no date (a code like 20240115 is not one) */
 const MAX_SERIAL = 2958466
@@ -98,15 +98,15 @@ export const DATE: Record<string, FnDef> = {
   TODAY: A(0, 0, (_a, ev) => Math.floor(dateToSerial(ev.now()))),
   NOW: A(0, 0, (_a, ev) => dateToSerial(ev.now())),
   DATE: S(3, 3, ([y, m, d]) => {
-    let yy = Math.trunc(num(y))
+    let yy = whole(y)
     if (yy >= 0 && yy < 1900) yy += 1900
     if (yy < 0 || yy > 9999) throw ERR.NUM
-    const s = ymdToSerial(yy, Math.trunc(num(m)), Math.trunc(num(d)))
+    const s = ymdToSerial(yy, whole(m), whole(d))
     if (s < 0 || s > lastDay()) throw ERR.NUM
     return s
   }),
   TIME: S(3, 3, ([h, m, s]) => {
-    const t = Math.trunc(num(h)) * 3600 + Math.trunc(num(m)) * 60 + Math.trunc(num(s))
+    const t = whole(h) * 3600 + whole(m) * 60 + whole(s)
     if (t < 0) throw ERR.NUM
     return (t % 86400) / 86400
   }),
@@ -118,7 +118,7 @@ export const DATE: Record<string, FnDef> = {
   SECOND: S(1, 1, ([x]) => serialSeconds(serial(x)) % 60),
   WEEKDAY: S(1, 2, (a) => {
     const dow = serialToYmd(shownDay(a[0])).dow
-    const spec = WEEKDAY_START[Math.trunc(opt(a, 1, 1))]
+    const spec = WEEKDAY_START[a.length > 1 ? whole(a[1]) : 1]
     if (!spec) throw ERR.NUM
     return ((dow - spec[0] + 7) % 7) + spec[1]
   }),
@@ -163,7 +163,7 @@ export const DATE: Record<string, FnDef> = {
     if (n === null) throw ERR.VALUE
     return n - Math.floor(n)
   }),
-  DAYS360: S(2, 3, (a) => days360(day(a[0]), day(a[1]), a.length > 2 && bool(a[2]))),
+  DAYS360: S(2, 3, (a) => days360(shownDay(a[0]), shownDay(a[1]), a.length > 2 && bool(a[2]))),
   YEARFRAC: S(2, 3, (a) => {
     const basis = Math.trunc(opt(a, 2, 0))
     if (basis < 0 || basis > 4) throw ERR.NUM

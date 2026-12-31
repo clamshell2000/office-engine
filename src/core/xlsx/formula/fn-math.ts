@@ -1,8 +1,8 @@
 /** Math functions. */
-import { A, eachNum, INF, opt, S, visit, type Ev, type FnDef } from './fn'
+import { A, eachNum, INF, nums, opt, S, total, visit, type Ev, type FnDef } from './fn'
 import { roundHalf } from './format'
 import { ERR, FormulaError, type Value } from './types'
-import { int, num, str, toNum, type Val } from './values'
+import { decimals, int, num, str, toNum, whole, type Val } from './values'
 
 /** Remove binary noise (15 significant digits). */
 const clean = (x: number) => Number(x.toPrecision(15))
@@ -55,16 +55,26 @@ function intArgs(args: Val[], ev: Ev): number[] {
 
 export const MATH: Record<string, FnDef> = {
   ABS: S(1, 1, ([x]) => Math.abs(num(x))),
-  ROUND: S(2, 2, ([x, d]) => roundHalf(num(x), int(d))),
+  ROUND: S(2, 2, ([x, d]) => roundHalf(num(x), decimals(num(d)))),
   ROUNDUP: S(2, 2, ([x, d]) => roundDir(num(x), int(d), true)),
   ROUNDDOWN: S(2, 2, ([x, d]) => roundDir(num(x), int(d), false)),
   TRUNC: S(1, 2, (a) => roundDir(num(a[0]), Math.trunc(opt(a, 1, 0)), false)),
-  INT: S(1, 1, ([x]) => Math.floor(num(x))),
+  // (0.29*100 is 28.999999999999996 in binary, and 29 to 15 digits; from 1E+15 on 15 digits say less than the number)
+  INT: S(1, 1, ([x]) => {
+    const n = num(x)
+    return Math.floor(Number.isInteger(n) || Math.abs(n) >= 1e15 ? n : clean(n))
+  }),
   MOD: S(2, 2, ([x, y]) => {
     const n = num(x)
     const d = num(y)
     if (d === 0) throw ERR.DIV0
-    return clean(n - d * Math.floor(n / d))
+    // (a divisor that goes in so many times is too small for Excel)
+    if (Math.abs(n / d) >= 1125900000000) throw ERR.NUM
+    // the remainder as it is, with nothing rounded, and of the sign of the divisor
+    const r = n % d
+    if (r === 0) return 0
+    if (r < 0 === d < 0) return r
+    return r + d === d ? 0 : r + d
   }),
   POWER: S(2, 2, ([x, y]) => {
     const b = num(x)
@@ -136,22 +146,21 @@ export const MATH: Record<string, FnDef> = {
     return lo + Math.floor(Math.random() * (hi - lo + 1))
   }),
   FACT: S(1, 1, ([x]) => {
-    const v = num(x)
+    const v = whole(x)
     // 171! is past what a number holds: no need to count up to it (nor to 1E15)
     if (v < 0 || v >= 171) throw ERR.NUM
-    const n = Math.trunc(v)
     let r = 1
-    for (let i = 2; i <= n; i++) r *= i
+    for (let i = 2; i <= v; i++) r *= i
     return finite(r)
   }),
   EVEN: S(1, 1, ([x]) => {
     const n = num(x)
-    const v = Math.ceil(clean(Math.abs(n) / 2)) * 2
+    const v = Math.ceil(Math.abs(n) / 2) * 2
     return n < 0 ? -v : v
   }),
   ODD: S(1, 1, ([x]) => {
     const n = num(x)
-    let v = Math.ceil(clean(Math.abs(n)))
+    let v = Math.ceil(Math.abs(n))
     if (v % 2 === 0) v++
     return n < 0 ? -v : v
   }),
@@ -220,7 +229,8 @@ export const MATH: Record<string, FnDef> = {
     const n = num(x)
     const d = num(y)
     if (d === 0) throw ERR.DIV0
-    return Math.trunc(clean(n / d))
+    // (cut off as it is, unlike INT(n / d): QUOTIENT(0.3, 0.1) is 2)
+    return Math.trunc(n / d)
   }),
   // up toward +∞ / down toward -∞, whatever the signs
   'CEILING.PRECISE': S(1, 2, (a) => precise(num(a[0]), opt(a, 1, 1), true)),
@@ -319,10 +329,8 @@ export const MATH: Record<string, FnDef> = {
   }),
   // the part a subset is of the whole
   PERCENTOF: A(2, 2, (a, ev) => {
-    let part = 0
-    let all = 0
-    eachNum([a[0]], ev, (n) => (part += n))
-    eachNum([a[1]], ev, (n) => (all += n))
+    const part = total(nums([a[0]], ev))
+    const all = total(nums([a[1]], ev))
     if (all === 0) throw ERR.DIV0
     return part / all
   }),
@@ -375,11 +383,17 @@ function pairs(a: Val[], ev: Ev, f: (x: number, y: number) => number): number {
   if (x.length * x[0].length !== y.length * y[0].length) throw ERR.NA
   const xs = x.length === 1 ? x[0] : x.flat()
   const ys = y.length === 1 ? y[0] : y.flat()
+  // (one cell against one, and one of them empty)
+  if (xs.length === 1 && (xs[0] === null || ys[0] === null)) throw ERR.VALUE
+  // (of errors in both, that of the first)
+  const wrong = xs.find((v) => v instanceof FormulaError)
+  if (wrong) throw wrong
+  // (no number in one of them; numbers in both that never meet are a sum of nothing)
+  if (![xs, ys].every((d) => d.some((v) => typeof v === 'number'))) throw ys.find((v) => v instanceof FormulaError) ?? ERR.DIV0
   let s = 0
   for (let i = 0; i < xs.length; i++) {
     const p = xs[i]
     const q = ys[i]
-    if (p instanceof FormulaError) throw p
     if (q instanceof FormulaError) throw q
     if (typeof p === 'number' && typeof q === 'number') s += f(p, q)
   }

@@ -279,6 +279,68 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     await same([a, b, j])
   })
 
+  test('works out a criterion that is a formula for each record, as the others do', async () => {
+    const hub = new CollabHub()
+    const list = [['Apple', 20, 14], ['Pear', 12, 10], ['Cherry', 14, 9], ['Apple', 15, 10]]
+    const file = await book({ sheets: [{ name: 'S', rows: rows([['Tree', 'Age', 'Yield', 'x'], ...list, [{ f: 'DSUM(A1:C5,"Yield",D1:D2)' }]]) }] })
+    const [a, b] = [await join('xlsx', hub, 'Ann', file), await join('xlsx', hub, 'Bob', file)]
+    await a.client.call('xlsx.set', 0, [{ r: 1, c: 3, input: '=B2>$E$1' }, { r: 0, c: 4, input: '13' }])
+    await settle([a, b])
+    expect([await cell(a, 0, 5, 0), await cell(b, 0, 5, 0)]).toEqual(['33', '33'])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    const all = async (sum: string) => {
+      await settle([a, b, j])
+      expect(await Promise.all([a, b, j].map((c) => cell(c, 0, 5, 0)))).toEqual([sum, sum, sum])
+      await same([a, b, j])
+    }
+    await all('33')
+    // a record, the cell the criterion reads, the criterion itself; and each of them taken back
+    await j.client.call('xlsx.set', 0, [{ r: 2, c: 1, input: '30' }])
+    await all('43')
+    await a.client.call('xlsx.set', 0, [{ r: 0, c: 4, input: '18' }])
+    await all('24')
+    await b.client.call('xlsx.set', 0, [{ r: 1, c: 3, input: '=AND(Age>18,B2<25)' }])
+    await all('14')
+    await b.client.call('xlsx.undo')
+    await all('24')
+    await a.client.call('xlsx.undo')
+    await all('43')
+  })
+
+  test('counts the records of a list whose last rows were emptied, as the others do', async () => {
+    const hub = new CollabHub()
+    const file = await book({
+      sheets: [
+        { name: 'R', rows: rows([['Tree', { f: 'DSUM(Data!A:C,2,A1:A2)' }, { f: 'DCOUNT(Data!A1:C500,,A1:A2)' }], ['<>Apple']]) },
+        { name: 'Data', rows: rows([['Tree', 'Age', 'Yield'], ['Pear', 1, 2]]) },
+      ],
+    })
+    const [a, b] = [await join('xlsx', hub, 'Ann', file), await join('xlsx', hub, 'Bob', file)]
+    const put = (c: Copy, r: number, tree: string, age: string, col = 0) => c.client.call('xlsx.set', 1, [{ r, c: col, input: tree }, { r, c: col + 1, input: age }])
+    const all = async (cs: Copy[], sum: string, count: string) => {
+      await settle(cs)
+      for (const c of cs) expect([await cell(c, 0, 0, 1), await cell(c, 0, 0, 2)]).toEqual([sum, count])
+      await same(cs)
+    }
+    await put(a, 9, 'Fig', '5')
+    await all([a, b], '6', '9')
+    await put(a, 9, '', '')
+    await all([a, b], '1', '1')
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await put(b, 1, 'Plum', '5')
+    await all([a, b, j], '5', '1')
+    // a cell beside the list and below it is none of it, now or when the list changes next
+    await put(j, 30, 'far', 'away', 7)
+    await all([a, b, j], '5', '1')
+    await put(a, 1, 'Quince', '7')
+    await all([a, b, j], '7', '1')
+    // (its Yield is still there)
+    await put(j, 1, '', '')
+    await all([a, b, j], '0', '1')
+  })
+
   test('holds a formula as the others do, whose names a file writes in another way than they were typed', async () => {
     const typed = ['=XLOOKUP("k",A1:A3,B1:B3)', '=ifs(B1>1,"x",TRUE,"y")', '=LET(n,2,n*B1)', '=SEQUENCE(2)', '=@B1:B3', '=T[@Qty]*2', '=SUM(T[@[Qty]:[Unit price]])', '=SUM(B1:B3)']
     const hub = new CollabHub()

@@ -360,6 +360,7 @@ export interface LayoutInfo {
 export type ShapeOp =
   /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
   | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
+  /** of a placeholder that holds something an empty one stays, which the next deletion takes */
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
   | { op: 'line'; top: number; color?: string | null; w?: number; dash?: string }
@@ -444,6 +445,8 @@ export interface SlideModel {
   title?: string
   /** in the answer to a paste that could not bring all of what was copied */
   pasteLeft?: true
+  /** in the answer to a deletion: the empty placeholders that stay of those it took what they held from */
+  left?: number[]
   /** of the slide read after a text was written in a room: the text holds what others changed besides */
   merged?: true
 }

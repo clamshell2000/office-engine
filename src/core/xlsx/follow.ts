@@ -23,11 +23,11 @@ import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
-import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
+import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode, xText } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type MoveOp } from './formula'
 import { runsOf } from './filtered'
 import type { Range } from './types'
-import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
+import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
 /** rows or columns inserted (delta > 0) or deleted (delta < 0) at `at` */
 export interface Shift {
@@ -1588,10 +1588,10 @@ function definedNames(xml: string, fn: (f: string) => string): string {
   const nodes = parseRaw(xml)
   let changed = false
   for (const n of kidsOf(kidOf(rootEl(nodes), 'definedNames'), 'definedName')) {
-    const f = textContent(n)
+    const f = decodeX(textContent(n))
     const g = fn(f)
     if (g === f) continue
-    n.c = [escText(g)]
+    n.c = [escText(xText(g))]
     changed = true
   }
   return changed ? serialize(nodes) : xml
@@ -1787,9 +1787,9 @@ function movedTable(xml: string, m: MoveOp): string {
     if (g) setAttr(n, 'ref', `${colName(g.c0 + m.dc)}${g.r0 + m.dr + 1}:${colName(g.c1 + m.dc)}${g.r1 + m.dr + 1}`)
     const kind = local(n.q)
     if (kind === 'calculatedColumnFormula' || kind === 'totalsRowFormula') {
-      const was = textContent(n)
+      const was = decodeX(textContent(n))
       const now = moveRefsInFormula(was, m, m.to, m.from)
-      if (now !== was) n.c = [escText(now)]
+      if (now !== was) n.c = [escText(xText(now))]
     } else for (const k of n.c) if (isNode(k)) walk(k)
   }
   walk(rootEl(nodes)!)
@@ -1825,11 +1825,11 @@ function followTable(xml: string, s: Shift | undefined, formula: (text: string, 
     for (const f of kidsOf(col)) {
       const kind = local(f.q)
       if (kind !== 'calculatedColumnFormula' && kind !== 'totalsRowFormula') continue
-      const was = textContent(f)
+      const was = decodeX(textContent(f))
       const from = kind === 'calculatedColumnFormula' && skip ? translateFormula(was, skip, 0) : was
       const now = kind === 'calculatedColumnFormula' && anchored && s?.axis === 'row' && s.delta > 0 && s.at === first ? anchored(from) : formula(from, name)
       if (now === was) continue
-      f.c = [escText(now)]
+      f.c = [escText(xText(now))]
       changed = true
     }
   }

@@ -668,6 +668,7 @@ export class PptxCollabWorker {
     let target: Rec | undefined
     let carried: PCarried | undefined
     let merged: true | undefined
+    let left: number[] | undefined
     if (op.t === 'revert') {
       // What the operation changed comes with this one: a copy that joined after it (from a snapshot) holds no record
       // of it. The copy that takes it back says it, from its own record; an operation from before that names one only.
@@ -718,7 +719,7 @@ export class PptxCollabWorker {
         const media = this.images.get(key) ?? (named && MEDIA_RE.test(named) ? named : undefined)
         ops.push({ ...rest, rid: media && pres.pkg.has(media) ? await slideImageRel(pres, path, media) : undefined } as ShapeOp)
       }
-      await shapeOps(pres, i, ops, made)
+      left = (await shapeOps(pres, i, ops, made)).left
     } else if (target) await this.restore(target, op.which === 'prev' ? 'before' : 'after')
     // shared undo replaces the view's own shape history
     pres.undoStack = []
@@ -731,6 +732,7 @@ export class PptxCollabWorker {
     this.add(rec)
     const res = await this.model(path)
     if (merged && res.model) res.model.merged = merged
+    if (left && res.model) res.model.left = left
     return { res, rec: rec.id, ...(carried ? { carried } : {}) }
   }
 
