@@ -7,6 +7,8 @@ import { parseXml } from '../src/core/xml'
 const color = (hex: string, mods: string) => drawingColor(parseXml(`<a:srgbClr xmlns:a="a" val="${hex}">${mods}</a:srgbClr>`), {})
 const mod = (name: string, val?: number) => `<a:${name}${val === undefined ? '' : ` val="${val}"`}/>`
 
+/** a color element as it stands in a file */
+const element = (xml: string, ctx = {}) => drawingColor(parseXml(xml.replace(/^<a:\w+/, '$& xmlns:a="a"')), ctx)
 describe('the changes of a color', () => {
   test('hue: set, multiplied, turned and its complement (#1354)', () => {
     // red is at 0°, green at 120°, blue at 240°
@@ -47,6 +49,27 @@ describe('the changes of a color', () => {
     expect(color('000000', mod('alpha', 80000) + mod('alphaMod', 50000))).toBe('rgba(0,0,0,0.4)')
     expect(color('000000', mod('alpha', 80000) + mod('alphaOff', -30000))).toBe('rgba(0,0,0,0.5)')
     expect(color('000000', mod('alpha', 80000) + mod('alphaOff', 50000))).toBe('#000000')
+  })
+})
+
+// The values below are PowerPoint's own: read from the numbers in the PDF it writes, not from a picture of the screen.
+
+describe('preset colors by their names (#1752)', () => {
+  test('"medium" in full is the color of the short name', () => {
+    const names = ['Aquamarine 66cdaa', 'Blue 0000cd', 'Orchid ba55d3', 'Purple 9370db', 'SeaGreen 3cb371', 'SlateBlue 7b68ee', 'SpringGreen 00fa9a', 'Turquoise 48d1cc', 'VioletRed c71585'].map((n) => n.split(' '))
+    expect(names.map(([n]) => element(`<a:prstClr val="medium${n}"/>`))).toEqual(names.map(([, c]) => `#${c}`))
+    expect(names.map(([n]) => element(`<a:prstClr val="med${n}"/>`))).toEqual(names.map(([, c]) => `#${c}`))
+  })
+
+  test('every name of the standard has a color, the long ones that of the short ones, and "grey" that of "gray"', () => {
+    const DARK = 'Blue Cyan Goldenrod Gray Grey Green Khaki Magenta OliveGreen Orange Orchid Red Salmon SeaGreen SlateBlue SlateGray SlateGrey Turquoise Violet'.split(' ')
+    const LIGHT = 'Blue Coral Cyan GoldenrodYellow Gray Grey Green Pink Salmon SeaGreen SkyBlue SlateGray SlateGrey SteelBlue Yellow'.split(' ')
+    const of = (n: string) => element(`<a:prstClr val="${n}"/>`)
+    for (const [short, long, list] of [['dk', 'dark', DARK], ['lt', 'light', LIGHT]] as const) for (const n of list) {
+      expect([n, of(short + n)]).toEqual([n, of(long + n)])
+      expect([n, of(short + n)]).not.toEqual([n, '#000000'])
+      expect([n, of(short + n)]).toEqual([n, of(short + n.replace('Grey', 'Gray'))])
+    }
   })
 })
 

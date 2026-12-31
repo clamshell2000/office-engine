@@ -189,10 +189,11 @@ export const namedColor = (name: string): string | undefined => CSS_NAMED[name.t
 
 /**
  * A preset color (`a:prstClr`): a color of CSS by its name, with `dk`, `lt` and `med` for dark, light and medium
- * (`dkBlue`, `ltCoral`, `medAquamarine`). One unknown is black, as before: there were 23 and `dkBlue` was black.
+ * (`dkBlue`, `ltCoral`, `medAquamarine`) or with these in full, as other programs write them (`mediumAquamarine`). One
+ * unknown is black, as before: there were 23 and `dkBlue` was black.
  */
 function presetColor(val: string | undefined): string {
-  const name = (val ?? '').replace(/^dk/, 'dark').replace(/^lt/, 'light').replace(/^med/, 'medium').toLowerCase()
+  const name = (val ?? '').replace(/^dk/, 'dark').replace(/^lt/, 'light').replace(/^med(?!ium)/, 'medium').toLowerCase()
   return CSS_NAMED[name] ?? '#000000'
 }
 
