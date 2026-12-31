@@ -1944,7 +1944,7 @@ export class XlsxWorkbook {
           }
           await loader(d, rep)
         } else {
-          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm), this.names)
+          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm), this.formulaBook().names)
           await parseXmlStream(await this.pkg.stream(info.path, (l, t) => bytes('sheet', l, t)), h, {
             onChunk: () => report(h.headerReady, () => h.newSizes.splice(0)),
           })

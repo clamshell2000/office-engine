@@ -213,7 +213,7 @@ export function tokenize(src: string): Token[] {
     }
     if (ch === '[') {
       // external workbook prefix: [1]Sheet1!A1 (kept verbatim as part of the sheet name)
-      const m = /\[\d+\][\w.\u00A1-\uFFFF]+!/y
+      const m = /\[\d+\][\w.\u00A1-\uFFFF]+(?::[\w.\u00A1-\uFFFF]+)?!/y
       m.lastIndex = i
       if (m.exec(src)) {
         const end = m.lastIndex - 1

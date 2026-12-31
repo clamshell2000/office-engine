@@ -1004,7 +1004,7 @@ export const FAULT_MESSAGE = {
   small: 'The number is closer to 0 than Excel takes (1E-309).',
   error: 'This error cannot be written in a formula.',
   spill: 'The # has to follow a cell, a name or a function that gives cells.',
-  link: 'This file has no link to a workbook of that number.',
+  link: 'This file has no link to that workbook.',
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */

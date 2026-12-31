@@ -31,10 +31,12 @@ interface Spec {
   /** more in `<tableColumn>` of the last column */
   column?: string
   totals?: boolean
+  /** the name of the table, where it is not Stock */
+  table?: string
 }
 
 /** a workbook with the table Stock in A1:C4 of its first sheet */
-function workbook({ cells = {}, names, more = [], links = 0, calcPr, column = '', totals }: Spec = {}) {
+function workbook({ cells = {}, names, more = [], links = 0, calcPr, column = '', totals, table = 'Stock' }: Spec = {}) {
   const grid: Grid = STOCK.map((r) => [...r])
   if (totals) grid.push(['Total', null, null])
   for (const [ref, v] of Object.entries(cells)) {
@@ -53,7 +55,7 @@ function workbook({ cells = {}, names, more = [], links = 0, calcPr, column = ''
     rels: links ? `<Relationship Id="rIdX" Type="${REL}/externalLink" Target="externalLinks/externalLink1.xml"/>` : '',
     parts: {
       'xl/worksheets/_rels/sheet1.xml.rels': `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/table" Target="../tables/table1.xml"/></Relationships>`,
-      [TABLE]: `<table xmlns="${NS}" id="1" name="Stock" displayName="Stock" ref="A1:C${totals ? 5 : 4}"${totals ? ' totalsRowCount="1"' : ''}><autoFilter ref="A1:C4"/><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="3" name="Price">${column}</tableColumn></tableColumns></table>`,
+      [TABLE]: `<table xmlns="${NS}" id="1" name="${table}" displayName="${table}" ref="A1:C${totals ? 5 : 4}"${totals ? ' totalsRowCount="1"' : ''}><autoFilter ref="A1:C4"/><tableColumns count="3"><tableColumn id="1" name="Item"/><tableColumn id="2" name="Qty"/><tableColumn id="3" name="Price">${column}</tableColumn></tableColumns></table>`,
       ...(links
         ? {
             'xl/externalLinks/externalLink1.xml': `<externalLink xmlns="${NS}" xmlns:r="${REL}"><externalBook r:id="rId1"><sheetNames><sheetName val="Sheet1"/></sheetNames><sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1"><v>7</v></cell></row></sheetData></sheetDataSet></externalBook></externalLink>`,
@@ -132,6 +134,15 @@ describe('a table named alone is `Stock[]` in the file (#1526)', () => {
     await typed({ names: '<definedName name="Stock" localSheetId="0">Data!$B$3</definedName>' }, '=SUM(Stock)', 'SUM(Stock)', '20')
   })
 
+  test('a table whose name is the start of an address past the last column, beside a name of the same letters', async () => {
+    const o = await open({ table: 'YTD2025', names: '<definedName name="YTD2024">Data!$B$3</definedName>' })
+    await o.set(0, 'F2', '=SUM(YTD2024)')
+    await o.set(0, 'F3', '=SUM(YTD2025)')
+    expect([await shown(o, 'F2'), await shown(o, 'F3')]).toEqual(['20', '74.5'])
+    const s = await saved(o)
+    expect([s.f, inFile(await s.zip.text(SHEET), 'F3')]).toEqual(['SUM(YTD2024)', 'SUM(YTD2025[])'])
+  })
+
   test('the table a copy of the sheet makes is said in a formula typed before it was there', async () => {
     const o = await open()
     await o.set(0, 'F2', '=ROWS(Stock2)')
@@ -182,6 +193,10 @@ describe('a function named as an argument is `_xleta.SUM` in the file (#1528)', 
     await o.set(0, 'B2', '1000')
     expect(await shown(o, 'F2')).toBe('1009')
     expect((await saved(o)).f).toBe('SUM(_xlfn.BYCOL(B2:C4,_xleta.MAX))')
+    // (a macro of that name is a name too)
+    const macro = await open({ names: '<definedName name="Max" function="1" xlm="1">Data!$B$3</definedName>', cells: { F2: { f: 'SUM(_xlfn.BYCOL(B2:C4,_xleta.MAX))', v: 39 } } })
+    await op(macro, { op: 'insertRows', at: 0, n: 1 })
+    expect((await saved(macro, 'F3')).f).toBe('SUM(_xlfn.BYCOL(B3:C5,_xleta.MAX))')
   })
 })
 
@@ -275,6 +290,19 @@ describe('names of sheets that need quotes (#1575, #1532)', () => {
     await op(o, { op: 'insertRows', at: 0, n: 1 })
     expect((await saved(o, 'F3')).f).toBe("SUM('Q1:Q2'!A1)")
   })
+  test('those of another workbook have its number in the quotes', async () => {
+    const o = await open({ links: 1, cells: { F2: { f: 'SUM([1]Q1:Q3!A1)+B2', v: 10 } } })
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect((await saved(o, 'F3')).f).toBe("SUM('[1]Q1:Q3'!A1)+B3")
+  })
+  test('looking for them takes as long as the formula is', async () => {
+    const digits = '1'.repeat(200_000)
+    const t = Date.now()
+    const o = await open({ cells: { F2: { f: `"R${digits}"&Data!A2`, v: 'x' } } })
+    expect(await bar(o, 'F2')).toBe(`="R${digits}"&Data!A2`)
+    // (some milliseconds; over a minute when each digit is asked where the row ends)
+    expect(Date.now() - t).toBeLessThan(10_000)
+  })
 })
 
 describe('what Excel does not read is refused with a message (#1532, #1527)', () => {
@@ -287,6 +315,7 @@ describe('what Excel does not read is refused with a message (#1532, #1527)', ()
     ['=RC[-1]*2', `RC[-1]: ${R1C1}`],
     ['=[1]Sheet1!A1', '[1]: This file has no link'],
     ["='[Book.xlsx]Sheet1'!A1", '[Book.xlsx]: This file has no link'],
+    ["='C:\\Data\\[Book.xlsx]Sheet1'!A1", '[Book.xlsx]: This file has no link'],
     ['=[1]!Rate', '[1]: This file has no link'],
     ['=IF(B2=#CALC!,"none",B2)', '#CALC!: This error'],
     ['=IF(B2=#SPILL!,1,2)', '#SPILL!: This error'],
@@ -322,6 +351,12 @@ describe('what Excel does not read is refused with a message (#1532, #1527)', ()
     expect(plain(xml)).toContain('=R2C1+1</t>')
     expect(plain(xml)).toContain('=IF(B3=#CALC!,1,2)</t>')
   })
+  test('a workbook a file names, not by a number: its formula stays', async () => {
+    const o = await open({ cells: { F2: { f: "'[Book.xlsx]Sheet1'!A1+B2", v: 4 }, F3: { f: "'C:\\Data\\[Book.xlsx]Sheet1'!A1", v: 2 } } })
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    const xml = await (await o.save()).text(SHEET)
+    expect([inFile(xml, 'F3'), inFile(xml, 'F4')]).toEqual(["'[Book.xlsx]Sheet1'!A1+B3", "'C:\\Data\\[Book.xlsx]Sheet1'!A1"])
+  })
   test('taken as before: what only looks like it', async () => {
     const spec: Spec = { links: 1 }
     await typed(spec, '=[1]Sheet1!A1', '[1]Sheet1!A1', '7')
@@ -348,10 +383,9 @@ describe('an intersection with a reference that is no more (#1592)', () => {
   })
 })
 
-test('copies of a room hold the same, also those that join from its operations and from a file saved meanwhile', async () => {
+/** a room of two copies of `src`, and more that `join` */
+async function room(src: Blob) {
   const hub = new CollabHub()
-  // (as a file says them, in the original; the copies type the others)
-  const src = await workbook({ cells: { F1: { f: 'ROWS(Stock[])', v: 3 }, G1: { f: 'SUM(_xlfn.BYROW(B2:C4,_xleta.SUM))', v: 74.5 }, H1: { f: 'SUM(Stock[[#All],Qty])', v: 60 } } })
   const join = async (from: Blob, base?: number) => {
     const client = await DocumentClient.open(from, { worker: false })
     await client.call('xlsx.load', 0)
@@ -370,20 +404,30 @@ test('copies of a room hold the same, also those that join from its operations a
     const all = await Promise.all(copies.map((c) => c.client.call('collab.digest')))
     expect(new Set(all).size).toBe(1)
   }
+  /** one more copy, from the file a server saves of the room now */
+  const joinSaved = async () => {
+    const server = await DocumentClient.open(src, { worker: false })
+    const snap = await compact(server, { batches: hub.rooms.get('r')!.log })
+    const file = await server.call('save')
+    server.destroy()
+    expect(hub.snapshot('r', snap)).toBe(true)
+    copies.push(await join(file, snap.seq))
+  }
+  return { copies, join: async () => void copies.push(await join(src)), joinSaved, same }
+}
+
+test('copies of a room hold the same, also those that join from its operations and from a file saved meanwhile', async () => {
+  // (as a file says them, in the original; the copies type the others)
+  const { copies, join, joinSaved, same } = await room(await workbook({ cells: { F1: { f: 'ROWS(Stock[])', v: 3 }, G1: { f: 'SUM(_xlfn.BYROW(B2:C4,_xleta.SUM))', v: 74.5 }, H1: { f: 'SUM(Stock[[#All],Qty])', v: 60 } } }))
   const typed = ['=ROWS(Stock[])', '=ROWS(Stock)', '=SUM(BYROW(B2:C4,_xleta.SUM))', '=SUM(BYROW(B2:C4,sum))', '=SUM(Stock[[#All],Qty])', '=ROWS(Stock2)', '=LET(Stock,5,Stock+ROWS(Stock[]))', '=IFERROR(SUM(B:B #REF!),1)']
   for (const [i, input] of typed.entries()) await copies[i % 2].client.call('xlsx.set', 0, [{ r: i + 5, c: 5, input }], { validate: true })
   await same()
   // one copy makes the table a formula names already
   await copies[0].client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
   await same()
-  copies.push(await join(src))
+  await join()
   await same()
-  const server = await DocumentClient.open(src, { worker: false })
-  const snap = await compact(server, { batches: hub.rooms.get('r')!.log })
-  const file = await server.call('save')
-  server.destroy()
-  expect(hub.snapshot('r', snap)).toBe(true)
-  copies.push(await join(file, snap.seq))
+  await joinSaved()
   await same()
   await copies[3].client.call('xlsx.set', 0, [{ r: 20, c: 5, input: '=INDEX(Stock,2,3)' }], { validate: true })
   await same()
@@ -391,6 +435,23 @@ test('copies of a room hold the same, also those that join from its operations a
     const cell = async (r: number) => ((await client.call('xlsx.cell', 0, r, 5)) as { formula?: string }).formula
     expect(await cell(10)).toBe('=ROWS(Stock2)')
     expect(await cell(20)).toBe('=INDEX(Stock,2,3)')
+    collab.close()
+    client.destroy()
+  }
+})
+
+test('a name that made a formula keep its mark goes with its sheet: a copy that joins then holds the same', async () => {
+  const { copies, joinSaved, same } = await room(
+    await workbook({ names: '<definedName name="Max" localSheetId="1">Other!$A$1</definedName>', more: [['Other', [[5]]]], cells: { F1: { f: 'SUM(_xlfn.BYROW(B2:C4,_xleta.MAX))', v: 60 } } }),
+  )
+  await copies[0].client.call('xlsx.bookOp', { op: 'delete', index: 1 })
+  await same()
+  await joinSaved()
+  await same()
+  await copies[2].client.call('xlsx.set', 0, [{ r: 20, c: 5, input: '5' }])
+  await same()
+  for (const { client, collab } of copies) {
+    expect(collab.status).toBe('live')
     collab.close()
     client.destroy()
   }

@@ -752,7 +752,7 @@ export const de: Strings = {
       small: 'Die Zahl liegt näher an 0, als Excel annimmt (1E-309).',
       error: 'Dieser Fehler kann nicht in einer Formel stehen.',
       spill: 'Das # muss auf eine Zelle, einen Namen oder eine Funktion folgen, die Zellen liefert.',
-      link: 'Diese Datei hat keine Verknüpfung zu einer Arbeitsmappe mit dieser Nummer.',
+      link: 'Diese Datei hat keine Verknüpfung zu dieser Arbeitsmappe.',
     },
     limitChars: 'Eine Formel darf höchstens 8.192 Zeichen lang sein, Excels Grenze.',
     limitNest: 'Eine Formel darf höchstens 64 Funktionen ineinander verschachteln, Excels Grenze.',

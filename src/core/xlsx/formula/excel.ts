@@ -166,7 +166,7 @@ export function plainSigns(f: string, book: Book = {}): string {
       j = quoted(f, i, ch)
       // (what follows the name of a sheet is of the sheet: not looked at as the start of a reference)
       if (ch === "'" && f[j] === '!') j++
-    } else if (ch === '[' && !/^\[\d+\][\w.\u00a1-\uffff]+!/.test(f.slice(i))) j = bracketed(f, i)
+    } else if (ch === '[' && !/^\[\d+\][\w.\u00a1-\uffff]+(?::[\w.\u00a1-\uffff]+)?!/.test(f.slice(i))) j = bracketed(f, i)
     else if (ch === '#') {
       if (at(ERROR_LITERAL)) j = ERROR_LITERAL.lastIndex
     } else if (OPEN_DOUBLE.includes(ch)) {
@@ -510,9 +510,11 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
     return undefined
   }
   const linked = (sheet: string | undefined): ExcelFault | undefined => {
-    if (!book.links || !sheet?.startsWith('[') || sheet.startsWith(THIS_BOOK)) return undefined
-    const n = /^\[(\d+)\]/.exec(sheet)
-    return n && book.links.has(Number(n[1])) ? undefined : { kind: 'link', name: sheet.slice(0, sheet.indexOf(']') + 1) }
+    const at = book.links && sheet ? sheet.indexOf('[') : -1
+    if (at < 0 || sheet!.startsWith(THIS_BOOK)) return undefined
+    const n = /^\[(\d+)\]/.exec(sheet!)
+    // (`'C:\Data\[Book.xlsx]Sheet1'!A1`: a file gives a link a number, and has the path elsewhere)
+    return n && book.links!.has(Number(n[1])) ? undefined : { kind: 'link', name: sheet!.slice(at, sheet!.indexOf(']') + 1) }
   }
   const named = (name: string): ExcelFault | undefined => {
     const open = name.indexOf('[')
@@ -609,9 +611,9 @@ export function xludf(f: string, book: Book = {}): string {
 
 /**
  * The row of an address, up to the last one of a sheet in any case. Formulas that differ in such rows only are right or
- * wrong alike, and the rows of a column are full of them.
+ * wrong alike, and the rows of a column are full of them. (`YTD2024` is past the last column: a name, or a table.)
  */
-const ROW = /(?<![\w.])(\$?[A-Z]{1,3}\$?)[1-9]\d{0,5}(?![\w.(!])/g
+const ROW = /(?<![\w.])(\$?(?:[A-Z]{1,2}|[A-W][A-Z]{2}|X[A-E][A-Z]|XF[A-D])\$?)[1-9]\d{0,5}(?![\w.(!])/g
 /**
  * The shapes of formulas that needed nothing, in a workbook that gives them no names to lean on; what is still asked of
  * each workbook: the names that stand alone in it (see `marked`), and the workbooks it takes to be linked.
@@ -644,7 +646,8 @@ export function formulaForFile(f: string, book: Book = {}, table?: string): { f:
   }
   const out = xludf(withFunctionPrefixes(asExcel(f, book), table, book.names), book)
   const fault = excelFault(out, book)
-  if (!fault || OF_ARGS.has(fault.kind)) return { f: markedNames(out, book) }
+  // (a workbook said by its name, in a file of another program: what Excel makes of it is not known, and it stays)
+  if (!fault || OF_ARGS.has(fault.kind) || (fault.kind === 'link' && !/^\[\d+\]$/.test(fault.name))) return { f: markedNames(out, book) }
   return { text: SIGNED_TIME.test(f) ? f : `=${f}` }
 }
 

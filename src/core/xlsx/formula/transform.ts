@@ -812,7 +812,7 @@ const ETA = /^(?:_xlfn\.|_xlws\.)*_xleta\.(?:_xlfn\.|_xlws\.)*/i
 /** either mark, with its name: the function, or the table */
 const MARKED = /(?<![\p{L}\p{N}_.\\])(?:(?:_xl(?:fn|ws)\.)*_xleta\.(?:_xl(?:fn|ws)\.)*([A-Za-z][A-Za-z\d.]*)|([\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*)\[\s*\])/giu
 /** a sheet that may need quotes and has none (see `quotePrefix`) */
-const BARE_SHEET = /(?<![\p{L}\p{N}_.$'\u00a1-\uffff])(?:R\d*C?\d*|C\d*|TRUE|FALSE|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+)!/iu
+const BARE_SHEET = /(?<![\p{L}\p{N}_.$'\u00a1-\uffff])(?:R\d*(?:C\d*)?|C\d*|TRUE|FALSE|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+)!/iu
 
 /**
  * What programs write in more than one way, in the one way a sheet holds it. A table named alone and a function named

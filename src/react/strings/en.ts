@@ -781,7 +781,7 @@ export const en = {
       small: 'The number is closer to 0 than Excel takes (1E-309).',
       error: 'This error cannot be written in a formula.',
       spill: 'The # has to follow a cell, a name or a function that gives cells.',
-      link: 'This file has no link to a workbook of that number.',
+      link: 'This file has no link to that workbook.',
     },
     limitChars: 'A formula can be 8,192 characters long at most, Excel’s limit.',
     limitNest: 'A formula can nest 64 functions inside one another at most, Excel’s limit.',
