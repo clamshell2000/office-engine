@@ -128,8 +128,8 @@ export interface HElement extends HNode {
   getAttribute(name: string): string | null
 }
 
-/** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it. `pre`: of a paste, its white space counts (`<pre>`, `white-space`). `look`: of a paste, how an element looks by its page's style sheet too (`pastedLook`) */
-export type Ctx = RunStyle & { href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean; pre?: boolean; look?: (el: HElement) => HStyle }
+/** `hidden`: inside an element that is not shown (its pictures say nothing). `box`: the background of the box the text is in, which is not the text's (`layout`): given to text too light to read without it. `pre`: of a paste, its white space counts (`<pre>`, `white-space`). `look`: of a paste, how an element looks by its page's style sheet too (`pastedLook`). `page`: the size the page gives the text, in points, which `em` and `%` are of (`sz` is what the text is given here). `beside`: of raised and lowered text, the size of the text it stands beside */
+export type Ctx = RunStyle & { page?: number; beside?: number; href?: string; fontName?: string; box?: string; mk?: string; paste?: boolean; hidden?: boolean; pre?: boolean; look?: (el: HElement) => HStyle }
 
 export const BLOCK = new Set(['P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'TR', 'BLOCKQUOTE', 'PRE', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'UL', 'OL', 'TABLE', 'TBODY', 'THEAD', 'TFOOT', 'CAPTION', 'DL', 'DT', 'DD', 'FIGURE', 'FIGCAPTION', 'FORM', 'FIELDSET', 'DETAILS', 'SUMMARY', 'MAIN', 'NAV', 'ASIDE', 'ADDRESS', 'CENTER', 'HR'])
 /** the block elements that are a paragraph even when they hold nothing; any other is one only for the text it holds */
@@ -261,11 +261,38 @@ function alignIn(el: HElement, look: HStyle, standard?: boolean, bidi?: boolean)
   return said === 'start' || said === 'initial' || (el.tagName === 'TABLE' && !standard) ? '' : undefined
 }
 
-function sizePt(v: string): number | undefined {
-  const m = /^([\d.]+)(pt|px|em|rem)?$/.exec(v.trim())
+/** the size of text that is given none, in points: a document's */
+const USUAL = 11
+/** the sizes of headings that are given none: those of the documents made here (`headingRun`) */
+const HEADS = [20, 16, 14, 12, 11, 11]
+
+/** a `font-size` in points, in text of `around` points */
+function sizePt(v: string, around: number): number | undefined {
+  const m = /^(\d+\.?\d*|\.\d+)(pt|px|em|rem|%)?$/i.exec(v.trim())
   if (!m) return undefined
   const n = Number(m[1])
-  return m[2] === 'px' ? n * 0.75 : m[2] === 'em' || m[2] === 'rem' ? n * 11 : n
+  switch (m[2]?.toLowerCase()) {
+    case 'px': return n * 0.75
+    case 'em': return n * around
+    case '%': return (n * around) / 100
+    // (the size of the page's root is not known)
+    case 'rem': return n * USUAL
+    default: return n
+  }
+}
+
+/**
+ * The size of the text a paste begins in, when the page's element that gives it was not copied: Chrome gives the
+ * text that stood in it an element of its own with that size, and what stood beside it (`0.6em`) none.
+ */
+function textAround(body: HNode): number | undefined {
+  for (const k of Array.from(body.childNodes)) {
+    const el = k as HElement
+    if (k.nodeType !== 1 || el.tagName !== 'SPAN' || !/(?:^|;)\s*display:\s*inline\s*!important/i.test(el.getAttribute('style') ?? '')) continue
+    const size = el.style.fontSize ?? ''
+    return /^[\d.]+p[xt]$/i.test(size) ? sizePt(size, USUAL) : undefined
+  }
+  return undefined
 }
 
 /** names of CSS that are no font: what the system shows its own text in, and "some font of this kind" */
@@ -291,6 +318,7 @@ const CELLS = /^T[RDH]$/
 
 export function styleOf(el: HElement, base: Ctx): Ctx {
   const s: Ctx = { ...base }
+  const around = base.page ?? base.sz ?? USUAL
   // (from the clipboard of a document read from Markdown: see `Run.mk` of markdown/held)
   const mk = base.paste ? el.getAttribute('data-oe-mk') : null
   if (mk && mk.split(' ').every((id) => /^[\da-f]+\.\d+(~[\da-z]+)?$/.test(id) || titleMarks(id).length)) s.mk = mk
@@ -353,6 +381,7 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
     case 'H5':
     case 'H6':
       if (base.paste) s.b = s.sz = undefined
+      if (!s.sz) s.page = HEADS[+el.tagName[1] - 1]
       break
     case 'TH':
       if (base.paste) s.b = true
@@ -379,9 +408,18 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   // (white is the page's own, so none: but over another one, which it covers. A cell is filled with it)
   else if (bg) s.hl = base.hl && !CELLS.test(el.tagName) ? bg : undefined
   else if (el.tagName === 'MARK' && st.backgroundColor) s.hl = base.hl
-  if (st.fontSize) {
-    const pt = sizePt(st.fontSize)
-    if (pt && pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
+  const raised = el.tagName === 'SUP' || el.tagName === 'SUB' || st.verticalAlign === 'super' || st.verticalAlign === 'sub'
+  if (raised) s.beside = around
+  const pt = st.fontSize ? sizePt(st.fontSize, around) : undefined
+  if (pt !== undefined) {
+    s.page = pt
+    // (raised and lowered text is smaller by itself: a smaller size a page gives it says only that. Points on what is in
+    // such an element are the size before that: Word writes them so, and so does the save of a page)
+    const said = s.beside !== undefined && pt < s.beside && (raised || !/^[\d.]+(?:pt)?$/i.test(st.fontSize!.trim()))
+    // (`1em` and `100%`: that of the text around it)
+    const same = pt === around && /(?:em|%)$/i.test(st.fontSize!.trim())
+    if (said || same) s.sz = base.sz
+    else if (pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
   }
   if (st.fontFamily && base.paste) s.fontName = pastedFont(st.fontFamily) ?? s.fontName
   else if (st.fontFamily) s.fontName = st.fontFamily.split(',')[0].replace(/['"]/g, '').trim()
@@ -425,7 +463,7 @@ export const backOf = (c: Ctx): string | undefined => (c.box && light(c.color) &
 function toRun(text: string, c0: Ctx): Inline {
   const hl = backOf(c0)
   const c: Ctx = hl !== c0.hl ? { ...c0, hl } : c0
-  const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, pre: _pre, look: _look, ...rest } = c
+  const { href, fontName, box: _box, mk, paste: _paste, hidden: _hidden, pre: _pre, look: _look, page: _page, beside: _beside, ...rest } = c
   const s: RunStyle = { ...rest }
   if (fontName) s.font = cssFont(fontName)
   const d: RunSet = {}
@@ -603,7 +641,8 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   const body: HNode = page ? page.body : parseHtml(html)
   // (Excel and Word write their style sheet in the head)
   const look = rich?.paste ? pastedLook(page?.documentElement ?? body) : undefined
-  return convert(body, look ? { paste: true, look } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
+  const size = look && textAround(body)
+  return convert(body, look ? { paste: true, look, ...(size ? { sz: Math.round(size * 2) / 2, page: size } : {}) } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
     bidi: page ? bidiOf(page.body, look?.(page.body)) ?? bidiOf(page.documentElement, look?.(page.documentElement)) : undefined,
     picture: rich?.picture,
     outside: rich?.pictures,
