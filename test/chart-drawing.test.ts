@@ -442,6 +442,21 @@ describe('data labels', () => {
     expect(renderChart(m, 480, 320)).toContain('>b; 33<')
   })
 
+  test('labels deleted stay away, whatever the group of the series says; a point\'s own label is still shown', async () => {
+    const all = '<c:dLbls><c:showVal val="1"/></c:dLbls>'
+    const shown = async (labels: string, group: string) => {
+      const svg = await draw(chart(bar(north({ after: labels }) + ser(1, 'South', [16, 12, 28]), { extra: group }) + AXES))
+      return ['21', '33', '27', '16', '12', '28'].filter((v) => texts(svg).some((t) => t.text === v))
+    }
+    expect(await shown('', all)).toEqual(['21', '33', '27', '16', '12', '28'])
+    expect(await shown('<c:dLbls><c:delete val="1"/></c:dLbls>', all)).toEqual(['16', '12', '28'])
+    // (as Excel writes a series whose labels are all taken off)
+    expect(await shown('<c:dLbls><c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>', all)).toEqual(['16', '12', '28'])
+    expect(await shown('<c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/></c:dLbl><c:delete val="1"/></c:dLbls>', all)).toEqual(['33', '16', '12', '28'])
+    expect(await shown('<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>', all)).toEqual(['21', '27', '16', '12', '28'])
+    expect(await shown(all, '<c:dLbls><c:delete val="1"/></c:dLbls>')).toEqual(['21', '33', '27'])
+  })
+
   test('a line chart puts labels where the file says: below, right, left', async () => {
     const place = async (pos: string) => at(await draw(chart(line(north({ after: dl(pos) })) + AXES)), '33')
     const [above, below, right, left] = [await place(''), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]

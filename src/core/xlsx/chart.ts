@@ -585,8 +585,9 @@ export const anyLabel = (l: DataLabels) => l.value || l.percent || l.category ||
 const extension = (el: XEl | undefined, name: string) => kids(kid(el, 'extLst'), 'ext').map((e) => kid(e, name)).find(Boolean)
 
 async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources): Promise<DataLabels | undefined> {
-  if (!el || on(kid(el, 'delete'))) return undefined
-  const l = labelOf(el, ctx, undefined)
+  if (!el) return undefined
+  // (labels deleted show nothing, but a point's own that stand beside the word)
+  const l = on(kid(el, 'delete')) ? { value: false, percent: false, category: false, series: false } : labelOf(el, ctx, undefined)
   // a point's own label (`c:dLbl`) over the series': shown, hidden, moved or with a text of its own
   const points: Record<number, DataLabels | null> = {}
   for (const d of kids(el, 'dLbl')) {
@@ -1325,16 +1326,18 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const places: number[] = []
     const inFile = seriesIndex
     const sers = kids(g, 'ser').map((ser, at) => ({ ser, at, order: num(val(kid(ser, 'order')), at)! })).sort((a, b) => a.order - b.order || a.at - b.at)
+    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src)
     for (const { ser, at } of sers) {
+      const s = await seriesOf(ser, inFile + at, type, varyColors, sc)
+      // (a series with an element of its own for its labels never takes those of its group, whatever that says)
+      if (!kid(ser, 'dLbls')) s.labels = groupLabels
       places[at] = seriesIndex
-      series.push(await seriesOf(ser, inFile + at, type, varyColors, sc))
+      series.push(s)
       seriesIndex++
     }
     places.forEach((to, at) => listedAt.set(inFile + at, to))
     // a group with no series draws nothing (and has no values to scale)
     if (!series.length) continue
-    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src)
-    if (groupLabels) for (const s of series) s.labels ??= groupLabels
     groups.push({
       type,
       dir: val(kid(g, 'barDir')) === 'bar' ? 'bar' : 'col',
