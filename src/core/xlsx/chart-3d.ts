@@ -12,7 +12,7 @@ import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
 import { axisScale, catLabels, cumulative, extent, fillPaint, gapsAt, gridPaint, highest, invertFill, inverts, isStacked, labelShown, linePaint, pointFill, pointLine, PX, surfaceBands, surfaceScale, textOf, tickLabels, type Box } from './chart-svg'
-import { everyBand, nameBeside, nameRow, nameSpace, rowHeight, turnedName, widestName, type NameRow } from './chart-names'
+import { everyBand, nameBeside, nameRow, nameSpace, rowHeight, turnedMax, turnedName, widestName, type NameRow } from './chart-names'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { cased } from './chart-caps'
 
@@ -366,7 +366,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const below = (names: number) => (horizontal ? (showVal ? lineHeight(valT.size) + 6 : 4) + titleRoom(valAxis) : (showCat ? names + 2 : 4) + titleRoom(catAxis))
   const right = showSer ? Math.min(area.w * 0.3, widest(names, serT)) + 10 : 6
   const top = lineHeight(valT.size) / 2
-  const boxOver = (bottom: number): Box => fixed ?? { x: area.x + left, y: area.y + top, w: Math.max(20, area.w - left - right), h: Math.max(20, area.h - top - bottom) }
+  const boxIn = (room: Room): Box => fixed ?? { x: area.x + room.left, y: area.y + room.top, w: Math.max(20, area.w - room.left - room.right), h: Math.max(20, area.h - room.top - room.bottom) }
 
   // the world: categories across (up, for horizontal bars), values up (across), rows into the depth, in pixels
   const depthUnits = (rows * v3.depthPercent) / 100
@@ -409,20 +409,42 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   const catW = showCat ? widestName(cats, catT) : 0
   let row: NameRow = { angle: 0, wrapped: null }
   let each = 0
-  let bottom = below(rowHeight(row, catW, catT, area))
-  let world = placeIn(boxOver(bottom))
+  const room: Room = { left, right, top, bottom: below(rowHeight(row, catW, catT, area)) }
+  let world = placeIn(boxIn(room))
+  const catReverse = catAxis?.reverse ?? false
+  // on tick marks ribbons, areas and surfaces go from one end of the box to the other
+  const onTicks = !!valAxis?.onTicks && n > 1 && g.type !== 'bar'
+  /** the middle of category `k` along an axis `len` long */
+  const middle = (k: number, len: number) => ((catReverse ? n - 1 - k : k) + (onTicks ? 0 : 0.5)) * (len / (onTicks ? n - 1 : n))
+  const everyName = () => (horizontal ? everyBand(lineHeight(catT.size), world.band, catAxis?.skip) : everyBand(nameSpace(row, catW, catT), each, catAxis?.skip))
+  /** how far the names below reach past the plot's box, at its left and its right */
+  const past = () => {
+    const by = { left: 0, right: 0 }
+    const [cos, sin, most] = [Math.cos(rad(row.angle)), Math.abs(Math.sin(rad(row.angle))), row.angle ? turnedMax(row.angle, catT, area) : 0]
+    const every = everyName()
+    for (let k = 0; k < cats.length && k < n; k += every) {
+      const x = world.view.at([middle(k, world.W), 0, 0]).x - world.box.x
+      const half = row.angle ? (lineHeight(catT.size) / 2) * sin : widestName(row.wrapped?.[k] ?? [cats[k]], catT) / 2
+      const long = row.angle ? Math.min(most, widestName([cats[k]], catT)) * cos : 0
+      by.left = Math.max(by.left, half + (row.angle < 0 ? long : 0) - x)
+      by.right = Math.max(by.right, half + (row.angle > 0 ? long : 0) + x - world.box.w)
+    }
+    return by
+  }
   if (showCat && !horizontal)
-    for (let tries = 0; tries < 3; tries++) {
+    for (let tries = 0; tries < 6; tries++) {
       const { view, band } = world
       each = Math.min(...[0, n - 1].map((k) => ((a, b) => Math.hypot(b.x - a.x, b.y - a.y))(view.at([k * band, 0, 0]), view.at([(k + 1) * band, 0, 0]))))
       row = nameRow(cats, catT, each, area, catAxis?.rot)
-      const next = below(rowHeight(row, catW, catT, area))
-      if (next <= bottom) break
-      bottom = next
-      world = placeIn(boxOver(bottom))
+      const reach = past()
+      // (no side takes more than two fifths of the chart for them)
+      const next = { bottom: below(rowHeight(row, catW, catT, area)), left: Math.min(reach.left, area.w * 0.4), right: Math.min(reach.right, area.w * 0.4) }
+      if (next.bottom <= room.bottom && next.left <= room.left + 0.5 && next.right <= room.right + 0.5) break
+      for (const e of ['bottom', 'left', 'right'] as const) room[e] = Math.max(room[e], next[e])
+      world = placeIn(boxIn(room))
     }
   // (`measure`: nothing is drawn, only this room is asked for)
-  if (measure) return { left, right, top, bottom }
+  if (measure) return room
   const { box, W, H, band, D, view } = world
   const catLen = horizontal ? H : W
   const valLen = horizontal ? W : H
@@ -435,11 +457,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
     if (valAxis?.reverse) f = 1 - f
     return Math.max(0, Math.min(1, f)) * valLen
   }
-  const catReverse = catAxis?.reverse ?? false
   const catAt = (k: number) => (catReverse ? n - 1 - k : k) * band
-  // the middle of category `k`; on tick marks ribbons, areas and surfaces go from one end of the box to the other
-  const onTicks = !!valAxis?.onTicks && n > 1 && g.type !== 'bar'
-  const catMid = (k: number) => (onTicks ? ((catReverse ? n - 1 - k : k) * catLen) / (n - 1) : catAt(k) + band / 2)
+  const catMid = (k: number) => middle(k, catLen)
   const P = (c: number, v: number, z: number): V3 => (horizontal ? [v, c, z] : [c, v, z])
   const rowDepth = D / rows
   // where columns stand: zero, or the bound nearest it
@@ -476,7 +495,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       else svg.text(p.x - 6, p.y, labels[k], { ...o(valT), anchor: 'end' })
     })
   if (showCat) {
-    const every = horizontal ? everyBand(lineHeight(catT.size), band, catAxis?.skip) : everyBand(nameSpace(row, catW, catT), each, catAxis?.skip)
+    const every = everyName()
     cats.forEach((c, k) => {
       if (k % every || k >= n) return
       const p = view.at(P(catMid(k), 0, 0))

@@ -87,6 +87,26 @@ describe('names of categories', () => {
     expect(texts(second).filter((t) => NAMES.includes(t.text)).map((t) => t.text)).toEqual(['North coast', 'East region'])
   })
 
+  test('the plot leaves room at its sides for a turned name, and for one below its corner', async () => {
+    const words = ['A very long name', 'Southampton', 'Easterhouse', 'Westminster', 'Northumberland', 'A very long name too']
+    for (const tag of ['bar3DChart', 'area3DChart', 'line3DChart'])
+      for (const angle of [-45, 45, 0]) {
+        // (on tick marks the first and the last name stand below the corners)
+        const inside = angle ? `<c:txPr><a:bodyPr rot="${angle * 60000}"/><a:p/></c:txPr>` : ''
+        const names = angle ? words : NAMES.slice(0, 3)
+        const plot = (group(tag, ser(0, names, names.map((_, i) => 5 + i))) + axes(inside)).replace('<c:crossAx val="1"/>', '<c:crossAx val="1"/><c:crossBetween val="midCat"/>')
+        for (const w of [260, 480]) {
+          const shown = texts(renderChart(await read(chart(plot, '', '', view)), w, 300)).filter((t) => /[a-z]{4}/.test(t.text))
+          expect(shown.length).toBeGreaterThan(2)
+          for (const t of shown) {
+            const long = textWidth(t.text, t.size) * Math.cos((t.turn * Math.PI) / 180)
+            expect(t.x - (t.turn < 0 ? long : t.turn ? 0 : long / 2)).toBeGreaterThan(-1)
+            expect(t.x + (t.turn > 0 ? long : t.turn ? 0 : long / 2)).toBeLessThan(w + 1)
+          }
+        }
+      }
+  })
+
   test('none of them reaches out of the chart or into another', async () => {
     for (const w of [200, 260, 330, 480, 900]) {
       const shown = texts(await solid(NAMES, w)).filter((t) => /[a-z]{4}/.test(t.text))
