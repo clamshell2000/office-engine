@@ -106,12 +106,12 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   const d = grid(a[1], ev)
   const idx = whole(ev.scalar(a[2]))
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
-  const size = vertical ? d[0].length : d.length
   if (idx < 1) throw ERR.VALUE
-  if (idx > size) throw ERR.REF
   const keys = line(d, vertical ? 'col' : 'row')
   const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
   if (i < 0) throw ERR.NA
+  // (only now, as Excel: a value that is not in the list is #N/A whatever the column, and IFNA catches it)
+  if (idx > (vertical ? d[0].length : d.length)) throw ERR.REF
   return vertical ? d[i][idx - 1] : d[idx - 1][i]
 }
 
