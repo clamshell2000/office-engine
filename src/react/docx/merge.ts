@@ -11,7 +11,7 @@ import { markedAs } from '../../core/docx/spec'
 import { carriedApart, carriedParts } from '../../core/docx/carried'
 import type { Carried, Inline, ParaDirty, Paragraph } from '../../core/docx/types'
 import { bothParas, bothRuns, givenPara, givenRuns, isGiven } from './given'
-import { endAlike, normalize, plen, runsText, sliceRuns, textDiff, type RRun } from '../edit/rich'
+import { endAlike, normalize, plen, runsText, sliceRuns, stable, textDiff, type RRun } from '../edit/rich'
 
 /** what a change replaced: `del` characters at `at` of the paragraphs as one text, by `ins` others */
 export type Cut = [at: number, del: number, ins: number]
@@ -243,8 +243,6 @@ export function cutOf(before: Paragraph[], next: Paragraph[], [head, tail]: [num
   return del >= 0 && ins >= 0 ? [[head, del, ins]] : undefined
 }
 
-/** `x` as JSON, whatever order its keys were set in */
-const stable = (x: unknown) => JSON.stringify(x, (_, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
 const lookOf = (p: Paragraph, pd = p.pd) => stable([p.sid, markedAs(pd, undefined), p.ps])
 /** what the second half of a split paragraph says besides: the page break before the paragraph stays with the first */
 const half = (pd?: ParaDirty): ParaDirty => ({ ...pd, pageBreak: false })

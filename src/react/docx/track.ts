@@ -16,7 +16,7 @@ import { carriedLess, carriedOnce } from '../../core/docx/carried'
 import type { Block, Carried, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
-import { normalize, plen, rlen, runsText, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { normalize, plen, rlen, runsText, shiftPa, splitRuns, stable, type RRun, type Sel } from '../edit/rich'
 
 /**
  * A character, or what stands between two entries: the mark of the paragraph `of`, or (`part`) the page break after the
@@ -72,7 +72,7 @@ function localOf(lens: number[], pa0: string, g: number): { pa: string; o: numbe
 }
 
 /** runs as text to compare them by, however they are cut and their keys ordered */
-const said = (runs: Inline[]) => JSON.stringify(normalize(runs as RRun[]), (_, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
+const said = (runs: Inline[]) => stable(normalize(runs as RRun[]))
 
 /** rebuilds runs from tokens: characters of the same source run with the same mark join */
 function runsOf(toks: Char[]): Inline[] {

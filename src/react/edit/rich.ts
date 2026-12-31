@@ -84,6 +84,21 @@ export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (
 const samePoints = (a: RRun, b: RRun) => !a.rp?.endsWith('|p') || String(a.src) === String(b.src)
 
 /**
+ * `v` as JSON, whatever order its properties were set in: what is compared by it was made in different places (a letter
+ * typed here, the text around it that came with the file or from the room)
+ */
+export function stable(v: unknown): string {
+  if (!v || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+  if (Array.isArray(v)) return `[${v.map(stable).join()}]`
+  let out = ''
+  for (const k of Object.keys(v).sort()) {
+    const x = (v as Record<string, unknown>)[k]
+    if (x !== undefined) out += `${out && ','}${JSON.stringify(k)}:${stable(x)}`
+  }
+  return `{${out}}`
+}
+
+/**
  * The same properties and wrappers (`rp`). Of runs of two paragraphs, joined now, the counts of points are of two
  * XMLs and say nothing: told apart by them, the text was one run in the file of a copy that had read one of the
  * paragraphs again and two in another's, which was stopped as one out of step.

@@ -29,7 +29,7 @@ import { domFromPos, paraRanges } from '../react/edit/input'
 import { cutOf, mapByDiff, mergeParas, paraEdit, relooked, textEdit, untold, type Cut, type Look, type ParaEdit } from '../react/docx/merge'
 import { notElsewhere } from '../react/docx/tables'
 import { wholeBlocks, wholeParas, type Part } from '../react/docx/whole'
-import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, type Pos, type RRun, type Sel } from '../react/edit/rich'
+import { fieldUnits, normalize, plen, runsText, sliceRuns, splitRuns, stable, type Pos, type RRun, type Sel } from '../react/edit/rich'
 import { watchHost } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { applyComment, isCommentUndo, type CommentOp } from './comments'
@@ -257,7 +257,7 @@ const asked = new WeakMap<DocxOp, SentReview>()
 
 /** the paragraphs and tables of `blocks`, with their text: what a place in them goes by */
 const shapeOf = (blocks: Block[]): string =>
-  JSON.stringify(blocks, (_, v) => (v && typeof v === 'object' && 't' in v ? (v.t === 'p' ? [v.pid, v.pb, runsText(v.runs)] : v.t === 'tbl' ? [v.tid, v.item, v.rows.map((r: Table['rows'][number]) => r.cells.map((c) => c.blocks))] : [v.t, v.sid]) : v))
+  JSON.stringify(blocks, (_, v) => (v && typeof v === 'object' && 't' in v ? (v.t === 'p' ? [v.pid, v.pb, runsText(v.runs)] : v.t === 'tbl' ? [v.item ?? ['new', v.tid], v.rows.map((r: Table['rows'][number]) => r.cells.map((c) => c.blocks))] : [v.t, v.sid]) : v))
 
 export const bkey = (b: Block): BKey | null =>
   b.t === 'p' ? (b.pid !== undefined ? { p: b.pid } : null) : b.t === 'tbl' ? { tid: b.tid, item: b.item } : b.from !== undefined ? { s: b.from } : null
@@ -294,14 +294,25 @@ function pidsOf(blocks: Block[], out: number[] = []): number[] {
 
 // ---------------------------------------------------------------- run diff / splice
 
+/** (`stable`: a letter typed here and the text around it, which came from the room, have their properties in other orders) */
 function atomKey(r: Inline): string {
-  if (r.t !== 'text') return JSON.stringify(r)
+  if (r.t !== 'text') return stable(r)
   const { text: _t, ...rest } = r
-  return JSON.stringify(rest)
+  return stable(rest)
 }
 
 /** single replaced range between two run lists (common prefix / suffix, formatting included) */
 export function diffRuns(a: Inline[], b: Inline[]): { at: number; del: number; ins: Inline[] } | null {
+  // (the runs that are the very same at both ends, but for the one next to what changed, are not looked at)
+  const least = Math.min(a.length, b.length)
+  let head = 0
+  while (head < least && a[head] === b[head]) head++
+  if (head === a.length && head === b.length) return null
+  let tail = 0
+  while (tail < least - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+  head = Math.max(0, head - 1)
+  tail = Math.max(0, tail - 1)
+  const before = plen(a.slice(0, head) as RRun[])
   // one entry per UTF-16 unit (what offsets count), formatting included
   const units = (runs: Inline[]) => {
     const out: string[] = []
@@ -312,8 +323,8 @@ export function diffRuns(a: Inline[], b: Inline[]): { at: number; del: number; i
     }
     return out
   }
-  const x = units(a)
-  const y = units(b)
+  const x = units(a.slice(head, a.length - tail))
+  const y = units(b.slice(head, b.length - tail))
   let pre = 0
   while (pre < x.length && pre < y.length && x[pre] === y[pre]) pre++
   if (pre === x.length && pre === y.length) return null
@@ -322,9 +333,9 @@ export function diffRuns(a: Inline[], b: Inline[]): { at: number; del: number; i
   let suf = 0
   while (suf < x.length - pre && suf < y.length - pre && x[x.length - 1 - suf] === y[y.length - 1 - suf]) suf++
   if (/[\uDC00-\uDFFF]$/.test(x[x.length - suf] ?? '')) suf--
-  const [, rest] = splitRuns(b as RRun[], pre)
+  const [, rest] = splitRuns(b.slice(head, b.length - tail) as RRun[], pre)
   const [mid] = splitRuns(rest, y.length - pre - suf)
-  return { at: pre, del: x.length - pre - suf, ins: mid as Inline[] }
+  return { at: before + pre, del: x.length - pre - suf, ins: mid as Inline[] }
 }
 
 /** the same of an edit of one paragraph that left only `keep` characters in place: that is which of equal ones it was of */
@@ -586,12 +597,12 @@ const sameProps = (a: Paragraph, b: Paragraph) =>
   a.sid === b.sid &&
   !!a.pb === !!b.pb &&
   // (the page break before a part: a tracked change on it, accepted or rejected, changes nothing else)
-  JSON.stringify(a.br ?? null) === JSON.stringify(b.br ?? null) &&
+  stable(a.br ?? null) === stable(b.br ?? null) &&
   // (and a change of the paragraph mark: an operation says it with the paragraphs, not as a change of their text)
-  JSON.stringify(a.end ?? null) === JSON.stringify(b.end ?? null) &&
-  JSON.stringify(a.pd ?? null) === JSON.stringify(b.pd ?? null) &&
-  JSON.stringify(a.ps) === JSON.stringify(b.ps) &&
-  JSON.stringify(a.orig ?? null) === JSON.stringify(b.orig ?? null)
+  stable(a.end ?? null) === stable(b.end ?? null) &&
+  stable(a.pd ?? null) === stable(b.pd ?? null) &&
+  stable(a.ps) === stable(b.ps) &&
+  stable(a.orig ?? null) === stable(b.orig ?? null)
 
 // ---------------------------------------------------------------- adapter
 

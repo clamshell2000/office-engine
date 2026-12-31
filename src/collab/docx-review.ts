@@ -4,7 +4,7 @@ import type { Inline, Paragraph } from '../core/docx/types'
 import type { DocxCommit } from '../react/docx/DocxEditor'
 import { cutOf, type Cut } from '../react/docx/merge'
 import { goesWith } from '../core/docx/spec'
-import { normalize, plen, type RRun } from '../react/edit/rich'
+import { normalize, plen, stable, type RRun } from '../react/edit/rich'
 import { asOne, pieces, type Splice } from './docx-text'
 
 /** a run or, without one, the place between two paragraphs */
@@ -17,13 +17,18 @@ interface Piece {
   bare: string
 }
 
-function piecesOf(paras: Paragraph[]): Piece[] {
+/** `of`: the pieces of the runs told before (the other paragraphs have most of them too) */
+function piecesOf(paras: Paragraph[], of: Map<Inline, Piece>): Piece[] {
   return paras.flatMap((p, i) => {
     const runs = p.runs.map((run): Piece => {
+      const had = of.get(run)
+      if (had) return had
       const { text: _t, src: _s, ...look } = run as Inline & { text?: string }
       const { tc: _c, other: _o, sides: _d, result: _r, rp: _p, ...bare } = look as Record<string, unknown>
       const text = run.t === 'text' ? run.text : ''
-      return { run, n: plen([run as RRun]), text, key: JSON.stringify(look), bare: JSON.stringify(run.t === 'text' ? bare : { ...bare, text: _t }) }
+      const piece = { run, n: plen([run as RRun]), text, key: stable(look), bare: stable(run.t === 'text' ? bare : { ...bare, text: _t }) }
+      of.set(run, piece)
+      return piece
     })
     const start = JSON.stringify([p.pid, !!p.pb])
     return i ? [{ n: 1, text: '', key: start, bare: start }, ...runs.filter((r) => r.n)] : runs.filter((r) => r.n)
@@ -65,7 +70,8 @@ export function reviewCuts(before: Paragraph[], next: Paragraph[]): Cut[] | unde
   const tracked = (ps: Paragraph[]) => ps.some((p) => p.end || p.br?.tc || p.runs.some((r) => r.tc))
   if (!tracked(before) && !tracked(next)) return undefined
   if (before[0].pid !== next[0].pid) return undefined
-  const [a, b] = [piecesOf(before), piecesOf(next)]
+  const told = new Map<Inline, Piece>()
+  const [a, b] = [piecesOf(before, told), piecesOf(next, told)]
   const gone = takenOut(a, b, true) ?? takenOut(a, b, false)
   if (gone) return gone
   let grown = 0
@@ -96,13 +102,14 @@ function made(runs: Inline[], some: Splice[]): Inline[] {
 /** where the text of `a` has another look in `b`, which has the same text */
 function relook(a: Inline[], b: Inline[]): Splice[] {
   const ranges: [number, number][] = []
-  const looks = (runs: Inline[]) => runs.map((r) => [plen([r as RRun]), JSON.stringify(r.t === 'text' ? { ...r, text: '' } : r)] as const).filter(([n]) => n)
+  const looks = (runs: Inline[]) => runs.map((r) => [plen([r as RRun]), r] as const).filter(([n]) => n)
+  const lookOf = (r: Inline) => stable(r.t === 'text' ? { ...r, text: '' } : r)
   const [x, y] = [looks(a), looks(b)]
   let [i, j, n, m, at] = [0, 0, 0, 0, 0]
   let open = -1
   while (i < x.length && j < y.length) {
     const step = Math.min(x[i][0] - n, y[j][0] - m)
-    const same = x[i][1] === y[j][1]
+    const same = x[i][1] === y[j][1] || lookOf(x[i][1]) === lookOf(y[j][1])
     if (!same && open < 0) open = at
     if (same && open >= 0) {
       ranges.push([open, at])

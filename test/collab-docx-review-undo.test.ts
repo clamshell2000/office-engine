@@ -1,11 +1,13 @@
 /** Accept all / Reject all in a room, and Undo and Redo around it: each gives back what it took, letter by letter, and the copies stay the same */
 import { expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
+import { diffRuns } from '../src/collab/docx'
+import { reviewSteps } from '../src/collab/docx-review'
 import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
 import { BlobSource } from '../src/core/source'
-import type { Inline, TrackMark } from '../src/core/docx/types'
+import type { Inline, Paragraph, TrackMark } from '../src/core/docx/types'
 import { ZipArchive } from '../src/core/zip'
 import { resolveRanges, resolveRuns, verdictOf } from '../src/react/docx/track'
 import { opDelete, opEnter, opInsert } from '../src/react/edit/input'
@@ -189,27 +191,83 @@ test('Redo asked for twice offline, then something typed and undone: only the re
 }, 30_000)
 
 const inTable = (x: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${x}</w:tc></w:tr></w:tbl>`
-/** a paragraph put in as a suggestion, and a change in a table in a table, which is decided in the file */
-const inFile = para('one') + P(ins(1, 'two'), `<w:rPr><w:ins ${by(3)}/></w:rPr>`) + inTable(inTable(P(T('in ') + ins(2, 'ner'))) + para('x')) + para('end')
+/** the second paragraph is put in as a suggestion */
+const first = para('one') + P(ins(1, 'two'), `<w:rPr><w:ins ${by(3)}/></w:rPr>`)
 
-test('Reject all and Undo at once, then typing in a paragraph it would have taken away: the letters are where they were typed, and Undo takes them out', async () => {
-  const [ann, bob] = await room(inFile, 20)
-  const first = text(ann)
-  void ann.ed.reviewAll(false)
-  await Bun.sleep(5)
-  ann.ed.undo()
-  opInsert(ann.ed, at('1', 0), 'QQ')
-  expect(text(ann)).toBe(first.replace('[ins:two]', 'QQ[ins:two]'))
-  await settle(ann, bob)
-  expect([text(ann), text(bob)]).toEqual([first.replace('[ins:two]', 'QQ[ins:two]'), first.replace('[ins:two]', 'QQ[ins:two]')])
-  ann.ed.undo()
-  await settle(ann, bob)
-  expect([text(ann), text(bob)]).toEqual([first, first])
+for (const [what, x] of [
+  ['a table in a table', inTable(inTable(P(T('in ') + ins(2, 'ner'))) + para('x'))],
+  ['a table', inTable(P(T('in ') + ins(2, 'ner')))],
+] as const)
+  test(`Reject all and Undo at once, then typing in a paragraph it would have taken away, with a change in ${what}: the letters are where they were typed, and Undo takes them out`, async () => {
+    const [ann, bob] = await room(first + x + para('end'), 20)
+    const was = text(ann)
+    void ann.ed.reviewAll(false)
+    await Bun.sleep(5)
+    ann.ed.undo()
+    opInsert(ann.ed, at('1', 0), 'QQ')
+    const typed = was.replace('[ins:two]', 'QQ[ins:two]')
+    expect(text(ann)).toBe(typed)
+    await settle(ann, bob)
+    expect([text(ann), text(bob)]).toEqual([typed, typed])
+    ann.ed.undo()
+    await settle(ann, bob)
+    expect([text(ann), text(bob)]).toEqual([was, was])
+  }, 30_000)
+
+for (const other of [false, true])
+  test(`a move reviewed and that undone, both its places deleted by ${other ? 'somebody else' : 'the same'}, Undo: the change is there as it was`, async () => {
+    const cs = await room(para('one') + P(T('two ') + moved('From', 10) + T(' x')) + P(T('four ') + moved('To', 20) + T(' y')) + para('end'))
+    const [ann] = cs
+    const was = text(ann)
+    ann.ed.input.lastSel = at('1', 5)
+    ann.ed.review(false)
+    await settle(...cs)
+    expect(text(ann)).toBe('one / two bit x / four  y / end')
+    ann.ed.undo()
+    await settle(...cs)
+    expect(text(ann)).toBe(was)
+    const by = cs[other ? 1 : 0]
+    opDelete(by.ed, at('0', 2, 1, '3'))
+    await settle(...cs)
+    by.ed.undo()
+    await settle(...cs)
+    expect(cs.map(text)).toEqual([was, was])
+  }, 30_000)
+
+test('a letter suggested in moved text while Accept all is on its way: the text after it stays whole', async () => {
+  for (const ms of [5, 20]) {
+    const cs = await room(para('one') + P(moved('From', 10), `<w:rPr><w:moveFrom ${by(12)}/></w:rPr>`) + para('carol x') + P(T('four ') + moved('To', 20) + T(' y')) + para('end'), ms)
+    const [ann] = cs
+    ann.ed.setTracking(true)
+    void ann.ed.reviewAll(true)
+    await Bun.sleep(3)
+    opInsert(ann.ed, at('1', 1), 'Q')
+    await settle(...cs)
+    expect(cs.map(text)).toEqual(['one / [ins:Q]carol x / four bit y / end', 'one / [ins:Q]carol x / four bit y / end'])
+  }
 }, 30_000)
+
+test('a letter typed in a run is one letter put in, whatever order the properties of the run were set in', () => {
+  const tc: TrackMark = { k: 'del', id: '7', author: 'Zed', date: '2024-01-01T00:00:00Z', mv: true }
+  // (a run of the file, or from the room, and the same one as an edit here writes it)
+  const read = (text: string) => ({ t: 'text', text, s: { sz: 11 }, src: [1, 0], tc, rp: '|m1|p' }) as Inline
+  const written = (text: string) => ({ t: 'text', text, rp: '|m1|p', src: [1, 0], tc: { mv: true, ...tc }, s: { sz: 11 } }) as Inline
+  const letter = { ...read('Q'), tc: { k: 'ins', author: 'Ann', date: '2024-01-02T00:00:00Z' } } as Inline
+  const [before, next] = [[read('clause')], [written('cla'), letter, written('use')]]
+  expect(diffRuns(before, next)).toEqual({ at: 3, del: 0, ins: [letter] })
+  const p = (runs: Inline[]) => ({ t: 'p', pid: 1, ps: {}, runs }) as Paragraph
+  expect(reviewSteps(p(before), p(next))).toBeUndefined()
+  // (the runs that are the very same, before and after the place, are not looked at)
+  const [a, b, c] = [read('one '), read('two'), written(' three')]
+  expect(diffRuns([a, b, c, b], [a, b, c, { ...letter }, b])).toEqual({ at: 13, del: 0, ins: [letter] })
+  expect(diffRuns([a, b, c], [a, b, c])).toBeNull()
+  expect(diffRuns([a, b, c], [a, written('two'), c])).toBeNull()
+  expect(diffRuns([a, b, c], [a, c])).toEqual({ at: 4, del: 3, ins: [] })
+})
 
 // (it was asked for without end, and with it the page stood still: the test does not come to its own end then)
 test('the document is closed while a review that was undone is made: it is given up', async () => {
-  const [ann] = await room(inFile, 5)
+  const [ann] = await room(first + inTable(inTable(P(T('in ') + ins(2, 'ner'))) + para('x')) + para('end'), 5)
   const { client, ed } = ann
   const direct = client.direct.bind(client) as (m: string, ...a: unknown[]) => Promise<unknown>
   let asked = 0

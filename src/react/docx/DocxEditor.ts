@@ -1533,6 +1533,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       opts = { ...opts, keep: undefined }
       if (next.length === 1 && before.length === 1 && opts.label === 'type') opts = { ...opts, remount: true }
     }
+    this.backAgain(next)
     if (opts.remount) next = next.map((p) => ({ ...p, ver: (p.ver ?? 0) + 1 }))
     const c = this.container(pas[0])!
     const at = c.at
@@ -4239,6 +4240,7 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** `want`: the paragraphs brought in are converted again (what a collaborator's op brings is shown as this copy has it) */
   replaceBlocks(bi: number, count: number, next: Block[], sel: Sel | null, history = true, want = false) {
     if (history && !this.asMarked && this.untracked()) return
+    this.backAgain(next)
     // (undo of a deletion near the end, where a collaborator took blocks away since: at the end)
     bi = Math.min(bi, this.st.blocks.length)
     const before = this.st.blocks.slice(bi, bi + count)
@@ -5877,6 +5879,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       })
     }
     return next
+  }
+  /** a move whose marks are put in the document again, its review undone here or by another, is one that waits for a review */
+  private backAgain(next: readonly Block[]) {
+    if (this.gone.size) for (const b of next) for (const p of b.t === 'p' ? [b] : b.t === 'tbl' ? parasIn(b) : []) for (const name of this.movedIn(p, false).keys()) this.gone.delete(name)
   }
   /** while a review is only tried, for the moves it would settle */
   private trying?: Set<string>
