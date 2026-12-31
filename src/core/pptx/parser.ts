@@ -1,4 +1,4 @@
-import { COLOR_TAGS, colorOf, drawingColor, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
+import { COLOR_TAGS, colorOf, drawingColor, fraction, hexToRgb, officeHex, rgbToHex, type ColorCtx } from '../color'
 import { NO_PLACE } from './holders'
 import { linkedFrame } from './linked'
 import { throughGroup } from './group'
@@ -2430,13 +2430,13 @@ class SlideRenderer {
   /** the effects of a picture's `a:blip`: transparency and recoloring */
   private effects(blip: XEl | undefined, phClr?: string): PicFx | undefined {
     const fx: PicFx = {}
-    const part = (v: string | undefined, def: number, min = 0) => Math.max(min, Math.min(1, num(v, def)! / 100000))
+    const part = (v: string | undefined, def: number, min = 0) => Math.max(min, Math.min(1, fraction(v) ?? def))
     for (const c of blip?.c ?? []) {
       if (c.n === 'alphaModFix') {
-        const alpha = part(c.a.amt, 100000)
+        const alpha = part(c.a.amt, 1)
         if (alpha < 1) fx.alpha = alpha
       } else if (c.n === 'grayscl') fx.gray = true
-      else if (c.n === 'biLevel') fx.biLevel = part(c.a.thresh, 50000)
+      else if (c.n === 'biLevel') fx.biLevel = part(c.a.thresh, 0.5)
       else if (c.n === 'lum') {
         const bright = part(c.a.bright, 0, -1)
         const contrast = part(c.a.contrast, 0, -1)

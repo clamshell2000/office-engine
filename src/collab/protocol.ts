@@ -417,8 +417,11 @@
  *   hides other rows, where it works them out itself
  * - 155: in a presentation, Delete on a placeholder with something in it leaves the empty placeholder of the layout: a copy
  *   of before takes the shape away
+ * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
+ *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
+ *   compares it
  */
-export const OPS_REV = 155
+export const OPS_REV = 156
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

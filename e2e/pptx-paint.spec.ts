@@ -56,13 +56,14 @@ const SLIDE =
   pic(64, xfrm(800, 440), '<a:alphaModFix amt="20000"/>', prst('rect'), '<a:effectLst><a:outerShdw dist="95250" dir="2700000"><a:srgbClr val="000000"/></a:outerShdw></a:effectLst>') +
   TABLE
 
-const open = async (shapes = SLIDE) => {
+const open = async (shapes = SLIDE, change?: (z: Record<string, Uint8Array<ArrayBuffer>>) => void) => {
   const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
   const s = 'ppt/slides/slide1.xml'
   z[s] = strToU8(strFromU8(z[s]).replace(/(<p:grpSpPr\/>).*<\/p:spTree>/s, `$1${shapes}</p:spTree>`))
   const rels = 'ppt/slides/_rels/slide1.xml.rels'
   z[rels] = strToU8(strFromU8(z[rels]).replace('</Relationships>', '<Relationship Id="rIdP" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/p.png"/></Relationships>'))
   z['ppt/media/p.png'] = png(64, 44, [220, 40, 40], [30, 90, 220]) as Uint8Array<ArrayBuffer>
+  change?.(z)
   const file = Buffer.from(zipSync(z))
   return viewer({ src: 'gen/paint.pptx' }, { setup: (v) => v.page.route('**/gen/paint.pptx', (r) => r.fulfill({ body: file })) })
 }
@@ -120,6 +121,35 @@ describe('the paint of a slide', () => {
     const ids = await v.page.evaluate(() => [...document.querySelectorAll('filter')].map((e) => e.id))
     expect(ids.length).toBeGreaterThanOrEqual(4)
     expect(new Set(ids).size).toBe(ids.length)
+    expect(v.errors).toEqual([])
+  })
+
+  test('a brighter or darker picture has the brightness added, with a contrast too, in a shape and as the background (#1790)', async () => {
+    // what PowerPoint makes of the grays 54, 103, 152 and 201 of a picture that runs from 5 to 250
+    const LUM: [attrs: string, grays: number[]][] = [
+      ['bright="20000"', [105, 154, 203, 252]],
+      ['bright="-50000"', [0, 0, 25, 74]],
+      ['bright="70000" contrast="-70000"', [221, 236, 251, 255]],
+      ['bright="20000" contrast="40000"', [73, 155, 236, 255]],
+    ]
+    const fill = (lum: string) => `<a:blipFill><a:blip r:embed="rIdP"><a:lum ${lum}/></a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+    const shapes = LUM.map(([lum], i) => pic(50 + i, xfrm(40, 40 + i * 120, 480, 80), `<a:lum ${lum}/>`) + sp(60 + i, xfrm(640, 40 + i * 120, 480, 80), fill(lum))).join('')
+    const v = await open(shapes, (z) => {
+      z['ppt/media/p.png'] = png(480, 8, [5, 5, 5], [250, 250, 250]) as Uint8Array<ArrayBuffer>
+      const s = 'ppt/slides/slide1.xml'
+      z[s] = strToU8(strFromU8(z[s]).replace(/<p:cSld([^>]*)>(<p:bg>.*?<\/p:bg>)?/s, `<p:cSld$1><p:bg><p:bgPr>${fill('bright="-20000"')}<a:effectLst/></p:bgPr></p:bg>`))
+    })
+    const frame = v.page.locator('.de-slide-frame').first()
+    await frame.locator('[data-top="53"] img').waitFor()
+    await v.page.waitForFunction(() => !document.querySelector('.de-slide-frame [data-de-painting]'))
+    await v.page.waitForTimeout(300)
+    const at = await colors(frame, process.env.LUM_SHOT)
+    const off = (seen: number[][], office: number[]) => Math.max(...seen.flatMap((c, i) => c.map((x) => Math.abs(x - office[i]))))
+    LUM.forEach(([lum, grays], i) => {
+      for (const x of [40, 640]) expect([lum, x, off(grays.map((_, k) => at(x + (k + 1) * 96, 80 + i * 120)), grays) <= 3]).toEqual([lum, x, true])
+    })
+    // the background, under the shapes
+    expect(off([1, 2, 3, 4].map((k) => at(k * 256, 600)), [3, 52, 101, 150])).toBeLessThanOrEqual(3)
     expect(v.errors).toEqual([])
   })
 
