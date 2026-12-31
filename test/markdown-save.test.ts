@@ -1613,6 +1613,32 @@ describe('a rule is never the first line of a file that had no front matter (#12
   })
 })
 
+describe('a file that begins with a rule (#1662)', () => {
+  const MD = '---\n\n# Weekly report\n\nThe hall is open.\n\n---\n\n# Details\n'
+  test('it is front matter only with a key right below it; else all of it shows', () => {
+    expect(shown(MD)).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
+    expect(shown(MD.replace('---\n\n#', '---\n\n...\n\n#'))).toEqual(['rule', 'p ...', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
+    expect(shown(MD.replace('\n\n---\n\n# D', '\n\n...\n\n# D'))).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'p ...', 'h1 Details'])
+    // no blank line, and no key of YAML in the first line that is no comment
+    for (const text of ['Weekly report', 'Weekly report\nNote: the hall is open.', '# Weekly report', '# Weekly report\n\nIt is open.', '- time: 10 h', '* time: 10 h', '1. time: 10 h', '**Note**: open', '> note: open', '[a]: http://b.c', '`a`: b', 'http://a.b/c', '10:30 the hall opens', '![a](b): c', '| a: b |\n| - |'])
+      expect([text, shown(`---\n${text}\n---\n\nEnd.\n`).length > 1]).toEqual([text, true])
+  })
+
+  test('front matter stays front matter', () => {
+    for (const yaml of ['title: x', 'title:', 'title: x\n\nauthor: y', 'tags:\n  - a\n  - b', 'tags:\n- a\n- b', '# a comment\ntitle: x', '# a comment\n\ntitle: x', '"my title": x', "'my title': x", 'my title: x', ' title: x', 'title:\tx', '{ title: x }', '{"title": "x"}', 'a.b-c_d: |\n  text\n\n  more', '<<: *all', 'über: x', '日付: x', '2026: x', 'title : x', '$schema: x', ''])
+      for (const end of ['---', '...', '--- '])
+        for (const eol of ['\n', '\r\n']) expect([yaml, end, shown(`---\n${yaml ? `${yaml}\n` : ''}${end}\n\n# Head\n`.replaceAll('\n', eol))]).toEqual([yaml, end, ['h1 Head']])
+    expect(shown('\uFEFF---\ntitle: x\n---\n\n# Head\n')).toEqual(['h1 Head'])
+  })
+
+  test('an edit keeps the rule as it is written; *** where what is typed would make a key of the line below it', async () => {
+    expect(await after(MD, (d) => opInsert(d.ed, at(find(d, 'hall')[0], 0), 'Yes. '))).toEqual({ text: MD.replace('The', 'Yes. The'), lost: [] })
+    const out = await after('---\nWeekly report\n---\n\nEnd.\n', (d) => opInsert(d.ed, at(find(d, 'Weekly')[0], 6), ':'))
+    expect(out).toEqual({ text: '***\nWeekly: report\n---\n\nEnd.\n', lost: [] })
+    expect(shown(out.text)).toEqual(['rule', 'h2 Weekly: report', 'p End.'])
+  })
+})
+
 describe('marks whose signs run together (#1368)', () => {
   const rows: [string, string, string, string][] = [
     ['bold that ends inside italic', 'Please see *the report* today.\n', 'see', 'Please <strong>see *the rep*</strong>*ort* today.\n'],

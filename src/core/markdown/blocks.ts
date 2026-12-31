@@ -773,12 +773,26 @@ export function htmlBlockLines(md: string, math: boolean): Set<number> {
   }).parser.html!
 }
 
-/** front matter: a `---` line first, and another (or `...`) that closes it; how many lines it takes (0: none) */
-function frontLines(lines: string[]): number {
-  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return 0
-  for (let k = 1; k < lines.length; k++) if (/^(---|\.\.\.)[ \t]*$/.test(lines[k])) return k + 1
+/**
+ * Front matter: a `---` line first, YAML right below it, and another `---` (or `...`) that closes it; how many lines it
+ * takes (0: none). Anything else between the two is text: the first `---` is a rule then, as any other. (Two `---` with
+ * nothing between are front matter without an entry.)
+ */
+export function frontLines(lines: string[]): number {
+  if (!/^---[ \t]*$/.test(lines[0] ?? '') || !(lines[1] ?? '').trim()) return 0
+  // the first line that is no comment says it: `key: value`
+  let yaml = false
+  for (let k = 1; k < lines.length; k++) {
+    if (/^(---|\.\.\.)[ \t]*$/.test(lines[k])) return yaml || k === 1 ? k + 1 : 0
+    if (yaml || /^[ \t]*(#|$)/.test(lines[k])) continue
+    if (!isKey(lines[k])) return 0
+    yaml = true
+  }
   return 0
 }
+
+/** whether a line gives a key of YAML its value: `title: x`, `"a b":`, `{ title: x }`; not a list, a quote, bold text … */
+const isKey = (line: string) => /^[ \t]*(?![-+?][ \t]|\d+[.)][ \t])[^\s#:,[\]}&*!|>%@`~]/.test(line) && /:(?:[ \t]|$)/.test(line)
 
 /** the tree of a text and where its nodes stand in it: lines counted from 0, as the file has them */
 export interface Source {
