@@ -6224,7 +6224,8 @@ export class XlsxEditor {
    * The cells of `range` as they are now, for `paste` (values, formulas, formats), and as text for other programs
    * (the values as shown, tab separated). Up to the last cell the sheet has: a whole column selected is copied
    * whole, the rows not shown yet included. The rows the filter hides are not copied, unless `hidden` says so (cells
-   * cut move as the one block they are). `whole`: with the formulas the sheet hides, for a copy within it.
+   * cut move as the one block they are). `whole`: for a fill, which stays within the sheet: with the formulas the sheet
+   * hides, and nothing of a cell whose value was spilled there from outside the range (see `filledFrom`).
    */
   async copy(sheet: number, range: Range, hidden = false, signs?: ShownSigns, whole = false): Promise<XlsxClip> {
     await this.ready()
@@ -6263,7 +6264,7 @@ export class XlsxEditor {
           const formula = d.formulas.get(key)
           // a value a dynamic array formula spilled here, copied with its formula: the formula fills the cell again where it is pasted
           const spilled = entry && formula === undefined && d.dynamic.size ? this.wb.calc.spillOwner(sheet, key) : undefined
-          const owner = spilled !== undefined && spilled % MAX_COL >= R.c0 && spilled % MAX_COL < R.c0 + w && Math.floor(spilled / MAX_COL) >= R.r0 && Math.floor(spilled / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(spilled / MAX_COL)) ? spilled : undefined
+          const owner = spilled !== undefined && (whole || (spilled % MAX_COL >= R.c0 && spilled % MAX_COL < R.c0 + w && Math.floor(spilled / MAX_COL) >= R.r0 && Math.floor(spilled / MAX_COL) < R.r0 + h && !inRuns(skip, Math.floor(spilled / MAX_COL)))) ? spilled : undefined
           const link = read && read(links.at(key))
           const taken = (f: string | undefined, e = owner === undefined || f !== undefined ? entry : entry![2] ? ([T_EMPTY, '', entry![2]] as Entry) : null): ClipCell => {
             let held = e || f !== undefined ? takeCell(this.wb, d, key, e, f, together) : undefined
@@ -6844,6 +6845,16 @@ export class XlsxEditor {
     }
   }
 
+  /**
+   * What a fill takes of a cell: one that shows a result of the formula of another cell (which spilled there) is an empty
+   * one, with its format, as in Excel. (In a room too the outcome may not hang on whether the copy has spilled again yet.)
+   */
+  private filledFrom(sheet: number, d: SheetData, r: number, c: number): Entry | null {
+    const e = getEntry(d, r, c)
+    if (!e || !d.dynamic.size || e[0] === T_EMPTY || !this.wb.calc.spilledAt(sheet, r * MAX_COL + c)) return e
+    return e[2] ? [T_EMPTY, '', e[2]] : null
+  }
+
   private async fill(sheet: number, d: SheetData, range: Range, skip: RowRuns, dir: 'down' | 'right', mode?: 'series' | 'auto', src?: Range, names?: string[][]): Promise<XlsxEditResult> {
     if ((mode === 'series' || mode === 'auto') && src) return this.seriesFill(sheet, d, range, skip, dir, { src, names }, mode === 'auto')
     expandShared(d)
@@ -6853,6 +6864,7 @@ export class XlsxEditor {
     const read = links && (await this.linkReader(sheet))
     const linked = new Map<number, LinkHeld>()
     const room = this.arrayRoom(sheet, d, range, skip)
+    const taken = new Map<number, Entry | null>()
     for (const block of left) for (let r = block.r0; r <= block.r1; r++) {
       for (let c = range.c0; c <= range.c1; c++) {
         // (filled down from the first row that is filled)
@@ -6862,7 +6874,9 @@ export class XlsxEditor {
         // a cell under a merged one is not shown: nothing is filled into it
         if (d.merges.some((m) => m.r0 <= r && r <= m.r1 && m.c0 <= c && c <= m.c1 && (m.r0 !== r || m.c0 !== c))) continue
         const key = r * MAX_COL + c
-        const src = getEntry(d, sr, sc)
+        const from = sr * MAX_COL + sc
+        if (!taken.has(from)) taken.set(from, this.filledFrom(sheet, d, sr, sc))
+        const src = taken.get(from)!
         const sf = d.formulas.get(sr * MAX_COL + sc)
         const nf = sf ? translateFormula(sf, r - sr, c - sc) : undefined
         const ch: CellChange = { key, prev: getEntry(d, r, c), prevF: d.formulas.get(key), next: src ? (nf ? [T_STR, '=' + nf, src[2]] : [src[0], src[1], src[2]]) : null, nextF: nf }
@@ -6965,7 +6979,7 @@ export class XlsxEditor {
       const texts: string[] = []
       for (let i = 0; i < len; i++) {
         const [r, c] = at(i)
-        const e = getEntry(d, r, c)
+        const e = this.filledFrom(sheet, d, r, c)
         const f = d.formulas.get(r * MAX_COL + c)
         const copied = f || results.some(([, g]) => holdsRange(g, { r0: r, c0: c, r1: r, c1: c }))
         const v = copied ? null : numeric(e)
