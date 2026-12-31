@@ -452,7 +452,8 @@ export function rewriteFor(t: Transform): Rewrite {
       same.formula = (text, home) => moveRefsInFormula(text, m, home, home, true)
       // (the relative parts of a defined name say how far from the cell that uses it: cells moved change none of them)
       same.name = (text) => moveRefsInFormula(text, m, '', '', true, undefined, (a) => a.ar0 && a.ac0 && a.ar1 && a.ac1)
-      same.location = (text, home, out) => (out ? text : same.formula(text, home))
+      // (a link goes on leading to the cells it named, also once others were put there)
+      same.location = (text, home, out) => (out ? text : moveRefsInFormula(text, { ...m, over: false }, home, home, true))
       const seed = [m.from, m.to, m.r0, m.c0, m.r1, m.c1, m.dr, m.dc].join(',')
       same.place = (areas, home, kind, leaves, safe, byCorner) => {
         const list = areasOf(areas)
@@ -1176,7 +1177,7 @@ function namedBy(s: TailOf): Named {
 
 /**
  * Whether a move or a sort can change elements of the sheet called `sheet` that name `named`: they are on cells that
- * move or are written over, or a formula of theirs names cells that move. (Most sheets and most elements, after most
+ * move or are written over, or a formula of theirs names such cells. (Most sheets and most elements, after most
  * changes, do not: nothing of them is read or written then.)
  */
 function concerns(named: Named, sheet: string, t: Transform): boolean {
@@ -1188,7 +1189,7 @@ function concerns(named: Named, sheet: string, t: Transform): boolean {
   return (
     (sameName(sheet, m.from) && some(named.on, (g) => meets(g, from))) ||
     (sameName(sheet, m.to) && some(named.on, (g) => meets(g, to))) ||
-    some(named.refs, (x) => sameName(x.sheet ?? sheet, m.from) && meets(x.g, from))
+    some(named.refs, (x) => (sameName(x.sheet ?? sheet, m.from) && meets(x.g, from)) || (!!m.over && sameName(x.sheet ?? sheet, m.to) && meets(x.g, to)))
   )
 }
 

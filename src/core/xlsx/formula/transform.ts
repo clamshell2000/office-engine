@@ -244,6 +244,8 @@ export interface MoveOp {
   dc: number
   /** only the fixed (`$`) rows / columns go along (see `ShiftOp.fixed`) */
   fixed?: boolean
+  /** the cells the block was put on were written over: what names them names them no more (see `landedOn`) */
+  over?: boolean
   /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
   own?: LocalName
 }
@@ -306,7 +308,8 @@ export function refsIn(text: string): RefAddr[] {
  * `sweep`: for the formula of a rule (conditional format, validation), which is written for one cell and read by
  * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
  * sweep), and follows only when all of those are in the block.
- * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`).
+ * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`). One the block
+ * was put on loses the cells written over, where the move says so (`MoveOp.over`, see `landedOn`).
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
   return rewrite(op.own && !sameSheet(was, home) && sameSheet(was, op.from) ? nameSheets(text, op.from, op.own) : text, (t) => {
@@ -323,11 +326,13 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
       here && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : rows[0] >= op.r0 && rows[1] <= op.r1) && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : cols[0] >= op.c0 && cols[1] <= op.c1)
     // (the cells of a rule read more than the reference says: an end is taken along only where each of them reads it)
     const swept = (!(a.ar0 && a.ar1) && s.r0 !== s.r1) || (!(a.ac0 && a.ac1) && s.c0 !== s.c1)
-    const ends = !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
+    const left = op.over && !op.fixed && !inside && !swept && sameSheet(sheet, op.to) ? landedOn(a, op, here) : undefined
+    if (left === null) return refError(t)
+    const ends = !left && !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
     const target = inside ? op.to : sheet
     const local = sameSheet(target, home) && !(keep && a.sheet !== undefined)
     // as written: nothing of it moved, and it names its sheet as it has to
-    if (!inside && !ends && (a.sheet === undefined) === local) return undefined
+    if (!inside && !ends && !left && (a.sheet === undefined) === local) return undefined
     const goes = (fixed: boolean, by: number) => (op.fixed && !fixed ? 0 : by)
     const by = ends ?? (inside ? ALL_ENDS : NO_ENDS)
     const b: RefAddr = {
@@ -336,6 +341,7 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
       r1: a.r1 + (by.r1 ? goes(a.ar1, op.dr) : 0),
       c0: a.c0 + (by.c0 ? goes(a.ac0, op.dc) : 0),
       c1: a.c1 + (by.c1 ? goes(a.ac1, op.dc) : 0),
+      ...left,
     }
     // (whole columns have no row to move, whole rows no column)
     if (a.kind === 'cols') [b.r0, b.r1] = [a.r0, a.r1]
@@ -367,6 +373,47 @@ export function stretched(a: Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1' | 'kind'>, 
     const e = end(op.dc, a.c0, a.c1, op.c0, op.c1)
     return e && (e === 'hi' ? { c1: true } : { c0: true })
   }
+  return undefined
+}
+
+type Block = Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1'>
+
+/**
+ * What a reference reads once the cut cells `op` moves were put on cells it reads, as Excel has it: the cells written
+ * over are none of its own any more. A single cell, or a range all of whose cells were, is gone (null: `#REF!`). A range
+ * is shorter by the rows (columns) written over at one end of it, across all of it; written over in the middle or in a
+ * part of its width it stays what it is (undefined).
+ * `here`: the block is of the same sheet, and may hold cells of the range itself. Where nothing of the range is left but
+ * those, it is where they are now: `B1:B6`, of which B1:B5 went to B4, is `B4:B8`. Where its first part went over its
+ * last one, or further, it goes from what is left to the end of that part: `B1:B6`, of which B1:B3 went to B5, is `B4:B7`.
+ */
+function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefined {
+  const g: Block = { r0: a.kind === 'cols' ? 0 : a.r0, r1: a.kind === 'cols' ? MAX_ROW : a.r1, c0: a.kind === 'rows' ? 0 : a.c0, c1: a.kind === 'rows' ? MAX_COL - 1 : a.c1 }
+  const { dr, dc } = op
+  const to: Block = { r0: op.r0 + dr, r1: op.r1 + dr, c0: op.c0 + dc, c1: op.c1 + dc }
+  const both = (x: Block, y: Block): Block | undefined => {
+    const m = { r0: Math.max(x.r0, y.r0), c0: Math.max(x.c0, y.c0), r1: Math.min(x.r1, y.r1), c1: Math.min(x.c1, y.c1) }
+    return m.r0 <= m.r1 && m.c0 <= m.c1 ? m : undefined
+  }
+  const within = (x: Block, y: Block) => x.r0 >= y.r0 && x.r1 <= y.r1 && x.c0 >= y.c0 && x.c1 <= y.c1
+  if (!both(g, to)) return undefined
+  const [high, wide] = [to.r0 <= g.r0 && to.r1 >= g.r1, to.c0 <= g.c0 && to.c1 >= g.c1]
+  const took = here ? both(g, op) : undefined
+  if (!took) {
+    if (high && wide) return null
+    if (wide && to.r0 <= g.r0) return { ...g, r0: to.r1 + 1 }
+    if (wide && to.r1 >= g.r1) return { ...g, r1: to.r0 - 1 }
+    if (high && to.c0 <= g.c0) return { ...g, c0: to.c1 + 1 }
+    if (high && to.c1 >= g.c1) return { ...g, c1: to.c0 - 1 }
+    return undefined
+  }
+  const beside: Block[] = [{ ...g, r1: took.r0 - 1 }, { ...g, r0: took.r1 + 1 }, { ...took, c0: g.c0, c1: took.c0 - 1 }, { ...took, c0: took.c1 + 1, c1: g.c1 }].filter((x) => x.r0 <= x.r1 && x.c0 <= x.c1)
+  if (beside.every((x) => within(x, to))) return { r0: took.r0 + dr, r1: took.r1 + dr, c0: took.c0 + dc, c1: took.c1 + dc }
+  // (its own cells are the first of the block: what else the block holds would come to lie among them)
+  if (wide && !dc && dr > 0 && op.r0 === g.r0 && to.r1 >= g.r1) return { ...g, r0: op.r1 + 1, r1: to.r1 }
+  if (wide && !dc && dr < 0 && op.r1 === g.r1 && to.r0 <= g.r0) return { ...g, r0: to.r0, r1: op.r0 - 1 }
+  if (high && !dr && dc > 0 && op.c0 === g.c0 && to.c1 >= g.c1) return { ...g, c0: op.c1 + 1, c1: to.c1 }
+  if (high && !dr && dc < 0 && op.c1 === g.c1 && to.c0 <= g.c0) return { ...g, c0: to.c0, c1: op.c0 - 1 }
   return undefined
 }
 
