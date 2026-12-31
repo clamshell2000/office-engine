@@ -17,7 +17,7 @@ import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
 import { lineRoom, type Placed, belowSolid, capFloat, capOf } from '../wrap'
-import { before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
+import { atDecimal, before, borderLine, breakPara, color, drawLine, lineFrom, measurePara, pastRight, PX, type FloatObj, type Line, type MPara, type Pos, type Room } from './para'
 
 /** where what is drawn goes, and what the page is told of */
 export interface Sink {
@@ -55,6 +55,8 @@ export interface PBox {
   /** the column's width, and how far past it a tab stop may be (see `breakPara`) */
   width: number
   past?: number
+  /** it is of a table cell */
+  cell?: boolean
   /** in a table cell: where the floats placed by the cell stand, from the column's left edge and the paragraph's top */
   placed?: Map<FloatObj, { x: number; y: number }>
 }
@@ -93,9 +95,9 @@ export function boxHang(env: Env, blocks: Block[], i: number): Hang {
 
 /**
  * Lays a paragraph out `width` px wide (its column) with the space around it (pt, see `spaceOf`), the room floats leave
- * given by `room`; `past`: see `breakPara`.
+ * given by `room`; `past`: see `breakPara`; `cell`: in a table cell whose text is not turned.
  */
-export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0): Promise<PBox> {
+export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldValues, hang: Hang, space: { before: number; after: number }, prev?: Block, next?: Block, room?: (top: number, h: number, first: boolean) => Room, past = 0, cell = false): Promise<PBox> {
   const m = await measurePara(env, p, f, width - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
   const [before, after] = [space.before * PX, space.after * PX]
   const joinTop = prev?.t === 'p' && joined(prev.ps, p.ps)
@@ -109,8 +111,9 @@ export async function paraBox(env: Env, p: Paragraph, width: number, f: FieldVal
       const r = room(top + before + padT, h, first)
       return { ...r, top: r.top - before - padT }
     })
-  const lines = breakPara(m, width, beside, undefined, past)
-  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past }
+  const broken = breakPara(m, width, beside, undefined, past)
+  const lines = cell ? atDecimal(m, broken, width) : broken
+  return { m, lines, before, after, padT, padB, joinTop, joinBottom, hang, width, past, ...(cell ? { cell } : {}) }
 }
 
 /** the height of lines [from, to) of a paragraph box with what goes above the first and below the last */
@@ -262,7 +265,8 @@ function linesFrom(pb: PBox, at: Pos | undefined): { pb: PBox; k: number } {
   if (l && !before(at, l.from)) return { pb, k }
   const above = pb.lines.slice(0, k)
   const top = above.length ? above[k - 1].top + above[k - 1].h : 0
-  return { pb: { ...pb, lines: [...above, ...breakPara(pb.m, pb.width, undefined, at, pb.past).map((x) => ({ ...x, top: x.top + top }))] }, k }
+  const rest = breakPara(pb.m, pb.width, undefined, at, pb.past)
+  return { pb: { ...pb, lines: [...above, ...(pb.cell ? atDecimal(pb.m, rest, pb.width) : rest).map((x) => ({ ...x, top: x.top + top }))] }, k }
 }
 
 /** a paragraph box's lines from the place `at` in its text, as many as go into `room` px */
@@ -367,7 +371,7 @@ async function piled(env: Env, blocks: Block[], width: number, f: FieldValues, d
             return { ...r, top: r.top - y }
           }
         : undefined
-      const pb: PBox = await paraBox(env, b, width, f, boxHang(env, shown, i), space, prev, next, room, past)
+      const pb: PBox = await paraBox(env, b, width, f, boxHang(env, shown, i), space, prev, next, room, past, byCell && depth > 0)
       if (placed) pb.placed = placed
       if (reach !== undefined) low = Math.max(low, y + reach)
       for (const l of pb.lines) for (const ref of l.notes) notes.push({ ref, y: y + pb.before + pb.padT + l.top })

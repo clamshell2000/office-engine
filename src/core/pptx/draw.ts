@@ -19,6 +19,7 @@ import { boundsOf, groupRuns } from './group-fx'
 import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from './shadow'
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
+import { rowHeights } from './table-rows'
 import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
@@ -512,21 +513,26 @@ class SlideDrawer {
     const right = (ci: number, n: number) => xs[Math.min(cols.length, ci + Math.max(1, n))] ?? xs[xs.length - 1]
     // (in a right-to-left table the columns are counted from its right)
     const left = (ci: number, n: number) => (el.rtl ? xs[xs.length - 1] - right(ci, n) : (xs[ci] ?? 0))
-    // each cell's text laid out first: rows grow to their text, as a table's rows do in the viewer
-    const heights = rows.map((r) => r.h)
+    // each cell's text laid out first: the rows go by it (an empty one's too, which is a line of its size)
     const laid = new Map<TCell, { items: DrawItem[]; height: number }>()
-    for (let ri = 0; ri < rows.length; ri++) {
-      for (let ci = 0; ci < rows[ri].cells.length; ci++) {
-        const cell = rows[ri].cells[ci]
+    for (const row of rows) {
+      for (let ci = 0; ci < row.cells.length; ci++) {
+        const cell = row.cells[ci]
         const t = cell.text
         // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
-        if (cell.hidden || !t || t.empty || VERTICAL.has(t.vert ?? '')) continue
+        if (cell.hidden || !t || VERTICAL.has(t.vert ?? '')) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
-        const out = await layoutParagraphs(this.opts.fonts, await this.paras(t), Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })
-        laid.set(cell, out)
-        if (cell.rowSpan <= 1) heights[ri] = Math.max(heights[ri], out.height + t.ins[1] + t.ins[3])
+        const paras = await this.paras(t)
+        // (the space after the last paragraph of a cell takes no room)
+        if (paras.length) paras[paras.length - 1].after = 0
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
       }
     }
+    const heights = rowHeights(rows, (ri, ci) => {
+      const cell = rows[ri].cells[ci]
+      const own = laid.get(cell)
+      return own ? own.height + cell.text!.ins[1] + cell.text!.ins[3] : 0
+    })
     const ys = [0]
     for (const h of heights) ys.push(ys[ys.length - 1] + h)
     const fills: DrawItem[] = []
@@ -551,7 +557,6 @@ class SlideDrawer {
         const own = laid.get(cell)
         const t = cell.text
         if (own && t) {
-          // (text taller than merged rows starts at their top, as on the slide, and goes out below)
           const free = Math.max(0, h - t.ins[1] - t.ins[3] - own.height)
           texts.push({ t: 'group', transform: translate(x + t.ins[0], y + t.ins[1] + (t.anchor === 'ctr' ? free / 2 : t.anchor === 'b' ? free : 0)), items: own.items })
         }

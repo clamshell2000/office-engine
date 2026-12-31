@@ -23,6 +23,7 @@ import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
 import { fitDiagram, gradStops, LUMA, pathFill, patternMix, pictureSteps, rectGradientSvg } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
+import { mergedTexts, settleRows } from './table-rows'
 import { getSel } from '../edit/input'
 import { photoTurn } from '../edit/picture'
 import { sizeObserver, winOf } from '../common/dom'
@@ -344,13 +345,14 @@ export const shownText = new WeakMap<Element, TextBody>()
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, flow, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; flow?: boolean; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
+export const TextView = memo(function TextView({ text, cell, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
   const str = useStrings()
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
   const [l, t, r, b] = text.ins.map((v, i) => v + (frame?.[i] ?? 0))
   const style: CSSProperties = {
-    ...(flow ? { position: 'relative', inset: 'auto', minHeight: '100%' } : {}),
+    // (from the lines of the grid, not from inside the borders: these take no room of a cell in PowerPoint)
+    ...(cell === 'grows' ? { position: 'relative', inset: 'auto', margin: 'var(--de-over)', minHeight: 'calc(100% + var(--de-lines))' } : cell ? { inset: 'var(--de-over)' } : {}),
     padding: `${t}px ${r}px ${b}px ${l}px`,
     justifyContent: text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
   }
@@ -371,7 +373,8 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
     ? { ...(!text.wrap && !cols ? { display: 'flex', flexDirection: 'column' } : {}), ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%', flexShrink: 0 } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
   // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
-  if (text.empty && !edit) return <div className="de-txt" lang={prompt && langOf(str)} style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
+  // (an empty cell is as high as the line that would be typed in it)
+  if (text.empty && !edit && !cell) return <div className="de-txt" lang={prompt && langOf(str)} style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
@@ -394,7 +397,8 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
           textIndent: p.indent || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
-          paddingBlockEnd: p.spcAft || undefined,
+          // (what is said after the last paragraph of a cell takes no room)
+          paddingBlockEnd: (cell && i === text.paras.length - 1 ? 0 : p.spcAft) || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,
@@ -414,6 +418,9 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
         let o = 0
         const nodes: ReactNode[] = p.runs.map((r, k) => {
           const at = o
+          // (a run with nothing in it makes no line higher, whatever its size)
+          const none = !r.text && !r.br && !r.fld
+          if (none && !edit) return null
           o += r.fld ? 1 : r.br ? 1 : r.text.length
           if (edit) {
             if (r.fld)
@@ -423,7 +430,7 @@ export const TextView = memo(function TextView({ text, flow, edit, bare, upended
                 </span>
               )
             return (
-              <span key={k} data-o={at} style={runStyle(r)}>
+              <span key={k} data-o={at} style={none ? { ...runStyle(r), lineHeight: 0, verticalAlign: 'middle' } : runStyle(r)}>
                 {r.br ? '\n' : runContent(r, laid, alone)}
               </span>
             )
@@ -927,6 +934,13 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
 }
 
 // (a CSS `double` border needs three pixels to show as two lines)
+const borderWidth = (s: Stroke | undefined) => (s ? Math.max(s.cmpd ? 3 : 1, s.w) : 0)
+/** the width a browser makes of it: whole pixels of the screen, rounded down */
+const drawnWidth = (s: Stroke | undefined) => {
+  const k = globalThis.devicePixelRatio || 1
+  return s ? Math.max(1, Math.floor(borderWidth(s) * k + 1e-6)) / k : 0
+}
+
 function strokeCss(s: Stroke | undefined) {
   if (!s) return undefined
   let style = 'solid'
@@ -936,7 +950,7 @@ function strokeCss(s: Stroke | undefined) {
     const pattern = s.dash.split(' ')
     style = pattern.length === 2 && Number(pattern[0]) <= s.w * 1.01 ? 'dotted' : 'dashed'
   }
-  return `${Math.max(s.cmpd ? 3 : 1, s.w)}px ${style} ${cssColor(s.c) ?? 'transparent'}`
+  return `${borderWidth(s)}px ${style} ${cssColor(s.c) ?? 'transparent'}`
 }
 
 /** the lines from corner to corner of a cell, under its text */
@@ -957,6 +971,10 @@ function CellView({ cell, client, live, h, sid, at, editing, width }: { width: n
   const copied = useContext(Copied)
   const fill = fillCss(cell.fill, url, tile, width === undefined ? undefined : [width, h], true)
   const own = editing && editing.sid === sid && editing.cell?.[0] === at[0] && editing.cell[1] === at[1]
+  // half of each border is in the cell, and its text begins on the line of the grid, in the middle of it
+  const [top, right, bottom, left] = [cell.bt, cell.br, cell.bb, cell.bl].map((s) => drawnWidth(s) / 2)
+  const lines = { '--de-over': `${-top}px ${-right}px ${-bottom}px ${-left}px`, '--de-lines': `${top + bottom}px` }
+  const text = own ? editing.text : cell.text
   return (
     <td
       data-de-painting={painting}
@@ -965,10 +983,10 @@ function CellView({ cell, client, live, h, sid, at, editing, width }: { width: n
       colSpan={cell.colSpan > 1 ? cell.colSpan : undefined}
       rowSpan={cell.rowSpan > 1 ? cell.rowSpan : undefined}
       // (the table says which way its columns go; the text of a cell goes by its paragraphs)
-      style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h }}
+      style={{ ...(fill ?? {}), direction: 'ltr', borderLeft: strokeCss(cell.bl), borderRight: strokeCss(cell.br), borderTop: strokeCss(cell.bt), borderBottom: strokeCss(cell.bb), height: h, ...lines }}
     >
       <Diagonals cell={cell} />
-      {own ? <TextView text={editing.text} flow={!editing.text.vert} edit={editing.edit} client={client} live={live} /> : cell.text && !cell.text.empty && <TextView text={cell.text} cast={copied} flow={!cell.text.vert} client={client} live={live} />}
+      {text && <TextView text={text} cell={text.vert || cell.rowSpan > 1 ? 'fills' : 'grows'} edit={own ? editing.edit : undefined} cast={copied} client={client} live={live} />}
     </td>
   )
 }
@@ -1058,9 +1076,35 @@ function GridLines({ lines, rows, cols, rtl }: { lines: GridLine[]; rows: { cell
 
 function TableView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 'table' }>; client: DocumentClient; live: boolean; editing?: SlideEditing }) {
   const { rows, lines } = useMemo(() => loosened(el.rows, el.rtl), [el.rows, el.rtl])
+  const ref = useRef<HTMLTableElement>(null)
+  // The text of a merged cell is out of the way of the rows, as a browser would share its height among them all: they
+  // are given what it needs, and again when any of them, or that text, gets another size (typed in, a font loaded).
+  // After every drawing, which may have put another text there
+  useIsoLayoutEffect(() => {
+    const table = ref.current!
+    const merged = mergedTexts(table, rows)
+    if (!merged.length) return
+    const settle = () => void settleRows(table, rows)
+    settle()
+    // (in the next frame: a row that gets another size while sizes are told is an error of the page)
+    const win = winOf(table)
+    let frame = 0
+    const sized = sizeObserver(table, () => {
+      win.cancelAnimationFrame(frame)
+      frame = win.requestAnimationFrame(settle)
+    })
+    for (const el of [...table.rows, ...merged.flatMap((m) => [...m.text.children])]) sized.observe(el)
+    const { fonts } = table.ownerDocument
+    fonts?.addEventListener('loadingdone', settle)
+    return () => {
+      sized.disconnect()
+      win.cancelAnimationFrame(frame)
+      fonts?.removeEventListener('loadingdone', settle)
+    }
+  })
   return (
     <div className="de-el" style={{ ...boxStyle(el.box), height: 'auto' }} data-top={el.top}>
-      <table className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
+      <table ref={ref} className="de-stbl" aria-label={el.alt} dir={el.rtl ? 'rtl' : undefined}>
         <colgroup>
           {el.cols.map((w, i) => (
             <col key={i} style={{ width: w }} />

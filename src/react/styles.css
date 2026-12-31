@@ -539,6 +539,8 @@
 /* the text at a tab stop past the edge of its paragraph: on its line it takes no more room than there is (the tab's
    margin), and is moved to where it stands */
 .de-p [data-held] { position: relative; left: var(--docx-held); }
+/* a number at the decimal tab stop of its table cell, without a tab before it (docx/tabs.ts) */
+.de-p [data-decimal] { margin-left: var(--docx-decimal-at); }
 .de-tabchar[data-on][data-ld="dot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left bottom 0.22em / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="middleDot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left center / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="hyphen"] { background: linear-gradient(90deg, currentColor 60%, transparent 60%) left bottom 0.42em / 5px 1px repeat-x; }
@@ -1080,6 +1082,8 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   padding: 0;
   vertical-align: top;
 }
+/* (the text of merged cells as high as it is, for a moment: see `settleRows`) */
+.de-stbl.de-measured td > .de-txt { bottom: auto !important; }
 .de-stbl .de-diag { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* (lines of merged cells that no cell can have as a border: see GridLines) */
 .de-stbl-lines { position: absolute; inset: 0; pointer-events: none; }

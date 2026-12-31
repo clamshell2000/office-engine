@@ -20,7 +20,7 @@ import { desc, kid, kids, parseXml, parseXmlStream, SaxParser, type Attrs, type 
 import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
-import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
+import { groupsOf, levelOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
 import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownBefore, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { checkboxComplements } from './checkbox'
@@ -1675,7 +1675,7 @@ export class XlsxWorkbook {
   private rowLines(d: SheetData): OutlineLine[] {
     const rows: OutlineLine[] = []
     for (const [i, a] of d.rowAttrs) {
-      const level = Math.min(7, Number(a.x?.outlineLevel) || 0)
+      const level = levelOf(a.x)
       const collapsed = a.x?.collapsed === '1' || a.x?.collapsed === 'true'
       if (level > 0 || collapsed) rows.push({ i, level, collapsed, hidden: d.rowHidden(i, a), px: a.ht !== undefined ? Math.round((a.ht * 4) / 3) : (d.autoRowH.get(i) ?? d.defaultRowH) })
     }
@@ -1734,7 +1734,7 @@ export class XlsxWorkbook {
     const rows = this.rowLines(d)
     const cols: OutlineLine[] = []
     for (const ci of d.colInfo) {
-      const level = Math.min(7, Number(ci.x?.outlineLevel) || 0)
+      const level = levelOf(ci.x)
       const collapsed = ci.x?.collapsed === '1' || ci.x?.collapsed === 'true'
       if (level > 0 || collapsed) for (let i = ci.min; i <= Math.min(ci.max, MAX_COL - 1); i++) cols.push({ i, level, collapsed, hidden: !ci.w, px: ci.w || ci.prevW || d.defaultColW })
     }
