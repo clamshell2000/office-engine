@@ -27,7 +27,7 @@ import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
 import { drawnRows, settleRows } from './table-rows'
 import { takes, textsIn } from '../../core/pptx/targets'
-import { aligned, alongBox, bounds, boxOf, canGroup, distributed, groupsIn, orderOps, resizeBox, shapesIn, targetsOf, topsOf, turnBox, type AlignTo, type Handle } from './shapes'
+import { aligned, alongBox, bounds, boxOf, canGroup, distributed, flipBox, groupsIn, orderOps, resizeBox, shapesIn, targetsOf, topsOf, turnBox, type AlignTo, type Handle } from './shapes'
 import { publishLocal, registerHost } from '../../collab/hosts'
 import { initialsOf, type CommentThread } from '../../core/comments'
 import { useCommentsCtl, useCommentsState, type CommentsCtl, type PendingComment, type PlacedThread } from '../comments/Comments'
@@ -1359,12 +1359,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       onEach((top, slide) => {
         const box = boxOf(modelOf(slide), top)
         if (!box || !takes(modelOf(slide), top).turn) return
-        const b: Box = { ...box }
-        if (k === 'cw') b.rot = (b.rot ?? 0) + 90
-        else if (k === 'ccw') b.rot = (b.rot ?? 0) - 90
-        else if (k === 'flipH') b.flipH = !b.flipH
-        else b.flipV = !b.flipV
-        return { op: 'xfrm', top, box: b }
+        return { op: 'xfrm', top, box: k === 'flipH' || k === 'flipV' ? flipBox(box, k) : { ...box, rot: (box.rot ?? 0) + (k === 'cw' ? 90 : -90) } }
       }),
     align: (k: AlignTo | 'both') => {
       const sel = targets()
