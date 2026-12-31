@@ -162,6 +162,9 @@ export const BLOCK_WRAPS: ReadonlySet<string> = new Set(['sdt', 'sdtContent', 'c
 /** what holds runs of a paragraph */
 export const RUN_WRAPS: ReadonlySet<string> = new Set(['hyperlink', 'ins', 'moveTo', 'del', 'moveFrom', 'smartTag', 'customXml', 'bdo', 'dir', 'sdt', 'sdtContent', 'fldSimple'])
 
+/** what of a text's look can be set on it (see `RunSet`) */
+export type StyleText = Pick<RunStyle, 'b' | 'i' | 'u' | 'strike' | 'caps' | 'smallCaps' | 'spacing' | 'color' | 'sz' | 'font' | 'hl' | 'va'>
+
 /**
  * Direct formatting changed by the user (written back as explicit run properties).
  * null: the run stops setting the property itself, the paragraph style decides.
@@ -171,6 +174,10 @@ export interface RunSet {
   i?: boolean | null
   u?: string | null
   strike?: boolean | null
+  caps?: boolean | null
+  smallCaps?: boolean | null
+  /** the space between the letters, pt */
+  spacing?: number | null
   /** 'auto': the automatic color, over a style's (null would leave the style's) */
   color?: string | null
   sz?: number | null
@@ -862,6 +869,8 @@ export interface StyleSetResult {
   styles: StyleInfo[]
   /** see `DocxMeta.marks` */
   marks?: Record<string, string>
+  /** see `DocxMeta.looks` */
+  looks?: Record<string, StyleText>
   /** paragraph styles that look different now (the style and those based on it); empty when nothing changed */
   changed: string[]
   /** the look that puts the style back as it was */
@@ -1084,6 +1093,8 @@ export interface DocxMeta {
   styles?: StyleInfo[]
   /** what a paragraph style alone says of the marks of its text (`marksStyled` in marks.ts), by the style's id; '': without one */
   marks?: Record<string, string>
+  /** how text looks that has nothing but a paragraph style, by the style's id; '': without one */
+  looks?: Record<string, StyleText>
   /** the style *List Paragraph* of the document, by its id: what Word gives an item and takes from it with its number */
   listPara?: string
   header?: Block[]

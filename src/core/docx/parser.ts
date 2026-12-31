@@ -2562,8 +2562,7 @@ export class DocxDocument {
     const baseMeta = {
       font: this.styles.docRs.font ?? '"Times New Roman", serif',
       sz: this.styles.docRs.sz ?? 10,
-      styles: this.styles.quickStyles(),
-      marks: this.styles.marks(),
+      ...this.styles.told(),
       ...(listPara !== undefined ? { listPara } : {}),
       ...(this.styles.lang ? { lang: this.styles.lang } : {}),
       ...(this.tabStop !== undefined ? { tab: this.tabStop } : {}),
@@ -2661,7 +2660,7 @@ export class DocxDocument {
     const sect = finalSect
     this.page = pageSetup(sect, this.margins)
     // (a style may have been changed since the first part was shown)
-    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, styles: this.styles.quickStyles(), marks: this.styles.marks(), final: true }
+    const meta: DocxMeta = { page: { ...this.page }, ...baseMeta, ...back, ...this.styles.told(), final: true }
     const moves = this.items.some(hasMoves) ? moveGroups(this.items.join('')) : undefined
     if (moves) Object.assign(meta, moves)
     if (sect) {

@@ -18,7 +18,7 @@ import { mirrored } from '../../core/docx/styles'
 import { turnedSize } from '../../core/docx/shapes'
 import { cellRoom, columnWidths } from '../../core/docx/table-fit'
 import type {
-  Block, BlockPlace, CanonStyle, Carried, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, SectionBreak, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, SrcRef, StyleInfo, StyleLook, Table,
+  Block, BlockPlace, CanonStyle, Carried, ChangesLeft, DocxSettled, EditOp, EditResult, HeaderFooters, HFSet, HFSetResult, Inline, PageSet, PageSetResult, PageSetup, Paragraph, SectionBreak, ParaDirty, ParaSpec, ParaStyle, RunSet, RunStyle, SectSetups, SrcRef, StyleInfo, StyleLook, StyleText, Table,
   TableCell, TableOp, TrackMark,
 } from '../../core/docx/types'
 import { LINK_LOOK } from '../../core/docx/types'
@@ -584,6 +584,8 @@ function onGround(q: Paragraph, p: Paragraph, listed = false): Paragraph {
 }
 /** whether clipboard HTML was made by an editor of ours */
 const isOurs = (html: string): boolean => /<[a-z][^<>]*\sdata-oe-(?:clip|p)="/i.test(html)
+/** the first of the fonts CSS names in `font` */
+const fontName = (font: string): string => /^\s*"?([^",]+)/.exec(font)?.[1] ?? font
 /** the look of a text run and no more, for a paragraph with nothing in it (`Paragraph.caret`) */
 const lookOnly = (r: RRun | undefined): Inline | undefined => (r?.t === 'text' ? ({ t: 'text', text: '', s: r.s, ...(r.src ? { src: r.src } : {}), ...(r.d ? { d: r.d } : {}) } as Inline) : undefined)
 /** gives the mark of a new paragraph the look of the run `near` of the file: it may be beside a mark that looks another way, or is hidden */
@@ -623,6 +625,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   styles: StyleInfo[] = []
   /** see `DocxMeta.marks`; not known until the document has said */
   marks?: Record<string, string>
+  /** see `DocxMeta.looks`; not known until the document has said */
+  looks?: Record<string, StyleText>
   /** see `DocxMeta.listPara` */
   listPara?: string
   /** the paragraphs that style was taken from with their number (by the one of the file they are from): they get it back with the next one */
@@ -1094,7 +1098,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    * goes. A break in the range goes with it, as in Word: the joined paragraph is of the section its end was in (a
    * section's properties stand at its end).
    */
-  deleteAcross(s: Pos, e: Pos, bare = false): Pos | null {
+  deleteAcross(s: Pos, e: Pos): Pos | null {
     const whole = this.wholeRange(s, e)
     if (whole) return this.deleteWhole(...whole)
     const a = path(s.pa)
@@ -1123,8 +1127,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const all = [first, ...between, last].flatMap((p) => p.runs as RRun[])
     const stays = staying(all, s.o, plen(all) - plen(last.runs as RRun[]) + e.o)
     const runs = normalize([...splitRuns(first.runs as RRun[], s.o)[0], ...stays, ...splitRuns(last.runs as RRun[], e.o)[1]])
-    const alone = bare && !s.o && !e.o && !stays.length
-    const joined = (alone ? this.without(first, last, s.pa) : undefined) ?? this.join(first, last, runs)
+    const joined = (s.o ? undefined : this.without(first, last, s.pa, runs)) ?? this.join(first, last, runs)
     if (head.length || tail.length) {
       const whole: Paragraph[] = [
         // (what a paragraph is made of is said by its first part)
@@ -1268,17 +1271,59 @@ export class DocxEditor implements RichHost<Paragraph> {
     return back ? { ...p, pd: markedAs(p.pd, b.pd?.mark), markSz: b.markSz, markFont: b.markFont } : p
   }
 
-  /**
-   * `b` is as it was: a heading, an item, plain text (Word, Docs; accepting the deletion of a line does the same, see
-   * `resolveMarks`). A part of a paragraph beside a page break is not a line of its own, and in one that is hidden what is typed
-   * would be too. It keeps the id of the first, as `join` does: an Undo puts the line back before what stands there, and
-   * in a room the line above may be gone by then. Two made of one by Enter are that one again: a page break of either stays.
-   */
-  without(a: Paragraph, b: Paragraph, pa: string): Paragraph | undefined {
+  /** the paragraph that says how `b` looks, when what is typed over all of `a`, at `pa`, and the start of `b` is to look as that */
+  private comesTo(a: Paragraph, b: Paragraph, pa: string): Paragraph | undefined {
     // (over the edge of a control the two are joined: see `joinedAs`)
-    if (a.pid === b.pid || b.br || !seen(b) || this.afterBreak(pa) || !this.sameControls(a, b)) return undefined
-    const p: Paragraph = { ...this.withRuns(b, b.runs as RRun[]), pid: a.pid, from: b.from ?? b.pid, orig: carriedOnce([...this.origOf(a), ...this.origOf(b)]), ...(a.holds ? { holds: true } : {}) }
-    return (a.from ?? a.pid) !== (b.from ?? b.pid) ? p : { ...p, from: a.from, pb: b.pb || a.pb, pd: { ...p.pd, pageBreak: b.pd?.pageBreak || a.pd?.pageBreak } }
+    if (a.pid === b.pid || !seen(b) || this.afterBreak(pa) || !this.sameControls(a, b)) return undefined
+    // (the end is behind a page break in its paragraph, and that goes too: what the paragraph is, its first part says)
+    return b.br ? this.locate(b.pid!)[0]?.p : b
+  }
+
+  /**
+   * `b` keeps its look: a heading, an item, plain text. The look of a paragraph is that of its mark, as in Word, and the
+   * mark of `a` goes. (With some of `a` left it is `a` that takes text in: see `join`.) A part of a paragraph behind a
+   * page break is not a line of its own, and in one that is hidden what is typed would be too. It keeps the id of the
+   * first, as `join` does: an Undo puts the line back before what stands there, and in a room the line above may be gone
+   * by then. Two made of one by Enter are that one again: a page break of either stays.
+   */
+  without(a: Paragraph, b: Paragraph, pa: string, runs = b.runs as RRun[]): Paragraph | undefined {
+    // (suggested: both are still there, each with its look, and what is put in stands before the mark of `a`)
+    const lead = this.tracking ? undefined : this.comesTo(a, b, pa)
+    if (!lead) return undefined
+    const p: Paragraph = { ...this.withRuns(lead, runs), end: b.end, pid: a.pid, from: b.from ?? b.pid, orig: carriedOnce([...this.origOf(a), ...this.origOf(b)]), ...(a.holds ? { holds: true } : {}) }
+    if ((a.from ?? a.pid) !== (b.from ?? b.pid)) return p
+    return { ...p, from: a.from, pb: lead.pb || a.pb, pd: { ...p.pd, pageBreak: lead.pd?.pageBreak || a.pd?.pageBreak } }
+  }
+
+  /**
+   * What is typed over the start of `b` with all of `a` before it looks as `a` did, as in Word, and stands in `b`: what
+   * the style of that one, or its mark, gives another way is said of the text itself. (Suggested, it stands in `a` still:
+   * it is said for the time when the mark of that is gone.)
+   */
+  lookInto(run: RRun, a: Paragraph, b: Paragraph, pa: string): RRun {
+    const as = this.client.info?.imported
+    if (run.t !== 'text' || (as && SAVES_SOURCE.has(as)) || !this.comesTo(a, b, pa)) return run
+    // (text of the file brings what is its own along)
+    const own = run.src || (run.d as RunSet | undefined)?.clear
+    const d: RunSet = { ...(own ? {} : { clear: true }), ...run.d }
+    // (an empty line with no look of its own is plain text of the style alike)
+    if (a.sid !== b.sid || a.caret) {
+      const [from, style] = [a, b].map((p): RunStyle => {
+        const [plain, said] = [this.plainLook(p), ofKey(this.looks, p.sid ?? '')]
+        return { ...plain, ...said, font: said?.font ?? plain.font }
+      })
+      const s = { ...from, ...(run.s as RunStyle) }
+      for (const k of ['b', 'i', 'strike', 'caps', 'smallCaps'] as const) if (!!s[k] !== !!style[k]) d[k] ??= !!s[k]
+      if ((s.u ?? 'none') !== (style.u ?? 'none')) d.u ??= s.u ?? 'none'
+      if ((s.hl ?? 'none') !== (style.hl ?? 'none')) d.hl ??= s.hl ?? 'none'
+      if (s.va !== style.va) d.va ??= s.va ?? 'baseline'
+      if ((s.spacing ?? 0) !== (style.spacing ?? 0)) d.spacing ??= s.spacing ?? 0
+      // (a color of its own may be one of the theme, and is not said by its value)
+      if (s.color !== style.color && !(own && s.color !== from.color)) d.color ??= s.color ?? 'auto'
+      if (s.sz !== undefined && s.sz !== (style.sz ?? 11)) d.sz ??= s.sz
+      if (s.font && s.font !== style.font) d.font ??= fontName(s.font)
+    }
+    return { ...run, d } as RRun
   }
 
   // ---------------------------------------------------------------- the edges of content controls
@@ -3025,7 +3070,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         const at = { pa: pas[0], o: 0 }
         const left = k < 0 ? unhidden(this.cellPara(cell)) : { ...this.withRuns(paras[k], []), orig: paras.flatMap((p) => this.origOf(p)), end: last.end }
         this.replace(pas, [left], { a: at, f: at }, { want: true })
-      } else if (paras.length > 1 || !blankPara(last)) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen(last.runs as RRun[]) } }, undefined, true)
+      } else if (paras.length > 1 || !blankPara(last)) opDelete(this, { a: { pa: pas[0], o: 0 }, f: { pa: pas[pas.length - 1], o: plen(last.runs as RRun[]) } })
     }
     if (!tables.size) return
     const t = this.tableAt(bi)!
@@ -3316,20 +3361,21 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.format({ hl: c ?? undefined, shd: undefined }, { hl: c ?? 'none' })
   }
 
+  /** how text of `p` looks with nothing set on it, until the engine has said: as the list of styles shows the paragraph's */
+  private plainLook(p: Paragraph | undefined): RunStyle {
+    const style = this.styles.find((x) => (p?.sid ? x.id === p.sid : x.canon === 'normal'))?.preview
+    return { b: undefined, i: undefined, u: undefined, strike: undefined, dstrike: undefined, hl: undefined, shd: undefined, va: undefined, caps: undefined, smallCaps: undefined, spacing: undefined, color: style?.color, sz: style?.sz ?? this.defaultSz, font: cssFont(style?.font ?? '') || this.defaultFont, ...(style?.b ? { b: true } : {}), ...(style?.i ? { i: true } : {}) }
+  }
+
   /**
    * Takes away what is set on the text itself: it looks as its paragraph style gives it. A link keeps the look of one.
    * (Said twice, `clear` and each property: a copy of a shared document that does not know `clear` does the most of it.)
    */
   clearFormat() {
-    const none: RunSet = { clear: true, b: null, i: null, u: null, strike: null, color: null, sz: null, font: null, hl: null, va: null }
+    const none: RunSet = { clear: true, b: null, i: null, u: null, strike: null, caps: null, smallCaps: null, spacing: null, color: null, sz: null, font: null, hl: null, va: null }
     const { color: _color, u: _u, ...inLink } = none
-    // how it looks until the engine has said: as the list of styles shows the paragraph's
-    const plain = (p: Paragraph | undefined): RunStyle => {
-      const style = this.styles.find((x) => (p?.sid ? x.id === p.sid : x.canon === 'normal'))?.preview
-      return { b: undefined, i: undefined, u: undefined, strike: undefined, dstrike: undefined, hl: undefined, shd: undefined, va: undefined, caps: undefined, smallCaps: undefined, spacing: undefined, color: style?.color, sz: style?.sz ?? this.defaultSz, font: cssFont(style?.font ?? '') || this.defaultFont, ...(style?.b ? { b: true } : {}), ...(style?.i ? { i: true } : {}) }
-    }
     const sel = this.input.sel()
-    this.format(plain(sel ? this.para(sel.a.pa) : undefined), none, {
+    this.format(this.plainLook(sel ? this.para(sel.a.pa) : undefined), none, {
       want: true,
       fit: (run, d) => {
         // (a note's mark, an equation: see `untaken`)
@@ -3339,7 +3385,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         return linkOf(run) === undefined ? d : { ...inLink, clear: 'link' }
       },
       look: (p, run) => {
-        const { color, u, ...s } = plain(p)
+        const { color, u, ...s } = this.plainLook(p)
         return linkOf(run) === undefined ? { ...s, color, u } : s
       },
     })
@@ -3648,7 +3694,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const after = this.para(String(k + 1))
     if (after) {
       const start = { pa: String(k + 1), o: 0 }
-      if (!this.mayJoin(end.pa, start.pa) || !this.deleteAcross(end, start, true)) return false
+      if (!this.mayJoin(end.pa, start.pa) || !this.deleteAcross(end, start)) return false
       // (suggesting: the break still stands, and the key has gone past it)
       if (this.tracking && forward) this.shown({ a: start, f: start })
       return true
@@ -5061,7 +5107,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const over = typedOver(this, sel)
       if (!this.removable(over.sel)) return
       following = over.next
-      opDelete(this, over.sel, undefined, true)
+      opDelete(this, over.sel)
       const at = this.pendingSel!.f
       sel = { a: at, f: at }
     }
@@ -5391,7 +5437,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       // suggesting the paragraphs stay anyway: their ends are marked as deleted too)
       const apart = over.next !== undefined && !(ends && this.tracking)
       if (apart && ends) tail = this.para(over.next!)?.pid
-      opDelete(this, apart ? { a: s, f: over.sel.f } : sel, undefined, true)
+      opDelete(this, apart ? { a: s, f: over.sel.f } : sel)
       sel = { a: s, f: s }
     }
     let at = sel
@@ -5706,11 +5752,12 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /** takes in the answer of a style call: the picker's list and, when styles look different now, what shows them */
-  styled(res: { styles: StyleInfo[]; marks?: Record<string, string>; changed?: string[]; headers?: HeaderFooters }) {
+  styled(res: { styles: StyleInfo[]; marks?: Record<string, string>; looks?: Record<string, StyleText>; changed?: string[]; headers?: HeaderFooters }) {
     if (this.taken.has(res)) return
     this.taken.add(res)
     this.styles = res.styles
     if (res.marks) this.marks = res.marks
+    if (res.looks) this.looks = res.looks
     this.onStyles?.(res.styles)
     if (!res.changed?.length) return
     if (res.headers) this.onHeaders?.(res.headers)
@@ -7756,7 +7803,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       hl: st.hl ?? 'none',
       va: st.va ?? 'baseline',
       sz: st.sz,
-      font: st.font ? (/^\s*"?([^",]+)/.exec(st.font)?.[1] ?? st.font) : undefined,
+      font: st.font ? fontName(st.font) : undefined,
     } as RunSet
   }
 

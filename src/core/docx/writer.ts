@@ -37,7 +37,7 @@ import { fontName, HIGHLIGHT, mirrored, readPPr, readRPr } from './styles'
 import { saidSpace } from './spacing'
 import type {
   SectSetups,
-  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleInfo, StyleLook, StyleSetResult,
+  Block, BlockPlace, CanonStyle, CellSpec, EditOp, EditResult, ParaDirty, ParaSpec, ParaStyle, Paragraph, RunSet, RunStyle, SpecRun, SrcRef, StyleLook, StyleSetResult,
   TableOp, TableSpec, PageSet, PageSetResult, PageSetup, HFKind, HFLine, HFSet, HFSetResult, TrackMark,
 } from './types'
 import { RUN_OBJECTS, RUN_TEXT, isLinkLook, noteKey } from './types'
@@ -472,6 +472,9 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
     toggle('strike', set.strike)
     if (set.strike) put('dstrike', undefined)
   }
+  if (set.caps !== undefined) toggle('caps', set.caps)
+  if (set.smallCaps !== undefined) toggle('smallCaps', set.smallCaps)
+  if (set.spacing !== undefined) put('spacing', set.spacing === null ? undefined : el(W + 'spacing', { [val]: String(Math.round(set.spacing * 20)) }))
   if (set.u !== undefined) put('u', set.u === null ? undefined : el(W + 'u', { [val]: set.u && set.u !== 'none' ? set.u : 'none' }))
   const color = set.color === 'auto' ? 'auto' : officeHex(set.color)
   if ('color' in set) put('color', color ? el(W + 'color', { [val]: color }) : undefined)
@@ -629,11 +632,11 @@ function canonDef(kind: Exclude<CanonStyle, 'normal'>, W: string): { id: string;
 }
 
 /** Id of a built-in paragraph style (Title, Heading 1…), added to styles.xml when the document lacks it. */
-export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string; styles: StyleInfo[]; marks: Record<string, string> }> {
+export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<{ id: string } & ReturnType<DocxDocument['styles']['told']>> {
   // the kind may come from a collaborator: one of the built-in styles, not any key of the table below
   if (!CANON_KINDS.includes(kind)) throw new Error('Unknown style')
   const have = doc.styles.canonical()[kind]
-  if (have || kind === 'normal') return { id: have ?? '', styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  if (have || kind === 'normal') return { id: have ?? '', ...doc.styles.told() }
   const rel = relOfType(doc.rels, 'styles')
   const path = rel?.target ?? 'word/styles.xml'
   const xml = doc.pkg.has(path)
@@ -660,7 +663,7 @@ export async function ensureStyle(doc: DocxDocument, kind: CanonStyle): Promise<
   }
   doc.styles.add(parseStyle(styleXml, W))
   doc.markEdited()
-  return { id, styles: doc.styles.quickStyles(), marks: doc.styles.marks() }
+  return { id, ...doc.styles.told() }
 }
 
 // ---------------------------------------------------------------- style look ("update style to match")
@@ -759,7 +762,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   const nodes = rel && x && doc.pkg.has(rel.target) ? parseRaw(await doc.pkg.text(rel.target)) : []
   const root = rootEl(nodes)
   const node = kidsOf(root, 'style').find((n) => getAttr(n, 'styleId', true) === id)
-  if (!rel || !x || !root || !node) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo: {}, missing: true }
+  if (!rel || !x || !root || !node) return { ...styles.told(), changed: [], undo: {}, missing: true }
   const W = prefixOf(root.q)
   // the definition the file came with: a property going back to the value it had there gets its elements back as
   // they were (theme fonts and colours stay tied to the theme)
@@ -791,7 +794,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
       if (keep && lookValue(k, first) === want) back.push(k)
     }
   }
-  if (!Object.keys(undo).length) return { styles: styles.quickStyles(), marks: styles.marks(), changed: [], undo }
+  if (!Object.keys(undo).length) return { ...styles.told(), changed: [], undo }
   applyRunSet(rPr, set, W)
   const origRPr = kidOf(orig.raw, 'rPr')
   for (const k of back) for (const l of RUN_ELS[k]) setOrdered(rPr, kidOf(origRPr, l) && clone(kidOf(origRPr, l)!), l, RPR_ORDER)
@@ -800,7 +803,7 @@ export async function setStyleLook(doc: DocxDocument, id: string, asked: StyleLo
   doc.pkg.setPart(rel.target, serialize(nodes))
   styles.add(parseStyle(serialize(node), W))
   doc.markEdited()
-  return { styles: styles.quickStyles(), marks: styles.marks(), changed: styles.family(id), undo, headers: await doc.headers() }
+  return { ...styles.told(), changed: styles.family(id), undo, headers: await doc.headers() }
 }
 
 /** Finds (or creates in numbering.xml) a list definition of the given kind. */
