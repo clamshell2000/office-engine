@@ -115,7 +115,9 @@ const equalBeside = (list: Value[], i: number): boolean => valueEq(list[i], list
  * VLOOKUP, HLOOKUP and LOOKUP too.)
  */
 export function halves(list: Value[], x: Value, n: number, next?: (i: number) => number, end?: (i: number) => number): number {
-  const like = (i: number) => typeof list[i] === typeof x && list[i] !== null
+  // (an empty value is of no type: no cell is like it)
+  if (!ordered(x)) return -1
+  const like = (i: number) => typeof list[i] === typeof x
   next ??= (i) => {
     while (i < list.length && !like(i)) i++
     return i < list.length ? i : n
@@ -140,6 +142,7 @@ export function halves(list: Value[], x: Value, n: number, next?: (i: number) =>
 }
 
 type Ordered = number | string | boolean
+const ordered = (x: Value): x is Ordered => typeof x === 'number' || typeof x === 'string' || typeof x === 'boolean'
 
 /** the values of one type, smallest first, each with the first and the last cell it is in */
 interface Groups {
@@ -273,6 +276,7 @@ export class Cells {
   /** the approximate match of a list in ascending order (see `halves`): its cells and what follows them, `n` in all */
   upTo(x: Value, n: number): number {
     const { list } = this
+    if (!ordered(x)) return -1
     const next = (this.nexts ??= new Map()).get(typeof x) ?? this.nextOf(typeof x)
     if (!this.ends) {
       this.ends = new Int32Array(list.length)
@@ -288,7 +292,7 @@ export class Cells {
     work.walked += next.length
     let at = MAX
     for (let i = next.length - 1; i >= 0; i--) {
-      if (typeof this.list[i] === type && this.list[i] !== null) at = i
+      if (typeof this.list[i] === type) at = i
       next[i] = at
     }
     this.nexts!.set(type, next)
@@ -301,7 +305,7 @@ export class Cells {
    * start gives. The first cell below `x` is where the smallest so far first is.)
    */
   downTo(x: Value): number | undefined {
-    if (typeof x !== 'number' && typeof x !== 'string' && typeof x !== 'boolean') return -1
+    if (!ordered(x)) return -1
     // (a number that is not finite is `numEq` to every other: there is no order to go by)
     if (typeof x === 'number' && !Number.isFinite(x)) return undefined
     let run = (this.runs ??= new Map()).get(typeof x)

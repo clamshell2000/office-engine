@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test'
 import { compare } from '../src/core/xlsx/formula/values'
 import { Cells, halves } from '../src/core/xlsx/formula/kept'
-import type { Value } from '../src/core/xlsx/formula'
+import { ERR, type Value } from '../src/core/xlsx/formula/types'
 import { book, openBook, rows, type CellSpec } from './xlsx-builder'
 
 const parts: CellSpec[][] = [['Bolt', 10], ['Nut', 20], ['Axle', 30], ['Gear', 40], ['Pipe', 50]]
@@ -59,6 +59,13 @@ describe('approximate match', () => {
     const data: (CellSpec | null)[][] = [['Points', 'Grade'], [0, 'F'], [50, 'D'], [50, 'C'], [null, null], [80, 'B'], [90, 'A']]
     const got = await results(data, ['VLOOKUP(50,A:B,2)', 'VLOOKUP(85,$A$2:$B$7,2)', 'MATCH(9.99E+307,A:A)', 'LOOKUP(79,A:A,B:B)', 'MATCH(-1,A:A)', 'MATCH("zz",A:A)', 'VLOOKUP(95,A1:B1000,2)'])
     expect(got).toEqual(['C', 'B', '7', 'C', '#N/A', '1', 'A'])
+  })
+
+  test('an empty cell looked for is found nowhere, beside an error neither, and is 0 to VLOOKUP', async () => {
+    const data: (CellSpec | null)[][] = [[{ f: 'NA()' }, 'x'], [0, 'y'], [null, null], [3, 'z']]
+    expect(await results(data, ['LOOKUP(H1,A1:A4,B1:B4)', 'LOOKUP(H1,A1:B4)', 'VLOOKUP(H1,A1:B4,2)'])).toEqual(['#N/A', '#N/A', 'y'])
+    for (const list of [[ERR.NA, 1, null, 2], Array.from({ length: 40 }, (_, i) => (i % 3 ? i : i % 2 ? null : ERR.NA))])
+      for (const x of [null, ERR.NA]) expect([halves(list, x, list.length), new Cells(list, 1).upTo(x, list.length)]).toEqual([-1, -1])
   })
 
   test('many formulas over one range give what each gives alone, and follow an edit', async () => {
