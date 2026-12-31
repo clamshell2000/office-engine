@@ -267,9 +267,15 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
     const fs = depth === 0 ? 16 : depth === 1 ? 14 : 13
     const text = wrap(n.label.split('\n'), 220, fs, depth === 0)
     const t = measure(text, fs, depth === 0)
-    const circle = n.shape === 'circle'
-    const d = Math.max(t.w, t.h) + 20
-    return { text, w: circle ? d : t.w + (n.shape === 'none' ? 8 : 24), h: circle ? d : t.h + (n.shape === 'none' ? 6 : 14), fs }
+    // (the lines above and below the middle, where a circle and a hexagon are narrower: how wide, and how far off)
+    const lines = text.map((l, k) => ({ w: textWidth(l, fs, depth === 0), off: (Math.abs(k - (text.length - 1) / 2) / text.length) * t.h + fs / 2 }))
+    if (n.shape === 'circle') {
+      const d = Math.max(t.w + 20, t.h + 20, ...lines.map((l) => 2 * Math.hypot(l.w / 2, l.off) + 8))
+      return { text, w: d, h: d, fs }
+    }
+    const h = t.h + (n.shape === 'none' ? 6 : 14)
+    const w = t.w + (n.shape === 'none' ? 8 : 24)
+    return { text, w: n.shape === 'hexagon' ? Math.max(w, ...lines.map((l) => l.w + l.off + 8)) : w, h, fs }
   }
   const build = (n: TreeNode, depth: number, color: string): Placed => {
     const s = size(n, depth)
@@ -300,7 +306,9 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
       place(c, x + dir * (p.w / 2 + GAP_X + c.w / 2), y, dir)
       y += c.span + GAP_Y
     }
-    p.y = p.kids.length ? (p.kids[0].y + p.kids[p.kids.length - 1].y) / 2 : yTop + p.span / 2
+    // (in the middle of its branches, but one of many lines stays in its own room: branches of unequal size moved it out)
+    const mid = p.kids.length ? (p.kids[0].y + p.kids[p.kids.length - 1].y) / 2 : yTop + p.span / 2
+    p.y = Math.min(Math.max(mid, yTop + p.h / 2), yTop + p.span - p.h / 2)
   }
   const sideSpan = (ks: Placed[]) => ks.reduce((a, c) => a + c.span, 0) + Math.max(0, ks.length - 1) * GAP_Y
   const spanR = sideSpan(right)
@@ -375,7 +383,7 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
         ],
         { fill, stroke: p.color, sw: 1.2 },
       )
-    } else svg.rect(x, y, p.w, p.h, { fill, stroke: p.depth === 0 ? undefined : p.color, sw: 1.2 }, shape === 'rect' ? 2 : shape === 'cloud' ? p.h / 2 : 8)
+    } else svg.rect(x, y, p.w, p.h, { fill, stroke: p.depth === 0 ? undefined : p.color, sw: 1.2 }, shape === 'rect' ? 2 : shape === 'cloud' ? Math.min(28, p.h / 2) : 8)
     svg.text(c.x, c.y, p.text, { anchor: 'middle', size: fs, bold: p.depth === 0, color: ink })
   }
   let W = maxX - minX + 2 * MARGIN

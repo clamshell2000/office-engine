@@ -309,6 +309,6 @@ export function labelText(s: string): string {
 }
 
 /** Mermaid "`markdown string`": the text without the markup */
-export const unMarkdown = (s: string) => s.replace(/\*\*(.+?)\*\*|__(.+?)__/g, '$1$2').replace(/(^|\W)[*_](\S.*?\S|\S)[*_](?=\W|$)/g, '$1$2')
+export const unMarkdown = (s: string) => s.replace(/\*\*(.+?)\*\*|(?<![\p{L}\p{N}])__(.+?)__(?![\p{L}\p{N}])/gsu, '$1$2').replace(/(^|\W)[*_](\S|\S.*?\S)[*_](?=\W|$)/g, '$1$2')
 
 export class DiagramError extends Error {}

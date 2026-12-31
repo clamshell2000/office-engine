@@ -1577,14 +1577,22 @@ function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
       continue
     }
     let text = m[3]
-    // ":multi\nline;" nodes
+    // ":multi\nline;" nodes; a stereotype may stand after the `;`
     if (text.startsWith(':')) {
-      text = text.slice(1)
-      for (let end = /;\s*$/.test(text); !end && k + 1 < lines.length; end = /;\s*$/.test(lines[k])) {
-        text += '\n' + lines[++k]
-        if (text.length > MAX_LINE) throw tooLong(text)
+      const end = /;\s*(<<.+>>)?$/
+      let whole = text
+      let last = k
+      while (!end.test(lines[last]) && ++last < lines.length) {
+        whole += '\n' + lines[last]
+        if (whole.length > MAX_LINE) throw tooLong(whole)
       }
-      text = text.replace(/;\s*$/, '')
+      if (last < lines.length) {
+        text = whole.replace(end, (_, stereotype?: string) => (stereotype ? ` ${stereotype}` : ''))
+        k = last
+      }
+      // one that nothing ends is the text of its line, and the lines below are read
+      else unread.unclosed(nums[k], l)
+      text = text.slice(1)
     }
     const depth = m[1].length
     const side = m[1][0] === '-' || left ? 'left' : 'right'

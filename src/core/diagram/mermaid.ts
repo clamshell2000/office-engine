@@ -153,7 +153,7 @@ export function parseMermaid(src: string): Model {
     case 'gantt':
       return { t: 'gantt', gantt: gantt(body, bodyNums, left, title), left }
     case 'mindmap':
-      return { t: 'tree', root: mindmap(body), title }
+      return { t: 'tree', root: mindmap(body, bodyNums, left), title, left }
     default:
       throw new DiagramError(`Mermaid “${kw}” diagrams are not supported yet`)
   }
@@ -1387,34 +1387,83 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
 
 // ---------------------------------------------------------------- mindmap
 
-const TREE_SHAPES: [RegExp, TreeNode['shape']][] = [
-  [/^[\w-]*\(\((.*)\)\)$/, 'circle'],
-  [/^[\w-]*\)\)(.*)\(\($/, 'cloud'],
-  [/^[\w-]*\)(.*)\($/, 'cloud'],
-  [/^[\w-]*\{\{(.*)\}\}$/, 'hexagon'],
-  [/^[\w-]*\[(.*)\]$/, 'rect'],
-  [/^[\w-]*\((.*)\)$/, 'round'],
+/** the signs round a label: how it opens, how it closes, its shape */
+const TREE_SIGNS: [string, string, TreeNode['shape']][] = [
+  ['((', '))', 'circle'],
+  ['))', '((', 'cloud'],
+  [')', '(', 'cloud'],
+  ['{{', '}}', 'hexagon'],
+  ['[', ']', 'rect'],
+  ['(', ')', 'round'],
 ]
+/** an id, as it stands before the signs */
+const TREE_ID = /^[\p{L}\p{N}_.-]*$/u
+/** what may stand after them */
+const TREE_TAIL = /^[ \t]*(?::::[\w \t-]+|%%.*)?$/
 
-function mindmap(body: string[]): TreeNode {
+/**
+ * The label in signs that begins on line `k`, and its last line. One in quotes goes on to the next quote, over as many
+ * lines as it takes, and one without to the sign that closes it, as long as no other bracket comes first. Where the
+ * sign is missing the lines are nodes of their own, and `open` says so.
+ */
+function signed(lines: string[], k: number): { label?: string; shape?: TreeNode['shape']; last: number; open?: boolean } {
+  const line = lines[k].trim()
+  const at = line.search(/[()[{]/)
+  const signs = at < 0 ? undefined : TREE_SIGNS.find(([open]) => line.startsWith(open, at))
+  if (!signs) return { last: k }
+  const [open, close, shape] = signs
+  const begin = at + open.length
+  const named = TREE_ID.test(line.slice(0, at))
+  const quoted = /^\s*"/.exec(line.slice(begin))
+  /** the text from `begin` to the first of `stop`, and what is after it on its line */
+  const upTo = (stop: RegExp, from: number) => {
+    let text = line
+    let last = k
+    for (let look = from; ; ) {
+      const n = text.slice(look).search(stop)
+      if (n >= 0) return { text: text.slice(from, look + n), after: text.slice(look + n), last }
+      if (++last >= lines.length) return undefined
+      look = text.length
+      text += '\n' + lines[last].trim()
+    }
+  }
+  if (quoted) {
+    const from = begin + quoted[0].length
+    const m = upTo(/"/, from)
+    // (the quote and its sign may stand on two lines)
+    let after = m?.after.slice(1).trim()
+    let last = m?.last ?? k
+    if (after === '' && lines[last + 1]?.trim().startsWith(close)) after = lines[++last].trim()
+    if (m && after!.startsWith(close) && TREE_TAIL.test(after!.slice(close.length))) return { label: `"${m.text}"`, shape, last }
+  }
+  // on one line, whatever brackets stand in it
+  const one = line.replace(/:::[\w\s-]+$/, '').replace(/(?<=[\])}([])\s+%%.*$/, '').trimEnd()
+  if (named && one.endsWith(close)) {
+    const label = one.slice(begin, -close.length)
+    // (`main()` is a text: brackets with nothing in them hold no label)
+    return label.trim() || !at ? { label, shape, last: k } : { last: k }
+  }
+  // (a round bracket after a text of several words is one of the text: `Costs (see` … `below)`, `:(` … `:)`)
+  const m = named || /^[[{]/.test(open) ? upTo(/[()[\]{}]/, begin) : undefined
+  if (m && m.last > k && m.after.startsWith(close) && TREE_TAIL.test(m.after.slice(close.length))) return { label: m.text, shape, last: m.last }
+  return { last: k, open: named && open[0] !== ')' && !line.includes(close, begin) }
+}
+
+function mindmap(body: string[], nums: number[], left: Undrawn): TreeNode {
+  left.what = 'Mermaid mind map'
   const stack: { indent: number; n: TreeNode }[] = []
   let root: TreeNode | undefined
-  for (const raw of body) {
+  for (let k = 0; k < body.length; k++) {
+    const raw = body[k]
     if (!raw.trim()) continue
     const text = raw.trim().replace(/:::[\w\s-]+$/, '').trim()
     if (/^::icon\(/.test(text) || !text) continue
     const indent = raw.replace(/\t/g, '    ').search(/\S/)
-    let label = text
-    let shape: TreeNode['shape'] = undefined
-    for (const [re, sh] of TREE_SHAPES) {
-      const m = re.exec(text)
-      if (m) {
-        label = m[1]
-        shape = sh
-        break
-      }
-    }
-    const node: TreeNode = { label: mText(label), shape, children: [] }
+    const { label = text, shape, last, open } = signed(body, k)
+    if (open) left.unclosed(nums[k], text)
+    k = last
+    // (every label of a mind map is a markdown string, with backticks or without)
+    const node: TreeNode = { label: unMarkdown(mText(label)), shape, children: [] }
     if (!root) {
       root = node
       stack.push({ indent, n: node })
