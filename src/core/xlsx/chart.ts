@@ -1000,7 +1000,7 @@ interface SeriesCtx {
   markers: boolean
   /** a 3D group: its lines are ribbons, filled */
   three: boolean
-  /** a bar chart of one series on a slide, and there the outline of an inverted bar */
+  /** a bar chart on a slide, and there the outline of an inverted bar */
   barOfSlide?: boolean
   invertLine?: string
 }
@@ -1391,8 +1391,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const grouping = val(kid(g, 'grouping'), type === 'bar' ? 'clustered' : 'standard') as Grouping
     const radarStyle = type === 'radar' ? val(kid(g, 'radarStyle'), 'marker') : undefined
     const series: ChartSeries[] = []
-    const barOfSlide = !!opts.slides && type === 'bar' && count === 1
-    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || barOfSlide) && variesColors(type, count)
+    const barOfSlide = !!opts.slides && type === 'bar'
+    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || (barOfSlide && count === 1)) && variesColors(type, count)
     // a line chart marks its points unless it says not to; a scatter chart of style line or smooth has no markers
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)

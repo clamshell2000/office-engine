@@ -124,3 +124,19 @@ describe('data labels without a position', () => {
     expect(at(none, '33').x).toBeLessThan(at(right, '33').x)
   })
 })
+
+describe('what a chart on a slide has where its file says nothing', () => {
+  const columns = (n: number, inside = '') => chart(group('barChart', Array.from({ length: n }, (_, i) => ser(i, Q, [5, -3, 4], inside)).join('')) + axes())
+
+  test('negative columns are inverted, however many series there are (#1656)', async () => {
+    const inverted = async (xml: string, slides = true) => (await read(xml, slides)).groups[0].series.map((s) => !!s.invertIfNegative)
+    expect(await inverted(columns(3))).toEqual([true, true, true])
+    expect(await inverted(columns(3, '<c:invertIfNegative val="0"/>'))).toEqual([false, false, false])
+    expect(await inverted(columns(3, '<c:invertIfNegative val="1"/>'), false)).toEqual([true, true, true])
+    expect(await inverted(columns(3), false)).toEqual([false, false, false])
+    expect(renderChart(await read(columns(3)), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(3)
+    // the colors still vary with one series only
+    expect((await read(columns(3))).groups[0].varyColors).toBe(false)
+    expect((await read(columns(1))).groups[0].varyColors).toBe(true)
+  })
+})
