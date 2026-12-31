@@ -6,7 +6,7 @@ import type { Fresh } from './blank'
 import { officeHex } from './color'
 import { dateColumns, dateFormat, readDate, type DateColumns, type DateOptions } from './date-columns'
 import { dict } from './dict'
-import { codeStyleName, HIGHLIGHT } from './docx/styles'
+import { codeStyleName, HIGHLIGHT, mirrored } from './docx/styles'
 import type { RunSet, TexMath } from './docx/types'
 import { addDocProps, type DocProps } from './legacy/props'
 import { M_NS, MC_NS, mathOmml, OE_NS } from './math/omml'
@@ -788,6 +788,7 @@ export interface ImportPara {
   listId?: object
   /** an item of a numbered list: the kind of its number, where it is not the one its level has by itself (a `w:numFmt`) */
   fmt?: string
+  bidi?: boolean
   align?: 'left' | 'center' | 'right' | 'justify'
   /** block quotes around it: a bar at its left, which says how many */
   quote?: number
@@ -1076,11 +1077,12 @@ class BodyWriter {
       const quote = p.quote ? `<w:left w:val="${p.quote > 1 ? 'double' : 'single'}" w:sz="${p.quote > 1 ? 36 : 18}" w:space="${Math.min(31, 6 + p.quote)}" w:color="BFBFBF"/>` : ''
       const rule = p.rule ? '<w:bottom w:val="single" w:sz="4" w:space="4" w:color="BFBFBF"/>' : ''
       if (quote || rule) pPr += `<w:pBdr>${quote}${rule}</w:pBdr>`
+      if (p.bidi) pPr += '<w:bidi/>'
       if (p.after !== undefined) pPr += `<w:spacing w:after="${Math.round(p.after * 20)}"/>`
       // (a quote's text stands a step to the right of what is around it; an item's own indent comes from its list)
       const step = list ? 0 : (p.indent ?? 0) * 720 + (p.quote ?? 0) * 360
       if (step) pPr += `<w:ind w:left="${step}"/>`
-      if (p.align) pPr += `<w:jc w:val="${p.align === 'justify' ? 'both' : p.align}"/>`
+      if (p.align) pPr += `<w:jc w:val="${p.align === 'justify' ? 'both' : mirrored(p.align, p.bidi)}"/>`
       if (p.mark) pPr += rPrXml(p.mark)
       let runs = ''
       if (p.image && this.rels) {

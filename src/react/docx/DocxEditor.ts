@@ -5211,8 +5211,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   private headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
 
   /** the paragraph with the alignment the pasted text has in its page (a Markdown file has none to give) */
-  private aligned(p: Paragraph, align: PastedPara['align']): Paragraph {
-    if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left')) || this.client.info?.imported === 'markdown') return p
+  private aligned(p: Paragraph, align: PastedPara['align'], bidi?: boolean): Paragraph {
+    if (this.client.info?.imported === 'markdown') return p
+    if (bidi !== undefined) p = { ...p, pd: { ...p.pd, bidi }, ps: { ...p.ps, bidi } }
+    if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left'))) return p
     return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
   }
 
@@ -5258,15 +5260,16 @@ export class DocxEditor implements RichHost<Paragraph> {
       // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
       // (what our own copy says of it is said below)
+      const bidi = same(i) ? undefined : p.bidi
       const align = own || same(i) ? undefined : p.align
       const says = !!style || !!p.list || !!own || under !== undefined
-      if (!i && !says && !align && !(listed && listOf(at))) return undefined
+      if (!i && !says && !align && bidi === undefined && !(listed && listOf(at))) return undefined
       // (an empty line that ends what is pasted over paragraphs selected whole is the paragraph after them: nothing is
       // made of it, or it would stand there as one more)
       if (i === last && !p.runs.length && !p.list && !this.headingOf(p) && under === undefined && typedOver(this, sel).next !== undefined) return undefined
       return (q: Paragraph) => {
         if (i) q = { ...onGround(q, base, listed), caret: q.runs.length || style ? undefined : lookOnly(near) }
-        q = this.aligned(q, align)
+        q = this.aligned(q, align, bidi)
         const pd: ParaDirty = style ? restyled(q, style) : { ...q.pd }
         // (a heading after a heading is not the second half of it: its style says whether it starts a page)
         if (style && i > 0) pd.pageBreak = null
@@ -5277,7 +5280,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         } else if (under !== undefined || (listed && listOf(q))) pd.list = 'none'
         if (lists && pd.list) inList(pd, p.list === 'number' ? (lists.of.get(p) ?? lists.was) : undefined)
         // (an indent is at the start of its paragraph: in one of the other direction it would change sides)
-        const indL = under ?? (own?.indL !== undefined && !p.list && !!own.rtl === !!base.ps.bidi ? own.indL : undefined)
+        const indL = under ?? (own?.indL !== undefined && !p.list && !!own.rtl === !!(bidi ?? base.ps.bidi) ? own.indL : undefined)
         if (indL !== undefined) pd.indL = indL
         if (own) pd.align = own.align ?? null
         // (the mark at the end of the last one is that of the paragraph pasted into; that of a heading and an item, whose
@@ -5355,7 +5358,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (q.list) Object.assign(pd, { list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) })
           if (!h) markedLike(pd, ground.near)
           if (lists && q.list) inList(pd, lists.of.get(q))
-          return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
+          return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align, q.bidi)
         })
     const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
