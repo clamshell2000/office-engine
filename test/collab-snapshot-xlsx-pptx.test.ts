@@ -18,6 +18,7 @@ import { DocumentClient } from '../src/core/worker/client'
 import { stripFunctionPrefixes } from '../src/core/xlsx/formula'
 import { ZipArchive } from '../src/core/zip'
 import { baseOf, prepareOf, type Format } from './collab-fuzz-lib'
+import { number, rec, xlsFile } from './xls-builder'
 import { book, rows } from './xlsx-builder'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -314,6 +315,24 @@ describe('xlsx: a copy that joined from a snapshot', () => {
     const old = await DocumentClient.open(s.file, { worker: false })
     await compact(old, { from: s.snap, batches: log.slice(log.findIndex((x) => x.seq > s.snap.seq)) })
     expect(await shown({ client: old } as Copy)).toEqual(typed.map(() => undefined))
+  })
+
+  test('holds the sheet a chart sheet of an .xls file opens as, with what was typed in it (#1547)', async () => {
+    const hub = new CollabHub()
+    const file = new Blob([xlsFile({ sheets: [{ name: 'Data', records: [number(0, 0, 7)] }, { name: 'Plot', type: 2, records: [rec(0x1002, new Array(16).fill(0))] }] })])
+    const a = await join('xlsx', hub, 'Ann', file)
+    const b = await join('xlsx', hub, 'Bob', file)
+    await a.client.call('xlsx.set', 1, [{ r: 40, c: 1, input: '=Data!A1*2' }])
+    await a.client.call('xlsx.bookOp', { op: 'duplicate', index: 1 })
+    await settle([a, b])
+    const s = await snapshot('xlsx', hub, file)
+    const j = await join('xlsx', hub, 'Joe', s.file, s.snap.seq)
+    await same([a, b, j])
+    await b.client.call('xlsx.set', 0, [{ r: 0, c: 0, input: '8' }])
+    await j.client.call('xlsx.bookOp', { op: 'rename', index: 1, name: 'Chart' })
+    await settle([a, b, j])
+    expect(await Promise.all([a, b, j].map((c) => cell(c, 2, 40, 1)))).toEqual(['16', '16', '16'])
+    await same([a, b, j])
   })
 
   test('holds the comments the others hold, and writes them as they do', async () => {
