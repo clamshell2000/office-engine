@@ -55,6 +55,16 @@ describe('pasted', () => {
     const own = [{ runs: [{ text: 'x', set: { sz: 18 } }, { text: '2', set: { sz: 8, baseline: 30 } }, { text: '3', set: { sz: 18, baseline: 30 } }], lvl: 0 }]
     expect(clipRead(clipHtml(own))[0].runs.map((r) => [r.set.sz, r.set.baseline])).toEqual([[18, undefined], [8, 30], [18, 30]])
   })
+
+  test('where nothing around says a size: raised text keeps its points, a part of one is left out', () => {
+    expect(paste('<span style="font-size:8pt">x</span><span style="font-size:8pt;vertical-align:super">2</span>')).toBe('x[8]2[8 sup]')
+    expect(paste('<p>x<sup style="font-size:.6em">2</sup><sup><span style="font-size:75%">3</span></sup></p>')).toBe('x[]2[sup]3[sup]')
+  })
+
+  test('PowerPoint: a paragraph whose text has no size is not 149 % of anything', () => {
+    const own = (body: string) => `<html><head><meta name=ProgId content=PowerPoint.Slide><style><!--.O {font-size:149%;}--></style></head><body><!--StartFragment-->${body}<!--EndFragment--></body></html>`
+    expect(paste(own("<div class=O><span style='font-size:18.0pt'>a</span></div><div class=O>b <span style='font-size:50%'>c</span></div>"))).toBe('a[18] / b []c[5.5]')
+  })
 })
 
 describe('an HTML file', () => {

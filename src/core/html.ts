@@ -410,14 +410,19 @@ export function styleOf(el: HElement, base: Ctx): Ctx {
   else if (el.tagName === 'MARK' && st.backgroundColor) s.hl = base.hl
   const raised = el.tagName === 'SUP' || el.tagName === 'SUB' || st.verticalAlign === 'super' || st.verticalAlign === 'sub'
   if (raised) s.beside = around
-  const pt = st.fontSize ? sizePt(st.fontSize, around) : undefined
+  // (PowerPoint's style sheet gives every paragraph 149 %, which is not of anything here: such text has no size)
+  const loose = base.paste && base.page === undefined && base.sz === undefined && BLOCK.has(el.tagName) && !el.style.fontSize && !!st.fontSize?.trim().endsWith('%')
+  const pt = st.fontSize && !loose ? sizePt(st.fontSize, around) : undefined
   if (pt !== undefined) {
     s.page = pt
     // (raised and lowered text is smaller by itself: a smaller size a page gives it says only that. Points on what is in
     // such an element are the size before that: Word writes them so, and so does the save of a page)
-    const said = s.beside !== undefined && pt < s.beside && (raised || !/^[\d.]+(?:pt)?$/i.test(st.fontSize!.trim()))
+    const size = st.fontSize!.trim(), part = /(?:em|%)$/i.test(size)
+    // (of a paste that says no size around it, only that a part of one is smaller is known)
+    const known = part || !base.paste || base.page !== undefined || base.sz !== undefined
+    const said = known && s.beside !== undefined && pt < s.beside && (raised || !/^[\d.]+(?:pt)?$/i.test(size))
     // (`1em` and `100%`: that of the text around it)
-    const same = pt === around && /(?:em|%)$/i.test(st.fontSize!.trim())
+    const same = part && pt === around
     if (said || same) s.sz = base.sz
     else if (pt >= 4 && pt <= 200) s.sz = Math.round(pt * 2) / 2
   }
