@@ -24,7 +24,7 @@ import { clipRels, clipWriter, readableClip, relink, wellFormed } from './clip'
 import { stepSize } from '../sizes'
 import { isCommentRel, unlinkedSlide } from './comments'
 import { keepDrawnSize } from './diagram'
-import { deletedIds, dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
+import { dropDeleted, noteDeleted, notedOfCopy, noteSlideDeleted, relIdsIn, relPrefixes, restoreSlideNote } from './prune'
 import type { Box, ClipRel, LayoutInfo, PresentationMeta, PRunSet, ShapeClip, ShapeOp, SlideModel, SlideOp, TextBody } from './types'
 import { dict } from '../dict'
 import { attrValue } from '../xml'
@@ -1107,7 +1107,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
     const rels = await pres.pkg.rels(path)
     let prefixes: Set<string> | undefined
     let places: (Placeholder & { name?: string })[] | undefined
-    const taken = () => deletedIds(pres.deleted.get(path))
+    const taken = () => pres.takenIds(path)
     const find = (top: number) => {
       // (an operation that names no shape names nothing: not the group's header, which has no id of its own either)
       const i = typeof top === 'number' ? tree.c.findIndex((c) => isNode(c) && idOf(c) === top) : -1
@@ -1595,7 +1595,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   }
   const add = free.filter((f) => !FOOTERS.includes(f.type ?? ''))
   if (add.length) {
-    const ids = allocIds(nodes, want, add.length, deletedIds(pres.deleted.get(path)))
+    const ids = allocIds(nodes, want, add.length, pres.takenIds(path))
     const lang = await textLang(pres, layout)
     const shapes = add.map((f, i) => parseRaw(emptyHolder(f, ids[i], A, P, lang))[0])
     const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')

@@ -684,6 +684,8 @@ export class PptxCollabWorker {
     const i = this.index(path)
     if (i < 0) return { res: {}, rec: null }
     const before = await this.capture(path)
+    // (it may take a shape away, on which another makes a comment meanwhile)
+    if (op.t !== 'text') await pres.comments.look(path)
     const had = pres.deleted.get(path)?.size ?? 0
     const made: string[] = []
     if (op.t === 'text') {

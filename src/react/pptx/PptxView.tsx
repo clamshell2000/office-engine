@@ -1899,7 +1899,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
         const { selected, current } = cmLive.current
         // the selected shape's top right corner, else the slide's top left
         const box = selected ? boxAt(selected.slide, selected.tops[selected.tops.length - 1]) : undefined
-        return box && selected ? commentAt(selected.slide, box.x + box.w, box.y + 28) : commentAt(current, 24, 40)
+        if (!box || !selected) return commentAt(current, 24, 40)
+        const out = commentAt(selected.slide, box.x + box.w, box.y + 28)
+        // (and it goes with the shape)
+        if (out?.at && 'slide' in out.at) out.at.on = { shape: selected.tops[selected.tops.length - 1], x: out.at.x - box.x, y: out.at.y - box.y }
+        return out
       },
       placed: (threads) => {
         const out: (PlacedThread & { k: number[] })[] = []

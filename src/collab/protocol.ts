@@ -473,7 +473,9 @@
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
- * - 163: a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list)
+ * - 163: a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list);
+ *   a comment on a slide may go with a shape (`on` of its place), of which every copy keeps the shape and the way from
+ *   its corner, and no new shape gets the id of a shape a comment goes with
  */
 export const OPS_REV = 163
 
