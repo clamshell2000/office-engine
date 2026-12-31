@@ -96,6 +96,41 @@ export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? 
  */
 export const firstIndent = (p: Pick<TPara, 'indent' | 'marL'>): number => Math.max(p.indent, -p.marL)
 
+/** a line of single spacing, in shares of its text's size */
+export const LINE = 1.2
+
+/**
+ * How much more than for single spacing the first line of a text is moved down by a line height of `mult` single ones, in
+ * shares of the text's size (less than 0 where it is moved up). Of the lines that follow, all of what the spacing adds or
+ * takes is above them; the first has a little less added and a little more taken. Measured in PowerPoint with Arial at
+ * 70 to 200 %: below 100 % by 1.06, above it by 0.83 of the size for each whole line.
+ */
+const firstLine = (mult: number) => (mult - 1) * (mult < 1 ? 1.06 : 0.83)
+
+/** by how much less than its line is higher the first line of a text is moved down: the text begins that much higher */
+export const firstLead = (mult: number) => firstLine(mult) - (mult - 1) * LINE
+
+/** the size of the largest text of a paragraph (px), which its lines' height goes by */
+function largest(p: Pick<TPara, 'runs' | 'endSz'>): number {
+  let sz = 0
+  for (const r of p.runs) if ((r.text || r.br || r.fld) && r.sz > sz && !r.baseline) sz = r.sz
+  return ((sz || p.endSz) * 4) / 3
+}
+
+/**
+ * What puts paragraph `i` of a text, drawn with the CSS `line-height` of its spacing, where PowerPoint has it (px): CSS
+ * puts half of what a line is higher under the text, PowerPoint all of it above, so its lines go down by `down`; and the
+ * text's first line has `lead` more room above it (or less). Nothing at single spacing. (Lines of one paragraph with text
+ * of different sizes all go by the largest; a PDF has each by its own.)
+ */
+export function lineShift(p: Pick<TPara, 'runs' | 'endSz' | 'lnPct' | 'lnPx'>, i: number): { down: number; lead: number } {
+  if (p.lnPx === undefined && (p.lnPct ?? 1) === 1) return { down: 0, lead: 0 }
+  const size = largest(p)
+  const mult = p.lnPx !== undefined ? p.lnPx / (size * LINE) : p.lnPct!
+  const px = (v: number) => +(v * size).toFixed(2)
+  return { down: px(((mult - 1) * LINE) / 2), lead: i ? 0 : px(firstLead(mult)) }
+}
+
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p

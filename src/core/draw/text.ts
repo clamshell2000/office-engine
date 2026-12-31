@@ -94,6 +94,12 @@ export interface LayoutOptions {
    * left (without it, every such line starts at the left)
    */
   spill?: boolean
+  /**
+   * what a line's height differs from a single one (1.2 of the size) is all above its text, as PowerPoint has it, not half
+   * of it below (as CSS); `first`: what the first line of all has above it besides, for a line `mult` single ones high, in
+   * shares of its size
+   */
+  leading?: { first: (mult: number) => number }
   /** told of text set in Helvetica: no font file serves it, and the font book has no platform measurer */
   onMissing?: (font: string) => void
 }
@@ -330,6 +336,8 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
   const laidLines: NonNullable<LaidOut['lines']> = []
   let y = 0
   let widest = 0
+  /** what stands above the first line of all when a line of text of `size` px is `height` px high */
+  const lead = (height: number, size: number) => (opts.leading && !laidLines.length && size > 0 ? opts.leading.first(height / (size * 1.2)) * size : 0)
   for (const p of paras) {
     y += p.before
     const rtl = !!p.rtl
@@ -352,7 +360,9 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
-      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length })
+      const top = y
+      y += lead(h, p.emptySize)
+      laidLines.push({ top, bottom: y + h, start: items.length, end: items.length })
       y += h + p.after
       continue
     }
@@ -364,20 +374,20 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       // centres an inline box's glyphs in its line-height
       let above = 0
       let below = 0
-      forEach(runs, line, (r) => {
-        const lh = p.linePx ?? (r.style.lineSize ?? r.size) * (p.lineMult ?? 1.2)
-        const half = (lh - (r.ascent + r.descent)) / 2
-        above = Math.max(above, r.ascent + half + r.rise)
-        below = Math.max(below, r.descent + half - r.rise)
-      })
-      if (li === 0 && bullet) {
-        const lh = p.linePx ?? bullet.size * (p.lineMult ?? 1.2)
-        const half = (lh - (bullet.ascent + bullet.descent)) / 2
-        above = Math.max(above, bullet.ascent + half)
-        below = Math.max(below, bullet.descent + half)
+      let size = 0
+      const holds = (r: Measured) => {
+        const own = r.style.lineSize ?? r.size
+        const lh = p.linePx ?? own * (p.lineMult ?? 1.2)
+        const under = r.descent + ((opts.leading ? own * 1.2 : lh) - (r.ascent + r.descent)) / 2
+        above = Math.max(above, lh - under + r.rise)
+        below = Math.max(below, under - r.rise)
+        size = Math.max(size, own)
       }
+      forEach(runs, line, holds)
+      if (li === 0 && bullet) holds(bullet)
       // a line of nothing but a break: as high as an empty paragraph
-      if (!above && !below) above = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
+      if (!above && !below) above = p.linePx ?? (size = p.emptySize) * (p.lineMult ?? 1.2)
+      y += lead(above + below, size)
       const baseline = y + above
       const room = avail(li === 0)
       const extra = Math.max(0, room - line.width)

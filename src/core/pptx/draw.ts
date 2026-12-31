@@ -20,7 +20,7 @@ import { pictureShadow, png, shadowMatrix, slanted, type PictureShadow } from '.
 import { ALIGN, tileSize } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { firstIndent, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { firstIndent, firstLead, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
@@ -28,6 +28,9 @@ export { lineEnd } from './lines'
 
 /** the directions of text that is laid out turned (`a:bodyPr vert`, `a:tcPr vert`) */
 const VERTICAL = new Set(['vert', 'eaVert', 'vert270', 'mongolianVert', 'wordArtVertRtl'])
+
+/** how PowerPoint spaces lines (see `lineShift`, which does the same on the screen) */
+const LEADING = { first: firstLead }
 
 /** characters of a symbol font as the file has them (split by it, they come out on their own) */
 const SYMBOLS = /([\uF020-\uF0FF])/
@@ -525,7 +528,7 @@ class SlideDrawer {
         const paras = await this.paras(t)
         // (the space after the last paragraph of a cell takes no room)
         if (paras.length) paras[paras.length - 1].after = 0
-        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) }))
       }
     }
     const heights = rowHeights(rows, (ri, ci) => {
@@ -735,7 +738,7 @@ class SlideDrawer {
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
     const paras = await this.paras(t)
-    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
+    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
     const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room) : { items: out.items, height: out.height })
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
@@ -777,7 +780,7 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }

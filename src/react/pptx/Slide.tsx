@@ -5,7 +5,7 @@ import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Shadow, SlideEl,
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
-import { firstIndent, frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { firstIndent, frameOfText, lineShift, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -388,6 +388,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
       spellCheck={edit ? false : undefined}
     >
       {text.paras.map((p, i) => {
+        const { down, lead } = lineShift(p, i)
         const ps: CSSProperties = {
           textAlign: p.algn,
           // (`marL` is from the side the paragraph begins at)
@@ -397,6 +398,8 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           textIndent: firstIndent(p) || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
+          ...(lead ? { marginBlockStart: lead } : {}),
+          ...(down ? { position: 'relative', insetBlockStart: down } : {}),
           // (what is said after the last paragraph of a cell takes no room)
           paddingBlockEnd: (cell && i === text.paras.length - 1 ? 0 : p.spcAft) || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,

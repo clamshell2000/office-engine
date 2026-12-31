@@ -1,4 +1,4 @@
-/** Where PowerPoint puts a text whose first line hangs further than its margin (#1754) */
+/** Where PowerPoint puts the lines of a text with another line spacing than single (#1747), and a first line that hangs further than its margin (#1754) */
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -58,12 +58,103 @@ async function pdf(xml: string): Promise<{ at: Record<string, At>; paths: number
   walk(page.items)
   return { at, paths }
 }
+const base = async (paras: Para[], o?: Parameters<typeof box>[1]) => (await pdf(box(paras, o))).at
 /** what the screen sets on each paragraph */
-async function screen(xml: string): Promise<Record<string, string>[]> {
+async function screen(xml: string): Promise<Record<string, string | undefined>[]> {
   const html = renderToStaticMarkup(<SlideView model={await slide(xml)} client={{} as DocumentClient} scale={1} live={false} />)
   return [...html.matchAll(/<div style="([^"]*line-height[^"]*)"/g)].map((m) => Object.fromEntries(m[1].split(';').map((d) => d.split(':') as [string, string])))
 }
 const px = (v: string | undefined) => parseFloat(v ?? '0')
+
+/** the distance of the letters' feet from the top of a box of 170 px, text of 44 pt: measured in PowerPoint */
+const TOP: [number, number][] = [[70, 37], [90, 49], [150, 79], [200, 106]]
+/** the same with the text at the bottom, whatever the spacing */
+const BOTTOM = 156
+
+describe('line spacing, as measured in PowerPoint (#1747)', () => {
+  test('text at the top, at the bottom and in the middle of its box, in a PDF', async () => {
+    for (const [pct, want] of TOP) {
+      const top = (await base([{ text: 'Budget', pct }])).Budget.y
+      expect(Math.abs(top - want), `${pct} % at the top: ${top}`).toBeLessThan(2)
+      const bottom = (await base([{ text: 'Budget', pct }], { body: 'anchor="b"' })).Budget.y
+      expect(Math.abs(bottom - BOTTOM), `${pct} % at the bottom: ${bottom}`).toBeLessThan(2)
+      const middle = (await base([{ text: 'Budget', pct }], { body: 'anchor="ctr"' })).Budget.y
+      expect(middle).toBeCloseTo((top + bottom) / 2, 1)
+    }
+  })
+
+  test('the screen moves the lines by the same amounts', async () => {
+    const size = (44 * 4) / 3
+    // (the baseline of a line of CSS: half of what the line is higher than Arial's letters above them)
+    const css = (s: Record<string, string | undefined>) => px(s['margin-block-start']) + (Number(s['line-height']) * size - (0.905 + 0.212) * size) / 2 + 0.905 * size + px(s['inset-block-start'])
+    for (const [pct, want] of TOP) {
+      const [s] = await screen(box([{ text: 'Budget', pct }]))
+      expect(Math.abs(css(s) - want), `${pct} %: ${css(s)}`).toBeLessThan(2)
+      expect(css(s)).toBeCloseTo((await base([{ text: 'Budget', pct }])).Budget.y, 1)
+      // at the bottom: what is under the baseline
+      const high = px(s['margin-block-start']) + Number(s['line-height']) * size
+      expect(Math.abs(170 - (high - css(s)) - BOTTOM)).toBeLessThan(2)
+    }
+    // single spacing, said or not: nothing is set
+    for (const pct of [undefined, 100]) {
+      const [s] = await screen(box([{ text: 'Budget', pct }]))
+      expect([s.position, s['inset-block-start'], s['margin-block-start']]).toEqual([undefined, undefined, undefined])
+    }
+  })
+
+  test('from line to line it is the spacing of the lower one, in a paragraph and from one to the next', async () => {
+    const line = (44 * 4 * 1.2) / 3
+    const at = await base([{ text: 'a|b', pct: 80 }, { text: 'c|d', pct: 150 }, { text: 'f' }], { h: 600 })
+    expect([at.b.y - at.a.y, at.c.y - at.b.y, at.d.y - at.c.y, at.f.y - at.d.y].map((v) => +(v / line).toFixed(3))).toEqual([0.8, 1.5, 1.5, 1])
+    // (on the screen: lines of these heights, moved so that what is under each is the same; more above the first alone)
+    const s = await screen(box([{ text: 'a|b', pct: 80 }, { text: 'c|d', pct: 150 }, { text: 'f' }], { h: 600 }))
+    expect(s.map((x) => px(x['inset-block-start']) / line).map((v) => +v.toFixed(3))).toEqual([-0.1, 0.25, 0])
+    expect(s.map((x) => px(x['margin-block-start']) > 0)).toEqual([true, false, false])
+  })
+
+  test('spacing in points is that height, above the text as well', async () => {
+    const at = await base([{ text: 'a|b', pts: 66 }], { h: 400, body: 'anchor="b"' })
+    expect(at.b.y - at.a.y).toBeCloseTo(88)
+    expect(at.b.y).toBeCloseTo((await base([{ text: 'b' }], { h: 400, body: 'anchor="b"' })).b.y, 5)
+    const [s] = await screen(box([{ text: 'a|b', pts: 66 }]))
+    expect(s['line-height']).toBe('88px')
+    expect(px(s['inset-block-start'])).toBeCloseTo((88 - 70.4) / 2, 1)
+  })
+
+  test('lines of text of two sizes go by the larger one, a bullet stands on its line', async () => {
+    const mixed = box([{ text: 'big', pct: 80 }]).replace('</a:p>', '<a:r><a:rPr lang="en-US" sz="2000"><a:latin typeface="Arial"/></a:rPr><a:t>small</a:t></a:r></a:p>')
+    const at = (await pdf(mixed)).at
+    expect(at.small.y).toBe(at.big.y)
+    expect(at.big.y).toBeCloseTo((await base([{ text: 'big', pct: 80 }])).big.y, 5)
+    const list = await base([{ text: 'one', pct: 80, bullet: '*', ppr: `marL="${e(40)}" indent="${e(-40)}"` }])
+    expect(list['*'].y).toBe(list.one.y)
+  })
+
+  test('columns: the lines in each are as far apart, the first at one height with that of a text without', async () => {
+    const texts = ['a', 'b', 'c', 'd'].map((text) => ({ text, pct: 80 }))
+    const at = await base(texts, { h: 130, body: 'numCol="2"' })
+    expect(at.a.y).toBeCloseTo((await base(texts, { h: 600 })).a.y, 5)
+    expect(at.b.y - at.a.y).toBeCloseTo(at.d.y - at.c.y, 5)
+    expect(at.c.x).toBeGreaterThan(at.a.x + 100)
+  })
+
+  test('the height of the text: of a shape sized to it, of a table row, of text that is shrunk', async () => {
+    const size = (44 * 4) / 3
+    // (80 %: the first line has a little more above it than its share)
+    const high = size * (0.8 * 1.2 + 0.2 * (1.2 - 1.06))
+    const grown = await pdf(box([{ text: 'a', pct: 80 }], { h: 20, fit: '<a:spAutoFit/>' }).replace('</p:spPr>', '<a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></p:spPr>'))
+    expect(Math.max(...grown.paths.at(-1)!)).toBeCloseTo(high, 1)
+    const row = await pdf(table([{ text: 'a', pct: 80 }]))
+    expect(Math.max(...row.paths.at(-1)!)).toBeCloseTo(high, 1)
+    expect(row.at.a.y).toBeCloseTo((await base([{ text: 'a', pct: 80 }])).a.y, 1)
+    const [cell] = await screen(table([{ text: 'a', pct: 80 }]))
+    expect(px(cell['margin-block-start'])).toBeCloseTo(0.2 * (1.2 - 1.06) * size, 1)
+    // two lines at 100 % need 2.4 of the size: in less they are brought closer, and stand where that spacing puts them
+    const shrunk = await base([{ text: 'a|b' }], { h: size * 2.3, fit: '<a:normAutofit/>' })
+    expect(shrunk.b.y - shrunk.a.y).toBeCloseTo(size * 1.2 * 0.9, 5)
+    expect(shrunk.a.y).toBeCloseTo((await base([{ text: 'a|b', pct: 90 }], { h: 400 })).a.y, 5)
+  })
+})
 
 describe('a first line that hangs further than its margin (#1754)', () => {
   const hang = (marL: number, indent: number, more: Partial<Para> = {}) => box([{ text: 'one|two', sz: 15, ppr: `marL="${e(marL)}" indent="${e(indent)}"`, ...more }])
