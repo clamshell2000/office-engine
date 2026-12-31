@@ -547,7 +547,7 @@ describe('closed and started again with something not sent yet that the engine h
         const p = ps[who]
         const act = ['accept', 'reject', 'undo', 'undo', 'redo', 'type', 'away', 'away', 'back', 'again', 'wait'][r(11)]
         did.push(`${'AB'[who]} ${act}`)
-        if (act === 'accept' || act === 'reject') await p.ed.reviewAll(act === 'accept').catch(() => did.push('(refused)')) // (while a session begins)
+        if (act === 'accept' || act === 'reject') void p.ed.reviewAll(act === 'accept').catch(() => did.push('(refused)')) // (while a session begins)
         else if (act === 'undo') p.ed.undo()
         else if (act === 'redo') p.ed.redo()
         else if (act === 'type') opInsert(p.ed, at(0), 'xyz'[r(3)])
@@ -579,18 +579,18 @@ describe('closed and started again with something not sent yet that the engine h
       const src = await bareDocx(changed + inner + para('end'))
       const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
       await settle(a, b)
-      const away = async (does: () => unknown) => {
-        wire(a).drop()
-        await does()
-        await sleep(10)
-      }
-      await away(() => a.ed.reviewAll(true))
+      wire(a).drop()
+      const a1 = a.ed.reviewAll(true)
+      while (!a.collab.pending) await sleep(2)
       await b.ed.reviewAll(false)
       await settle(b)
       wire(a).connect()
+      await a1
       await settle(a, b)
       expect([text(a), await digest(a)]).toEqual([text(b), await digest(b)])
-      await away(() => a.ed.undo())
+      wire(a).drop()
+      a.ed.undo()
+      await sleep(10)
       b.ed.undo()
       await settle(b)
       await b.ed.reviewAll(true)
@@ -610,7 +610,8 @@ describe('closed and started again with something not sent yet that the engine h
         const [a, b] = [await person(hub, src, 'Ann'), await person(hub, src, 'Bob')]
         await settle(a, b)
         wire(a).drop()
-        await a.ed.reviewAll(mine)
+        const a1 = a.ed.reviewAll(mine)
+        while (!a.collab.pending) await sleep(2)
         if (back) a.ed.undo()
         await sleep(10)
         await b.ed.reviewAll(theirs)
@@ -618,6 +619,7 @@ describe('closed and started again with something not sent yet that the engine h
         opInsert(b.ed, at(0), 'z')
         await settle(b)
         again(a)
+        await a1.catch(() => {})
         await settle(a, b)
         await sleep(20)
         await settle(a, b)

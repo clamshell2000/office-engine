@@ -28,6 +28,7 @@ async function run(seed: number, src: Blob) {
   const { copies, late } = await room(src, ['a', 'b', 'c'])
   const off = new Set<Copy>()
   const log: string[] = []
+  const pending: Promise<unknown>[] = []
   let replies = 0
   for (let step = 0; step < 14; step++) {
     const i = int(copies.length)
@@ -39,8 +40,11 @@ async function run(seed: number, src: Blob) {
     }
     const what = int(10)
     if (what === 0) off.has(c) ? (c.transport.connect(), off.delete(c)) : (c.transport.close(), off.add(c))
-    else if (what === 1 || what === 2) await c.ed.reviewAll(what === 1)
-    else if (what === 3) c.ed.undo()
+    else if (what === 1 || what === 2) {
+      const p = c.ed.reviewAll(what === 1)
+      if (off.has(c)) pending.push(p)
+      else await p
+    } else if (what === 3) c.ed.undo()
     else if (what === 4) c.ed.redo()
     else if (x && what === 5 && x.done) await set(x.id, { ...x, done: false })
     else if (x && what === 6) await set(x.id, { ...x, done: !x.done })
@@ -54,6 +58,7 @@ async function run(seed: number, src: Blob) {
     await Bun.sleep(int(6))
   }
   for (const c of off) c.transport.connect()
+  await Promise.all(pending)
   await settle(...copies)
   const all = [...copies, await late()]
   await settle(...all)

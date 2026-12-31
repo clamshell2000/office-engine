@@ -33,6 +33,11 @@ const marked = (blocks: Block[]): string[] =>
     return [b.runs.map((r) => sign(r.tc?.k) + textOf({ ...b, runs: [r] }) + sign(r.tc?.k)).join('') + (b.end ? `¶${sign(b.end.k)}` : '')]
   })
 const said = (d: Doc) => marked(d.blocks)
+/** what `d` asked for is on its way to the room */
+const sent = async (d: { collab: ReturnType<typeof startCollab> }) => {
+  for (let i = 0; i < 100 && !d.collab.session['inflight']; i++) await Promise.resolve()
+  expect(d.collab.session['inflight']).toBeTruthy()
+}
 const select = (d: Doc, sel: Sel) => {
   d.ed.input.lastSel = sel
   d.ed.input.sel = () => sel
@@ -325,6 +330,8 @@ describe('in a room', () => {
     a.ed.review(true)
     expect(said(a)).toEqual(AS_IS)
     b.ed.review(false, true)
+    // (it is sent: one that is not is taken back as if it had never been asked for)
+    await sent(a)
     a.ed.undo()
     // (the undo that waited is made just after the answer)
     await Bun.sleep(20)
@@ -759,7 +766,7 @@ describe('the number Accept all and Reject all tell: what was pending before and
     expect(soFar).toEqual([0, 0])
   })
 
-  test('offline, what was done without the moves is told at once; closed before the room answers, a move is not in the number', async () => {
+  test('offline, Accept all waits for the room; closed before the room answers, nothing was decided', async () => {
     const x = await open(CLAUSE + `<w:p><w:ins w:id="900" ${AT}>${run('NEW')}</w:ins></w:p>`)
     registerHost(x.client, 'docx', { editor: x.ed, st: x.st } as any)
     const line = new MemoryTransport(new CollabHub(), () => 0)
@@ -769,11 +776,34 @@ describe('the number Accept all and Reject all tell: what was pending before and
     const soFar: number[] = []
     const all = x.ed.reviewAll(true, (n) => soFar.push(n))
     for (let i = 0; !soFar.length && i < 1000; i++) await new Promise((r) => setTimeout(r, 1))
-    expect(soFar).toEqual([1])
+    expect(soFar).toEqual([0])
     collab.close()
-    expect(await all).toEqual({ done: 1, left: 1 })
+    expect(await all).toEqual({ done: 0, left: 2 })
     x.close()
   })
+
+  for (const nestedIsTo of [true, false])
+    for (const accept of [true, false])
+      test(`#1176: a move with one half in a nested table (${nestedIsTo ? 'destination' : 'source'} nested), Accept all and Reject all at once (${accept ? 'accept' : 'reject'} first): the clause stands once`, async () => {
+        const from = `<w:p><w:moveFromRangeStart w:id="50" w:name="n1"/><w:moveFrom w:id="51" ${AT}><w:r><w:delText>Clause</w:delText></w:r></w:moveFrom><w:moveFromRangeEnd w:id="50"/></w:p>`
+        const to = `<w:p><w:moveToRangeStart w:id="52" w:name="n1"/><w:moveTo w:id="53" ${AT}>${run('Clause')}</w:moveTo><w:moveToRangeEnd w:id="52"/></w:p>`
+        const body = nestedIsTo ? from + deep(to) + para('z') : deep(from) + to + para('z')
+        const { a, b, shows } = await docxRoom(body, marked)
+        const first = a.ed.reviewAll(accept)
+        const second = b.ed.reviewAll(!accept)
+        await shows()
+        const told = await Promise.all([first, second])
+        expect(told.map((x) => x.done).sort()).toEqual([0, 1])
+        expect(told.map((x) => x.left)).toEqual([0, 0])
+        for (const c of [a, b]) {
+          const blob = (await c.client.call('save')) as Blob
+          const { ZipArchive } = await import('../src/core/zip')
+          const { BlobSource } = await import('../src/core/source')
+          const xml = (await (await ZipArchive.open(new BlobSource(blob))).text('word/document.xml'))!
+          expect(xml.match(/>Clause</g)).toHaveLength(1)
+          expect(xml).not.toMatch(MOVES)
+        }
+      })
 })
 
 test('a review of a selection leaves a paragraph with nothing to decide written as it was', async () => {

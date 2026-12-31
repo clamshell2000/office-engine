@@ -765,6 +765,8 @@ export interface DocxSettled extends Pick<EditResult, 'markers' | 'notes'> {
   noteText?: true
   /** the comments of the file whose text changed, as they are now */
   comments?: DocComment[]
+  /** … by id, with what the file had and has: also one that was written since, whose text stays as it was written */
+  texts?: [id: string, was: string, now: string][]
 }
 
 /** built-in paragraph styles the picker always offers (created on first use when missing) */

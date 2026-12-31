@@ -27,6 +27,13 @@ export interface ApplyResult {
   result?: unknown
   /** a local op that follows from this one (of a kind that is not pessimistic): applied and shared right after it */
   next?: unknown
+  /**
+   * Of an op of ours that waited for the hub: local ops made with it, right behind it, and what reverts each. They are
+   * sent before those made while it waited.
+   */
+  behind?: { op: unknown; undo: unknown }[]
+  /** … and those took back all it did: the document is as it was before it */
+  unmoved?: boolean
 }
 
 export type ApplyKind = 'local' | 'replay' | 'remote'
@@ -63,6 +70,13 @@ export interface Adapter<Op> {
    * already, that come after them all the same.
    */
   prepare?(ops: Op[], later: Op[]): Promise<void> | void
+  /**
+   * Whether `ops`, ours that waited for the hub and are `prepare`d, are to do something else by now, which is to be
+   * prepared too. Asked right before what came after them is taken back: nothing is waited for from there on.
+   */
+  unready?(ops: Op[]): boolean
+  /** what came after an op of ours is taken back and made again, `op` waits for the hub still and has its place here */
+  stillWaits?(op: Op): void
   /** ops are about to be applied one after the other: until what it returns is called */
   hold?(): (() => void) | undefined
   /**
@@ -586,6 +600,22 @@ export class CollabSession<Op = unknown> {
       }
       this.ask([op], (all) => resolve(all![0]), reject)
     })
+  }
+
+  /**
+   * Takes back an op that waits for the hub and was not sent: nobody has it, and nothing made here since was made on a
+   * document with it. Its caller is answered with null. False: it is on its way, or was made.
+   */
+  withdraw(which: (op: Op) => boolean): boolean {
+    const at = this.buffer.findIndex((it) => this.waits(it) && which(it.op as Op))
+    if (at < 0) return false
+    const [it] = this.buffer.splice(at, 1)
+    this.keeping?.keeper.touch()
+    this.tell()
+    it.done?.(null)
+    // (what was made after it no longer waits for it)
+    this.enqueue(async () => this.flush())
+    return true
   }
 
   /**
@@ -1559,8 +1589,8 @@ export class CollabSession<Op = unknown> {
   }
 
   /** `answers`: where the answer to the caller of a pessimistic op goes, for `ack` to give it at the right time */
-  private async replay(it: Item<Op>, kind: ApplyKind, answers?: (() => void)[]) {
-    if (!it.op) return
+  private async replay(it: Item<Op>, kind: ApplyKind, answers?: (() => void)[]): Promise<ApplyResult | undefined> {
+    if (!it.op) return undefined
     try {
       const res = await this.adapter.apply(it.op, kind)
       it.undo = res.undo
@@ -1571,10 +1601,12 @@ export class CollabSession<Op = unknown> {
         if (answers) answers.push(() => done(res.result))
         else done(res.result)
       }
+      return res
     } catch (e) {
       // keep the op in the batch: other clients run it too and fail the same way (or do not: see `failed`)
       console.error('[office-engine collab] replay failed', e)
       this.failed = this.failedOnce = true
+      return undefined
     }
   }
 
@@ -1640,6 +1672,13 @@ export class CollabSession<Op = unknown> {
   private async merge(ops: Op[]) {
     const pending = this.mine()
     if (!pending.length) {
+      if (this.adapter.amends) {
+        for (const op of ops) {
+          this.adapter.follow?.([])
+          if (await this.applyRemote(op)) this.adapter.follow?.([op])
+        }
+        return
+      }
       this.adapter.follow?.(ops)
       for (const op of ops) await this.applyRemote(op)
       return
@@ -1651,31 +1690,38 @@ export class CollabSession<Op = unknown> {
       true,
       here,
     )
-    this.adapter.follow?.(here)
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const made = pending.map((it) => it.op)
+    if (!this.adapter.amends) this.adapter.follow?.(here)
     const met = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
     // (waited for only where the document has to be asked: nothing else runs in between where it has not)
-    const rebase = typeof met === 'boolean' ? met : await met
+    const rebase = (typeof met === 'boolean' ? met : await met) || (!!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o)))
+    if (this.adapter.amends) this.adapter.follow?.(rebase ? [] : here)
     if (rebase) await this.revertAll(pending)
     for (const op of ops) await this.applyRemote(op)
     pending.forEach((it, i) => (it.op = next[i] ?? (it.op && (this.adapter.nothing?.(it.op) ?? null))))
     if (!rebase) return
     // (once more, past what they turned out to do)
-    if (this.adapter.amends) this.over(made, ops, true).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
+    if (this.adapter.amends) {
+      const amended: Op[] = []
+      this.over(made, ops, true, amended).forEach((op, i) => (pending[i].op = op ?? (made[i] && (this.adapter.nothing?.(made[i]!) ?? null))))
+      this.adapter.follow?.(amended)
+    }
     for (const it of pending) {
       if (!it.op || (this.adapter.pessimistic?.(it.op) && !it.applied && it.done)) continue
       await this.replay(it, 'replay')
     }
   }
 
-  private async applyRemote(op: Op) {
+  private async applyRemote(op: Op): Promise<boolean> {
     try {
       await this.adapter.apply(op, 'remote')
+      return true
     } catch (e) {
       console.error('[office-engine collab] remote op failed', e, op)
       this.failed = this.failedOnce = true
       this.emit('error', e as Error)
+      return false
     }
   }
 
@@ -1695,22 +1741,31 @@ export class CollabSession<Op = unknown> {
       // waited went to the row below it: the one the insert had pushed down to where it was typed)
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
       await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
+      // (what they are to do changed while that was asked: asked for that too, before anything is taken back)
+      while (this.adapter.unready?.(waited)) await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
       // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
-      const tail = [...items.slice(hole), ...this.buffer, ...this.later()]
-      await this.revertAll(tail)
-      let moved = false
-      for (const it of tail) {
-        const unsent = !items.includes(it)
-        // (all at once, when the waiting ops are applied: what `transform` reads off them is there then, and it goes on
-        // from each op to the next, which was made after it)
-        if (unsent && !moved) {
-          moved = true
-          const rest = tail.slice(tail.indexOf(it))
-          this.over(rest.map((x) => x.op), waited, true).forEach((op, i) => (rest[i].op = op))
-        }
-        const waiting = unsent && it.op && this.adapter.pessimistic?.(it.op) && it.done
+      const rest = [...this.buffer, ...this.later()]
+      if (this.adapter.amends) this.adapter.follow?.([])
+      await this.revertAll([...items.slice(hole), ...rest])
+      const past: Op[] = []
+      const behind: Item<Op>[] = []
+      for (const it of items.slice(hole)) {
+        const { op } = it
+        const res = await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
+        // (one taken back by what goes behind it: the ops made meanwhile are where they were)
+        if (op && waited.includes(op) && !res?.unmoved) past.push(op, ...(res?.behind ?? []).map((x) => x.op as Op))
+        for (const x of res?.behind ?? []) behind.push({ op: x.op as Op, applied: true, undo: x.undo })
+      }
+      this.buffer.unshift(...behind)
+      // (all at once, when the waiting ops are applied: what `transform` reads off them is there then, and it goes on from
+      // each op to the next, which was made after it)
+      const amended: Op[] = []
+      this.over(rest.map((it) => it.op), past, true, amended).forEach((op, i) => (rest[i].op = op))
+      if (this.adapter.amends) this.adapter.follow?.(amended)
+      for (const it of rest) {
         // (one taken up has no caller to show what it did: applied as a replay, which the view is told of)
-        if (!waiting) await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
+        if (it.op && this.adapter.pessimistic?.(it.op) && it.done) this.adapter.stillWaits?.(it.op)
+        else await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
       }
     }
     const done = items.filter((it) => it.undo !== undefined && it.undo !== null).map((it) => it.undo)

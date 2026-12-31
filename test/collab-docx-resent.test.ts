@@ -47,16 +47,24 @@ async function settle(cs: Copy[]) {
 }
 
 const first: Sel = { a: { pa: '0', o: 0 }, f: { pa: '0', o: 5 } }
-const UNSENT: Record<string, (c: Copy) => unknown> = {
-  'a link': (c) => c.ed.setLink('https://example.org/', first),
-  'a picture': (c) => c.ed.insertImages([new Blob([Uint8Array.from(atob(PNG), (x) => x.charCodeAt(0))], { type: 'image/png' })], caret('0', 5)),
-  'all changes accepted': (c) => c.ed.reviewAll(true),
+const UNSENT: Record<string, { before?: (cs: Copy[]) => unknown; make: (c: Copy) => unknown }> = {
+  'a link': { make: (c) => c.ed.setLink('https://example.org/', first) },
+  'a picture': { make: (c) => c.ed.insertImages([new Blob([Uint8Array.from(atob(PNG), (x) => x.charCodeAt(0))], { type: 'image/png' })], caret('0', 5)) },
+  // reviewAll is hub-ordered (pessimistic), so an unsent docx.settle taken over across sessions comes from undoing it offline
+  'all changes accepted, then undone': {
+    before: async (cs) => {
+      await cs[0].ed.reviewAll(true)
+      await settle(cs)
+    },
+    make: (c) => c.ed.undo(),
+  },
 }
-for (const [what, make] of Object.entries(UNSENT))
+for (const [what, { before, make }] of Object.entries(UNSENT))
   test(`${what}, not sent when the session is started again, and keys pressed while the engine answers`, async () => {
     const hub = new CollabHub()
     const [ann, bob] = [await join(hub, 'Ann'), await join(hub, 'Bob')]
     await settle([ann, bob])
+    if (before) await before([ann, bob])
     ann.line.drop()
     await Bun.sleep(3)
     await make(ann)

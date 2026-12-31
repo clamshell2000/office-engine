@@ -48,7 +48,8 @@ async function join(hub: CollabHub, name: string, file: Blob, base = 0, page?: P
   x.ed.input.readSel = () => null
   registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
   const line = new MemoryTransport(hub, () => 1)
-  return { ...x, line, collab: startCollab(x.client, { transport: line, room: 'd', user: { name }, base, keepUnsent: page ?? false }) }
+  const collab = startCollab(x.client, { transport: line, room: 'd', user: { name }, base, keepUnsent: page ?? false })
+  return { ...x, line, collab, close: () => { collab.close(); x.close() } }
 }
 type Copy = Awaited<ReturnType<typeof join>>
 async function settle(cs: Copy[]) {
@@ -148,7 +149,40 @@ describe('accept / reject all in a room', () => {
     for (const c of cs) c.close()
   })
 
-  test('while the connection is away it is done at once, and undo takes back that alone', async () => {
+  test('#1176: Pay del(ten) ins(twenty) euros — Accept all and Reject all at the same moment keep one decision for all of it', async () => {
+    for (const acceptFirst of [true, false]) {
+      const file = await bareDocx(
+        `<w:p><w:r><w:t xml:space="preserve">Pay </w:t></w:r>${del(1, 'ten')}${ins(2, 'twenty')}<w:r><w:t xml:space="preserve"> euros</w:t></w:r></w:p>`,
+      )
+      const hub = new CollabHub()
+      const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
+      await settle(cs)
+      const [a, b] = cs
+      const p1 = a.ed.reviewAll(acceptFirst)
+      const p2 = b.ed.reviewAll(!acceptFirst)
+      const told = await Promise.all([p1, p2])
+      await settle(cs)
+      expect(told.map((x) => x.done).sort()).toEqual([0, 2])
+      expect(told.map((x) => x.left)).toEqual([0, 0])
+      const texts = cs.map((c) => textOf(c.st.blocks[0]))
+      expect(texts[0]).toBe(texts[1])
+      expect(['Pay ten euros', 'Pay twenty euros']).toContain(texts[0])
+      await digests(cs)
+      const late = await join(hub, 'C', file)
+      await settle([...cs, late])
+      expect(textOf(late.st.blocks[0])).toBe(texts[0])
+      const taken = await DocumentClient.open(file, { worker: false })
+      hub.snapshot('d', decode<Snapshot>(encode(await compact(taken, { batches: hub.rooms.get('d')!.log }))))
+      taken.destroy()
+      const from = await join(hub, 'D', file, cs[0].collab.session.rev)
+      await settle([...cs, late, from])
+      expect(textOf(from.st.blocks[0])).toBe(texts[0])
+      await digests([...cs, late, from])
+      for (const c of [...cs, late, from]) c.close()
+    }
+  })
+
+  test('while the connection is away it waits for the room, and undo takes back that alone', async () => {
     const file = await src()
     const hub = new CollabHub()
     const cs = [await join(hub, 'A', file), await join(hub, 'B', file)]
@@ -159,23 +193,25 @@ describe('accept / reject all in a room', () => {
     await settle(cs)
     const before = said(b)
     a.line.close()
-    expect((await a.ed.reviewAll(true)).left).toBe(0)
-    expect(await a.ed.reviewAll(true)).toEqual({ done: 0, left: 0 })
-    expect(await files(a)).not.toMatch(MAY_CHANGE)
+    const first = a.ed.reviewAll(true)
+    while (!a.collab.pending) await Bun.sleep(2)
+    expect(MAY_CHANGE.test(await files(a))).toBe(true)
     opInsert(a.ed, caret('0', 0), 'typed ')
     expect(text()).toEqual(['typed Alpha', 'Omega!'])
     a.ed.undo()
-    expect([...text(), MAY_CHANGE.test(await files(a))]).toEqual(['Alpha', 'Omega!', false])
+    expect(text()).toEqual(['Alpha', 'Omega!'])
     a.ed.undo()
-    await a.collab.session.idle()
-    expect([...text(), MAY_CHANGE.test(await files(a))]).toEqual(['Alpha', 'Omega!', true])
     a.line.connect()
+    await first
+    await Bun.sleep(20)
     await settle(cs)
     expect(cs.map(said)).toEqual([before, before])
     await digests(cs)
     a.line.close()
-    await a.ed.reviewAll(true)
+    const second = a.ed.reviewAll(true)
+    while (!a.collab.pending) await Bun.sleep(2)
     a.line.connect()
+    expect((await second).left).toBe(0)
     await settle(cs)
     expect(await files(b)).not.toMatch(MAY_CHANGE)
     await digests(cs)
@@ -198,12 +234,14 @@ describe('accept / reject all in a room', () => {
         await settle(cs)
         const [a, b] = cs
         a.line.close()
-        await a.ed.reviewAll(true)
+        const decided = a.ed.reviewAll(true)
+        while (!a.collab.pending) await Bun.sleep(2)
         await then(a)
         opInsert(a.ed, caret('0', 0), 'typed ')
         await act(b)
         await Bun.sleep(20)
         a.line.connect()
+        await decided
         await settle(cs)
         await Bun.sleep(20)
         await settle(cs)
@@ -224,7 +262,8 @@ describe('accept / reject all in a room', () => {
     const [a, b] = [await join(hub, 'A', file, 0, page), await join(hub, 'B', file)]
     await settle([a, b])
     a.line.close()
-    await a.ed.reviewAll(true)
+    void a.ed.reviewAll(true)
+    while (!a.collab.pending) await Bun.sleep(2)
     opInsert(a.ed, caret('0', 0), 'typed ')
     while (!a.collab.kept) await Bun.sleep(4)
     page.die()
@@ -274,29 +313,203 @@ describe('accept / reject all in a room', () => {
     for (const c of cs) c.close()
   })
 
-  test('what was done in the file ahead of time, and is not put in the document after all, is taken back', async () => {
+  test('docx.settle is done at once and reverts cleanly; reviewAll waits for the room', async () => {
     const x = await open(await src())
     registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
     const adapter = new DocxCollab(x.client)
     await adapter.ready()
     const op = { t: 'call', method: 'docx.settle', args: ['k', true] } as const
+    expect(adapter.pessimistic(op as never)).toBe(false)
+    expect(adapter.pessimistic({ t: 'review', moves: [], accept: true, all: true, key: 'k' } as never)).toBe(true)
     const was = await adapter.digest()
     await adapter.prepare([op as never], [])
-    adapter.taskDone()
-    expect(await adapter.digest()).toBe(was)
-    const { undo } = await adapter.apply(op as never, 'replay')
-    adapter.taskDone()
-    const now = await adapter.digest()
-    expect(now).not.toBe(was)
-    await adapter.revert(undo)
-    await adapter.apply(op as never, 'replay')
-    adapter.taskDone()
-    expect(await adapter.digest()).toBe(now)
-    await adapter.revert(undo)
+    const res = await adapter.apply(op as never, 'remote')
+    expect(await adapter.digest()).not.toBe(was)
+    adapter.revert(res.undo)
+    // (in the file once the task ends: mostly it is put back before that)
     adapter.taskDone()
     expect(await adapter.digest()).toBe(was)
     adapter.dispose()
     x.close()
+  })
+
+  for (const accept of [false, true])
+    test(`changes suggested after ${accept ? 'Accept' : 'Reject'} all was pressed offline stay as suggestions (B1)`, async () => {
+      const f = await bareDocx(`<w:p><w:r><w:t xml:space="preserve">Pay </w:t></w:r>${del(1, 'ten')}${ins(2, 'twenty')}<w:r><w:t xml:space="preserve"> euros</w:t></w:r></w:p>${para('second one')}`)
+      const hub = new CollabHub()
+      const a = await join(hub, 'Ann', f), b = await join(hub, 'Bob', f)
+      await settle([a, b])
+      a.line.close()
+      await Bun.sleep(5)
+      const done = a.ed.reviewAll(accept)
+      await Bun.sleep(20)
+      b.ed.setTracking(true)
+      if (accept) opDelete(b.ed, { a: { pa: '1', o: 0 }, f: { pa: '1', o: 7 } })
+      else opInsert(b.ed, caret('1', 0), 'B-new ')
+      await settle([b])
+      a.line.connect()
+      await done
+      await settle([a, b])
+      const shown = (c: Copy) => c.st.blocks.map((bl: any) => bl.runs.map((r: any) => (r.tc ? `[${r.tc.k}:${r.text}]` : r.text)).join('')).join(' / ')
+      const want = accept ? 'Pay twenty euros / [del:second ]one' : 'Pay ten euros / [ins:B-new ]second one'
+      expect(shown(a)).toBe(want)
+      expect(shown(b)).toBe(want)
+      await digests([a, b])
+      for (const c of [a, b]) c.close()
+    })
+
+  for (const accept of [false, true])
+    test(`a later deletion of an earlier insertion stays as a deletion on Accept all and goes on Reject all (B1 nested)`, async () => {
+      const f = await bareDocx(`<w:p><w:r><w:t xml:space="preserve">Pay </w:t></w:r>${ins(2, 'twenty')}<w:r><w:t xml:space="preserve"> euros</w:t></w:r></w:p>`)
+      const hub = new CollabHub()
+      const a = await join(hub, 'Ann', f), b = await join(hub, 'Bob', f)
+      await settle([a, b])
+      a.line.close()
+      await Bun.sleep(5)
+      const done = a.ed.reviewAll(accept)
+      await Bun.sleep(20)
+      b.ed.setTracking(true)
+      opDelete(b.ed, { a: { pa: '0', o: 4 }, f: { pa: '0', o: 10 } })
+      await settle([b])
+      a.line.connect()
+      await done
+      await settle([a, b])
+      const shown = (c: Copy) => c.st.blocks.map((bl: any) => bl.runs.map((r: any) => (r.tc ? `[${r.tc.k}${r.tc.ins ? '+ins' : ''}:${r.text}]` : r.text)).join('')).join(' / ')
+      const want = accept ? 'Pay [del:twenty] euros' : 'Pay  euros'
+      expect(shown(a)).toBe(want)
+      expect(shown(b)).toBe(want)
+      await digests([a, b])
+      for (const c of [a, b]) c.close()
+    })
+
+  test('tracksOnly peer still applies another user reviewAll decision (B3)', async () => {
+    const f = await bareDocx(`<w:p><w:r><w:t xml:space="preserve">Pay </w:t></w:r>${del(1, 'ten')}${ins(2, 'twenty')}<w:r><w:t xml:space="preserve"> euros</w:t></w:r></w:p>${para('second one')}`)
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', f), b = await join(hub, 'Bob', f)
+    await settle([a, b])
+    b.ed.setTracking(true)
+    b.ed.tracksOnly = true
+    await a.ed.reviewAll(true)
+    await settle([a, b])
+    const shown = (c: Copy) => c.st.blocks.map((bl: any) => bl.runs.map((r: any) => (r.tc ? `[${r.tc.k}:${r.text}]` : r.text)).join('')).join(' / ')
+    expect(shown(a)).toBe('Pay twenty euros / second one')
+    expect(shown(b)).toBe('Pay twenty euros / second one')
+    expect(b.ed.tracksOnly).toBe(true)
+    await digests([a, b])
+    for (const c of [a, b]) c.close()
+  })
+
+  test('undo twice and redo twice work when typing occurred before Accept all answered', async () => {
+    const f = await bareDocx(`<w:p><w:r><w:t>first</w:t></w:r>${ins(1, ' added')}</w:p><w:p><w:pPr><w:rPr><w:del ${by(2)}/></w:rPr></w:pPr>${del(3, 'gone')}</w:p>${para('middle')}`)
+    const hub = new CollabHub()
+    const x = await open(f)
+    x.ed.input.sel = () => x.ed.input.lastSel
+    x.ed.input.readSel = () => null
+    registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+    const line = new MemoryTransport(hub, () => 25)
+    const collab = startCollab(x.client, { transport: line, room: 'r', user: { name: 'Ann' }, base: 0, keepUnsent: false })
+    const a = { ...x, line, collab, close: () => (collab.close(), x.close()) }
+    await settle([a])
+    const shown = () => a.st.blocks.map((bl: any) => bl.runs.map((r: any) => (r.tc ? `[${r.tc.k}:${r.text}]` : r.text)).join('') + (bl.end ? `<${bl.end.k}>` : '')).join(' / ')
+    const p = a.ed.reviewAll(true)
+    await Bun.sleep(5)
+    opInsert(a.ed, caret('1', 0), 'QQ')
+    await p
+    await settle([a])
+    const acceptedWithQQ = shown()
+    expect(acceptedWithQQ).toContain('QQ')
+    a.ed.undo()
+    await settle([a])
+    expect(shown()).toBe('first added / middle')
+    a.ed.undo()
+    await settle([a])
+    expect(shown()).toBe('first[ins: added] / [del:gone]<del> / middle')
+    a.ed.redo()
+    await settle([a])
+    expect(shown()).toBe('first added / middle')
+    a.ed.redo()
+    await settle([a])
+    expect(shown()).toBe(acceptedWithQQ)
+    a.close()
+  })
+
+  test('offline undo of Accept all with a header change undoes at once and allows subsequent Reject all', async () => {
+    const f = await bareDocx(`<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rH"/></w:sectPr>`, {
+      files: { 'word/header1.xml': wordPart('hdr', `<w:p><w:r><w:t xml:space="preserve">Head </w:t></w:r>${del(1, 'old')}${ins(2, 'new')}</w:p>`) },
+      rels: `<Relationship Id="rH" Type="${REL}/header" Target="header1.xml"/>`,
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+    })
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', f)
+    await settle([a])
+    expect(await a.ed.reviewAll(true)).toEqual({ done: 2, left: 0 })
+    await settle([a])
+    a.line.close()
+    await Bun.sleep(5)
+    a.ed.undo()
+    await Bun.sleep(20)
+    expect(await a.client.call('docx.changes', false)).toEqual({ all: 2, rest: true })
+    const rej = a.ed.reviewAll(false)
+    await Bun.sleep(15)
+    opInsert(a.ed, caret('0', 4), '!')
+    a.line.connect()
+    expect(await rej).toEqual({ done: 2, left: 0 })
+    await settle([a])
+    const saved = await files(a)
+    expect(saved).toContain('Head ')
+    expect(saved).toContain('old')
+    expect(saved).not.toContain('new')
+    expect(textOf(a.ed.para('0')!)).toBe('Body!')
+    a.close()
+  })
+
+  test('reviewAll without moves does not invoke waiting callback, and caret stays consistent across accept/undo/redo', async () => {
+    const f = await bareDocx(`<w:p><w:r><w:t xml:space="preserve">Pay </w:t></w:r>${del(1, 'ten')}${ins(2, 'twenty')}<w:r><w:t xml:space="preserve"> euros</w:t></w:r></w:p>`)
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', f)
+    await settle([a])
+    a.ed.input.lastSel = caret('0', 14)
+    const waits: number[] = []
+    await a.ed.reviewAll(true, (n) => waits.push(n))
+    await settle([a])
+    expect(waits).toEqual([])
+    expect(a.ed.input.caret?.a.o).toBe(11)
+    a.ed.undo()
+    await settle([a])
+    expect(a.ed.input.caret?.a.o).toBe(14)
+    a.ed.redo()
+    await settle([a])
+    expect(a.ed.input.caret?.a.o).toBe(11)
+    a.close()
+  })
+
+  test('caret stays in place for a peer with pending keystrokes while another accepts all', async () => {
+    const f = await bareDocx(`<w:p><w:r><w:t xml:space="preserve">One </w:t></w:r>${ins(1, 'two three four')}${del(2, ' old')}<w:r><w:t xml:space="preserve"> five</w:t></w:r></w:p>`)
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', f), b = await join(hub, 'Bob', f)
+    await settle([a, b])
+    b.ed.input.lastSel = caret('0', 10)
+    for (const ch of '01234567') {
+      opInsert(b.ed, b.ed.input.lastSel!, ch)
+      b.ed.input.lastSel = b.ed.pendingSel!
+    }
+    await settle([a, b])
+    b.line.close()
+    opInsert(b.ed, b.ed.input.lastSel!, '8')
+    b.ed.input.lastSel = b.ed.pendingSel!
+    await a.ed.reviewAll(true)
+    await settle([a])
+    b.line.connect()
+    await settle([a, b])
+    for (const ch of '90123') {
+      opInsert(b.ed, b.ed.input.lastSel!, ch)
+      b.ed.input.lastSel = b.ed.pendingSel!
+    }
+    await settle([a, b])
+    expect(textOf(a.ed.para('0')!)).toBe('One two th01234567890123ree four five')
+    expect(textOf(b.ed.para('0')!)).toBe('One two th01234567890123ree four five')
+    await digests([a, b])
+    for (const c of [a, b]) c.close()
   })
 
   test('the call is taken as a client makes it, and nothing else', () => {
@@ -304,6 +517,194 @@ describe('accept / reject all in a room', () => {
     expect(isSharedCall('docx.settle', ['k', null])).toBe(true)
     for (const args of [['', true], ['k'], ['k', 1], [1, true], ['k'.repeat(61), true], ['k', true, 1]]) expect(isSharedCall('docx.settle', args)).toBe(false)
     expect(isSharedCall('docx.changes', [true])).toBe(false)
+  })
+
+  describe('review #1199: ranges, queued undo/redo/reviewAll, and split change counts', () => {
+    const T = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+    const zIns = (t: string) => `<w:ins w:id="1" w:author="Zed" w:date="2024-01-01T00:00:00Z">${T(t)}</w:ins>`
+    const addedBody = `<w:p>${T('first')}${zIns(' added')}</w:p>${para('middle')}${para('end')}`
+    const shownText = (c: Copy) => c.st.blocks.map((b: any) => b.runs.map((r: any) => (r.tc ? `[${r.tc.k}:${r.text}]` : r.text)).join('')).join(' / ')
+    const makeRoom = async (body: string, names = ['Ann', 'Bob']) => {
+      const hub = new CollabHub()
+      const f = await bareDocx(body)
+      const cs: Copy[] = []
+      for (const n of names) cs.push(await join(hub, n, f))
+      await settle(cs)
+      return cs
+    }
+    const expectSame = async (cs: Copy[], want: string) => {
+      await settle(cs)
+      for (const c of cs) expect(shownText(c)).toBe(want)
+      await digests(cs)
+    }
+
+    test('1 what Bob types after the press, right behind his own insertion, stays a suggestion', async () => {
+      const cs = await makeRoom(addedBody)
+      const [ann, bob] = cs
+      bob.ed.setTracking(true)
+      opInsert(bob.ed, caret('2', 3), ' one')
+      await settle(cs)
+      const told = ann.ed.reviewAll(false)
+      opInsert(bob.ed, caret('2', 7), ' two')
+      await told
+      await expectSame(cs, 'first / middle / end[ins: two]')
+      for (const c of cs) c.close()
+    })
+
+    test('1b what Bob types inside his own insertion, continues deleting, or types in another paragraph in the same second stays a suggestion', async () => {
+      const cs = await makeRoom(`<w:p>${T('hello world')}</w:p>${para('middle')}${para('end')}`)
+      const [ann, bob] = cs
+      bob.ed.setTracking(true)
+      opInsert(bob.ed, caret('2', 3), ' one')
+      opDelete(bob.ed, { a: { pa: '0', o: 6 }, f: { pa: '0', o: 11 } })
+      await settle(cs)
+      // Ann offline so Bob's subsequent edits in the exact same second are guaranteed to precede Ann's Reject all
+      ann.line.drop()
+      await Bun.sleep(5)
+      const told = ann.ed.reviewAll(false)
+      await Bun.sleep(15)
+      // inside his own insertion
+      opInsert(bob.ed, caret('2', 5), 'X')
+      // continuing his deletion right before `[del:world]`
+      opDelete(bob.ed, { a: { pa: '0', o: 4 }, f: { pa: '0', o: 6 } })
+      // typing in another paragraph in the same second
+      opInsert(bob.ed, caret('1', 6), '!')
+      await settle([bob])
+      ann.line.connect()
+      await told
+      await expectSame(cs, 'hell[del:o ]world / middle[ins:!] / end[ins:X]')
+      for (const c of cs) c.close()
+    })
+
+    test("2 a selection goes along with somebody else's Enter", async () => {
+      const cs = await makeRoom(para('HelloWorld'))
+      const [ann, bob] = cs
+      const sel = { a: { pa: '0', o: 5 }, f: { pa: '0', o: 10 } }
+      bob.ed.input.lastSel = sel
+      opEnter(ann.ed, caret('0', 5))
+      await settle(cs)
+      opInsert(bob.ed, bob.ed.input.lastSel!, 'Q')
+      await expectSame(cs, 'Hello / Q')
+      for (const c of cs) c.close()
+    })
+
+    test('3a Accept all, Undo, type, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      opInsert(ann.ed, caret('1', 3), 'QQ')
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first[ins: added] / midQQdle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3b Accept all, Undo, Reject all, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      void ann.ed.reviewAll(false)
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first / middle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3b-rev Reject all, Undo, Accept all, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(false)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first added / middle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3c Accept all, type, Undo, then Redo brings the typing back (without a connection)', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      const told = ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      opInsert(ann.ed, caret('1', 3), 'QQ')
+      ann.ed.undo()
+      await Bun.sleep(20)
+      ann.line.connect()
+      await told
+      await expectSame(cs, 'first added / middle / end')
+      expect(ann.ed.canRedo).toBe(true)
+      ann.ed.redo()
+      await expectSame(cs, 'first added / midQQdle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('4 Undo after a press that found nothing left keeps what was typed before', async () => {
+      const cs = await makeRoom(addedBody)
+      const [ann, bob] = cs
+      opInsert(ann.ed, caret('2', 3), ' MY TYPING')
+      await settle(cs)
+      ann.line.drop()
+      await Bun.sleep(5)
+      await bob.ed.reviewAll(true)
+      await settle([bob])
+      const told = ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      ann.line.connect()
+      await told
+      await Bun.sleep(40)
+      await settle(cs)
+      for (const c of cs) expect(shownText(c)).toContain('end MY TYPING')
+      await digests(cs)
+      for (const c of cs) c.close()
+    })
+
+    test('done counts a change once even when a later edit splits it with text or Enter', async () => {
+      for (const splitByEnter of [false, true]) {
+        for (const accept of [false, true]) {
+          const cs = await makeRoom(addedBody)
+          const [ann, bob] = cs
+          ann.line.drop()
+          await Bun.sleep(5)
+          const told = ann.ed.reviewAll(accept)
+          await Bun.sleep(20)
+          if (splitByEnter) opEnter(bob.ed, caret('0', 8))
+          else opInsert(bob.ed, caret('0', 8), 'X')
+          await settle([bob])
+          ann.line.connect()
+          const res = await told
+          await settle(cs)
+          expect(res.done).toBe(1)
+          expect(res.left).toBe(0)
+          const want = splitByEnter
+            ? accept
+              ? 'first ad / ded / middle / end'
+              : 'first /  / middle / end'
+            : accept
+              ? 'first adXded / middle / end'
+              : 'firstX / middle / end'
+          await expectSame(cs, want)
+          for (const c of cs) c.close()
+        }
+      }
+    })
   })
 })
 

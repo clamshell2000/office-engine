@@ -363,8 +363,11 @@
  *   holds already is not stored a second time, under another name. (The other changes of that release are of bytes only, which no
  *   copy compares: how a sheet's view and a row are written, the order of defined names, `fullCalcOnLoad` after a
  *   sheet is deleted, the value of a formula taken back.)
+ * - 143: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
+ *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
+ *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
  */
-export const OPS_REV = 142
+export const OPS_REV = 143
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
