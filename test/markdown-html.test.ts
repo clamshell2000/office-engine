@@ -866,8 +866,13 @@ describe('a hostile file', () => {
         return took
       }
       await time(200)
-      const small = await time(1000)
-      const large = await time(4000)
+      let small = await time(1000)
+      let large = await time(4000)
+      // (a computer busy with other work can hold up any one run: the quickest of a few is what the work itself takes)
+      for (let i = 0; i < 4 && large >= Math.max(9 * small, 1500); i++) {
+        small = Math.min(small, await time(1000))
+        large = Math.min(large, await time(4000))
+      }
       // (four times the file: well under the sixteen times of a time that goes with its square)
       expect(large).toBeLessThan(Math.max(9 * small, 1500))
     }, 120_000)

@@ -15,6 +15,8 @@
  * | decimal mark of its own (`xtra`:       | taken            | moved         | removed | replaced                 | moved |
  * |   `mark`), of a text file              |                  |               |         |                          |       |
  * | one-cell array mark (`arrays`)         | with the formula | moved         | removed | stays with a formula     | moved |
+ * | array over several cells (`arrays`)    | whole, else as a | moved whole   | whole   | whole                    | not   |
+ * |                                        | plain formula    |               |         |                          |       |
  * | link (`<hyperlink>`, see `follow.ts`)  | taken            | moved         | removed | kept; an address typed   | moved |
  * |                                        |                  |               |         | is, or becomes, the link |       |
  * | comment (`comments`)                   | left             | moved         | kept    | kept                     | moved |
@@ -29,7 +31,7 @@ import { findLinks } from '../url'
 import { xtraOf, type CellXtra } from './cellxtra'
 import { cellsOf, MAX_SPLIT, outside, tailNow, type SectionEdit, type TailOf } from './follow'
 import type { ClipHeld, LinkHeld, Range } from './types'
-import { colName, MAX_COL, parseRange, T_EMPTY, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
+import { colName, MAX_COL, MAX_ROWS, parseRange, T_EMPTY, T_NUM, T_SST, T_STR, type SheetData, type XlsxWorkbook } from './workbook'
 
 // ---------------------------------------------------------------- the content of a cell besides value, format, formula
 
@@ -39,8 +41,17 @@ export function oneCellArray(d: SheetData, key: number): Range | undefined {
   return g && g.r0 === g.r1 && g.c0 === g.c1 && !d.dynamic.has(key) ? g : undefined
 }
 
-/** what cell `key`, holding `e` and the formula `f`, takes along when it is copied, besides its link */
-export function takeCell(wb: XlsxWorkbook, d: SheetData, key: number, e: [number, unknown, number] | null, f: string | undefined): ClipHeld | undefined {
+/** the array formula over several cells whose formula is in cell `key`, where all of it is among the cells copied (`of`) */
+function wholeArray(d: SheetData, key: number, of: Range | undefined): Range | undefined {
+  const g = of && !d.dynamic.has(key) ? d.arrays.get(key) : undefined
+  return g && (g.r1 > g.r0 || g.c1 > g.c0) && g.r0 >= of!.r0 && g.r1 <= of!.r1 && g.c0 >= of!.c0 && g.c1 <= of!.c1 ? g : undefined
+}
+
+/**
+ * What cell `key`, holding `e` and the formula `f`, takes along when it is copied, besides its link. `of`: the cells
+ * copied with it, all of them next to each other where they go: an array formula goes as one when they are all of its.
+ */
+export function takeCell(wb: XlsxWorkbook, d: SheetData, key: number, e: [number, unknown, number] | null, f: string | undefined, of?: Range): ClipHeld | undefined {
   const out: ClipHeld = {}
   if (f === undefined && e?.[0] === T_SST && wb.rich.has(e[1] as number)) out.sst = e[1] as number
   if (f === undefined) {
@@ -51,7 +62,9 @@ export function takeCell(wb: XlsxWorkbook, d: SheetData, key: number, e: [number
   } else {
     const flags = d.xtra.get(key)?.f
     if (flags) out.f = flags
-    if (oneCellArray(d, key)) out.array = true
+    const g = wholeArray(d, key, of)
+    if (g) out.array = [g.r1 - g.r0 + 1, g.c1 - g.c0 + 1]
+    else if (oneCellArray(d, key)) out.array = true
   }
   return Object.keys(out).length ? out : undefined
 }
@@ -69,8 +82,9 @@ export interface HeldChange {
 /**
  * Makes the change `ch`, which writes a copied cell over a cell of `d`, write all that the copy `held` too, and take
  * away what the target had of its own. A shared string whose text has runs stays that shared string.
+ * `room`: whether an array formula over several cells can be one over these: all of them are written with it.
  */
-export function putCell(wb: XlsxWorkbook, d: SheetData, ch: HeldChange, held: ClipHeld | undefined) {
+export function putCell(wb: XlsxWorkbook, d: SheetData, ch: HeldChange, held: ClipHeld | undefined, room?: (g: Range) => boolean) {
   const f = ch.nextF
   if (held?.sst !== undefined && f === undefined && ch.next?.[0] === T_STR && wb.sst[held.sst] === ch.next[1]) ch.next = [T_SST, held.sst, ch.next[2]]
   let next: CellXtra | undefined
@@ -90,7 +104,11 @@ export function putCell(wb: XlsxWorkbook, d: SheetData, ch: HeldChange, held: Cl
   if (held?.array && f !== undefined) {
     const r = Math.floor(ch.key / MAX_COL)
     const c = ch.key % MAX_COL
-    ch.nextA = { r0: r, c0: c, r1: r, c1: c }
+    const [h, w] = held.array === true ? [1, 1] : held.array
+    const g = { r0: r, c0: c, r1: r + h - 1, c1: c + w - 1 }
+    if (held.array === true || room?.(g)) ch.nextA = g
+    // (over one that is there: Undo brings that back)
+    if (ch.nextA && !d.dynamic.has(ch.key)) ch.prevA ??= d.arrays.get(ch.key)
   }
 }
 
@@ -185,6 +203,7 @@ export function readHeld(v: unknown): ClipHeld | undefined {
   if (typeof x.is === 'string' && isRuns(x.is)) out.is = x.is
   if (x.mark === '.' || x.mark === ',') out.mark = x.mark
   if (x.array === true) out.array = true
+  else if (Array.isArray(x.array) && x.array.length === 2 && x.array.every((n) => Number.isInteger(n) && n > 0) && x.array[0] <= MAX_ROWS && x.array[1] <= MAX_COL) out.array = [x.array[0], x.array[1]]
   const link = readLink(x.link)
   if (link) out.link = link
   return out

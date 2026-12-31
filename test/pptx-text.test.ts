@@ -607,6 +607,18 @@ describe('picture bullets (#887)', () => {
     expect(images[0].y + images[0].h).toBeCloseTo(first.y, 1)
     expect(texts.filter((t) => t.text === '•').length).toBe(1)
   })
+
+  test('go with a centred or right-aligned line, aligned in their hanging indent as the viewer has them', async () => {
+    const item = (algn: string) => para(run('Picture', ' sz="2800"'), `<a:pPr algn="${algn}" ${hung}>${blip}</a:pPr>`)
+    const { file, parts } = await deck(shape(['l', 'ctr', 'r'].map(item).join('')))
+    const page = await slidePage(await (await open(file)).slide(), { fonts: new FontBook([]), part: async (n) => parts[n] ?? null })
+    const flat = (items: DrawItem[]): DrawItem[] => items.flatMap((i) => (i.t === 'group' ? flat(i.items) : [i]))
+    const images = flat(page.items).filter((i) => i.t === 'image')
+    const texts = flat(page.items).filter((i) => i.t === 'text')
+    // the room between the picture and the text: 48 px of indent, less the picture's own width, halved, gone
+    const spare = 48 - images[0].w
+    expect(texts.map((t, i) => t.x - images[i].x - images[i].w)).toEqual([spare, spare / 2, 0].map((v) => expect.closeTo(v, 3)))
+  })
 })
 
 describe('auto-numbered lists (#691)', () => {

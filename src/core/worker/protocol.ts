@@ -444,6 +444,8 @@ export interface Methods {
   'collab.xlsx.fields'(src: Blob | ArrayBuffer | string, params?: { name?: string; sep?: string; encoding?: string; dateOrder?: 'dmy' | 'mdy' }): FileFields
   /** collaboration: whether the rows / columns `op` deletes hold something put in them */
   'collab.xlsx.holds'(op: XOp): boolean
+  /** collaboration: whether one of the operations writes among the cells that a formula fills (see `XlsxCollabWorker.results`) */
+  'collab.xlsx.results'(ops: XOp[]): boolean
   /** of the operations named, those whose change a structural change has left nothing of (see `XlsxCollabWorker.lost`) */
   'collab.xlsx.lost'(ops: string[]): string[]
   /** whether a step of several operations can be taken whole (see `XlsxCollabWorker.whole`) */

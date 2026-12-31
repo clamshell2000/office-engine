@@ -133,6 +133,32 @@ export function resultsAmong(d: SheetData, sheet: string, cells: { r: number; c:
 }
 
 /**
+ * Taking a change back (`which`: to the state before it, or after it): of its cells, those that hold a result of an
+ * array over several cells by now. True: of the array the change left, which is there as it was (`same`: whether a cell
+ * holds what the change left in it): what the cell shows is computed, and nobody typed it. False: of another one, put
+ * there since.
+ */
+export function resultsLeft<T extends { key: number; prevA?: Range; nextA?: Range }>(d: SheetData, cells: T[], which: 'prev' | 'next', same: (c: T) => boolean): Map<number, boolean> {
+  const out = new Map<number, boolean>()
+  if (arraysOf(d).next().done) return out
+  const keys = Float64Array.from(cells, (c) => c.key).sort()
+  const left = new Map(cells.map((c) => [c.key, c]))
+  for (const [key, rg] of arraysOf(d)) {
+    let own: boolean | undefined
+    for (const i of inside(keys, rg)) {
+      if (keys[i] === key) continue
+      if (own === undefined) {
+        const c = left.get(key)
+        const was = which === 'prev' ? c?.nextA : c?.prevA
+        own = !!was && rg.r0 === was.r0 && rg.c0 === was.c0 && rg.r1 === was.r1 && rg.c1 === was.c1 && same(c!)
+      }
+      out.set(keys[i], own)
+    }
+  }
+  return out
+}
+
+/**
  * Taking a change back where others work too: an array it brings back (`nextA`) comes back whole or not at all. Where
  * somebody has since filled a cell of its range that the change does not restore, the cells of the range are taken out
  * of `cells`, and stay as they are. `spilled`: the cell holds what a dynamic formula gave it, which nobody filled.

@@ -12,7 +12,7 @@
  */
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { parseFormula } from '../../xlsx/formula'
+import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
 import { child, children, descendants, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
 import { addLimits, autoFilterXml } from '../autofilter'
@@ -689,6 +689,9 @@ class OdsConverter {
       }
       const name = definedName(raw)
       if (!v || used.has(name.toLowerCase())) continue
+      // (its relative parts are written as the base cell reads them, those of an XLSX name as A1 does)
+      const base = /^\$?([A-Z]+)\$?(\d+)$/.exec(rangeOnSheet(n.attrs['table:base-cell-address'] ?? '')?.range ?? '')
+      if (base) v = nameFrom(v, Number(base[2]) - 1, colIndex(base[1]))
       used.add(name.toLowerCase())
       this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(v)}</definedName>`)
     }

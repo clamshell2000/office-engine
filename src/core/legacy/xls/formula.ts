@@ -88,8 +88,10 @@ class Reader {
 /**
  * The text of a formula. `r`, `c`: the cell it is in (the base of relative references in shared formulas and names);
  * `rel`: 3D references are relative to it too (shared formulas, names). `sheet`: the formula's sheet (-1 for global names).
+ * `name`: the text is of a defined name, read from A1: what is above or left of the cell that uses it goes round the
+ * edge of the sheet, which in an XLSX file is another one.
  */
-export function formulaText(env: FormulaEnv, rgce: Uint8Array, extra: Uint8Array | undefined, r: number, c: number, rel: boolean, sheet: number): string {
+export function formulaText(env: FormulaEnv, rgce: Uint8Array, extra: Uint8Array | undefined, r: number, c: number, rel: boolean, sheet: number, name = false): string {
   const b8 = env.biff === 8
   const rd = new Reader(rgce)
   const ex = new Reader(extra ?? new Uint8Array(0))
@@ -100,12 +102,15 @@ export function formulaText(env: FormulaEnv, rgce: Uint8Array, extra: Uint8Array
     return v
   }
   const maxRow = b8 ? 0xffff : 0x3fff
+  // (`by`: what says whether it went round the edge)
+  const rowText = (rw: number, rel: boolean, by = rw) => `${rel ? '' : '$'}${(name && rel && by > maxRow >> 1 ? rw + 0xfffff - maxRow : rw) + 1}`
+  const colText = (col: number, rel: boolean, by = col) => `${rel ? '' : '$'}${colName(name && rel && by > 0x7f ? col + 0x3fff - 0xff : col)}`
 
   /** a cell reference; `relative`: relative parts are offsets from the base cell */
   const cell = (rw: number, col: number, rwRel: boolean, colRel: boolean, relative: boolean) => {
     if (relative && rwRel) rw = (r + rw) & maxRow
     if (relative && colRel) col = (c + (col & 0xff)) & 0xff
-    return `${colRel ? '' : '$'}${colName(col)}${rwRel ? '' : '$'}${rw + 1}`
+    return `${colText(col, colRel)}${rowText(rw, rwRel)}`
   }
   const area = (r1: number, r2: number, c1: number, c2: number, f1: number, f2: number, relative: boolean) => {
     // f: bits 14-15 of the column (BIFF8) or row (BIFF5) field: bit 0 column relative, bit 1 row relative
@@ -119,10 +124,13 @@ export function formulaText(env: FormulaEnv, rgce: Uint8Array, extra: Uint8Array
       if (cr1) c1 = (c + (c1 & 0xff)) & 0xff
       if (cr2) c2 = (c + (c2 & 0xff)) & 0xff
     }
-    // whole columns / rows (the BIFF grid is 65,536 × 256)
-    if (r1 === 0 && r2 === maxRow) return `${cr1 ? '' : '$'}${colName(c1)}:${cr2 ? '' : '$'}${colName(c2)}`
-    if (c1 === 0 && c2 === 0xff) return `${rr1 ? '' : '$'}${r1 + 1}:${rr2 ? '' : '$'}${r2 + 1}`
-    return `${cell(r1, c1, rr1, cr1, false)}:${cell(r2, c2, rr2, cr2, false)}`
+    // whole columns / rows (the BIFF grid is 65,536 × 256); in a name, `$A$1` to the row above ends in the last row too
+    // (two relative ends in order did not go round the edge between them: the last goes where the first does)
+    const [row1, row2] = [rowText(r1, rr1), rowText(r2, rr2, rr1 && r1 <= r2 ? r1 : r2)]
+    const [col1, col2] = [colText(c1, cr1), colText(c2, cr2, cr1 && c1 <= c2 ? c1 : c2)]
+    if (r1 === 0 && r2 === maxRow && !(name && rr1 !== rr2)) return `${col1}:${col2}`
+    if (c1 === 0 && c2 === 0xff && !(name && cr1 !== cr2)) return `${row1}:${row2}`
+    return `${col1}${row1}:${col2}${row2}`
   }
   /** BIFF8 RgceLoc / BIFF5 row with flags + 8-bit column */
   const readRef = (relative: boolean) => {

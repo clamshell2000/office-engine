@@ -67,6 +67,40 @@ describe('xls: formulas', () => {
   }
   const f = (tokens: number[], extra?: number[], r = 0, c = 0, rel = false) => formulaText(env, Uint8Array.from(tokens), extra && Uint8Array.from(extra), r, c, rel, 0)
 
+  test('a name with relative parts: what is above or left of its cell goes round the edges of an XLSX sheet (#612)', () => {
+    const name = (tokens: number[], biff: 5 | 8 = 8) => formulaText({ ...env, biff }, Uint8Array.from(tokens), undefined, 0, 0, true, -1, true)
+    const area = (r0: number, r1: number, c0: number, c1: number) => [0x3b, ...u16(3), ...u16(r0), ...u16(r1), ...u16(c0), ...u16(c1)]
+    const [REL, ROW, COL] = [0xc000, 0x8000, 0x4000]
+    expect(name(ptg.refN(-1, -1))).toBe('XFD1048576')
+    expect(name(ptg.refN(2, 1))).toBe('B3')
+    // the row above in column A, the column to the left in row 1
+    expect(name([0x3a, ...u16(3), ...u16(65535), ...u16(ROW)])).toBe('$A1048576')
+    expect(name([0x3a, ...u16(3), ...u16(0), ...u16(255 | COL)])).toBe('XFD$1')
+    // the last cell of the .xls sheet itself
+    expect(name([0x3a, ...u16(3), ...u16(65535), ...u16(255)])).toBe('$IV$65536')
+    // from two rows above to the row above; from the first row to the row above, which is not the whole column
+    expect(name(area(65534, 65535, 0 | REL, 0 | REL))).toBe('A1048575:A1048576')
+    expect(name(area(0, 65535, 0, 0 | ROW))).toBe('$A$1:$A1048576')
+    expect(name(area(0, 0, 0, 255 | COL))).toBe('$A$1:XFD$1')
+    // whole columns and rows: fixed, and the one to the left or above
+    expect(name(area(0, 65535, 0, 1))).toBe('$A:$B')
+    expect(name(area(0, 65535, 255 | COL, 255 | COL))).toBe('XFD:XFD')
+    expect(name(area(65535, 65535, 0 | ROW, 255 | ROW))).toBe('1048576:1048576')
+    // the 16,384 rows of Excel 5.0 / 95
+    expect(name([0x2c, ...u16(0x3fff | 0x8000), 0], 5)).toBe('$A1048576')
+    // both ends relative and in order: the range went round no edge, however long it is; two that went round go together
+    expect(name(area(0, 39999, 0 | ROW, 0 | ROW))).toBe('$A1:$A40000')
+    expect(name(area(0, 39999, 0 | REL, 199 | REL))).toBe('A1:GR40000')
+    expect(name(area(0, 0, 0 | COL, 199 | COL))).toBe('A$1:GR$1')
+    expect(name(area(5, 40000, 0 | ROW, 255 | ROW))).toBe('6:40001')
+    expect(name(area(39999, 65535, 200 | REL, 255 | REL))).toBe('XDA1023040:XFD1048576')
+    expect(name([0x2d, ...u16(0 | 0x8000), ...u16(8999 | 0x8000), 0, 0], 5)).toBe('$A1:$A9000')
+    // from the row above to this one: only the first went round
+    expect(name(area(65535, 0, 0 | ROW, 0 | ROW))).toBe('$A1048576:$A1')
+    // a formula of a cell keeps the edges of its own sheet
+    expect(f(ptg.refN(-1, -1), undefined, 0, 0, true)).toBe('IV65536')
+  })
+
   test('operators, operands and precedence as written', () => {
     // A1+B$2*-$C3%
     expect(f(cat(ptg.ref(0, 0), ptg.ref(1, 1, false, true), ptg.ref(2, 2, true, false), ptg.op(0x13), ptg.op(0x14), ptg.op(0x05), ptg.op(0x03)))).toBe('A1+B$2*-$C3%')
@@ -349,6 +383,36 @@ function hlinkPlace(r: number, c: number, place: string) {
 }
 
 describe('xls: records xlwt does not write', () => {
+  test('a name for the row above is computed for each cell, and saved as one (#612)', async () => {
+    const name = (n: string, tokens: number[]) => rec(0x0018, u16(0), u8(0), u8(n.length), u16(tokens.length), u16(0), u16(0), u32(0), [0, ...[...n].map((c) => c.charCodeAt(0))], tokens)
+    const { engine, sheet } = await openXls(
+      xlsFile({
+        sheets: [{ name: 'Main', records: [number(0, 0, 10), number(1, 0, 20), formula(1, 2, ptg.name(1), 10), number(2, 0, 30), formula(2, 2, ptg.name(1), 20)] }],
+        extra: [rec(0x01ae, u16(1), u16(0x0401)), rec(0x0017, u16(1), u16(0), u16(0), u16(0)), name('Up', [0x3a, ...u16(0), ...u16(65535), ...u16(0x8000)])],
+      }),
+    )
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '21' }]])
+    expect((await sheet(0)).text(2, 2)).toBe('21')
+    const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(await zip.text('xl/workbook.xml')).toContain('<definedName name="Up">Main!$A1048576</definedName>')
+  })
+
+  test('a name for a range of more than half the rows of the sheet keeps its length (#612)', async () => {
+    const name = (n: string, tokens: number[]) => rec(0x0018, u16(0), u8(0), u8(n.length), u16(tokens.length), u16(0), u16(0), u32(0), [0, ...[...n].map((c) => c.charCodeAt(0))], tokens)
+    const { engine, sheet } = await openXls(
+      xlsFile({
+        sheets: [{ name: 'Main', records: [number(0, 0, 10), formula(0, 3, cat(ptg.name(1), ptg.funcVar(4, 1)), 17), number(1, 0, 20), number(39999, 0, 7), number(40000, 0, 1000)] }],
+        extra: [rec(0x01ae, u16(1), u16(0x0401)), rec(0x0017, u16(1), u16(0), u16(0), u16(0)), name('Data', [0x3b, ...u16(0), ...u16(0), ...u16(39999), ...u16(0x8000), ...u16(0x8000)])],
+      }),
+    )
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '21' }]])
+    expect((await sheet(0)).text(0, 3)).toBe('38')
+    const zip = await ZipArchive.open(new BlobSource((await engine.call('save', [])) as Blob))
+    expect(await zip.text('xl/workbook.xml')).toContain('<definedName name="Data">Main!$A1:$A40000</definedName>')
+  })
+
   test('shared and array formulas, string / boolean / error results, 3D references and names', async () => {
     const { info, sheet } = await openXls(featureBook())
     expect(info.xlsx!.sheets.map((s) => [s.name, s.hidden])).toEqual([

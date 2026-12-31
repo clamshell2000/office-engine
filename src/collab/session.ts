@@ -113,7 +113,7 @@ export interface Adapter<Op> {
    */
   due?(op: Op, behind: boolean): Promise<Op | null | undefined> | Op | null | undefined
   /** whether remote ops interact with pending local ones (default: true → rebase) */
-  conflicts?(pending: Op[], remote: Op[]): boolean
+  conflicts?(pending: Op[], remote: Op[]): boolean | Promise<boolean>
   /**
    * `ops`, a batch of another client as it is about to be applied, were sent (`sent`) without having seen `prior`, the
    * ops of others sequenced before them (`ops` are transformed against them already; an op this left nothing of is in
@@ -1692,10 +1692,11 @@ export class CollabSession<Op = unknown> {
     )
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const made = pending.map((it) => it.op)
-    const amends = !!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o))
-    const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true)) || amends
-    if (!this.adapter.amends || !rebase) this.adapter.follow?.(here)
-    else this.adapter.follow?.([])
+    if (!this.adapter.amends) this.adapter.follow?.(here)
+    const met = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
+    // (waited for only where the document has to be asked: nothing else runs in between where it has not)
+    const rebase = (typeof met === 'boolean' ? met : await met) || (!!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o)))
+    if (this.adapter.amends) this.adapter.follow?.(rebase ? [] : here)
     if (rebase) await this.revertAll(pending)
     for (const op of ops) await this.applyRemote(op)
     pending.forEach((it, i) => (it.op = next[i] ?? (it.op && (this.adapter.nothing?.(it.op) ?? null))))

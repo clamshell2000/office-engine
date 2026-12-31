@@ -73,7 +73,7 @@ const WRITES = new Set<string>([
   'xlsx.copy', 'xlsx.formats', 'xlsx.formatOf', 'xlsx.checks',
   // (all the pages are of the cells between two writes, though they are drawn in turns)
   'pages.svg',
-  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.lost', 'collab.xlsx.whole', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
+  'collab.digest', 'collab.docx.places', 'collab.xlsx.vet', 'collab.xlsx.holds', 'collab.xlsx.results', 'collab.xlsx.lost', 'collab.xlsx.whole', 'collab.xlsx.records', 'xlsx.vet', 'xlsx.tableRow', 'xlsx.addRow',
 ])
 
 type Emit = <K extends keyof Events>(event: K, data: Events[K]) => void
@@ -512,6 +512,8 @@ export class Engine {
       }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)
+      case 'collab.xlsx.results':
+        return this.xc().results(args[0] as XOp[])
       case 'collab.xlsx.whole':
         return this.xc().whole(args[0] as string[], args[1] as 'prev' | 'next', args[2] as string | undefined, args[3] as string | undefined)
       case 'collab.xlsx.lost':

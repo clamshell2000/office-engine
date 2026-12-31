@@ -715,6 +715,12 @@ const cut = (o: XOp) => o.t === 'sheet' && o.op.op === 'paste' && !!o.op.moved
  */
 const formulas = (o: XOp) => (o.t === 'set' && o.cells.some(isFormula)) || o.t === 'replace' || (o.t === 'sheet' && (o.op.op === 'paste' || o.op.op === 'fill' || o.op.op === 'sort' || o.op.op === 'table'))
 
+/** what gives cells other content, or a table other names: what any formula may read */
+export const writesCells = (o: XOp) => o.t === 'set' || o.t === 'replace' || (o.t === 'sheet' && ['paste', 'fill', 'clear', 'sort', 'merge', 'table'].includes(o.op.op))
+
+/** whether one of `ops` may be over what a formula fills that another of them brings: no document has it yet */
+export const bringsFormula = (ops: XOp[]) => ops.length > 1 && ops.some((o) => (o.t === 'set' && o.cells.some(isFormula)) || (o.t === 'sheet' && o.op.op === 'paste' && o.op.cells.some((row) => row.some((c) => typeof c?.[3] === 'string'))))
+
 /** a comment set on a cell that a sort or a cut and paste of the pending / remote ops moves */
 const commentMoved = (o: XOp, p: XOp) => {
   if (o.t !== 'comment' || p.t !== 'sheet') return false
@@ -726,7 +732,7 @@ const commentMoved = (o: XOp, p: XOp) => {
   return at.sheet === p.sheet && at.r >= g.r0 && at.r <= g.r1 && at.c >= g.c0 && at.c <= g.c1
 }
 
-const overlap = (a: Range, b: Range) => a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
+export const overlap = (a: Range, b: Range) => a.r0 <= b.r1 && b.r0 <= a.r1 && a.c0 <= b.c1 && b.c0 <= a.c1
 
 /**
  * A filter or a sort that does not say its rows (there are too many to say), or a group opened where a filter may keep some shut: they are worked out from the cells where

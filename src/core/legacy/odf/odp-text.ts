@@ -604,7 +604,8 @@ const ANCHOR: Record<string, string> = dict({ top: 't', middle: 'ctr', bottom: '
 
 /**
  * a:bodyPr of graphic properties: insets, anchoring, wrapping, autofit. `frame`: a text frame (draw:frame), whose
- * text wraps at its width unless it grows with its text.
+ * text wraps at its width unless it grows with its text. `turn`: how far the text is turned within its shape, in
+ * degrees clockwise.
  */
 /** text shrinks on overflow (autofit) */
 export const shrinks = (g: Record<string, string>) => g['style:shrink-to-fit'] === 'true' || ['shrink-to-fit', 'true', 'all'].includes(g['draw:fit-to-size'] ?? '')
@@ -612,7 +613,7 @@ export const shrinks = (g: Record<string, string>) => g['style:shrink-to-fit'] =
 /** the padding of a text frame (pt): left, top, right, bottom */
 export const padding = (g: Record<string, string>) => ['left', 'top', 'right', 'bottom'].map((side) => Math.max(0, toPt(g[`fo:padding-${side}`]) ?? toPt(g['fo:padding']) ?? 0))
 
-export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, opts: { frame: boolean; autoGrow: boolean; scale?: [number, number] }): string {
+export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, opts: { frame: boolean; autoGrow: boolean; scale?: [number, number]; turn?: number }): string {
   const pads = padding(g)
   const pad = (side: string) => emu(pads[['left', 'top', 'right', 'bottom'].indexOf(side)])
   const anchor = ANCHOR[g['draw:textarea-vertical-align'] ?? ''] ?? 't'
@@ -620,6 +621,7 @@ export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, 
   const mode = g['loext:writing-mode'] ?? g['style:writing-mode'] ?? g['draw:writing-mode'] ?? p['loext:writing-mode'] ?? p['style:writing-mode']
   const vert = mode === 'tb-rl90' ? 'vert' : mode === 'bt-lr' ? 'vert270' : mode?.startsWith('tb') ? 'eaVert' : undefined
   const center = g['draw:textarea-horizontal-align'] === 'center' && !wrap
+  const rot = Math.round((((opts.turn ?? 0) % 360) + 360) * 60000) % 21600000
   let fit = '<a:noAutofit/>'
   const grow = g['draw:auto-grow-height'] ?? (opts.autoGrow ? 'true' : 'false')
   if (shrinks(g)) {
@@ -628,7 +630,7 @@ export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, 
   }
   else if (grow === 'true') fit = '<a:spAutoFit/>'
   return (
-    `<a:bodyPr${vert ? attr('vert', vert) : ''} wrap="${wrap ? 'square' : 'none'}" lIns="${pad('left')}" tIns="${pad('top')}" rIns="${pad('right')}" bIns="${pad('bottom')}" ` +
+    `<a:bodyPr${rot ? attr('rot', rot) : ''}${vert ? attr('vert', vert) : ''} wrap="${wrap ? 'square' : 'none'}" lIns="${pad('left')}" tIns="${pad('top')}" rIns="${pad('right')}" bIns="${pad('bottom')}" ` +
     `anchor="${anchor}"${center ? ' anchorCtr="1"' : ''} rtlCol="0">${fit}</a:bodyPr>`
   )
 }

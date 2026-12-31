@@ -509,7 +509,7 @@ class XlsBook {
       if (seen.has(key)) continue
       let text: string
       try {
-        text = formulaText(env, n.rgce, n.extra, 0, 0, true, local ?? -1)
+        text = formulaText(env, n.rgce, n.extra, 0, 0, true, local ?? -1, true)
       } catch {
         continue
       }

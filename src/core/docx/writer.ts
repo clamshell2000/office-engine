@@ -1879,7 +1879,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
           const val = id && getAttr(id, 'val', true)
           if (val && /^-?\d{1,10}$/.test(val)) setAttr(id!, `${prefixOf(id!.q)}val`, `sdt:${name}:${val}`)
           const binding = doc.bound && isNode(own) ? kidOf(own, 'dataBinding') : undefined
-          if (binding) markBound(binding, name)
+          if (binding) markBound(binding, name, name.split('.')[0] !== String(spec.pid))
           return own
         })
       // (a control whose content is another than in the file no longer shows its prompt)
@@ -5679,7 +5679,8 @@ async function savedPackage(doc: DocxDocument, keepUnused = false): Promise<OpcP
   if (comments) await writeDocxComments(pkg, doc.mainPath, doc.comments, comments)
   // (not for the .odt writer, which `keepUnused` is for: it tells a drawing, and a copy of one, by its id)
   if (body !== undefined) pkg.setPart(doc.mainPath, keepUnused ? body : await ownNotes(pkg, doc, await ownFrameParts(pkg, doc, ownCopies(doc, body))))
-  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges')
+  const here = new Set(doc.bound ? doc.order() : [])
+  if (body !== undefined && doc.bound) await doc.bound.save(pkg, doc.mainPath, doc.protection?.edit === 'trackedChanges', (pid) => here.has(pid) && !doc.genXml.has(pid))
   if (!keepUnused) await dropUnused(pkg, doc.mainPath)
   return pkg
 }

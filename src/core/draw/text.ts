@@ -395,10 +395,15 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       // (in a right-to-left paragraph the indents are at the right, and a justified line that is not stretched, the last
       // one or one without a space between words, begins there)
       let x = (rtl ? 0 : x0) + (p.align === 'center' ? free / 2 : p.align === 'right' || (rtl && p.align === 'justify' && !just.stretch && !p.distribute) ? free : 0)
+      // The bullet goes with its line, as the viewer's does: a block in the text, as wide as the hanging indent, in which
+      // the paragraph's alignment places it again. `along`: how far it is from where the paragraph begins
+      const markW = picture ? pictureW : markWidth
+      const along = (free + (hang ? bulletW - markW : 0)) * (p.align === 'center' ? 0.5 : p.align === (rtl ? 'left' : 'right') ? 1 : 0)
+      const markX = rtl ? width - p.marL - p.indent - along - markW : p.marL + p.indent + along
       if (li === 0 && picture) {
         const h = Math.min(pictureH, pictureW / picture.ratio)
-        items.push({ t: 'image', image: picture.image, x: rtl ? width - p.marL - p.indent - pictureW : p.marL + p.indent, y: baseline - (pictureH + h) / 2, w: pictureW, h })
-      } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, rtl ? width - p.marL - p.indent - markWidth : p.marL + p.indent, baseline)
+        items.push({ t: 'image', image: picture.image, x: markX, y: baseline - (pictureH + h) / 2, w: pictureW, h })
+      } else if (li === 0 && marks) drawParts(items, orderLine(marks.map((m): [Measured, number, number] => [m, 0, m.text.length]), rtl ? 1 : 0, ([m]) => m.lvl ?? 0, ([, , b]) => b).parts, markX, baseline)
       let parts: [Measured, number, number][] = []
       forEach(runs, line, (r, a, b) => void parts.push([r, a, b]))
       let trail = new Set<[Measured, number, number]>()

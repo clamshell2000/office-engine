@@ -1,6 +1,10 @@
 /** Content controls bound to a document property or to custom XML: the value counts, and what is typed is written there (#602) */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { opInsert } from '../src/react/edit/input'
+import { startCollab } from '../src/collab'
+import { registerHost } from '../src/collab/hosts'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { opDelete, opInsert } from '../src/react/edit/input'
 import { docxToText } from '../src/react/file/text'
 import type { Block, HeaderFooters, Table } from '../src/core/docx/types'
 import { DocxDocument } from '../src/core/docx/parser'
@@ -290,6 +294,208 @@ describe('what is typed in a bound control is saved in its place (#602)', () => 
       // (plain text is one paragraph: two in it are a file Word calls unreadable, #1214)
       expect([again.text(0), again.text(1)]).toEqual(['North \nLtd', 'z'])
     }
+  })
+
+  describe('copied and pasted', () => {
+    const BODY = p(run('Dear ')) + p(run('A '), control(CLIENT, run('North ') + run('Ltd', '<w:b/>')), run(' B')) + p(run('Again '))
+    const VALUE = '<data><client>North Ltd</client></data>'
+    const clipboard = () => {
+      const data = new Map<string, string>()
+      return { files: [], setData: (k: string, v: string) => data.set(k, v), getData: (k: string) => data.get(k) ?? '' } as unknown as DataTransfer
+    }
+    type Doc = Awaited<ReturnType<typeof open>>
+    /** puts [a, b) of the paragraph with the control at `o` of paragraph `i` */
+    const take = async (x: Doc, a: number, b: number, to: [i: number, o: number][], cut = false) => {
+      const clip = clipboard()
+      x.ed.copy(x.sel(a, b, 1), clip, cut)
+      await x.settle()
+      for (const [i, o] of to) {
+        x.ed.pasteRich(x.sel(o, o, i), clip)
+        await x.settle()
+      }
+    }
+    const texts = (x: { text(i: number): string }) => [x.text(0), x.text(1), x.text(2)]
+    const bindings = (xml: string) => xml.match(/dataBinding/g)?.length
+    /** what was saved shows what the page did; returns the value and how many controls are bound */
+    const same = async (x: Doc) => {
+      const s = await x.saved()
+      expect(texts(await openBlob(s.blob))).toEqual(texts(x))
+      return [s.item, bindings(s.body)]
+    }
+
+    for (const [where, to] of [['above it', [[0, 5]]], ['below it', [[2, 6]]], ['above and below it', [[0, 5], [2, 6]]], ['twice', [[0, 5], [0, 5]]]] as [string, [number, number][]][])
+      test(`a part of one put ${where}: the control and its value stay as they are`, async () => {
+        // (a part of its text, all of the first or of the last run of it, a part with text beside it)
+        for (const [a, b] of [[2, 4], [2, 8], [8, 11], [5, 9], [0, 7], [8, 13]]) {
+          const x = await open(BODY)
+          await take(x, a, b, to)
+          expect(await same(x)).toEqual([VALUE, 1])
+          // (typed on, it is no value either)
+          await x.type('ern', to[0][1] + b - a, to[0][1] + b - a, to[0][0])
+          await x.type('!', to[0][1], to[0][1], to[0][0])
+          expect(await same(x)).toEqual([VALUE, 1])
+          // and what is typed in the control is its value
+          await x.type('X', 3, 3, 1)
+          expect(await same(x)).toEqual([VALUE.replace('North', 'NXorth'), 1])
+          while (x.ed.canUndo) {
+            x.ed.undo()
+            await x.settle()
+          }
+          expect((await x.saved()).body).toContain(BODY)
+        }
+      })
+
+    test('a part of one cut: its value is what is left; put back, all of it', async () => {
+      for (const [a, b, left] of [[2, 8, 'Ltd'], [8, 11, 'North '], [4, 9, 'Notd']] as const) {
+        const x = await open(BODY)
+        await take(x, a, b, [[0, 5]], true)
+        expect(await same(x)).toEqual([VALUE.replace('North Ltd', left), 1])
+        const y = await open(BODY)
+        await take(y, a, b, [[1, a]], true)
+        expect(y.text(1)).toBe('A North Ltd B')
+        expect(await same(y)).toEqual([VALUE, 1])
+      }
+    })
+
+    test('two copies of a room save the same after a part of one was pasted', async () => {
+      const hub = new CollabHub()
+      const [a, b] = await Promise.all(
+        ['a', 'b'].map(async (name) => {
+          const x = await open(BODY)
+          registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
+          return { ...x, collab: startCollab(x.client, { transport: new MemoryTransport(hub, () => 1), room: 'd', user: { name } }) }
+        }),
+      )
+      const settle = async () => {
+        for (let i = 0; i < 2000; i++) {
+          await Bun.sleep(2)
+          await Promise.all([a, b].map((c) => c.collab.session.idle()))
+          if ([a, b].every((c) => c.collab.pending === 0 && c.collab.status === 'live' && !c.ed.busy) && a.collab.session.rev === b.collab.session.rev) return
+        }
+        throw new Error('did not settle')
+      }
+      await settle()
+      await take(a, 2, 8, [[0, 5], [2, 6]])
+      await settle()
+      // (typed on by the other)
+      await b.type('ern', 10, 10, 0)
+      await settle()
+      expect(texts(b)).toEqual(['Dear Northern ', 'A North Ltd B', 'Again North '])
+      const [s, t] = [await a.saved(), await b.saved()]
+      expect(t.body).toBe(s.body)
+      expect([await same(a), await same(b)]).toEqual([[VALUE, 1], [VALUE, 1]])
+      for (const c of [a, b]) c.collab.close()
+    })
+
+    test('a part put in its own paragraph, before it or behind it, or with text typed beside it', async () => {
+      for (const to of [[1, 0], [1, 13]] as [number, number][]) {
+        const x = await open(BODY)
+        await take(x, 2, 7, [to])
+        expect(await same(x)).toEqual([VALUE, 1])
+      }
+      const x = await open(BODY)
+      await take(x, 2, 7, [[0, 5]])
+      await x.type('!', 0, 0, 1)
+      expect(await same(x)).toEqual([VALUE, 1])
+    })
+
+    test('two that touch, and a list in another control: each is copied, cut and moved as it is', async () => {
+      const list = '<w:dropDownList><w:listItem w:displayText="Yes" w:value="1"/><w:listItem w:displayText="No" w:value="0"/></w:dropDownList>'
+      const tagged = (tag: string, inside: string, pr = '<w:text/>') => `<w:sdt><w:sdtPr><w:tag w:val="${tag}"/>${pr}</w:sdtPr><w:sdtContent>${inside}</w:sdtContent></w:sdt>`
+      const BESIDE = p(run('to')) + p(run('A '), control(CLIENT, run('North Ltd')), tagged('B', run('Hanoi')), run(' B')) + p(run('z'))
+      const NESTED = p(run('to')) + p(run('A '), tagged('C', run('ab') + tagged('B', run('Yes'), list) + run('cd'), ''), run(' B')) + p(run('z'))
+      for (const [body, a, b] of [[BESIDE, 11, 16], [NESTED, 4, 7]] as const)
+        for (const how of ['copy', 'cut', 'drag']) {
+          const x = await open(body)
+          if (how === 'drag') {
+            const clip = clipboard()
+            expect(x.ed.carry(x.sel(a, b, 1), clip, false)).toBe(true)
+            x.ed.pasteRich(x.sel(0), clip)
+            opDelete(x.ed, x.sel(a, b, 1))
+            await x.settle()
+          } else await take(x, a, b, [[0, 0]], how === 'cut')
+          const s = await x.saved()
+          const text = body === BESIDE ? 'Hanoi' : 'Yes'
+          expect(x.text(0)).toBe(`${text}to`)
+          const [first] = s.body.split('</w:p>')
+          expect(first).toMatch(new RegExp(`<w:tag w:val="B"/>.*${text}`))
+          if (body === NESTED) expect(first).toContain('w:dropDownList')
+          expect(s.body.match(/<w:tag w:val="B"\/>/g)).toHaveLength(how === 'copy' ? 2 : 1)
+          expect(s.item).toBe(VALUE)
+        }
+      // a part of the one in the middle of the other: no text is lost, and the value stays
+      const x = await open(BESIDE)
+      await take(x, 2, 7, [[1, 13]])
+      expect(x.text(1)).toBe('A North LtdHaNorthnoi B')
+      expect(await same(x)).toEqual([VALUE, 1])
+    })
+
+    test('one moved with Track changes on: the text that stays is its value, not the struck one', async () => {
+      for (const to of [[0, 5], [2, 6]] as [number, number][])
+        for (const typed of [false, true]) {
+          const x = await open(BODY)
+          x.ed.tracking = true
+          await take(x, 2, 11, [to], true)
+          if (typed) await x.type('X', to[1] + 1, to[1] + 1, to[0])
+          const [value, bound] = await same(x)
+          expect([to, typed, value, bound]).toEqual([to, typed, typed ? VALUE.replace('North', 'NXorth') : VALUE, 1])
+          // (the binding is on the one that was put in)
+          const saved = (await x.saved()).body.split('</w:p>')
+          expect(saved.map((s) => s.includes('dataBinding')).slice(0, 3)).toEqual([0, 1, 2].map((i) => i === to[0]))
+        }
+      // struck out, with a copy above it
+      const x = await open(BODY)
+      await take(x, 2, 11, [[0, 5]])
+      x.ed.tracking = true
+      await x.erase(2, 11, 1)
+      expect(await same(x)).toEqual([VALUE, 1])
+    })
+
+    test('one that left its paragraph counts before a part of it that was put above', async () => {
+      // Enter before it
+      const x = await open(BODY)
+      await x.enter(2, 1)
+      expect(x.text(2)).toBe('North Ltd B')
+      const clip = clipboard()
+      x.ed.copy(x.sel(0, 6, 2), clip, false)
+      await x.settle()
+      x.ed.pasteRich(x.sel(5), clip)
+      await x.settle()
+      expect(texts(x)).toEqual(['Dear North ', 'A ', 'North Ltd B'])
+      expect(await same(x)).toEqual([VALUE, 1])
+      expect((await x.saved()).body.split('</w:p>')[2]).toContain('dataBinding')
+    })
+
+    test('a part put in it again belongs to it', async () => {
+      const x = await open(BODY)
+      await take(x, 2, 8, [[1, 11]])
+      expect(x.text(1)).toBe('A North LtdNorth  B')
+      expect(await same(x)).toEqual([VALUE.replace('Ltd', 'LtdNorth '), 1])
+    })
+
+    test('all of one is a second one of the same value', async () => {
+      for (const [a, b] of [[2, 11], [0, 13]]) {
+        const x = await open(BODY)
+        await take(x, a, b, [[0, 5], [2, 6]])
+        expect(await same(x)).toEqual([VALUE, 3])
+        // typed in the copy: the one it was copied from counts, and the copy keeps its text
+        const y = await open(BODY)
+        await take(y, a, b, [[0, 5]])
+        await y.type('X', 8 - a, 8 - a)
+        const s = await y.saved()
+        expect([s.item, bindings(s.body), (await openBlob(s.blob)).text(1)]).toEqual([VALUE, 1, 'A North Ltd B'])
+        // typed in the one it was copied from: that is the value, wherever the copy is
+        for (const to of [[0, 5], [2, 6]] as [number, number][]) {
+          const z = await open(BODY)
+          await take(z, a, b, [to])
+          await z.type('X', 3, 3, 1)
+          expect(await same(z)).toEqual([VALUE.replace('North', 'NXorth'), 1])
+        }
+      }
+      const y = await open(BODY)
+      await take(y, 2, 11, [[2, 6]], true)
+      expect([...await same(y), y.text(2)]).toEqual([VALUE, 1, 'Again North Ltd'])
+    })
   })
 
   test('two controls given different texts: the first one counts, the other keeps its text', async () => {

@@ -725,8 +725,8 @@ export interface ClipHeld {
   f?: string
   /** the decimal mark of its number, of a text file whose own is the other one */
   mark?: '.' | ','
-  /** its formula is an array formula of the one cell */
-  array?: true
+  /** its formula is an array formula: of the one cell, or of that many rows and columns, all of which are copied with it */
+  array?: true | [number, number]
   link?: LinkHeld
 }
 

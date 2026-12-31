@@ -12,7 +12,7 @@ import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
 import { checkedComment } from '../core/comments'
-import { changeOf, isStructural, MAX_RECS, readOptions, setOptions, STRUCTURAL, type Did, type Move, type Peer, type XOp } from './xlsx-ops'
+import { changeOf, footprints, isStructural, MAX_RECS, overlap, readOptions, setOptions, STRUCTURAL, writesCells, type Did, type Move, type Peer, type XOp } from './xlsx-ops'
 import { followAll, lives, readableRecord, type SheetChange, type Why } from './xlsx-record'
 import type { ApplyKind } from './session'
 
@@ -69,6 +69,8 @@ export interface Carried {
   did?: Did
   /** the growth of a table that a cell edit made here asks for, to be applied and shared after it */
   grows?: SheetOp
+  /** it was over cells a formula fills (see `XlsxCollabWorker.results`) */
+  results?: boolean
 }
 
 export class XlsxCollabWorker {
@@ -107,6 +109,26 @@ export class XlsxCollabWorker {
     const i = this.index(path)
     await this.wb.loadSheet(i, this.emit)
     return i
+  }
+
+  /**
+   * Whether one of `ops` writes among the cells that a formula fills (an array formula over a range, or a dynamic one).
+   * What it leaves of them there, or fills from them, is what they show at that moment, a constant from then on: any
+   * edit of the workbook made before it, and not after it, may give another one. So neither goes past the other (see
+   * `XlsxCollab.conflicts`).
+   */
+  async results(ops: XOp[]): Promise<boolean> {
+    for (const op of ops) {
+      if (!writesCells(op)) continue
+      for (const { sheet, range } of footprints(op)) {
+        const at = this.wb.sheets.findIndex((s) => s.path === sheet)
+        if (at < 0) continue
+        await this.sheet(sheet)
+        const d = this.wb.sheetsData.get(at)
+        for (const [key, g] of d?.arrays ?? []) if ((g.r1 > g.r0 || g.c1 > g.c0) && d!.formulas.has(key) && overlap(g, range)) return true
+      }
+    }
+    return false
   }
 
   /** refuses, before it goes to the room, an operation that is applied only once the hub has ordered it */
@@ -159,12 +181,14 @@ export class XlsxCollabWorker {
         : op.t === 'set' && op.grow ? await this.ed.growthOfInputs(await this.sheet(op.sheet), inputs ?? op.cells)
           : op.t === 'sheet' && op.op.op === 'paste' && op.op.grow ? await this.ed.growthOfPaste(await this.sheet(op.sheet), op.op)
             : undefined
+    // (asked of an op that may still be taken back only: one from the room is asked about before it is applied)
+    const results = kind !== 'remote' && !isStructural(op) && (await this.results([op]))
     const marks: MarkOwner | null = kind === 'remote' ? null : { touched: [] }
     await this.ed.markFor(marks)
     this.ed.asBefore = before
     try {
       const out = await this.applyMarked(op, styles, marks, kind, inputs)
-      return grows ? { ...out, carried: { ...out.carried, grows } } : out
+      return grows || results ? { ...out, carried: { ...out.carried, ...(grows ? { grows } : {}), ...(results ? { results } : {}) } } : out
     } finally {
       this.ed.asBefore = false
       this.ed.markEnd()

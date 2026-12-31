@@ -13,7 +13,7 @@ import { inputLocale } from '../core/number-input'
 import { onLocal, setLocalHistory } from './hosts'
 import type { Adapter, ApplyResult } from './session'
 import { textFollows } from './xlsx-typed'
-import { changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, type PBookOp, type Peer, type XOp } from './xlsx-ops'
+import { bringsFormula, changeOf, conflictsX, isStructural, MAX_RECS, readOptions, shiftInsert, shiftOf, shiftSpan, STRUCTURAL, transformX, writesCells, type PBookOp, type Peer, type XOp } from './xlsx-ops'
 import type { CommentOp } from './comments'
 import { checkSheetName } from '../core/names'
 import { OPS_REV, TOO_LARGE, WHOLE_REV } from './protocol'
@@ -182,6 +182,8 @@ export class XlsxCollab implements Adapter<XOp> {
   private commented?: { id: string; cid: string }
   /** operations made here that changed nothing */
   private idle = new WeakSet<XOp>()
+  /** the operations made here that were over cells a formula fills, as they were last applied (see `conflicts`) */
+  private results = new WeakSet<XOp>()
   private offLocal: () => void
   /** the sheets added since the start that are still there, by path, each with the operation that added it: a path is used again once its sheet is deleted */
   private born = new Map<string, string>()
@@ -759,8 +761,12 @@ export class XlsxCollab implements Adapter<XOp> {
     return transformX(op, prior, seen)
   }
 
-  conflicts(pending: XOp[], remote: XOp[]): boolean {
-    return conflictsX(pending, remote)
+  conflicts(pending: XOp[], remote: XOp[]): boolean | Promise<boolean> {
+    if (conflictsX(pending, remote)) return true
+    // What an array formula shows is read from anywhere: an edit over part of one, or a fill from it, makes a constant of
+    // that, and which one is a matter of what was typed before it, on any cell.
+    if (!pending.some(writesCells) || !remote.some(writesCells)) return false
+    return bringsFormula(remote) || pending.some((op) => this.results.has(op)) || this.client.direct('collab.xlsx.results', remote)
   }
 
   knows(op: XOp): boolean {
@@ -858,6 +864,8 @@ export class XlsxCollab implements Adapter<XOp> {
     delete op.renamed
     delete op.did
     const { res, rec, carried } = await this.client.direct('collab.xlsx.apply', op, kind, this.rev < WHOLE_REV || undefined)
+    if (carried?.results) this.results.add(op)
+    else this.results.delete(op)
     // (an Undo of cells cut made again after what others did meanwhile can turn out not to stand: its author is told)
     if (res?.left && kind !== 'local') {
       if (kind === 'replay' && op.t === 'revert') {

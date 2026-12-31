@@ -7,7 +7,7 @@ import { escAttr } from '../../raw'
 import { child, children, isEl, textContent, toHex, toPt, type ONode } from './common'
 import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
 import { frameBox, linePoints, type Box } from './transform'
-import { emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
+import { angleDeg, emu, fillXml, fraction, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
 import { bodyPrXml, fitScale, padding, paragraphsXml, rPrXml, shrinks, type ParaMetric, type TextEnv, type TextFrame } from './odp-text'
 
 /** an image file in the package, with its relationship in the current part */
@@ -190,7 +190,7 @@ export class Drawer {
   }
 
   /** a txBody: body properties, paragraphs ('' when there is no text and `keep` is not set) */
-  private txBody(container: ONode, el: ONode, props: Props, box: Box, frame: boolean, fill: string | undefined, keep: boolean): string {
+  private txBody(container: ONode, el: ONode, props: Props, box: Box, frame: boolean, fill: string | undefined, keep: boolean, turn?: number): string {
     const env = this.envFor(fill)
     const metrics: ParaMetric[] | undefined = shrinks(props.g) ? [] : undefined
     let paras = paragraphsXml(container, this.textFrame(el, props), env, metrics)
@@ -204,7 +204,7 @@ export class Drawer {
       if (!paras) paras = `<a:p>${rPrXml('endParaRPr', props.t, env)}</a:p>`
     }
     const auto = frame && !el.attrs['presentation:class']
-    return `<p:txBody>${bodyPrXml(props.g, props.p, { frame, autoGrow: auto, scale })}<a:lstStyle/>${paras}</p:txBody>`
+    return `<p:txBody>${bodyPrXml(props.g, props.p, { frame, autoGrow: auto, scale, turn })}<a:lstStyle/>${paras}</p:txBody>`
   }
 
   /** the text environment with the automatic font color of a shape's own fill */
@@ -354,7 +354,11 @@ export class Drawer {
     // the shape's text area inside its frame
     const area = geom.textArea
     const textProps = area ? { ...props, g: { ...props.g, ...Object.fromEntries(['left', 'top', 'right', 'bottom'].map((side, k) => [`fo:padding-${side}`, `${(toPt(props.g[`fo:padding-${side}`]) ?? toPt(props.g['fo:padding']) ?? 0) + area[k]}pt`])) } } : props
-    const body = this.txBody(el, el, textProps, box, false, fill, false)
+    // `draw:text-rotate-angle` turns the text counterclockwise, on top of the shape's own turn. The text of a shape
+    // mirrored vertically is half a turn round as well: a:xfrm flipV says so by itself, a path already mirrored does not
+    const upended = eg?.attrs['draw:mirror-vertical'] === 'true' && !geom.flipV
+    const turn = (upended ? 180 : 0) - angleDeg(eg?.attrs['draw:text-rotate-angle'])
+    const body = this.txBody(el, el, textProps, box, false, fill, false, turn)
     if (!body && !fill && ln.includes('noFill')) return undefined
     const xml =
       `<p:sp>${this.nv('Sp', el, 'Shape', '<p:cNvSpPr/>')}<p:spPr>${xfrm(b)}${geom.xml}${fill ?? '<a:noFill/>'}${ln}${shadowXml(props.g)}</p:spPr>` +

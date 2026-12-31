@@ -290,8 +290,8 @@ class Room {
 }
 
 /** says of a control the save writes which one of the file it is: `BoundText.save` tells by it that one was split, and takes it out */
-export const markBound = (binding: RNode, name: string) => void (binding.a = ` oe-of="${name}"${binding.a}`)
-const MARK = /(<(?:[\w.-]+:)?dataBinding) oe-of="[\d.]+"/g
+export const markBound = (binding: RNode, name: string, copy: boolean) => void (binding.a = ` oe-of="${name}${copy ? ' copy' : ''}"${binding.a}`)
+const MARK = /(<(?:[\w.-]+:)?dataBinding) oe-of="[\d.]+(?: copy)?"/g
 
 function base64(bytes: Uint8Array): string {
   let s = ''
@@ -439,11 +439,13 @@ export class BoundText {
   /**
    * Writes what was typed in the controls to their places, and shows it in the others bound to them. A control that
    * holds another text of its own keeps it and is bound no more: the second half of one split by Enter, or one that got
-   * another text than the first. Else that text would be gone, here or where the file is opened next. `tracked`: the
-   * document takes tracked changes only. One split there is bound no more in both halves, nor is a copy of a part of one:
-   * nothing was typed, and the other controls would show half of the value when the split or the copy is rejected.
+   * another text than the first. Of one copied, the one in its own paragraph counts, wherever the copies stand
+   * (`standing`: that paragraph is as the file has it), unless all its text is struck out: then the one it was moved to.
+   * Else that text would be gone, here or where the file is opened next. `tracked`: the document takes tracked changes
+   * only. One split there is bound no more in both halves, nor is a copy of a part of one: nothing was typed, and the
+   * other controls would show half of the value when the split or the copy is rejected.
    */
-  async save(pkg: OpcPackage, mainPath: string, tracked = false): Promise<void> {
+  async save(pkg: OpcPackage, mainPath: string, tracked = false, standing: (pid: number) => boolean = () => false): Promise<void> {
     const marked = await pkg.text(mainPath)
     const body = marked.replace(MARK, '$1')
     if (body !== marked) pkg.setPart(mainPath, body)
@@ -454,27 +456,47 @@ export class BoundText {
     /** by part, the controls to be bound no more: the how manieth they are */
     const loose = new Map<string, Set<number>>()
     const look = (path: string, xml: string, own: (place: Place, text: string, control: RNode) => boolean) => {
-      const firsts = new Map<string, string | undefined>()
-      const split = new Set(tracked ? [...xml.matchAll(/ oe-of="([\d.]+)"/g)].map((m) => m[1]).filter((m, i, all) => all.indexOf(m) !== i) : [])
+      const marks = [...xml.matchAll(/ oe-of="([\d.]+)( copy)?"/g)]
+      const met = new Set<string>()
+      const twice = new Set(marks.flatMap((m) => (met.has(m[1]) ? [m[1]] : (met.add(m[1]), []))))
+      const split = tracked ? twice : new Set<string>()
+      /** of each control that is there more than once, or copied: the one that counts, its text and how manieth it is (-1: it is as read) */
+      const firsts = new Map<string, { i: number; text?: string; own: boolean; whole: boolean }>()
+      const more = new Set([...twice, ...marks.flatMap((m) => (m[2] ? [m[1]] : []))])
+      const markOf = (control: RNode) => getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')?.split(' ') ?? []
       let i = -1
+      for (const of of more) if (standing(Number(of.split('.')[0]))) firsts.set(of, { i, own: true, whole: true })
+      if (more.size)
+        this.each(xml, (control, place, text) => {
+          i++
+          const [of, copy] = markOf(control)
+          if (of === undefined || !more.has(of)) return false
+          const one = { i, text, own: !copy, whole: text !== undefined && !own(place, text, control) }
+          const had = firsts.get(of)
+          // one with text before one without (all of it struck out: it was moved), then the one in its own paragraph,
+          // then all of it before a part of it, which can stand above
+          const better = () => (!one.text !== !had!.text ? !!one.text : one.own !== had!.own ? one.own : !had!.whole && one.whole && text!.includes(had!.text ?? ''))
+          if (!had || (had.i >= 0 && better())) firsts.set(of, one)
+          return false
+        })
+      i = -1
       this.each(xml, (control, place, text, { kind, form }) => {
         i++
-        const of = getAttr(kidOf(kidOf(control, 'sdtPr'), 'dataBinding')!, 'oe-of')
-        const again = of !== undefined && firsts.has(of)
-        if (of !== undefined && !again) firsts.set(of, text)
+        const [of] = markOf(control)
+        const counts = of === undefined ? undefined : firsts.get(of)
+        const again = !!counts && counts.i !== i
         if ((of !== undefined && split.has(of)) || (tracked && text !== undefined && place.value && own(place, text, control) && inserted(control))) {
           if (!loose.has(path)) loose.set(path, new Set())
           loose.get(path)!.add(i)
           return false
         }
         if (text === undefined) return false
-        const first = again ? firsts.get(of) : undefined
         const known = typed.get(place.key)
         const mine = own(place, text, control)
         // (the value the text stands for; none: the control is bound no more, and the text counts)
         const value = mine && kind !== 'picture' ? form.stored(asShown(control, text), known?.value ?? place.value) : undefined
         const unread = mine && (kind === 'picture' ? !text : value === undefined)
-        if (again ? first === undefined || !same(control, first, text) : unread || (value !== undefined && known && !same(control, known.value, value))) {
+        if (again ? (counts.i < 0 ? mine : counts.text === undefined || !same(control, counts.text, text)) : unread || (value !== undefined && known && !same(control, known.value, value))) {
           if (!loose.has(path)) loose.set(path, new Set())
           loose.get(path)!.add(i)
         } else if (mine && kind === 'picture') pictures.set(place.key, { place, rid: text, path, i })

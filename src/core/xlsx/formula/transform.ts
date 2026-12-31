@@ -54,6 +54,20 @@ export function translateFormula(text: string, dr: number, dc: number): string {
 }
 
 /**
+ * A formula written for the cell at row `r`, column `c` as a defined name says it, for cell A1: what is above it or
+ * left of it goes round the edge of the sheet (see `movedBy`).
+ */
+export function nameFrom(text: string, r: number, c: number): string {
+  const row = (at: number, fixed: boolean) => (fixed ? at : (at - r + MAX_ROW + 1) % (MAX_ROW + 1))
+  const col = (at: number, fixed: boolean) => (fixed ? at : (at - c + MAX_COL + 1) % (MAX_COL + 1))
+  return rewrite(text, (t) => {
+    if (t.t !== 'ref') return undefined
+    const a = t.ref
+    return fmtRef({ ...a, r0: row(a.r0, a.ar0), c0: col(a.c0, a.ac0), r1: row(a.r1, a.ar1), c1: col(a.c1, a.ac1) }, t.sheetText)
+  })
+}
+
+/**
  * `translateFormula` of one text by many offsets (the cells of a shared formula): the text is read once.
  * Unlexable text is returned unchanged, as there.
  */

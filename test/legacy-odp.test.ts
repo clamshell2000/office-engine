@@ -302,6 +302,48 @@ describe('OpenDocument presentation conversion', () => {
     expect(await part('ppt/slides/slide1.xml')).toContain('<p:grpSp>')
   })
 
+  test('text turned within its custom shape (draw:text-rotate-angle), alone and with a turned or mirrored shape', async () => {
+    const shape = (t: string, attrs: string, at = 'svg:x="1cm" svg:y="1cm"') =>
+      `<draw:custom-shape draw:style-name="standard" svg:width="4cm" svg:height="2cm" ${at}><text:p>${t}</text:p><draw:enhanced-geometry svg:viewBox="0 0 21600 21600" draw:type="${attrs.includes('enhanced-path') ? 'non-primitive' : 'rectangle'}"${attrs}/></draw:custom-shape>`
+    const angle = (v: string) => ` draw:text-rotate-angle="${v}"`
+    const up = ' draw:mirror-vertical="true"'
+    const own = ' draw:enhanced-path="M 0 0 L 21600 0 10800 21600 Z N"'
+    // (what is drawn: a:bodyPr rot turns clockwise, and the text of a shape flipped vertically half a turn more)
+    const cases: [string, string, number][] = [
+      ['plain', '', 0],
+      ['none', angle('0'), 0],
+      ['left', angle('90'), 270],
+      ['right', angle('-90'), 90],
+      ['round', angle('450deg'), 270],
+      ['some', angle('30.5'), 329.5],
+      ['grads', angle('100grad'), 270],
+      ['radians', angle('1.5707963267949rad'), 270],
+      ['no number', angle('x'), 0],
+      ['sideways', ' draw:mirror-horizontal="true"' + angle('90'), 270],
+      // mirrored vertically: half a turn, as LibreOffice draws it (#885), which 180 takes back
+      ['mirrored', up, 180],
+      ['taken back', up + angle('180'), 0],
+      ['taken back too', up + angle('-180'), 0],
+      ['mirrored left', up + angle('90'), 90],
+      ['both ways', ' draw:mirror-horizontal="true"' + up, 180],
+      // the same where the mirrored outline is a path of its own
+      ['path', own, 0],
+      ['path mirrored', up + own, 180],
+      ['path taken back', up + angle('180') + own, 0],
+      ['path left', up + angle('90') + own, 90],
+    ]
+    const at = (rad: string) => `draw:transform="rotate (${rad}) translate (5cm 10cm)"`
+    const turned = shape('turned', angle('90'), at('1.5707963267949')) + shape('turned and mirrored', up, at('0.785398163397448'))
+    const { slides, engine } = await open(fodp({ body: page(cases.map(([t, a]) => shape(t, a)).join('') + turned) }))
+    const seen = (s: SlideModel) => shapes(s).map((e) => [textOf(e), e.box.rot ?? 0, (((e.text!.rot ?? 0) + (e.box.flipV ? 180 : 0)) % 360 + 360) % 360])
+    const want = [...cases.map(([t, , rot]) => [t, 0, rot]), ['turned', 270, 270], ['turned and mirrored', 45, 180]]
+    expect(seen(slides[0])).toEqual(want)
+    // saved, as a .pptx, and opened again
+    const saved = (await engine.call('save', [])) as { blob?: Blob } | Blob
+    const again = await open(new Uint8Array(await (saved instanceof Blob ? saved : saved.blob!).arrayBuffer()), 'deck.pptx')
+    expect(seen(again.slides[0])).toEqual(want)
+  })
+
   test('text: capitalize and lowercase change the text', async () => {
     const auto =
       '<style:style style:name="gr1" style:family="graphic"><style:graphic-properties draw:stroke="none" draw:fill="none"/></style:style>' +

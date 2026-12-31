@@ -349,6 +349,40 @@ describe('ods → xlsx: tables', () => {
     expect(wb).toContain('<definedName name="Local" localSheetId="1">Sum!$A$1</definedName>')
   })
 
+  test('a name with relative parts says how far from the cell that uses it, not from its base cell (#612)', async () => {
+    const range = (name: string, base: string, addr: string) => `<table:named-range table:name="${name}"${base && ` table:base-cell-address="${base}"`} table:cell-range-address="${addr}"/>`
+    const line = (a: number, f: string) => `<table:table-row>${cellXml(`office:value-type="float" office:value="${a}"`, String(a))}${cellXml(`table:formula="of:=${f}" office:value-type="float" office:value="0"`, '0')}</table:table-row>`
+    const bytes = await ods(
+      `<table:table table:name="S">${line(5, 'Own')}${line(6, 'Own')}${line(7, 'Above+1')}` +
+        `<table:named-expressions>${range('Local', "$'It''s'.$C$4", '$S.B$4:.B4')}</table:named-expressions></table:table>` +
+        `<table:table table:name="It's"><table:table-row>${cellXml('table:formula="of:=Own" office:value-type="float" office:value="0"', '0')}</table:table-row></table:table>` +
+        `<table:named-expressions>${range('Own', '$S.$D$2', '$S.$A2')}` +
+        // (the base cell may be on another sheet than the cells)
+        `<table:named-expression table:name="Above" table:base-cell-address="$'It''s'.$B$2" table:expression="of:=[$S.$A1]"/>` +
+        `${range('Two', '$S.$B$3', '$S.$A2:$S.$A4')}${range('Left', '$S.$B$3', '$S.A3')}${range('Total', '$S.$A$5', '$S.A$1:.A4')}${range('Cols', '$S.$C$3', '$S.B:.B')}${range('Fixed', '$S.$D$2', '$S.$A$1:.$A$3')}${range('NoBase', '', '$S.$A2')}` +
+        '</table:named-expressions>',
+    )
+    const wb = await (await converted(bytes))('xl/workbook.xml')
+    const names = Object.fromEntries([...wb.matchAll(/<definedName name="(\w+)"[^>]*>([^<]*)/g)].map((m) => [m[1], m[2]]))
+    expect(names).toEqual({
+      Own: 'S!$A1', Above: 'S!$A1048576', Two: 'S!$A1048576:$A2', Left: 'S!XFD1', Total: 'S!A$1:A1048576', Cols: 'S!XFD:XFD', Fixed: 'S!$A$1:$A$3', NoBase: 'S!$A2', Local: 'S!XFD$4:XFD1',
+    })
+    // computed again: each formula reads its own row, and the sheet the name says
+    const { engine, sheet } = await openBook(bytes)
+    await sheet(1)
+    await sheet(0)
+    await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '50' }, { r: 1, c: 0, input: '60' }]])
+    expect((await sheet(0)).row(0, 2)).toEqual(['50', '50'])
+    expect((await sheet(0)).row(1, 2)).toEqual(['60', '60'])
+    expect((await sheet(0)).row(2, 2)).toEqual(['7', '61'])
+    expect((await sheet(1)).text(0, 0)).toBe('50')
+    // saved and opened again
+    const again = await openBook(new Uint8Array(await ((await engine.call('save', [])) as Blob).arrayBuffer()), 'book.xlsx')
+    await again.sheet(0)
+    await again.engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '8' }]])
+    expect([(await again.sheet(0)).text(1, 1), (await again.sheet(0)).text(2, 1)]).toEqual(['8', '9'])
+  })
+
   test('settings: frozen rows, active sheet, gridlines, zoom; hidden and right-to-left sheets', async () => {
     const auto =
       '<style:style style:name="ta1" style:family="table"><style:table-properties table:display="true"/></style:style>' +
