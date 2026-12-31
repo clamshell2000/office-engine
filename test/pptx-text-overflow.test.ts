@@ -1,0 +1,101 @@
+/** The lines a shape has no room for are left out where it says so (`vertOverflow`), in a PDF too (#1749) */
+import { describe, expect, test } from 'bun:test'
+import { FontBook } from '../src/core/font'
+import type { DrawItem } from '../src/core/draw/types'
+import { slidePage } from '../src/core/pptx/draw'
+import { wordEnds } from '../src/core/pptx/textframe'
+import type { SlideEl, SlideModel, TextBody, TPara, TRun } from '../src/core/pptx/types'
+import { testFont } from './font-builder'
+
+// every character is as wide as the text is high, a space half as wide
+const fonts = new FontBook([{ family: 'Test Em', src: testFont({ family: 'Test Em', advance: 1000, space: 500 }) }])
+const PX = 16
+const run = (text: string, more: Partial<TRun> = {}): TRun => ({ text, sz: PX * 0.75, font: '"Test Em"', ...more })
+const para = (runs: TRun[], more: Partial<TPara> = {}): TPara => ({ algn: 'left', marL: 0, indent: 0, spcBef: 0, spcAft: 0, endSz: PX * 0.75, runs, ...more })
+const LINE = PX * 1.2
+
+const flat = (items: DrawItem[], dx = 0, dy = 0): { x: number; y: number; text: string }[] =>
+  items.flatMap((i) => (i.t === 'group' ? flat(i.items, dx + (i.transform?.[4] ?? 0), dy + (i.transform?.[5] ?? 0)) : i.t === 'text' ? [{ x: dx + i.x, y: dy + i.y, text: i.text }] : []))
+/** the lines drawn of a text in a box `w` × `h`, from the top (and in columns from the left) */
+async function lines(body: Partial<TextBody>, w: number, h: number): Promise<string[]> {
+  const text: TextBody = { anchor: 't', ins: [0, 0, 0, 0], wrap: true, paras: [], ...body }
+  const el = { t: 'shape', geom: 'rect', box: { x: 0, y: 0, w, h }, text } as unknown as SlideEl
+  const page = await slidePage({ w: 960, h: 540, els: [el] } as unknown as SlideModel, { fonts, part: async () => null })
+  const rows = new Map<string, string>()
+  const step = body.cols ? (w + body.cols.spc) / body.cols.n : Infinity
+  for (const t of flat(page.items)) {
+    const at = `${body.cols ? Math.floor(t.x / step) : 0} ${Math.round(t.y)}`
+    rows.set(at, (rows.get(at) ?? '') + t.text)
+  }
+  return [...rows.values()].map((s) => s.trimEnd())
+}
+const LONG = 'aaaa bbb cccc ddd eeee fff'
+
+describe('in a PDF', () => {
+  test('clip leaves the lines out, ellipsis ends the last one in a …', async () => {
+    const paras = [para([run(LONG)])]
+    const w = PX * 8
+    expect(await lines({ paras }, w, LINE * 2)).toEqual(['aaaa bbb', 'cccc ddd', 'eeee fff'])
+    expect(await lines({ paras, over: 'clip' }, w, LINE * 2)).toEqual(['aaaa bbb', 'cccc ddd'])
+    // (the last word goes where the … has no room beside it)
+    expect(await lines({ paras, over: 'ellipsis' }, w, LINE * 2)).toEqual(['aaaa bbb', 'cccc…'])
+    // all of it has room, or the shape grows to it
+    expect(await lines({ paras, over: 'ellipsis' }, w, LINE * 3)).toEqual(['aaaa bbb', 'cccc ddd', 'eeee fff'])
+    expect(await lines({ paras, over: 'clip', autofit: 'shape' }, w, LINE * 2)).toHaveLength(3)
+  })
+
+  test('a line a quarter of which is below stays, and the first one always', async () => {
+    const paras = [para([run(LONG)])]
+    expect(await lines({ paras, over: 'clip' }, PX * 8, LINE * 1.76)).toHaveLength(2)
+    expect(await lines({ paras, over: 'clip' }, PX * 8, LINE * 1.74)).toHaveLength(1)
+    expect(await lines({ paras, over: 'clip' }, PX * 8, 4)).toEqual(['aaaa bbb'])
+    expect(await lines({ paras, over: 'ellipsis' }, PX * 8, 4)).toEqual(['aaaa…'])
+  })
+
+  test('paragraphs, formats, breaks, an empty paragraph and one long word', async () => {
+    const some = [para([run('aa')]), para([run('bb')]), para([run('cc')])]
+    expect(await lines({ paras: some, over: 'ellipsis' }, PX * 8, LINE * 2)).toEqual(['aa', 'bb…'])
+    const formats = [para([run('aa '), run('bbb', { b: true }), run('', { br: true }), run('ccc ddd')])]
+    expect(await lines({ paras: formats, over: 'ellipsis' }, PX * 8, LINE)).toEqual(['aa bbb…'])
+    expect(await lines({ paras: [para([run('aa')]), para([]), para([run('cc')])], over: 'ellipsis' }, PX * 8, LINE * 2)).toEqual(['aa', '…'])
+    expect(await lines({ paras: [para([run('abcdefghijklmnop')])], over: 'ellipsis' }, PX * 8, LINE)).toEqual(['abcdefg…'])
+    expect(await lines({ paras: some, over: 'ellipsis', wrap: false }, PX, LINE)).toEqual(['aa…'])
+  })
+
+  test('columns are filled, and the last one ends', async () => {
+    const paras = [para([run('aaa bbb ccc ddd eee fff')])]
+    const cols = { n: 2, spc: PX }
+    expect(await lines({ paras, cols, over: 'clip' }, PX * 9, LINE * 2)).toEqual(['aaa', 'bbb', 'ccc', 'ddd'])
+    expect(await lines({ paras, cols, over: 'ellipsis' }, PX * 9, LINE * 2)).toEqual(['aaa', 'bbb', 'ccc', 'ddd…'])
+  })
+
+  test('at random: the lines of the whole text, as many as have room', async () => {
+    let seed = 7
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let i = 0; i < Number(process.env.OE_ROUNDS ?? 60); i++) {
+      const word = () => 'abcdefg'.slice(rnd(3), 4 + rnd(4))
+      const paras = Array.from({ length: 1 + rnd(4) }, () => para(Array.from({ length: 1 + rnd(3) }, () => run(Array.from({ length: rnd(6) }, word).join(' ') + ' ', { b: !rnd(2) })), { algn: (['left', 'center', 'right', 'justify'] as const)[rnd(4)] }))
+      const [w, h] = [PX * (9 + rnd(8)), LINE * (1 + rnd(5)) + rnd(4)]
+      const whole = await lines({ paras }, w, h)
+      // (an empty line is not drawn: counted by where the next one stands is not needed, texts here end in a space)
+      if (paras.some((p) => !p.runs.some((r) => r.text.trim()))) continue
+      const n = Math.max(1, Math.floor((h + LINE / 4) / LINE))
+      expect(await lines({ paras, over: 'clip' }, w, h)).toEqual(whole.slice(0, n))
+      const dots = await lines({ paras, over: 'ellipsis' }, w, h)
+      if (whole.length <= n) expect(dots).toEqual(whole)
+      else {
+        expect(dots.slice(0, -1)).toEqual(whole.slice(0, n - 1))
+        expect(dots).toHaveLength(n)
+        const said = dots[n - 1].slice(0, -1)
+        expect(dots[n - 1].endsWith('…')).toBe(true)
+        expect(whole[n - 1].startsWith(said)).toBe(true)
+        expect(['', ' ']).toContain(whole[n - 1].charAt(said.length))
+      }
+    }
+  })
+})
+
+test('the places a … can stand', () => {
+  expect(wordEnds('ab cde  f ')).toEqual([9, 6, 2, 1])
+  expect(wordEnds('   ')).toEqual([])
+})
