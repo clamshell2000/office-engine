@@ -338,7 +338,7 @@ export interface Methods {
   'xlsx.region'(sheet: number, range: Range): Region
   /** the cells of a range as they are (values, formulas, formats) for the `paste` sheet operation, and as text for the clipboard; rows not shown yet included */
   /** `hidden`: the rows the sheet's filter hides are copied too (the cells are cut); else they are left out */
-  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them) */
+  /** `whole`: with the formulas a protected sheet hides, which are copied as their values else (cut, `XlsxClip.hidden` has them), and without the values a formula outside the range spilled into it; for a fill */
   'xlsx.copy'(sheet: number, range: Range, hidden?: boolean, shown?: ShownSigns, whole?: boolean): XlsxClip
   /** several ranges (100 at most) are formatted as one step of undo, each with borders of its own */
   'xlsx.format'(sheet: number, range: Range | Range[], patch: FmtPatch): XlsxEditResult

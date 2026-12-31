@@ -669,7 +669,6 @@ describe('formulas: what a file writes in one does not keep the worker', () => {
     for (const f of [
       'COMBIN(1E+15,5E+14)',
       'DB(1000,1,1E+15,1E+15)',
-      'DDB(1000,0,1E+15,1E+15)',
       'VDB(1000,0,1E+15,0,1E+15)',
       'CUMIPMT(0.01,1E+15,1000,1,1E+15,0)',
       'CUMPRINC(0.01,1E+15,1000,1,1E+15,0)',
@@ -685,6 +684,8 @@ describe('formulas: what a file writes in one does not keep the worker', () => {
     expect(ev('COMBIN(10,3)')).toBe(120)
     expect(ev('COMBIN(1E+15,1)')).toBe(1e15)
     expect(ev('DDB(2400,300,10,1)')).toBe(480)
+    // (this one has a formula for any period)
+    expect(ev('DDB(1000,0,1E+15,1E+15)') as number).toBeGreaterThan(0)
     expect(ev('VDB(2400,300,10,0,1)')).toBe(480)
     expect(ev('CUMIPMT(0.09/12,360,125000,13,24,0)') as number).toBeCloseTo(-11135.23213, 4)
     expect(ev('HYPGEOM.DIST(1,4,8,20,TRUE)') as number).toBeCloseTo(0.4654282, 6)
