@@ -73,6 +73,7 @@ export const P = {
   dxWidthHR: 0x0396,
   shapeName: 0x0380,
   description: 0x0381,
+  metroBlob: 0x03a9,
   groupBooleans: 0x03bf,
   layoutBooleans: 0x053f,
 } as const
