@@ -208,6 +208,7 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
   }
   return (style: Record<string, unknown>, r: number, c: number, m: Merge | undefined) => {
     if (style.weakSides !== undefined) delete style.weakSides
+    if (style.ruleSides !== undefined) delete style.ruleSides
     if (!m) {
       for (let i = 0; i < 4; i++) put(style, SIDES[i], css(edge(r, c, i)))
       return

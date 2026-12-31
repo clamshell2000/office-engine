@@ -328,7 +328,7 @@ describe('how rules combine', () => {
   test('number format, borders, underline and strike over what the cell has', async () => {
     const o = await open([[{ s: 0, v: 5 }, { s: 2, v: 5 }]], cf('A1:B1', rule('cellIs', 'dxfId="2" operator="equal"', f('5')), rule('cellIs', 'dxfId="3" operator="equal"', f('5'))))
     const l = await looks(o)
-    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
+    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', ruleSides: 2, fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
     expect(l.B1.css!.textDecoration).toBe('line-through')
   })
 
