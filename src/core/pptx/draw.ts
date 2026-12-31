@@ -712,7 +712,7 @@ class SlideDrawer {
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
       after: p.spcAft,
-      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(picture ? { picture } : {}) } } : {}),
+      ...(bullet && mark ? { bullet: { text: mark.text, style: { font: mark.font, size: bullet.sz * PT, color: parseColor(bullet.color) ?? parseColor(p.runs[0]?.color) ?? BLACK, ...(bullet.b ? { bold: true } : {}), ...(bullet.i ? { italic: true } : {}), ...(bullet.strike ? { strike: true } : {}), ...(bullet.spc ? { spacing: bullet.spc * PT } : {}) }, ...(bullet.pts ? { keeps: true as const } : {}), ...(picture ? { picture } : {}) } } : {}),
       emptySize: p.endSz * PT,
     }
   }
@@ -931,7 +931,7 @@ function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
   return {
     ...p,
     runs: p.runs.map((r) => ({ ...r, style: run(r.style) })),
-    ...(p.bullet ? { bullet: { ...p.bullet, style: run(p.bullet.style) } } : {}),
+    ...(p.bullet && !p.bullet.keeps ? { bullet: { ...p.bullet, style: run(p.bullet.style) } } : {}),
     ...(p.linePx !== undefined ? { linePx: p.linePx * k * (1 - reduce) } : { lineMult: (p.lineMult ?? 1.2) * (1 - reduce) }),
     before: p.before * k,
     after: p.after * k,

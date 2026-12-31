@@ -113,12 +113,13 @@ export const markPlace = (p: Pick<TPara, 'marL' | 'indent'>): { at: number; room
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p
   const sized = <T extends { sz: number }>(x: T): T => ({ ...x, sz: x.sz * size })
+  const mark = (b: Bullet): Bullet => (b.pts ? b : sized(b))
   return {
     ...p,
     runs: p.runs.map(sized),
     endSz: p.endSz * size,
-    ...(p.bullet ? { bullet: sized(p.bullet) } : {}),
-    ...(p.emptyBullet ? { emptyBullet: sized(p.emptyBullet) } : {}),
+    ...(p.bullet ? { bullet: mark(p.bullet) } : {}),
+    ...(p.emptyBullet ? { emptyBullet: mark(p.emptyBullet) } : {}),
     ...(p.plain ? { plain: sized(p.plain) } : {}),
     ...(p.end ? { end: sized(p.end) } : {}),
     ...(line !== 1 ? { lnPct: (p.lnPct ?? 1) * line } : {}),

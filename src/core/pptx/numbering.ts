@@ -1,8 +1,9 @@
 /** The numbers of a slide's auto-numbered lists: counted by the parser, and by the editor while a text is typed. */
 
 function romanize(n: number): string {
-  // a start number comes straight from the file (up to 2^31): past what Roman numerals spell, the number itself
-  if (!(n > 0 && n <= 3999)) return String(n)
+  // (as PowerPoint, an m for each thousand, up to 32,767, the largest number a list may start at, and the items after it.
+  // But the number comes straight from the file, up to 2^31)
+  if (!(n > 0 && n < 40_000)) return String(n)
   const map: [number, string][] = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'], [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']]
   let s = ''
   for (const [v, r] of map) while (n >= v) (s += r), (n -= v)

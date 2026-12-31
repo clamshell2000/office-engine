@@ -74,8 +74,11 @@ export interface ParaSpec {
   /** px above and below */
   before: number
   after: number
-  /** `picture`: drawn in the text's place, 0.7 of its size high on the baseline, `ratio` its width to its height */
-  bullet?: { text: string; style: RunStyle; picture?: { image: ImageData; ratio: number } }
+  /**
+   * `picture`: drawn in the text's place, 0.7 of its size high on the baseline, `ratio` its width to its height; `keeps`:
+   * its size stays where the text is made smaller to fit
+   */
+  bullet?: { text: string; style: RunStyle; keeps?: true; picture?: { image: ImageData; ratio: number } }
   /** the size of an empty paragraph's line (px) */
   emptySize: number
   /**

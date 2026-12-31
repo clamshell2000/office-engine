@@ -2206,9 +2206,9 @@ class SlideRenderer {
       if (L.bu && L.bu.kind !== 'none') {
         // (with no text yet: as the text typed there will look)
         const first = lead ?? endR
-        const sz = (L.buSz?.pts ?? (first.sz ?? 18) * (L.buSz?.pct ?? 1)) * fontScale
-        const color = L.buClr ?? first.color ?? runs.find((r) => r.text)?.color ?? L.r.color
-        const look = { sz, color, ...markLook(first, numbered !== undefined) }
+        // (a size in points is not made smaller with the text that shrinks to fit)
+        const size = L.buSz?.pts !== undefined ? { sz: L.buSz.pts, pts: true as const } : { sz: (first.sz ?? 18) * (L.buSz?.pct ?? 1) * fontScale }
+        const look = { ...size, color: L.buClr ?? first.color, ...markLook(first, numbered !== undefined) }
         const char = L.bu.char ?? '•'
         const img = L.bu.kind === 'blip' ? this.bulletPicture(L.bu.blip, part) : undefined
         // (a number is in the text's font, whatever `buFont` says)
