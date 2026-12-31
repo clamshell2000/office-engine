@@ -157,6 +157,8 @@ export interface Item<Op> {
   place?: number
   /** goes in one batch with the op after it: the two are one action, there for everybody or for nobody (see `together`) */
   tied?: true
+  /** local-only action queued behind a waiting pessimistic op (never sent; runs in `ack` at its place in line) */
+  run?: () => Promise<boolean | void> | boolean | void
 }
 
 /** changes of a page before that could not be put back into the document (see `CollabSession.unsent`) */
@@ -546,7 +548,7 @@ export class CollabSession<Op = unknown> {
       counter: this.counter,
       log: [...this.log],
       inflight: this.inflight && { ...this.inflight, items: this.inflight.items.map(copy) },
-      buffer: this.buffer.map(copy),
+      buffer: this.buffer.filter((it) => !it.run).map(copy),
       ...(this.status === 'error' ? { error: this.error ?? 'Collaboration stopped' } : {}),
       ...(this.keeping ? { kept: this.keeping } : {}),
     }
@@ -569,9 +571,34 @@ export class CollabSession<Op = unknown> {
     return `${this.site}.${++this.counter}.${Math.random().toString(36).slice(2, 6)}`
   }
 
+  /** active while a deferred local action runs inside `ack` or `flush`: ops it emits splice into the buffer at its place */
+  private splicing: { at: number; added: Op[]; waited: boolean } | null = null
+
   /** applies a local op (through the adapter) and shares it; resolves with the adapter's result */
   submit(op: Op): Promise<unknown> {
     return new Promise((resolve, reject) => {
+      const sp = this.splicing
+      if (sp) {
+        if (this.closed || this.status === 'error') return reject(new Error(this.error ?? 'Collaboration closed'))
+        if (this.adapter.pessimistic?.(op)) {
+          this.buffer.splice(sp.at++, 0, { op, applied: false, done: resolve, fail: reject })
+          sp.waited = true
+          this.keeping?.keeper.touch()
+          this.tell()
+          return
+        }
+        void Promise.resolve(this.adapter.apply(op, 'local')).then(
+          (res) => {
+            this.buffer.splice(sp.at++, 0, { op, applied: true, undo: res.undo })
+            sp.added.push(op)
+            this.keeping?.keeper.touch()
+            this.tell()
+            resolve(res.result)
+          },
+          reject,
+        )
+        return
+      }
       // one that waits for the hub, with nothing to ask first, is in the buffer at once: it goes out in the batch of
       // what the same command changed just before
       if (!this.adapter.vet && this.adapter.pessimistic?.(op) && !this.asked.size && !this.closed && this.status !== 'error' && this.fits([op])) {
@@ -583,6 +610,42 @@ export class CollabSession<Op = unknown> {
       }
       this.ask([op], (all) => resolve(all![0]), reject)
     })
+  }
+
+  /**
+   * Queues a local-only action at the back of the buffer, to run in order once every pessimistic op before it has been
+   * sequenced and applied (inside `ack`, before ops after it are replayed). Ops pushed or submitted while `fn` runs are
+   * inserted at this action's position in the buffer. Returns a handle to cancel it if it has not run yet.
+   */
+  defer(fn: () => Promise<boolean | void> | boolean | void): { cancel: () => boolean; done: Promise<void> } {
+    let resolve!: () => void
+    let reject!: (e: Error) => void
+    const done = new Promise<void>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    // (a caller that doesn't await `done` shouldn't hit unhandled rejection when the session closes)
+    done.catch(() => {})
+    const it: Item<Op> = { op: null, applied: false, run: fn, done: () => resolve(), fail: reject }
+    const sp = this.splicing
+    if (sp) {
+      this.buffer.splice(sp.at++, 0, it)
+      this.tell()
+    } else {
+      this.buffer.push(it)
+      this.tell()
+      this.enqueue(async () => this.flush())
+    }
+    const cancel = () => {
+      const idx = this.buffer.indexOf(it)
+      if (idx < 0 || !it.run) return false
+      this.buffer.splice(idx, 1)
+      it.run = it.done = it.fail = undefined
+      this.tell()
+      resolve()
+      return true
+    }
+    return { cancel, done }
   }
 
   /**
@@ -679,6 +742,14 @@ export class CollabSession<Op = unknown> {
 
   /** registers a local op the caller already applied (synchronously); `undo` reverts it */
   push(op: Op, undo: unknown) {
+    const sp = this.splicing
+    if (sp) {
+      this.buffer.splice(sp.at++, 0, { op, applied: true, undo })
+      sp.added.push(op)
+      this.keeping?.keeper.touch()
+      this.tell()
+      return
+    }
     this.buffer.push({ op, applied: true, undo })
     this.keeping?.keeper.touch()
     this.tell()
@@ -919,11 +990,12 @@ export class CollabSession<Op = unknown> {
       if (at.length) batches.push({ id, n: at.length, ...(at.some((p, i) => p !== from + i) ? { at } : {}) })
     }
     if (this.inflight) add(this.inflight.id, this.inflight.items)
-    for (let from = 0, i = 1, bytes = 0; i <= this.buffer.length; i++) {
-      bytes += wireSize(this.buffer[i - 1].op)
-      if (i < this.buffer.length && (this.together(this.buffer[i - 1], this.buffer[i]) || (!this.buffer[i].batch && !this.waits(this.buffer[i - 1]) && !this.pastTaken(i - 1) && bytes + wireSize(this.buffer[i].op) <= this.atMost(BATCH_BYTES)))) continue
-      const list = this.buffer.slice(from, i)
-      add(this.named(list, this.buffer[i]), list)
+    const buf = this.buffer.filter((it) => !it.run)
+    for (let from = 0, i = 1, bytes = 0; i <= buf.length; i++) {
+      bytes += wireSize(buf[i - 1].op)
+      if (i < buf.length && (this.together(buf[i - 1], buf[i]) || (!buf[i].batch && !this.waits(buf[i - 1]) && !(buf[i - 1].taken && !buf[i].taken) && bytes + wireSize(buf[i].op) <= this.atMost(BATCH_BYTES)))) continue
+      const list = buf.slice(from, i)
+      add(this.named(list, buf[i]), list)
       from = i
       bytes = 0
     }
@@ -1271,6 +1343,13 @@ export class CollabSession<Op = unknown> {
     for (const it of [...(this.inflight?.items ?? []), ...this.buffer]) {
       const fail = it.fail
       if (!fail) continue
+      if (it.run) {
+        const idx = this.buffer.indexOf(it)
+        if (idx >= 0) this.buffer.splice(idx, 1)
+        it.run = it.done = it.fail = undefined
+        fail(new Error(message))
+        continue
+      }
       // (still an op that waits for the hub: it is applied when sequenced, with no one to answer)
       it.done = () => {}
       it.fail = undefined
@@ -1657,7 +1736,8 @@ export class CollabSession<Op = unknown> {
     )
     const applied = pending.filter((it) => it.applied && it.op).map((it) => it.op as Op)
     const made = pending.map((it) => it.op)
-    const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true))
+    const amends = !!this.adapter.amends && ops.some((o) => this.adapter.pessimistic?.(o))
+    const rebase = next.some((o, i) => o !== pending[i].op) || (applied.length > 0 && (this.adapter.conflicts?.(applied, ops) ?? true)) || amends
     if (!this.adapter.amends || !rebase) this.adapter.follow?.(here)
     else this.adapter.follow?.([])
     if (rebase) await this.revertAll(pending)
@@ -1704,27 +1784,57 @@ export class CollabSession<Op = unknown> {
       // waited went to the row below it: the one the insert had pushed down to where it was typed)
       const waited = items.slice(hole).filter((it) => it.op && !it.applied).map((it) => it.op as Op)
       await this.prepare(waited, [...items.slice(hole), ...this.buffer, ...this.later()])
-      // pessimistic ops run now, in order: later local ops are replayed after them (those made while `prepare` waited too)
+      // pessimistic ops run now, in order: later local ops and deferred actions run in line behind them
       const tail = [...items.slice(hole), ...this.buffer, ...this.later()]
       if (this.adapter.amends) this.adapter.follow?.([])
       await this.revertAll(tail)
-      let moved = false
-      for (const it of tail) {
-        const unsent = !items.includes(it)
-        // (all at once, when the waiting ops are applied: what `transform` reads off them is there then, and it goes on
-        // from each op to the next, which was made after it)
-        if (unsent && !moved) {
-          moved = true
-          const rest = tail.slice(tail.indexOf(it))
-          const amended: Op[] = []
-          this.over(rest.map((x) => x.op), waited, true, amended).forEach((op, i) => (rest[i].op = op))
-          if (this.adapter.amends) this.adapter.follow?.(amended)
+      for (const it of items.slice(hole)) await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
+      const rest = tail.slice(items.length - hole)
+      let past: Op[] = [...waited]
+      let followed = false
+      let blocked = false
+      for (let i = 0; i < rest.length; i++) {
+        const it = rest[i]
+        if (it.run) {
+          if (blocked) continue
+          const idx = this.buffer.indexOf(it)
+          if (idx < 0) continue
+          this.buffer.splice(idx, 1)
+          const run = it.run
+          const done = it.done
+          it.run = it.done = it.fail = undefined
+          const splice = (this.splicing = { at: idx, added: [], waited: false })
+          let inverted = false
+          try {
+            inverted = (await run()) === true
+          } catch (e) {
+            console.error('[office-engine collab] deferred action failed', e)
+          } finally {
+            this.splicing = null
+          }
+          done?.(null)
+          if (inverted && past.length === 1 && waited.length === 1 && past[0] === waited[0]) past = []
+          else if (splice.added.length) past.push(...splice.added)
+          if (splice.waited) blocked = true
+          continue
         }
-        const waiting = unsent && it.op && this.adapter.pessimistic?.(it.op) && it.done
+        if (past.length) {
+          const ahead = rest.slice(i).filter((x) => !x.run)
+          const amended: Op[] = []
+          this.over(ahead.map((x) => x.op), past, true, amended).forEach((op, k) => (ahead[k].op = op))
+          if (this.adapter.amends) this.adapter.follow?.(amended)
+          followed = true
+          past = []
+        }
+        const waiting = it.op && this.adapter.pessimistic?.(it.op) && it.done
+        if (waiting) {
+          blocked = true
+          continue
+        }
         // (one taken up has no caller to show what it did: applied as a replay, which the view is told of)
-        if (!waiting) await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
+        await this.replay(it, it.done && !it.taken ? 'local' : 'replay', answers)
       }
-      if (!moved && this.adapter.amends) this.adapter.follow?.(waited)
+      if (!followed && past.length && this.adapter.amends) this.adapter.follow?.(past)
     }
     const done = items.filter((it) => it.undo !== undefined && it.undo !== null).map((it) => it.undo)
     if (done.length) {
@@ -1752,7 +1862,7 @@ export class CollabSession<Op = unknown> {
       const next = this.buffer[i + 1]
       bytes += wireSize(it.op)
       // (nor does it go past where the record on the device says another batch starts)
-      return !this.together(it, next) && (this.waits(it) || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
+      return !this.together(it, next) && (this.waits(it) || !!next?.run || this.pastTaken(i) || !!next?.batch || (!!next && bytes + wireSize(next.op) > this.atMost(2 * BATCH_BYTES)))
     })
     return at >= 0 ? at + 1 : this.buffer.length
   }
@@ -1779,6 +1889,22 @@ export class CollabSession<Op = unknown> {
 
   /** (called in the queue: nothing is applied while it waits for `due`) */
   private async flush() {
+    while (!this.inflight && !this.closed && this.status !== 'error' && this.buffer[0]?.run) {
+      const it = this.buffer.shift()!
+      const run = it.run!
+      const done = it.done
+      it.run = it.done = it.fail = undefined
+      const splice = (this.splicing = { at: 0, added: [], waited: false })
+      try {
+        await run()
+      } catch (e) {
+        console.error('[office-engine collab] deferred action failed', e)
+      } finally {
+        this.splicing = null
+      }
+      done?.(null)
+      if (splice.waited) break
+    }
     const waits = (it: Item<Op>) => this.waits(it)
     if (this.adapter.due)
       for (let it: Item<Op> | undefined; this.sendable && (it = this.buffer.find(waits)); ) {

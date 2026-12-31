@@ -370,27 +370,6 @@ export type Verdict = (tc: TrackMark) => TrackMark | undefined | null
 /** accepted (inserted text stays, deleted text goes) or rejected (the other way round) */
 export const verdictOf = (accept: boolean): Verdict => (tc) => (goesWith(tc, accept) ? null : undefined)
 
-/** identifies one tracked change mark itself (without any nested insertion inside a deletion) */
-export const changeKey = (tc: TrackMark): string =>
-  JSON.stringify([tc.k, tc.id ?? '', tc.author ?? '', tc.date ?? '', tc.utc ?? '', tc.mv ? 1 : 0])
-
-/**
- * Verdict for `accept` restricted to tracked changes present in `allowed` (by `changeKey`): any mark not in `allowed`
- * is left untouched. Where a deletion wraps an insertion (`tc.ins`) and only the insertion was in `allowed`, accepting
- * removes the inner insertion while keeping the later deletion, and rejecting removes the inserted text.
- */
-export const onlyVerdict = (accept: boolean, allowed: ReadonlySet<string>): Verdict => (tc) => {
-  const own = allowed.has(changeKey(tc))
-  if (!tc.ins) return own ? verdictOf(accept)(tc) : tc
-  const inner = allowed.has(changeKey(tc.ins))
-  if (own && inner) return verdictOf(accept)(tc)
-  if (own) return accept ? null : tc.ins
-  if (!inner) return tc
-  if (!accept) return null
-  const { ins: _, ...left } = tc
-  return left
-}
-
 /**
  * The verdict of a move's review on a mark of one of the moves `in`: what it says of the move, and nothing about
  * another change the text also is in (someone's insertion that was moved stays inserted; a deletion in moved text
@@ -440,18 +419,25 @@ export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolea
  * The page breaks between `paras` (parts of one paragraph, one after the other) accepted or rejected: one that goes
  * joins the parts beside it, one that stays loses its mark.
  */
-export function resolveBreaks(paras: Paragraph[], accept: boolean, chosen: (p: Paragraph) => boolean = () => true, verdict: Verdict = verdictOf(accept)): Paragraph[] {
+export function resolveBreaks(
+  paras: Paragraph[],
+  accept: boolean,
+  chosen: (p: Paragraph) => boolean = () => true,
+  verdict: (tc: TrackMark, p: Paragraph) => TrackMark | undefined | null = verdictOf(accept),
+): Paragraph[] {
   const out: Paragraph[] = []
   for (const p of paras) {
     const tc = p.br?.tc
     const last = out[out.length - 1]
     if (!tc || !last || last.pid !== p.pid || !chosen(p)) out.push(p)
-    else if (verdict(tc) === tc) out.push(p)
-    else if (verdict(tc) === null) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
     else {
-      const { tc: _tc, ...br } = p.br!
-      const left = verdict(tc)
-      out.push({ ...p, br: left ? { ...br, tc: left } : br, edited: true })
+      const left = verdict(tc, p)
+      if (left === tc) out.push(p)
+      else if (left === null) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
+      else {
+        const { tc: _tc, ...br } = p.br!
+        out.push({ ...p, br: left ? { ...br, tc: left } : br, edited: true })
+      }
     }
   }
   return out
@@ -518,7 +504,15 @@ export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') &&
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
  * one `mayGo` names.
  */
-export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false, verdict: Verdict = verdictOf(accept)): Paragraph[] {
+export function resolveMarks(
+  paras: Paragraph[],
+  chosen: (i: number) => boolean,
+  accept: boolean,
+  join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph,
+  gone: (i: number) => boolean,
+  mayGo = false,
+  verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
+): Paragraph[] {
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one (`page`: which starts a page) */
   const moved = new Map<number, { of: Paragraph; page: boolean }>()
@@ -533,7 +527,7 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
     }
     // (the parts of one paragraph say the same)
     else if (out.length && p.pid === out[0].pid && p.orig?.join() !== out[0].orig?.join()) p = { ...p, orig: out[0].orig, edited: true }
-    const left = p.end && chosen(i) ? verdict(p.end) : undefined
+    const left = p.end && chosen(i) ? verdict(p.end, i) : undefined
     if (!p.end || !chosen(i) || left === p.end) {
       out.unshift(p)
       continue

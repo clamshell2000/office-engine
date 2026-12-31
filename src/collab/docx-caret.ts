@@ -32,7 +32,7 @@ export const placeIn = (parts: Paragraph[], k: number, o: number): Place => ({
  * is sent again with what was typed beside it: the texts tell what was put in then, unless the op says that it was more
  * (`over`: written over with some of the same characters).
  */
-function cutsIn(op: Extract<DocxOp, { t: 'text' }>, text: string): Written[] {
+export function cutsIn(op: Extract<DocxOp, { t: 'text' }>, text: string): Written[] {
   let grown = 0
   return parts(op).flatMap((p) => {
     const at = p.at - grown

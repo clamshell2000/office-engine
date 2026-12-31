@@ -336,9 +336,9 @@
  *   already did: a copy of before writes `w:b` alone.
  * - 137: a format of a whole row gives a cell to each place where the row crosses a column of another format, also when
  *   that format has all the row is given: a copy of before makes none there, and shows the row's format in it.
- * - 138: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `changes`, and `rest`),
+ * - 138: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
- *   later suggestions are left untouched, and comment changes converge in every order
+ *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
  */
 export const OPS_REV = 138
 

@@ -518,6 +518,194 @@ describe('accept / reject all in a room', () => {
     for (const args of [['', true], ['k'], ['k', 1], [1, true], ['k'.repeat(61), true], ['k', true, 1]]) expect(isSharedCall('docx.settle', args)).toBe(false)
     expect(isSharedCall('docx.changes', [true])).toBe(false)
   })
+
+  describe('review #1199: ranges, queued undo/redo/reviewAll, and split change counts', () => {
+    const T = (t: string) => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`
+    const zIns = (t: string) => `<w:ins w:id="1" w:author="Zed" w:date="2024-01-01T00:00:00Z">${T(t)}</w:ins>`
+    const addedBody = `<w:p>${T('first')}${zIns(' added')}</w:p>${para('middle')}${para('end')}`
+    const shownText = (c: Copy) => c.st.blocks.map((b: any) => b.runs.map((r: any) => (r.tc ? `[${r.tc.k}:${r.text}]` : r.text)).join('')).join(' / ')
+    const makeRoom = async (body: string, names = ['Ann', 'Bob']) => {
+      const hub = new CollabHub()
+      const f = await bareDocx(body)
+      const cs: Copy[] = []
+      for (const n of names) cs.push(await join(hub, n, f))
+      await settle(cs)
+      return cs
+    }
+    const expectSame = async (cs: Copy[], want: string) => {
+      await settle(cs)
+      for (const c of cs) expect(shownText(c)).toBe(want)
+      await digests(cs)
+    }
+
+    test('1 what Bob types after the press, right behind his own insertion, stays a suggestion', async () => {
+      const cs = await makeRoom(addedBody)
+      const [ann, bob] = cs
+      bob.ed.setTracking(true)
+      opInsert(bob.ed, caret('2', 3), ' one')
+      await settle(cs)
+      const told = ann.ed.reviewAll(false)
+      opInsert(bob.ed, caret('2', 7), ' two')
+      await told
+      await expectSame(cs, 'first / middle / end[ins: two]')
+      for (const c of cs) c.close()
+    })
+
+    test('1b what Bob types inside his own insertion, continues deleting, or types in another paragraph in the same second stays a suggestion', async () => {
+      const cs = await makeRoom(`<w:p>${T('hello world')}</w:p>${para('middle')}${para('end')}`)
+      const [ann, bob] = cs
+      bob.ed.setTracking(true)
+      opInsert(bob.ed, caret('2', 3), ' one')
+      opDelete(bob.ed, { a: { pa: '0', o: 6 }, f: { pa: '0', o: 11 } })
+      await settle(cs)
+      // Ann offline so Bob's subsequent edits in the exact same second are guaranteed to precede Ann's Reject all
+      ann.line.drop()
+      await Bun.sleep(5)
+      const told = ann.ed.reviewAll(false)
+      await Bun.sleep(15)
+      // inside his own insertion
+      opInsert(bob.ed, caret('2', 5), 'X')
+      // continuing his deletion right before `[del:world]`
+      opDelete(bob.ed, { a: { pa: '0', o: 4 }, f: { pa: '0', o: 6 } })
+      // typing in another paragraph in the same second
+      opInsert(bob.ed, caret('1', 6), '!')
+      await settle([bob])
+      ann.line.connect()
+      await told
+      await expectSame(cs, 'hell[del:o ]world / middle[ins:!] / end[ins:X]')
+      for (const c of cs) c.close()
+    })
+
+    test("2 a selection goes along with somebody else's Enter", async () => {
+      const cs = await makeRoom(para('HelloWorld'))
+      const [ann, bob] = cs
+      const sel = { a: { pa: '0', o: 5 }, f: { pa: '0', o: 10 } }
+      bob.ed.input.lastSel = sel
+      opEnter(ann.ed, caret('0', 5))
+      await settle(cs)
+      opInsert(bob.ed, bob.ed.input.lastSel!, 'Q')
+      await expectSame(cs, 'Hello / Q')
+      for (const c of cs) c.close()
+    })
+
+    test('3a Accept all, Undo, type, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      opInsert(ann.ed, caret('1', 3), 'QQ')
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first[ins: added] / midQQdle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3b Accept all, Undo, Reject all, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      void ann.ed.reviewAll(false)
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first / middle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3b-rev Reject all, Undo, Accept all, without a connection', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      void ann.ed.reviewAll(false)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      void ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.line.connect()
+      await expectSame(cs, 'first added / middle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('3c Accept all, type, Undo, then Redo brings the typing back (without a connection)', async () => {
+      const cs = await makeRoom(addedBody, ['Ann'])
+      const [ann] = cs
+      ann.line.drop()
+      await Bun.sleep(5)
+      const told = ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      opInsert(ann.ed, caret('1', 3), 'QQ')
+      ann.ed.undo()
+      await Bun.sleep(20)
+      ann.line.connect()
+      await told
+      await expectSame(cs, 'first added / middle / end')
+      expect(ann.ed.canRedo).toBe(true)
+      ann.ed.redo()
+      await expectSame(cs, 'first added / midQQdle / end')
+      for (const c of cs) c.close()
+    })
+
+    test('4 Undo after a press that found nothing left keeps what was typed before', async () => {
+      const cs = await makeRoom(addedBody)
+      const [ann, bob] = cs
+      opInsert(ann.ed, caret('2', 3), ' MY TYPING')
+      await settle(cs)
+      ann.line.drop()
+      await Bun.sleep(5)
+      await bob.ed.reviewAll(true)
+      await settle([bob])
+      const told = ann.ed.reviewAll(true)
+      await Bun.sleep(20)
+      ann.ed.undo()
+      await Bun.sleep(20)
+      ann.line.connect()
+      await told
+      await Bun.sleep(40)
+      await settle(cs)
+      for (const c of cs) expect(shownText(c)).toContain('end MY TYPING')
+      await digests(cs)
+      for (const c of cs) c.close()
+    })
+
+    test('done counts a change once even when a later edit splits it with text or Enter', async () => {
+      for (const splitByEnter of [false, true]) {
+        for (const accept of [false, true]) {
+          const cs = await makeRoom(addedBody)
+          const [ann, bob] = cs
+          ann.line.drop()
+          await Bun.sleep(5)
+          const told = ann.ed.reviewAll(accept)
+          await Bun.sleep(20)
+          if (splitByEnter) opEnter(bob.ed, caret('0', 8))
+          else opInsert(bob.ed, caret('0', 8), 'X')
+          await settle([bob])
+          ann.line.connect()
+          const res = await told
+          await settle(cs)
+          expect(res.done).toBe(1)
+          expect(res.left).toBe(0)
+          const want = splitByEnter
+            ? accept
+              ? 'first ad / ded / middle / end'
+              : 'first /  / middle / end'
+            : accept
+              ? 'first adXded / middle / end'
+              : 'firstX / middle / end'
+          await expectSame(cs, want)
+          for (const c of cs) c.close()
+        }
+      }
+    })
+  })
 })
 
 describe('random edits, all changes decided and taken back among them: every copy saves the same', () => {
