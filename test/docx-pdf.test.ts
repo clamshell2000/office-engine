@@ -21,7 +21,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { bareDocx, item, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
-import { buildFont } from './font-tables'
+import { buildFont, layoutTable, multipleSubst } from './font-tables'
 
 const EM = testFont({ family: 'Test Em', advance: 1000, space: 500 })
 const fonts = () => new FontBook([{ family: 'Test Em', src: EM }])
@@ -1005,6 +1005,23 @@ describe('decomposed text', () => {
   test('in small capitals a letter keeps its marks', async () => {
     const out = await set(run('é'.normalize('NFD'), '<w:smallCaps/>'), new FontBook([{ family: 'Test Em', src: boxes(' EÉ') }]))
     expect(out.map((t) => [t.text.normalize('NFC'), t.glyphs.length])).toEqual([['É', 1]])
+  })
+
+  test('the PDF of a font whose rules take accented letters apart is copied as its text', async () => {
+    const chars = 'Genèvé \u0300\u0301'
+    const at = (c: string) => chars.indexOf(c) + 1
+    const src = buildFont({
+      advances: [1000, ...[...chars].map((c) => (c < '\u0300' ? 1000 : 0))],
+      chars: [...chars].map((c) => [c.codePointAt(0)!, at(c)]),
+      gsub: layoutTable(false, [['ccmp', [0]]], [{ type: 2, subtables: [multipleSubst([[at('è'), [at('e'), at('\u0300')]], [at('é'), [at('e'), at('\u0301')]]])] }]),
+    })
+    const { input } = await open(run('né Genève e'))
+    const data = await writePdf(await docxPages(input, { fonts: new FontBook([{ family: 'Test Em', src }]), part: async () => null }))
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
+    const doc = await pdfjs.getDocument({ data, useSystemFonts: false, isEvalSupported: false }).promise
+    const content = await (await doc.getPage(1)).getTextContent()
+    await doc.destroy()
+    expect(content.items.map((i) => ('str' in i ? i.str : '')).join('')).toBe('né Genève e')
   })
 
   test('with no font file, Helvetica\'s own accented letter, not a question mark', async () => {
