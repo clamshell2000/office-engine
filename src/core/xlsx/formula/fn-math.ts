@@ -327,14 +327,22 @@ export const MATH: Record<string, FnDef> = {
     return part / all
   }),
   COUNTUNIQUE: A(1, INF, (a, ev) => {
-    const seen = new Set<string>()
-    const add = (v: Value) => {
+    const all = distinct()
+    for (const x of a) visit(x, ev, all.add, all.add)
+    return all.count()
+  }),
+}
+
+/** counts different values; an empty cell and an empty text are none */
+export function distinct() {
+  const seen = new Set<string>()
+  return {
+    add(v: Value) {
       if (v === null || v === '') return
       seen.add(v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v}` : typeof v === 'number' ? `n${v}` : `b${v}`)
-    }
-    for (const x of a) visit(x, ev, add, add)
-    return seen.size
-  }),
+    },
+    count: () => seen.size,
+  }
 }
 
 /** an angle a trigonometric function takes: Excel has none past 2^27 */

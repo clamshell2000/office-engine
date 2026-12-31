@@ -69,6 +69,7 @@ const OUT_OF_REACH = new Set(
 const UNLISTED: Record<string, string> = {
   SINGLE: 'how a file writes the `@` operator',
   ANCHORARRAY: 'how a file writes the `#` operator: `A1#`',
+  COUNTUNIQUEIFS: 'of Google Sheets, which has a help page for it',
 }
 
 /** the row of LIMITS that names no function */
