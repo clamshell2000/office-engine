@@ -412,8 +412,11 @@
  * - 153: what counts with gaps, cut positions and very many degrees of freedom comes out as in Excel (T.TEST, CHISQ.TEST,
  *   HYPGEOM.DIST, T.INV and others): a copy of before has other values, and sorts and filters by them where it
  *   works the rows out itself (a sort made at the moment another person inserts a row)
+ * - 154: the comparison of a filter that is kept as the file has it reads `~` as Excel does (`D~1*` lets D1 through, and
+ *   `D~~1` D~~1), and one that asks for what is not a number lets that number kept as text through: a copy of before
+ *   hides other rows, where it works them out itself
  */
-export const OPS_REV = 153
+export const OPS_REV = 154
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

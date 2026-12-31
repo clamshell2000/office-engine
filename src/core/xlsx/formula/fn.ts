@@ -39,6 +39,12 @@ export interface Ev {
   single(v: Val, top: boolean): Value | Value[][]
   /** INDIRECT: the reference a text is (A1 text only when `a1`); #REF! when it is none */
   reference(text: string, a1: boolean): Val
+  /**
+   * The formula of a cell worked out for the record at `i` of a list, as the database functions work out a criterion:
+   * `records` are the rows of the list below its header, `labels` its column of a name. Undefined when the cell holds
+   * no formula, or one that gives the same for each record: its value says it.
+   */
+  perRecord(cell: RangeV, records: RangeV, labels: (name: string) => number | undefined): ((i: number) => Value) | undefined
   hasSheet(name: string): boolean
   now(): Date
   /** what the cells come from: the optional parts of it (sheet names, formulas, tables…) are asked by the functions that need them */

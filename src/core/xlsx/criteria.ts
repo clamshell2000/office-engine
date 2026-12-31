@@ -3,7 +3,7 @@
  * average): kept in the file as read, and evaluated for the rows of which the file does not say whether they hide them.
  */
 import { serialSeconds, serialToYmd } from './formula/dates'
-import { compareText, hasWildcard, wildcard } from './formula/values'
+import { compareText, isPattern, wildcard } from './formula/values'
 
 export type Criterion =
   /** `>= 10`, `begins with A` (wildcards), one or two of them */
@@ -75,8 +75,10 @@ function customTest(op: string, val: string): (text: string, num: number) => boo
     const is = op === 'equal'
     // (a blank cell: Excel writes a space for it)
     if (!val.trim()) return (text) => !text === is
-    const re = hasWildcard(val) ? wildcard(val) : undefined
+    const re = isPattern(val) ? wildcard(val) : undefined
     const low = val.toLowerCase()
+    // (a number kept as text is `equal` to the number and `notEqual` to it alike, as for COUNTIF)
+    if (!is && n !== undefined) return (text, num) => num !== n && (Number.isNaN(num) || text.toLowerCase() !== low)
     return (text, num) => (re ? Number.isNaN(num) && re.test(text) : (n !== undefined && num === n) || text.toLowerCase() === low) === is
   }
   const holds = (d: number) => (op === 'greaterThan' ? d > 0 : op === 'greaterThanOrEqual' ? d >= 0 : op === 'lessThan' ? d < 0 : d <= 0)

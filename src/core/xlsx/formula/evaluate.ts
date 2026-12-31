@@ -5,13 +5,30 @@ import { FUNCTIONS } from './functions'
 import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
 import { binop } from './ops'
-import { INTERSECT, parseFormula, type Ast } from './parser'
+import { INTERSECT, movedBy, parseFormula, type Ast } from './parser'
 import { ofAnotherBook, sameSheet, THIS_BOOK, type RefAddr } from './refs'
 import { constantLists, takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
-import { references } from './transform'
+import { isVolatile, namesIn, references } from './transform'
 import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
 import { ArrayV, LambdaV, RangeV, RefsV, toNum, UnionV, type Val } from './values'
+
+/** functions that give another value each time they are asked */
+const RANDOM = new Set(['RAND', 'RANDBETWEEN', 'RANDARRAY'])
+
+/** the parts of a formula that take work: not a value, nor a reference by itself */
+const WORK = new Set<Ast['type']>(['call', 'name', 'binary', 'unary', 'percent'])
+
+/** the record a criterion of a database function is worked out for (see `Evaluator.perRecord`) */
+interface ListRecord {
+  /** the rows of the list below its header */
+  rows: RangeV
+  /** the column of the list under a header, as its label is written in a formula */
+  labels: (name: string) => number | undefined
+  i: number
+  /** the parts of the criterion that are the same for every record (`AVERAGE($B$2:$B$9)`), with what they gave once worked out */
+  still: Map<Ast, Val | undefined>
+}
 
 /** a name of LET or a parameter of LAMBDA, and what it stands for (undefined: an argument left out) */
 interface Scope {
@@ -78,6 +95,8 @@ export class Evaluator implements Ev {
   private calls = 0
   private steps = 0
 
+  private record: ListRecord | undefined
+
   private readonly ctx: EvalContext
 
   /** the order that the dates in the text being evaluated say, the formula or the definition of a name in it; undefined when it has none */
@@ -121,6 +140,14 @@ export class Evaluator implements Ev {
   }
 
   evaluate(ast: Ast, top: boolean): Val {
+    const still = this.record?.still
+    if (!still?.has(ast)) return this.evaluated(ast, top)
+    let v = still.get(ast)
+    if (v === undefined) still.set(ast, (v = guard(() => this.evaluated(ast, top))))
+    return v
+  }
+
+  private evaluated(ast: Ast, top: boolean): Val {
     switch (ast.type) {
       case 'num':
       case 'str':
@@ -237,7 +264,13 @@ export class Evaluator implements Ev {
     }
     // (a name of another workbook: the file keeps no definition to compute it by here)
     if (ofAnotherBook(sheet)) return this.unknown(false)
-    const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
+    // the label of a column of the list is the record's cell in it, before a defined name of that name
+    const col = this.record?.labels(name)
+    if (col !== undefined) {
+      const { rows, i } = this.record!
+      return new RangeV(rows.sheet, rows.r0 + i, rows.c0 + col, rows.r0 + i, rows.c0 + col)
+    }
+    const def = this.definition(name, sheet)
     if (def) return guard(() => this.apart(() => this.defined(def, top)))
     if (sheet === undefined || sheet === THIS_BOOK) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
@@ -249,6 +282,15 @@ export class Evaluator implements Ev {
     }
     // a name the workbook does not have is known to mean nothing; `_xl…` is a function written as a value
     return this.unknown(/^__?xludf\./i.test(name) || (!/^_xl/i.test(name) && !this.provider.elsewhere?.(name, sheet ?? this.sheet)))
+  }
+
+  /** what a name is defined as, its relative parts moved with the formula's cell; those in the list of a record, with the record (`ofRecord`) */
+  private definition(name: string, sheet: string | undefined): Ast | undefined {
+    if (this.record) {
+      const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined)
+      if (def && movedBy(def, 1, 0) !== def && references(def).some((a) => this.inList(a.sheet))) return def
+    }
+    return this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
   }
 
   private structured(text: string): Val {
@@ -268,6 +310,17 @@ export class Evaluator implements Ev {
    * reference), a name or a table reference, and nothing besides: no parentheses, operators or calls.
    */
   reference(text: string, a1: boolean): Val {
+    // (what a text names stays where it is, in the criterion of a database function too)
+    const record = this.record
+    this.record = undefined
+    try {
+      return this.referenceOf(text, a1)
+    } finally {
+      this.record = record
+    }
+  }
+
+  private referenceOf(text: string, a1: boolean): Val {
     const cells = a1 ? parseRefText(text) : null
     if (cells) {
       if (cells.r0 < 0 || cells.c0 < 0 || cells.r1 > MAX_ROW || cells.c1 > MAX_COL) throw ERR.REF
@@ -431,7 +484,70 @@ export class Evaluator implements Ev {
     return names.slice(Math.min(a, b), Math.max(a, b) + 1)
   }
 
+  /** whether a reference in the criterion of a database function is to the sheet of the list: one that names no sheet is */
+  private inList(sheet: string | undefined): boolean {
+    return sheet === undefined || sameSheet(sheet, this.record!.rows.sheet)
+  }
+
+  private stays(a: RefAddr): boolean {
+    return (a.ar0 && a.ar1) || a.kind === 'cols' || !this.inList(a.sheet)
+  }
+
+  /**
+   * Whether a part of the criterion is the same for every record. The largest parts that are, and that take work, go
+   * to `still`: in `B2>AVERAGE($B$2:$B$20001)` the average is worked out once, not for each of 20,000 records.
+   * `named`: inside LET or LAMBDA, where a name may be one of theirs.
+   */
+  private isStill(ast: Ast, named = false): boolean {
+    const inner = (parts: Ast[], own = true, bound = named): boolean => {
+      const same = parts.map((p) => this.isStill(p, bound))
+      if (own && same.every(Boolean)) return true
+      parts.forEach((p, i) => same[i] && WORK.has(p.type) && this.record!.still.set(p, undefined))
+      return false
+    }
+    switch (ast.type) {
+      case 'ref':
+        return this.stays(ast.ref)
+      case 'name': {
+        if (named || this.record!.labels(ast.name) !== undefined) return false
+        if (ast.sheet === undefined && ast.name.includes('[')) return true
+        const def = this.definition(ast.name, ast.sheet)
+        return !!def && !namesIn(def).some((n) => !n.call || !Object.hasOwn(FUNCTIONS, n.name) || RANDOM.has(n.name)) && references(def).every((a) => !this.inList(a.sheet) || movedBy(def, 1, 0) === def)
+      }
+      case 'unary':
+      case 'percent':
+        return inner([ast.arg])
+      case 'binary':
+      case 'range':
+        return inner([ast.left, ast.right])
+      case 'union':
+        return inner(ast.items)
+      case 'call':
+        return inner(ast.args, Object.hasOwn(FUNCTIONS, ast.name) && !RANDOM.has(ast.name), named || ast.name === 'LET' || ast.name === 'LAMBDA')
+      case 'invoke':
+        return inner([ast.fn, ...ast.args], false, true)
+      default:
+        return true
+    }
+  }
+
+  /**
+   * A reference with a relative row in the criterion of a database function, as Excel reads it: written for the first
+   * record, it moves down with the records, and is of the cells of the list alone (its header is none of them), #REF!
+   * where it leaves them. Undefined for one that stays where it is: to another sheet, or with its rows fixed.
+   */
+  private ofRecord(a: RefAddr): Val | undefined {
+    if (this.stays(a)) return undefined
+    const { rows, i } = this.record!
+    const r0 = a.r0 + (a.ar0 ? 0 : i)
+    const r1 = a.r1 + (a.ar1 ? 0 : i)
+    const rg = new RangeV(rows.sheet, Math.max(rows.r0, Math.min(r0, r1)), Math.max(rows.c0, a.c0), Math.min(rows.r1, Math.max(r0, r1)), Math.min(rows.c1, a.c1))
+    return rg.h > 0 && rg.w > 0 ? rg : ERR.REF
+  }
+
   private ref(a: RefAddr): Val {
+    const own = this.record && this.ofRecord(a)
+    if (own !== undefined) return own
     // another workbook (`[1]Sheet1`): as far as its values are known
     if (a.sheet?.startsWith('[')) return this.provider.external?.(a.sheet, a.r0, a.c0, a.r1, a.c1) ? new RangeV(a.sheet, a.r0, a.c0, a.r1, a.c1) : this.unknown(true, ERR.REF)
     if (a.sheet !== undefined && !this.hasSheet(a.sheet)) {
@@ -510,6 +626,28 @@ export class Evaluator implements Ev {
   private constantList(args: Ast[]): boolean {
     this.lists ??= this.root ? constantLists(this.root, (name, sheet) => this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)) : new Set()
     return this.lists.has(args)
+  }
+
+  perRecord(cell: RangeV, records: RangeV, labels: (name: string) => number | undefined): ((i: number) => Value) | undefined {
+    const f = this.provider.parsed?.(cell.sheet, cell.r0, cell.c0)
+    if (!f || (movedBy(f.ast, 1, 0) === f.ast && !namesIn(f.ast).some((n) => !n.call || !Object.hasOwn(FUNCTIONS, n.name)) && !isVolatile(f.ast))) return undefined
+    const ctx: EvalContext = { provider: this.provider, sheet: cell.sheet, r: cell.r0, c: cell.c0, strict: this.strict, legacy: f.legacy }
+    const own = orderOf(f.ast, ctx)
+    const ev = new Evaluator(ctx, f.ast, own)
+    const record: ListRecord = { rows: records, labels, i: 0, still: new Map() }
+    ev.record = record
+    if (ev.isStill(f.ast)) record.still.set(f.ast, undefined)
+    const value = () => ev.reading(own, () => !!own(), () => ev.scalar(ev.evaluate(f.ast, f.legacy)))
+    ev.calls = this.calls
+    return (i) => {
+      record.i = i
+      // (the steps are those of the whole function: past them its result is #NUM!, not that of the records so far)
+      ev.steps = this.steps
+      const v = guard(value)
+      this.steps = ev.steps
+      if (this.steps > MAX_STEPS) throw ERR.NUM
+      return v
+    }
   }
 
   hasSheet(name: string): boolean {

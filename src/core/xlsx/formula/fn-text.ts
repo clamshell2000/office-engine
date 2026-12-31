@@ -27,7 +27,8 @@ function proper(s: string): string {
 }
 
 function find(needle: string, hay: string, start: number, ci: boolean): number {
-  if (start < 1 || start > hay.length + 1) throw ERR.VALUE
+  // (just past the end there is nothing for SEARCH, not even an empty text; FIND has that one there)
+  if (start < 1 || start > hay.length + (ci ? 0 : 1)) throw ERR.VALUE
   if (needle === '') return start
   if (!ci) {
     const i = hay.indexOf(needle, start - 1)

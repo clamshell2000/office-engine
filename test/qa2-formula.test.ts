@@ -221,17 +221,17 @@ describe('P1-015: ROUND family with extreme digits', () => {
 
 describe('P1-016: COUNTIF / SUMIF with numbers stored as text', () => {
   const p = provider({ S: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`M${i + 1}`, String(i + 1)])) })
-  test('=n and <>n are complements', () => {
+  test('=n finds a number kept as text, <>n does not leave it out (as in Excel)', () => {
     expect(run('COUNTIF(M1:M10,5)', p)).toBe(1)
     expect(run('COUNTIF(M1:M10,"=5")', p)).toBe(1)
-    expect(run('COUNTIF(M1:M10,"<>5")', p)).toBe(9)
+    expect(run('COUNTIF(M1:M10,"<>5")', p)).toBe(10)
     expect(run('COUNTIF(M1:M10,"5")', p)).toBe(1)
-    expect(run('COUNTIF(M1:M10,5)+COUNTIF(M1:M10,"<>5")', p)).toBe(10)
-    expect(run('COUNTIFS(M1:M10,"<>5",M1:M10,"<>6")', p)).toBe(8)
+    expect(run('COUNTIF(M1:M10,5)+COUNTIF(M1:M10,"<>5")', p)).toBe(11)
+    expect(run('COUNTIFS(M1:M10,"<>5",M1:M10,"<>6")', p)).toBe(10)
   })
   test('with real numbers and text', () => {
     const q = provider({ S: { A1: 5, A2: 6, A3: 'abc', A4: '5', A5: '' } })
-    expect(run('COUNTIF(A1:A5,"<>5")', q)).toBe(3)
+    expect(run('COUNTIF(A1:A5,"<>5")', q)).toBe(4)
     expect(run('SUMIF(A1:A5,"<>5",A1:A5)', q)).toBe(6)
   })
 })
