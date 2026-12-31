@@ -1427,6 +1427,8 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
+  /** how many workbooks it links to: formulas number them from 1 */
+  links = 0
   /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
   dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
@@ -1447,6 +1449,7 @@ export class XlsxWorkbook {
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
       tables: this.tableNames(),
+      links: { has: (n) => n >= 1 && n <= this.links },
       callable: this.callable,
     }
   }
@@ -1551,6 +1554,7 @@ export class XlsxWorkbook {
     wb.macros = !!relOfType(rels, 'vbaProject')
     wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
+    wb.links = kids(kid(root, 'externalReferences'), 'externalReference').length
     wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()

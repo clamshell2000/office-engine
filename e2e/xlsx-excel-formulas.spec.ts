@@ -28,4 +28,18 @@ describe('xlsx: a formula Excel cannot read', () => {
     await v.typeCell('B3', '=COUNTIF({1,2},1)')
     expect(await v.toast()).toBe('COUNTIF: Dieses Argument der Funktion muss ein Zellbereich sein.')
   })
+
+  test('an error, a name or a number no formula has is said, and what a file writes otherwise reads as typed', async () => {
+    const v = await open()
+    await v.typeCell('B3', '=IF(A1=#CALC!,1,2)')
+    expect(await v.toast()).toContain('#CALC!: This error cannot be written in a formula.')
+    await v.page.waitForFunction(() => (document.activeElement as HTMLTextAreaElement | null)?.value === '=IF(A1=#CALC!,1,2)')
+    await v.page.keyboard.press('ControlOrMeta+a')
+    await v.page.keyboard.insertText('=SUM(BYROW(A1:D1,sum))')
+    await v.page.keyboard.press('Enter')
+    await v.waitShown('B3', '46')
+    await v.typeCell('B4', '=IFERROR(SUM(A1:D1 #REF!),7)')
+    await v.waitShown('B4', '7')
+    expect(v.errors.filter((e) => !e.includes('[office-engine]'))).toEqual([])
+  })
 })

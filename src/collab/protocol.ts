@@ -386,7 +386,8 @@
  * - 147: a sheet holds a formula of a file in one form, whichever way the file writes it: a table named alone without
  *   `[]`, a function named as an argument without `_xleta.`, each part of a structured reference in brackets, a sheet
  *   whose name reads as a cell, a number or TRUE in quotes. A copy of before holds, and compares, the text of the file
- *   for some of these and the text typed for others. An intersection with `#REF!` is a formula, not a text.
+ *   for some of these and the text typed for others. An intersection with `#REF!` is a formula, not a text, and what
+ *   Excel does not read is a text (`R2C1`, `#CALC!`, `1E-310`, a workbook there is no link to).
  */
 export const OPS_REV = 147
 

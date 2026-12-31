@@ -1,7 +1,7 @@
 /**
  * The text of a formula as a file holds it and as a person types it: what a file says of a name (`Stock[]`,
- * `_xleta.SUM`), the ways other programs write the same reference.
- * (#1526, #1528, #1529, #1532, #1575, #1591, #1592)
+ * `_xleta.SUM`), the ways other programs write the same reference, and what Excel does not read.
+ * (#1526, #1527, #1528, #1529, #1532, #1575, #1591, #1592)
  */
 import { describe, expect, test } from 'bun:test'
 import { compact, startCollab } from '../src/collab'
@@ -98,6 +98,12 @@ async function typed(spec: Spec, input: string, f: string, show: string, reads =
   expect(await shown(s.again, 'F2')).toBe(show)
   return s
 }
+
+const refused = (o: Opened, input: string) =>
+  o.engine.call('xlsx.set', [0, [{ ...at('F2'), input }], { validate: true }]).then(
+    () => '',
+    (e: Error) => e.message,
+  )
 
 describe('a table named alone is `Stock[]` in the file (#1526)', () => {
   for (const [input, f, show] of [
@@ -268,6 +274,62 @@ describe('names of sheets that need quotes (#1575, #1532)', () => {
     const o = await open({ more, cells: { F2: { f: 'SUM(Q1:Q2!A1)', v: 300 } } })
     await op(o, { op: 'insertRows', at: 0, n: 1 })
     expect((await saved(o, 'F3')).f).toBe("SUM('Q1:Q2'!A1)")
+  })
+})
+
+describe('what Excel does not read is refused with a message (#1532, #1527)', () => {
+  const R1C1 = 'C and R mean a column and a row'
+  for (const [input, message] of [
+    ['=R2C1+1', `R2C1: ${R1C1}`],
+    ['=R1C1', `R1C1: ${R1C1}`],
+    ['=RC', `RC: ${R1C1}`],
+    ['=SUM(R1C1:R3C1)', `R1C1: ${R1C1}`],
+    ['=RC[-1]*2', `RC[-1]: ${R1C1}`],
+    ['=[1]Sheet1!A1', '[1]: This file has no link'],
+    ["='[Book.xlsx]Sheet1'!A1", '[Book.xlsx]: This file has no link'],
+    ['=[1]!Rate', '[1]: This file has no link'],
+    ['=IF(B2=#CALC!,"none",B2)', '#CALC!: This error'],
+    ['=IF(B2=#SPILL!,1,2)', '#SPILL!: This error'],
+    ['=SUM({1,#CALC!})', '#CALC!: This error'],
+    ['=1E-310', 'The number is closer to 0'],
+    ['=SUM({1,-1E-310})', 'The number is closer to 0'],
+    ['=1E-400', 'The number is closer to 0'],
+    ['=SUM({1E308,1})', 'The number is larger'],
+    ['=SUM(B2:B4)#', 'The # has to follow'],
+    ['=ECMA.CEILING(5)', 'ECMA.CEILING: Too few'],
+  ]) {
+    test(input, async () => {
+      const o = await open()
+      expect(await refused(o, input)).toStartWith(message)
+      expect(await bar(o, 'F2')).toBeUndefined()
+      // (set by a paste or the controller: the text, nothing of it lost)
+      await o.set(0, 'F2', input)
+      expect([await bar(o, 'F2'), await shown(o, 'F2')]).toEqual([undefined, input])
+      expect((await saved(o)).f).toBeUndefined()
+    })
+  }
+  test('=SUM(Data!1:A) is no formula: the text typed', async () => {
+    const o = await open()
+    await o.set(0, 'F2', '=SUM(Data!1:A)')
+    expect([await bar(o, 'F2'), await shown(o, 'F2')]).toEqual([undefined, '=SUM(Data!1:A)'])
+  })
+  test('one of a file is written as its text, and stays a formula here', async () => {
+    const o = await open({ cells: { F2: { f: 'R2C1+1', v: 4 }, F3: { f: 'IF(B2=#CALC!,1,2)', v: 2 }, F4: { f: '_xlfn.ANCHORARRAY(SUM(B2:B4))', v: 1 } } })
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect(await bar(o, 'F3')).toBe('=R2C1+1')
+    const xml = await (await o.save()).text(SHEET)
+    expect([inFile(xml, 'F3'), inFile(xml, 'F4'), inFile(xml, 'F5')]).toEqual([undefined, undefined, '_xludf.ANCHORARRAY(SUM(B3:B5))'])
+    expect(plain(xml)).toContain('=R2C1+1</t>')
+    expect(plain(xml)).toContain('=IF(B3=#CALC!,1,2)</t>')
+  })
+  test('taken as before: what only looks like it', async () => {
+    const spec: Spec = { links: 1 }
+    await typed(spec, '=[1]Sheet1!A1', '[1]Sheet1!A1', '7')
+    await typed({}, '=SUM(B2:B4,0E-300)', 'SUM(B2:B4,0E-300)', '60')
+    await typed({}, '=1E-300*0', '1E-300*0', '0')
+    await typed({}, '=IFERROR(#N/A,1)', 'IFERROR(#N/A,1)', '1')
+    await typed({ names: '<definedName name="Rcx">Data!$B$3</definedName>' }, '=Rcx+1', 'Rcx+1', '21')
+    await typed({}, '=SUM(B2:INDEX(B2:B4,2))', 'SUM(B2:INDEX(B2:B4,2))', '30')
   })
 })
 

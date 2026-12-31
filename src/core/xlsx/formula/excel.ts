@@ -7,7 +7,7 @@ import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
 import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
-import { colIndex, quotePrefix } from './refs'
+import { colIndex, isR1C1, quotePrefix, THIS_BOOK } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_CHARS } from '../types'
@@ -44,6 +44,7 @@ const RANGE_ARGS: Record<string, (i: number) => boolean> = {
   ISFORMULA: (i) => i === 0,
   FORMULATEXT: (i) => i === 0,
   PHONETIC: (i) => i === 0,
+  ANCHORARRAY: (i) => i === 0,
 }
 for (const name of 'DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT DSTDEV DSTDEVP DSUM DVAR DVARP'.split(' ')) RANGE_ARGS[name] = (i) => i === 0
 
@@ -57,11 +58,16 @@ const GIVE_CELLS = new Set('_TRO_ALL _TRO_LEADING _TRO_TRAILING ANCHORARRAY CHOO
 const MAX_NUMBER = 9.99999999999999e307
 const MIN_NUMBER = 1e-309
 
+/** the errors the grammar has no word for: a cell shows them, a formula cannot say them */
+const NO_CONSTANT = new Set(['#SPILL!', '#CALC!'])
+
 /** what a formula is read with: the workbook's sheets, defined names and tables (lower case) */
 export interface Book {
   sheets?: ReadonlySet<string>
   names?: { has(name: string): boolean }
   tables?: { has(name: string): boolean }
+  /** the other workbooks it links to, by the number formulas give them */
+  links?: { has(n: number): boolean }
   /** the names that can be called with their sheet before them (see `parseFormula`) */
   callable?: Callable
 }
@@ -412,13 +418,15 @@ export type ExcelFault =
    * all, nothing to calculate, "C" or "R" taken for a name (they mean a column and a row)
    */
   | { kind: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty' | 'rc'; name: string }
-  /** a number larger than Excel takes, or closer to 0 */
-  | { kind: 'big' | 'small'; name?: undefined }
+  /** an error no formula can say, a workbook there is no link to */
+  | { kind: 'error' | 'link'; name: string }
+  /** a number larger than Excel takes, or closer to 0; a `#` after what gives no cells */
+  | { kind: 'big' | 'small' | 'spill'; name?: undefined }
   /** no formula of Excel's grammar: there is nothing to say of it but that */
   | { kind: 'grammar'; name?: undefined }
 
 /** the faults a function that Excel does not know would not have: written so, the formula stays in the file */
-const OF_ARGS = new Set<ExcelFault['kind']>(['few', 'many', 'range'])
+const OF_ARGS = new Set<ExcelFault['kind']>(['few', 'many', 'range', 'spill'])
 
 /** what an argument that has to be cells may not be */
 const VALUES = new Set<Ast['type']>(['num', 'str', 'bool', 'array', 'unary', 'percent', 'binary'])
@@ -429,10 +437,10 @@ const isValue = (a: Ast): boolean =>
   (a.type === 'err' && a.code !== '#REF!') ||
   (a.type === 'call' && a.name !== INTERSECT && excelArity(a.name) !== undefined && !GIVE_CELLS.has(a.name))
 
-/** the faults of the calls of a formula, whose tokens it returns; `params`: gets the names LET and LAMBDA give (lower case) */
-function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty') => void, params?: Set<string>): Token[] {
+/** the faults of the calls of a formula; `params`: gets the names LET and LAMBDA give (lower case) */
+function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty') => void, params?: Set<string>): void {
   const r = read(f)
-  if (!r) return []
+  if (!r) return
   const { toks, close } = r
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i]
@@ -474,7 +482,6 @@ function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | '
       if (bad) each(t, 'range')
     }
   }
-  return toks
 }
 
 /** what keeps a number, as it is written, from being one Excel reads */
@@ -491,7 +498,7 @@ function numberFault(text: string): ExcelFault | undefined {
 }
 
 /** a name of these holds a sign no name of Excel does */
-const NO_NAME = /^\.|\$|[\p{Sm}\p{Pd}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Zs}\u2018\u201a\u201e\u2026\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f]/u
+const NO_NAME = /^[.\d]|\$|[\p{Sm}\p{Pd}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Zs}\u2018\u201a\u201e\u2026\u3001\u3002\uff01\uff0c\uff1a\uff1b\uff1f]/u
 
 /** whether the tree is one of Excel's grammar: what a colon, a space or a comma in brackets join are cells */
 function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefined {
@@ -502,15 +509,24 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
     }
     return undefined
   }
+  const linked = (sheet: string | undefined): ExcelFault | undefined => {
+    if (!book.links || !sheet?.startsWith('[') || sheet.startsWith(THIS_BOOK)) return undefined
+    const n = /^\[(\d+)\]/.exec(sheet)
+    return n && book.links.has(Number(n[1])) ? undefined : { kind: 'link', name: sheet.slice(0, sheet.indexOf(']') + 1) }
+  }
   const named = (name: string): ExcelFault | undefined => {
     const open = name.indexOf('[')
+    // (`RC[-1]`: no column of a table, which cannot be called RC)
+    if (open > 0 && isR1C1(name.slice(0, open))) return { kind: 'rc', name: name.toUpperCase() }
     if (open >= 0 || book.names?.has(name.toLowerCase()) || params.has(bare(name))) return undefined
-    if (/^[cr]$/i.test(name)) return { kind: 'rc', name: name.toUpperCase() }
+    if (isR1C1(name)) return { kind: 'rc', name: name.toUpperCase() }
     return NO_NAME.test(name) ? { kind: 'grammar' } : undefined
   }
   switch (a.type) {
+    case 'ref':
+      return linked(a.ref.sheet)
     case 'name':
-      return named(a.name)
+      return linked(a.sheet) ?? named(a.name)
     case 'unary':
     case 'percent':
       return grammar(a.arg, book, params)
@@ -524,19 +540,32 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
       return first([a.fn], (x) => VALUES.has(x.type)) ?? first(a.args)
     case 'call':
       if (a.name === INTERSECT) return first(a.args, isValue)
+      if (a.name === 'ANCHORARRAY' && a.args.some(isValue)) return { kind: 'spill' }
       return named(a.name) ?? first(a.args)
     default:
       return undefined
   }
 }
 
+/** an error of those, or a number with an exponent or with hundreds of digits: most formulas have none */
+const MAY_NOT_BE = /#(?:SPILL|CALC)!|\d\.?E[+-]?\d|[\d.]{300}/i
+/** what of the constants of a formula Excel does not take, those of its arrays too */
+function constantFault(f: string): ExcelFault | undefined {
+  if (!MAY_NOT_BE.test(f)) return undefined
+  for (const t of read(f)?.toks ?? []) {
+    if (t.t === 'err' && NO_CONSTANT.has(t.v)) return { kind: 'error', name: t.v }
+    const fault = t.t === 'num' ? numberFault(f.slice(t.s, t.e)) : undefined
+    if (fault) return fault
+  }
+  return undefined
+}
+
 /** what keeps a formula that parses from being one of Excel (`f` without "=", as `asExcel` gives it) */
 export function excelFault(f: string, book: Book = {}): ExcelFault | undefined {
   let fault: ExcelFault | undefined
   const params = new Set<string>()
-  const toks = callFaults(f, (t, kind) => (fault ??= { kind, name: t.v }), params)
-  // (the numbers of an array, too)
-  for (const t of toks) if (t.t === 'num') fault ??= numberFault(f.slice(t.s, t.e))
+  callFaults(f, (t, kind) => (fault ??= { kind, name: t.v }), params)
+  fault ??= constantFault(f)
   if (fault) return fault
   try {
     return grammar(parseFormula(f, undefined, book.callable), book, params)
@@ -585,9 +614,9 @@ export function xludf(f: string, book: Book = {}): string {
 const ROW = /(?<![\w.])(\$?[A-Z]{1,3}\$?)[1-9]\d{0,5}(?![\w.(!])/g
 /**
  * The shapes of formulas that needed nothing, in a workbook that gives them no names to lean on; what is still asked of
- * each workbook: the names that stand alone in it (see `marked`).
+ * each workbook: the names that stand alone in it (see `marked`), and the workbooks it takes to be linked.
  */
-const right = new Map<string, [name: string, argument: boolean][]>()
+const right = new Map<string, { names: [string, boolean][]; links: number[] }>()
 
 /**
  * The formula as a file holds it (`withFunctionPrefixes`, `markedNames`), made one Excel reads where it came from elsewhere (a file of
@@ -599,16 +628,17 @@ export function formulaForFile(f: string, book: Book = {}, table?: string): { f:
   if (f.length > EXCEL_CHARS) return { f: markedNames(withFunctionPrefixes(f, table, book.names), book) }
   const shape = f.replace(ROW, '$11')
   const known = right.get(shape)
-  if (known) {
+  if (known && (!known.links.length || !book.links || known.links.every((n) => book.links!.has(n)))) {
     const out = withFunctionPrefixes(f, table, book.names)
-    return { f: known.some(([name, argument]) => marked(name, argument, book) !== undefined) ? markedNames(out, book) : out }
+    return { f: known.names.some(([name, argument]) => marked(name, argument, book) !== undefined) ? markedNames(out, book) : out }
   }
   // (names of the workbook only excuse a formula: one that is right without them is right in every workbook)
   if (asExcel(f) === f) {
     const out = withFunctionPrefixes(f, table, book.names)
-    if (xludf(out) === out && !excelFault(out)) {
+    const links = new Set<number>()
+    if (!known && xludf(out) === out && !excelFault(out, { links: { has: (n) => !!links.add(n) } })) {
       if (right.size >= 2000) right.clear()
-      right.set(shape, bareNames(out).map(({ t, argument }) => [t.v, argument]))
+      right.set(shape, { names: bareNames(out).map(({ t, argument }) => [t.v, argument]), links: [...links] })
       return formulaForFile(f, book, table)
     }
   }
