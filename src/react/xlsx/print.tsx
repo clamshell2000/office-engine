@@ -572,7 +572,10 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
         const high = !m && h === l.rowAxis.def ? Math.max(h, boxedHeight(rotatedHeight(text, own, base, basePx, rot), pads)) : tall
         const side = align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
         content = lean ? (
-          <span style={leaned(lean, w, high, width(), line, side, alignItems as string | undefined, pads)}>{content}</span>
+          // (over the columns beside it, not over the rows above and below)
+          <div className="de-print-leant">
+            <span style={leaned(lean, w, high, width(), line, side, alignItems as string | undefined, pads)}>{content}</span>
+          </div>
         ) : (
           <div style={{ display: 'flex', height: high - 1, alignItems: (alignItems as string) ?? 'flex-end', justifyContent: side, overflow: tilt ? 'visible' : 'hidden' }}>
             <span style={{ display: 'inline-block', ...turned }}>{content}</span>
@@ -632,7 +635,6 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       if (spark) style.position = 'relative'
       let body: ReactNode = (
         <>
-          {behind}
           {decor}
           {spark && sparklineEl(spark, sparks, { left: 0, top: 0, width: Math.max(1, w - 1), height: Math.max(1, tall - 1) }, t)}
           {(decor || spark) && text ? <span style={{ position: 'relative' }}>{content}</span> : content}
@@ -640,7 +642,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       )
       let cut: Record<string, unknown> = text && !rot && !clip && (!spill || past !== undefined) ? { 'data-de-fit': kind === 1 ? '#' : inRuns ? 'runs' : '', 'data-de-over': past || undefined } : {}
       const on = over.get(key(r, c))
-      if (clip && !on) Object.assign(style, clip)
+      // (a clip of the `<td>` would put its fill over a box that leans into it: the text takes it)
+      if (clip && !on && behind) body = <div style={clip}>{body}</div>
+      else if (clip && !on) Object.assign(style, clip)
       if (on) {
         // (a clip or a direction of the `<td>` would cut or mirror what stands over it: the text takes them)
         const { direction: reads, paddingLeft = 3, paddingRight = 3 } = style
@@ -674,6 +678,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
+          {behind}
           {body}
         </td>,
       )

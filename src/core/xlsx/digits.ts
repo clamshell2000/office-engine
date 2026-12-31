@@ -14,6 +14,8 @@
  *   Excel among the tests of XlsxWriter (BSD-2-Clause), are what the rule above gives.
  */
 
+import { namedAlphabet } from '../legacy/rtf/codepage'
+
 /** px of a digit of Calibri 11, the font of a workbook that names none */
 export const DIGIT_PX = 7
 /** the characters a column has room for in a sheet that does not say (`baseColWidth`) */
@@ -43,10 +45,14 @@ const DIGITS = new Map<string, Digit>([
   ['impact', [1109 / 2048, { 12: 7, 36: 20 }]],
   // (as Selawik has it, Microsoft's font of the same widths)
   ['segoe ui', [1104 / 2048]],
-  ...['ms gothic', 'ms pgothic', 'ms ui gothic', 'ms mincho', 'ms pmincho', 'yu gothic', 'simsun', 'nsimsun', 'simhei', 'kaiti', 'fangsong', 'dengxian', 'mingliu', 'pmingliu', 'batang', 'malgun gothic'].map((n): [string, Digit] => [n, HALF]),
+  ...['ms gothic', 'ms pgothic', 'ms ui gothic', 'ms mincho', 'ms pmincho', 'yu gothic', 'simsun', 'nsimsun', 'simhei', 'kaiti', 'fangsong', 'dengxian', 'mingliu', 'pmingliu', 'batang', 'malgun gothic',
+    'yu gothic light', 'yu gothic medium', 'yu mincho', 'meiryo', 'dengxian light', 'microsoft yahei', 'microsoft jhenghei', 'gulim', 'dotum'].map((n): [string, Digit] => [n, HALF]),
 ])
 /** a font named in Chinese, Japanese or Korean */
 const EAST_ASIAN = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]/
+
+/** the largest font Excel has: a file may say any number */
+const MAX_PT = 409
 
 /** by whole points: under 8 pt Excel's columns are the same in every font */
 const SMALL = [2, 2, 2, 3, 3, 4, 5, 5]
@@ -56,9 +62,11 @@ const SMALL = [2, 2, 2, 3, 3, 4, 5, 5]
  * wide at 11 pt).
  */
 export function digitPx(name: string | undefined, pt: number | undefined): number {
-  const size = pt && pt > 0 ? pt : 11
+  const size = pt && pt > 0 ? Math.min(MAX_PT, pt) : 11
   if (size < 8) return SMALL[Math.floor(size)]
-  const key = (name ?? '').trim().toLowerCase()
+  const own = (name ?? '').trim()
+  // ("Arial Cyr", "Arial CE": Arial, as old Windows listed it once for each alphabet)
+  const key = (namedAlphabet(own)?.name ?? own).toLowerCase()
   const [em, at] = DIGITS.get(key) ?? (EAST_ASIAN.test(key) ? HALF : CALIBRI)
   const px = Math.round((size * 4) / 3)
   return at?.[px] ?? Math.round(em * px)

@@ -12,6 +12,8 @@ export const FORMATS = {
   noBorder: '<xf fillId="2" applyFill="1" applyAlignment="1"><alignment textRotation="45"/></xf>',
   upright: '<xf borderId="1" fillId="3" applyBorder="1" applyFill="1"/>',
   right: '<xf borderId="1" fillId="2" applyBorder="1" applyFill="1" applyAlignment="1"><alignment textRotation="90"/></xf>',
+  tilted: '<xf applyAlignment="1"><alignment textRotation="45"/></xf>',
+  centred: '<xf fillId="3" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf>',
   open: '<xf borderId="1" applyBorder="1" applyAlignment="1"><alignment textRotation="45"/></xf>',
 }
 type Format = keyof typeof FORMATS
@@ -19,7 +21,7 @@ const names = Object.keys(FORMATS) as Format[]
 const STYLES =
   '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>' +
   `<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${solid('BDD7EE')}${solid('FFE699')}</fills>` +
-  `<borders count="2"><border/><border>${line('203864')}</border></borders><cellXfs count="${names.length}">${Object.values(FORMATS).join('')}</cellXfs></styleSheet>`
+  `<borders count="2"><border/><border>${line('203864')}</border></borders><cellXfs count="${names.length}">${Object.values(FORMATS).join('')}</cellXfs><dxfs count="1"><dxf><border>${line('203864')}</border></dxf></dxfs></styleSheet>`
 
 /** px of the heading row and of a column */
 export const HIGH = 80

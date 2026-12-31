@@ -56,6 +56,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { edgeBorder, facingBorder, lineOf, parseBorder, type BorderLine, type Side } from '../../core/xlsx/borders'
 import { leanBy, leanOf, tiltOf } from '../../core/xlsx/slant'
+import { MergeIndex } from '../../core/xlsx/merge-index'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { ownColor } from '../../core/xlsx/styles'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
@@ -2925,13 +2926,15 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     return (row && rowIndex(row).at.get(c)?.[2]) ?? store.placeStyle(sheet, r, c)
   }
 
+  // (asked for each tilted cell and those beside it: a sheet may have very many merged ones)
+  const mergeIndex = useMemo(() => (tilts ? new MergeIndex(s.merges) : undefined), [tilts, s.merges])
   /** the degrees the box of a place leans by: one with a text, not merged (`slant.ts`) */
   const leans = (r: number, c: number): number => {
     const row = tilts && store.drawnRow(sheet, r)
     const cell = row && rowIndex(row).at.get(c)
     if (!cell || cell[1] === '' || !tiltOf(styles[cell[2]])) return 0
     const rot = leanOf(lookCss(styles[cell[2]], store.look(sheet, r, c)))
-    return rot && !s.merges.some((m) => m.r0 <= r && m.r1 >= r && m.c0 <= c && m.c1 >= c) ? rot : 0
+    return rot && !mergeIndex!.over(r, r).some((m) => m.c0 <= c && m.c1 >= c) ? rot : 0
   }
 
   /** the lines of the borders about the cells [rr0, rr1] × [cc0, cc1] */
@@ -3291,7 +3294,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
         const c = cell[0]
         if (c < colSide[0] || c > colSide[1] || covered.has(r * 16384 + c) || anchors.some((m) => m.r0 === r && m.c0 === c)) return
         // (off the view, only a text can reach it)
-        if ((c < cc0 || c > cc1) && (!cell[1] || (cell[3] === 1 && !leanOf(styles[cell[2]])))) return
+        if ((c < cc0 || c > cc1) && (!cell[1] || (cell[3] === 1 && !leans(r, c)))) return
         // the text's room: up to the next cell that stops it, or a merged cell (`textrun.ts`)
         const room = textRoom(c, stops, merged)
         // (a cell under a merged one shows nothing)

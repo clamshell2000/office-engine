@@ -32,7 +32,8 @@ import { hfFor, limitHeaderFooter, pageSetup, pageSize, parseHeaderFooter, print
 import { cellAsks, cellFit, fittedHeight, fontRowHeight, oneLine, rotatedRowHeight, rowKeepsHeight, shownText } from './rowfit'
 import { formulaAt } from './structure'
 import { edgeBorder, facingBorder, givenBorder, lineOf, sharedBorder, type BorderLine, type Side } from './borders'
-import { leanBy, leanOf, leanText } from './slant'
+import { leanBy, leanOf, leanText, tiltOf } from './slant'
+import { mayHaveRules } from './condfmt'
 import { acrossEnd, cellAlign, centersAcross, crossedColumns, fills as isFill, fillTimes, mayRunOver, mergedSpans, occupied, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, textStart, type Span, boxState } from './textrun'
 import { MergeIndex } from './merge-index'
 import { stripFunctionPrefixes } from './formula/transform'
@@ -617,13 +618,15 @@ export class SheetDrawer {
     const tails: { r: number; cell: CellOut; stops: number[] }[] = []
     const byRow = [...this.merges].sort((a, b) => a.r0 - b.r0)
     const turned = new MergeSweep(byRow)
+    // (a rule or a table may give a tilted text the border that makes its box lean)
+    const looked = mayHaveRules(this.wb, this.sheet, this.d) || this.wb.tables.some((t) => t.look && t.sheet === this.wb.sheets[this.sheet]?.name)
     for (let a = 0; a <= last; a += 2000) {
       await this.opts.between?.()
       const block = await this.wb.block(this.sheet, a, Math.min(last, a + 1999) + 1, false, this.opts.signs, this.asFormulas)
       for (const row of block.rows) {
         let tail: CellOut | undefined
         let fit: CellOut[] | undefined
-        let leaning: number[] | undefined
+        let leaning: CellOut[] | undefined
         let font = 0
         for (const c of row.drawn ?? row.cells) {
           const size = this.styles[c[2]]?.fontSize
@@ -632,17 +635,24 @@ export class SheetDrawer {
           if (c[1] !== '') {
             tail = c
             if (cellFit(this.styles[c[2]], c[3], c[1])) (fit ??= []).push(c)
-            if (leanOf(this.styles[c[2]])) (leaning ??= []).push(c[0])
+            if (looked ? tiltOf(this.styles[c[2]]) : leanOf(this.styles[c[2]])) (leaning ??= []).push(c)
           }
         }
         if (fit || font) await this.fitRow(row.r, font, fit ?? [], turned)
         // (a box that leans out over the columns past the last one needs them)
-        for (const c of leaning ?? []) {
+        const under = leaning && this.mergesOver(row.r, row.r)
+        for (const [c, , si] of leaning ?? []) {
           const w = this.colAxis.size(c)
           const h = this.rowAxis.size(row.r)
-          if (!w || !h || this.mergesOver(row.r, row.r).some((m) => m.c0 <= c && m.c1 >= c)) continue
-          const by = leanBy(leanOf(this.styles[row.cells.find((x) => x[0] === c)?.[2] ?? -1]), h) * (this.d.rtl ? -1 : 1)
-          if (by > 0) c1 = Math.max(c1, Math.min(c + SPILL_COLS, this.colAt(this.colAxis.pos(c) + w + by - 0.5)))
+          if (!w || !h) continue
+          const by = leanBy(tiltOf(this.styles[si]), h) * (this.d.rtl ? -1 : 1)
+          const to = by > 0 ? Math.min(c + SPILL_COLS, this.colAt(this.colAxis.pos(c) + w + by - 0.5)) : c
+          if (to <= c1 || under!.some((m) => m.c0 <= c && m.c1 >= c)) continue
+          if (!leanOf(this.styles[si])) {
+            await this.load(row.r, row.r)
+            if (!leanOf(this.styles[this.row(row.r).cells.get(c)?.[2] ?? -1])) continue
+          }
+          c1 = to
         }
         // (text not shown, in a hidden row or column, runs over nothing)
         if (tail && tail[3] === 0 && this.runsRight(tail) && this.rowAxis.size(row.r) > 0 && this.colAxis.size(tail[0]) > 0) tails.push({ r: row.r, cell: tail, stops: stopsOf(row.cells, tail[0]) })
@@ -1486,7 +1496,6 @@ export class SheetDrawer {
     out.push({ t: 'path', d: [{ k: 'M', x: x0 - (horiz ? ext : 0), y: y0 - (horiz ? 0 : ext) }, { k: 'L', x: x1 + (horiz ? ext : 0), y: y1 + (horiz ? 0 : ext) }], stroke })
   }
 
-  /** the diagonal lines of a cell (styles.ts writes them as gradients with a hard stripe) */
   /** a side of a box that leans, from its foot (x0, y0) to its top */
   private slope(out: DrawItem[], b: BorderLine | undefined, x0: number, y0: number, x1: number, y1: number) {
     if (!b) return
@@ -1497,6 +1506,7 @@ export class SheetDrawer {
     else line(0, { paint, width: b.w, ...(b.style === 'dashed' ? { dash: [3 * b.w, b.w] } : b.style === 'dotted' ? { dash: [b.w, b.w] } : {}) })
   }
 
+  /** the diagonal lines of a cell (styles.ts writes them as gradients with a hard stripe) */
   private diagonals(css: CellCss, x: number, y: number, w: number, h: number): DrawItem[] {
     const img = css.backgroundImage
     if (typeof img !== 'string') return []

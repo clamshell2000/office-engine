@@ -79,6 +79,7 @@ html, body { margin: 0; padding: 0; background: #fff; }
 .de-print-table .de-print-drawing { position: absolute; font: 13px/1.4 system-ui, sans-serif; white-space: normal; text-align: start; text-decoration: none; color: #000;
   --de-text: #1f2328; --de-muted: #656d76; --de-border: #d0d7de; --de-chrome: #f6f8fa; --de-accent: #2563eb; pointer-events: none; }
 .de-print-lean { position: absolute; inset: 0; z-index: -1; transform-origin: 0 100%; }
+.de-print-leant { position: absolute; inset: 0; clip-path: inset(0 -4000px); }
 .de-print-under { position: absolute; inset: 0; z-index: -2; }
 .de-print-text { display: block; padding-bottom: 1px; }
 .de-print-mark { position: absolute; top: 0; inset-inline-end: 0; width: 0; height: 0; border-top: 8px solid #f29900; border-inline-start: 8px solid transparent; }

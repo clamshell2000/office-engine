@@ -33,7 +33,10 @@ async function drawn(cells: Parameters<typeof slantBook>[0], more?: Parameters<t
     }
   }
   walk(pages[page].items)
-  return { boxes, lines, texts, pages: pages.length }
+  // (how wide the printed columns are: the first clip of the page is that of its cells)
+  const clips = (items: DrawItem[]): number[] => items.flatMap((it) => (it.t === 'group' ? [...(it.clip ? [Math.max(...it.clip.flatMap((s) => ('x' in s ? [s.x] : [])))] : []), ...clips(it.items)] : []))
+  const wide = clips(pages[page].items)[0]
+  return { boxes, lines, texts, wide, pages: pages.length }
 }
 
 describe('which cells lean', () => {
@@ -101,5 +104,12 @@ describe('the printed page', () => {
     expect(pages).toBe(2)
     expect(boxes.length).toBe(2)
     expect(boxes[1].split(' ').length).toBe(4)
+  })
+
+  test('a heading whose border is a conditional format’s brings those columns too', async () => {
+    const rule = { tail: '<conditionalFormatting sqref="A1"><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule></conditionalFormatting>' }
+    const [ruled, own, none] = [await drawn([['tilted', 'North']], rule), await drawn([['up45', 'North']]), await drawn([['tilted', 'North']])]
+    expect(ruled.wide).toBeCloseTo(own.wide)
+    expect(none.wide).toBeLessThan(own.wide)
   })
 })

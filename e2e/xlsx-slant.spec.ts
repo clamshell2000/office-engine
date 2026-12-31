@@ -75,3 +75,24 @@ test('a box that leans into the view is drawn while its column is out of it', as
   expect(await box()).toEqual([wide])
   expect(v.errors).toEqual([])
 }, 90000)
+
+test('the web page: a long heading stays in its row, and a box lies over the fill of a centred text beyond an empty cell', async () => {
+  const v = await open([['up45', 'North and all that is north of it'], null, null, ['up45', 'South'], null, ['centred', 'Total sum']])
+  const { text: html } = await v.downloadAs('Web page (current sheet)')
+  const page = await v.page.context().newPage()
+  // (the page is at the top of the window: what goes out over the row would be above the table)
+  await page.setContent(html)
+  const seen = await page.evaluate(() => {
+    const row = document.querySelector('tr')!.getBoundingClientRect()
+    const span = [...document.querySelectorAll('span')].find((x) => x.textContent!.startsWith('North'))!
+    const top = span.getBoundingClientRect().top
+    // what of it is seen: `overflow` and `clip-path` of what it is in
+    let clip = -Infinity
+    for (let el = span.parentElement; el && el.tagName !== 'TD'; el = el.parentElement) if (getComputedStyle(el).clipPath !== 'none') clip = Math.max(clip, el.getBoundingClientRect().top)
+    const td = [...document.querySelectorAll('td')].find((x) => x.textContent === 'Total sum')!
+    // (its fill is in the row's own order: nothing between them makes a layer of its own)
+    const layer = getComputedStyle(td).clipPath
+    return { past: top < row.top - 5, cut: Math.max(top, clip) >= row.top - 1, layer }
+  })
+  expect(seen).toEqual({ past: true, cut: true, layer: 'none' })
+}, 90000)

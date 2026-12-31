@@ -38,6 +38,11 @@ describe('px of a digit of the default font', () => {
       ['ＭＳ Ｐゴシック', { 11: 8 }],
     ]
     for (const [name, at] of known) for (const [pt, px] of Object.entries(at)) expect([name, pt, digitPx(name, Number(pt))]).toEqual([name, pt, px])
+    // one font under its two names, and one listed by the name of its alphabet
+    for (const [a, b] of [['Microsoft YaHei', '微软雅黑'], ['Meiryo', 'メイリオ'], ['Gulim', '굴림'], ['Yu Gothic Light', '游ゴシック Light'], ['Arial Cyr', 'Arial'], ['Times New Roman CE', 'Times New Roman'], ['Courier New (Hebrew)', 'Courier New']])
+      for (const pt of [9, 10, 11, 12, 14]) expect([a, pt, digitPx(a, pt)]).toEqual([a, pt, digitPx(b, pt)])
+    // no font is larger than Excel's largest, whatever a file says
+    expect(digitPx('Arial', 1e9)).toBe(digitPx('Arial', 409))
     // no name, no size, a font nobody knows: Calibri's
     expect([digitPx(undefined, undefined), digitPx('Nonesuch', 11), digitPx('', 0), digitPx('arial ', 10.5)]).toEqual([7, 7, 7, 8])
   })
