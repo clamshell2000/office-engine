@@ -116,6 +116,8 @@ export interface Shape {
   story?: Story
   /** the group it is in */
   parent?: Shape
+  /** what stands for it in a reader without shapes was read in its place */
+  result?: boolean
   /** of a `\do` drawing object: its `\dp…` words and the points of its line */
   dp?: { words: Map<string, number>; points: number[] }
   /** of a group in the line: the graphics of its shapes */

@@ -34,6 +34,8 @@ export const P = {
   pVertices: 0x0145,
   pSegmentInfo: 0x0146,
   adjustValue: 0x0147,
+  pGuides: 0x0156,
+  pInscribe: 0x0157,
   fillType: 0x0180,
   fillColor: 0x0181,
   fillOpacity: 0x0182,

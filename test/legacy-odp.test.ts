@@ -330,6 +330,40 @@ describe('OpenDocument presentation conversion', () => {
     expect(await part('ppt/slides/slide1.xml')).toContain('<p:grpSp>')
   })
 
+  test('outlines: lines over the fills, an open path without a fill, adjust values that are no numbers', async () => {
+    const at = 'svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="4cm"'
+    const custom = (geometry: string) => `<draw:custom-shape ${at}><draw:enhanced-geometry svg:viewBox="0 0 9 9" ${geometry}/></draw:custom-shape>`
+    const { slides, part } = await open(
+      fodp({
+        body: page(
+          custom('draw:type="non-primitive" draw:enhanced-path="M 0 0 L 9 9 F N M 0 0 L 9 0 9 9 Z S N"') +
+            `<draw:path ${at} svg:viewBox="0 0 9 9" svg:d="M 0 0 L 9 0 L 9 9"/><draw:path ${at} svg:viewBox="0 0 9 9" svg:d="M 0 0 L 9 0 L 9 9 Z"/>` +
+            custom('draw:type="round-rectangle" draw:modifiers="NaN"'),
+        ),
+      }),
+    )
+    const xml = (await part('ppt/slides/slide1.xml'))!
+    // (the line of the first path would be under the fill of the second)
+    expect(xml.match(/<a:path [^>]*>/g)!.slice(0, 2).map((p) => /fill|stroke/.exec(p)![0])).toEqual(['stroke', 'fill'])
+    expect(shapes(slides[0]).slice(1, 3).map((e) => e.fill!.t)).toEqual(['none', 'solid'])
+    expect(xml).toContain('prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 16667"/>')
+  })
+
+  test('a very large drawing: its shapes are rectangles once the presentation holds as many outlines as it can', async () => {
+    const at = 'svg:x="1cm" svg:y="1cm" svg:width="4cm" svg:height="4cm"'
+    const points = Array.from({ length: 50000 }, (_, i) => `${i % 1000},${(i * 7) % 1000}`).join(' ')
+    const big = `<draw:polygon ${at} svg:viewBox="0 0 1000 1000" draw:points="${points}"/>`
+    const { file } = await convertFlatOdf(new TextEncoder().encode(fodp({ body: page(big.repeat(6)) + page(big.repeat(6) + `<draw:regular-polygon ${at} draw:corners="5"/><draw:ellipse ${at}/>`) })))
+    const zip = await ZipArchive.open(new BlobSource(file))
+    const kinds = [...(await zip.text('ppt/slides/slide1.xml')).matchAll(/<a:(custGeom>|prstGeom prst="\w+")/g), ...(await zip.text('ppt/slides/slide2.xml')).matchAll(/<a:(custGeom>|prstGeom prst="\w+")/g)].map((m) => m[1])
+    expect(kinds).toHaveLength(14)
+    const drawn = kinds.indexOf('prstGeom prst="rect"')
+    expect(drawn).toBeGreaterThan(5)
+    expect(kinds.slice(0, drawn).every((k) => k === 'custGeom>')).toBe(true)
+    expect(kinds.slice(drawn, 12).every((k) => k === 'prstGeom prst="rect"')).toBe(true)
+    expect(kinds[13]).toBe('prstGeom prst="ellipse"')
+  })
+
   test('text turned within its custom shape (draw:text-rotate-angle), alone and with a turned or mirrored shape', async () => {
     const shape = (t: string, attrs: string, at = 'svg:x="1cm" svg:y="1cm"') =>
       `<draw:custom-shape draw:style-name="standard" svg:width="4cm" svg:height="2cm" ${at}><text:p>${t}</text:p><draw:enhanced-geometry svg:viewBox="0 0 21600 21600" draw:type="${attrs.includes('enhanced-path') ? 'non-primitive' : 'rectangle'}"${attrs}/></draw:custom-shape>`

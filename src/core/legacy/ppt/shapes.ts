@@ -411,14 +411,14 @@ export class DrawingWriter {
     const hasText = /<a:(r|fld)[ >]/.test(body)
 
     const fill = s.spt >= 136 && s.spt <= 175 && wordArt && !(block && block.text.length) ? undefined : await this.fill(p)
-    const geom = geomXml(s.spt, p, f.w, f.h, !!fill)
+    const geom = () => geomXml(s.spt, p, f.w, f.h, !!fill, this.c.doc.outlines)
     // WordArt: the fill and line color the letters, not the frame
     const glyphs = !!wordArt && !(block && block.text.length)
     const ln = glyphs ? undefined : this.line(p)
     const line = isLineType(s.spt) && !hasText
     if (line) {
       if (!ln) return ''
-      return `<p:cxnSp>${this.nv('CxnSp', s, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${frameXml(f)}${geom}${ln}${this.shadow(p)}</p:spPr></p:cxnSp>`
+      return `<p:cxnSp>${this.nv('CxnSp', s, 'Connector', '<p:cNvCxnSpPr/>')}<p:spPr>${frameXml(f)}${geom()}${ln}${this.shadow(p)}</p:spPr></p:cxnSp>`
     }
     if (!ph && !hasText && !fill && !ln) return ''
     const art = glyphs ? warpXml(s.spt, p, f.w, f.h) : ''
@@ -427,7 +427,7 @@ export class DrawingWriter {
     const locks = ph ? '<p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>' : `<p:cNvSpPr${hasText && !fill && !ln ? ' txBox="1"' : ''}/>`
     const kind = ph ? 'Placeholder' : hasText ? 'TextBox' : 'Shape'
     return (
-      `<p:sp>${this.nv('Sp', s, kind, locks, nvPr)}<p:spPr>${frameXml(f)}${geom}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr>` +
+      `<p:sp>${this.nv('Sp', s, kind, locks, nvPr)}<p:spPr>${frameXml(f)}${geom()}${fill ?? '<a:noFill/>'}${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr>` +
       `${txBody}</p:sp>`
     )
   }

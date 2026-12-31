@@ -492,6 +492,7 @@ export function drawingObject(r: RtfReader) {
     const k = r.shapes.lastIndexOf(sh)
     if (k >= 0) r.shapes.length = k
     if (drawingProps(sh)) shapeEnd(r, sh)
+    else r.lostShapes = true
   }
 }
 
@@ -555,6 +556,10 @@ export function shapeText(r: RtfReader) {
 /** \shprslt: what a reader without shapes shows, skipped when the shape is shown */
 export function shapeResult(r: RtfReader) {
   const sh = r.shapes[r.shapes.length - 1]
-  if (sh && shows(sh)) r.skip()
-  else r.st.dest = D_STORY
+  if (sh && shows(sh)) {
+    r.skip()
+    return
+  }
+  if (sh) sh.result = true
+  r.st.dest = D_STORY
 }

@@ -11,6 +11,7 @@ import { escAttr, escText } from '../../raw'
 import { changeCase, child, children, columnsOf, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
 import { type NoteProps, noteProps, rubyRun } from '../word'
+import { OdpStyles } from './odp-style'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
 import { numFmt } from './number-kinds'
@@ -143,6 +144,7 @@ const safeUri = (href: string) => href.trim().replace(/[\s"<>\\^`{|}]/g, (c) => 
 export class OdtConverter implements DrawHost, TableHost {
   private st: OdfPackage['styles']
   readonly sty: OdtStyles
+  readonly graphics: OdpStyles
 
   private docPart = new Part('word/document.xml')
   part = this.docPart
@@ -223,6 +225,7 @@ export class OdtConverter implements DrawHost, TableHost {
   ) {
     this.st = pkg.styles
     this.sty = new OdtStyles(pkg)
+    this.graphics = new OdpStyles(pkg)
     for (const c of children(child(pkg.stylesRoot, 'office:styles'), 'text:notes-configuration')) {
       const cls = c.attrs['text:note-class'] === 'endnote' ? 'endnote' : 'footnote'
       this.noteConf[cls] = c.attrs
@@ -1164,6 +1167,7 @@ export class OdtConverter implements DrawHost, TableHost {
       for (const k of n.kids) if (typeof k !== 'string') k.name === 'draw:image' ? found.push(k) : k.name === 'draw:object' ? objects.push(k) : k.kids.length && walk(k)
     }
     for (const root of new Set([this.pkg.content, this.pkg.stylesRoot])) if (root) walk(root)
+    found.push(...this.graphics.fillImages.values())
     {
       for (const im of found) {
         const href = im.attrs['xlink:href']

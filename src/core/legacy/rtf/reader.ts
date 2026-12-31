@@ -5,6 +5,7 @@
 import type { DocProps } from '../props'
 import { Part } from '../../ooxml'
 import { escAttr } from '../../raw'
+import { outlineRoom } from '../art/path'
 import { charsetCp, CP_SYMBOL, fontOfSet, isLeadByte, knownCp, namedAlphabet, trailsAscii } from './codepage'
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
@@ -71,6 +72,8 @@ export class RtfReader {
   readonly styles: RtfStyles
   readonly num: Numbering
   readonly media = new Media()
+  /** what is left for the outlines of its shapes */
+  readonly outlines = outlineRoom()
   ansi = 1252
   readonly docPart = new Part('word/document.xml')
   readonly notePart = new Part('word/footnotes.xml')
@@ -161,6 +164,8 @@ export class RtfReader {
   /** text watermarks written, and the parts that have their shape type */
   watermarks = 0
   readonly typedParts = new Set<object>()
+  /** a drawing was left out, and nothing stands in its place */
+  lostShapes = false
   sn?: string
   sv?: string
   /** the last \shppict gave a picture: its \nonshppict is skipped */
