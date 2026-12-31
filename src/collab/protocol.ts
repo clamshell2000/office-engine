@@ -369,8 +369,11 @@
  * - 144: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
+ * - 145: the sheet that a chart sheet of an .xls file opens as is a whole one: a copy of before has it without its
+ *   beginning, and once something is typed in it can neither save the workbook nor copy the sheet (each copy converts
+ *   the upload itself)
  */
-export const OPS_REV = 144
+export const OPS_REV = 145
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

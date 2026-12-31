@@ -4,6 +4,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import type { SheetDrawing } from '../src/core/xlsx/drawings'
 import { ZipArchive } from '../src/core/zip'
+import { packageProblems, unzipBlob } from './package-closed'
 import { BOF, cat, chars, colInfo, EOF, f64, label, number, ptg, rec, str16, u16, u32, u8, xlsFile, type BookSpec, type Bytes } from './xls-builder'
 
 // ---- records of a chart ([MS-XLS] 2.4) ----
@@ -461,6 +462,31 @@ describe('xls: charts', () => {
     await engine.open(new Blob([bytes]), { name: 'book.xls' })
     const [d] = (await engine.call('xlsx.drawings', [1])) as SheetDrawing[]
     expect(d.model?.groups[0].series[0].values).toEqual([20, 30, 40])
+  })
+
+  test('a workbook with chart sheets is saved whole, also after its sheets changed (#1547)', async () => {
+    const plot = (name: string, state = 0) => ({ name, state, type: 2, records: [cat(nest(rec(0x1002, new Array(16).fill(0)), series(EAST), axes(0, catAxis(), valAxis(), group(bar()))))] })
+    // first, between the other sheets, hidden and last; a macro sheet, and a module, which has no cells
+    const module = { name: 'Module1', type: 6, records: [] }
+    const extra = [LINKS[0], rec(0x0017, u16(1), u16(0), u16(1), u16(1))]
+    const bytes = xlsFile({ extra, sheets: [plot('Plot'), { name: 'Data 1', records: CELLS }, plot('Hidden', 1), { name: 'Macro1', type: 1, records: [label(0, 0, 'Go')] }, module, plot('Last')] })
+    const saved = async (...ops: [string, ...unknown[]][]) => {
+      const engine = new Engine(() => {})
+      await engine.open(new Blob([bytes]), { name: 'book.xls' })
+      for (const [name, ...args] of ops) await engine.call(name as 'xlsx.bookOp', args as never)
+      const z = await unzipBlob((await engine.call('save', [])) as Blob)
+      expect(packageProblems(z)).toEqual([])
+      return z
+    }
+    const sheetsOf = (z: Record<string, Uint8Array>) => Object.keys(z).filter((p) => p.startsWith('xl/worksheets/sheet')).map((p) => new TextDecoder().decode(z[p]))
+    const opened = sheetsOf(await saved())
+    expect(opened).toHaveLength(6)
+    for (const xml of opened) expect(xml).toMatch(/^<\?xml [^>]*>\s*<worksheet [^>]*>.*<\/worksheet>$/s)
+    expect(opened.filter((xml) => xml.includes('<sheetData/><drawing r:id="rId1"/></worksheet>'))).toHaveLength(3)
+    // what is typed beside the chart is saved, and so is a copy of the sheet with it
+    const typed = await saved(['xlsx.set', 0, [{ r: 40, c: 1, input: 'typed' }]], ['xlsx.bookOp', { op: 'duplicate', index: 0 }])
+    expect(sheetsOf(typed).filter((xml) => /<c r="B41"/.test(xml) && xml.includes('<drawing '))).toHaveLength(2)
+    await saved(['xlsx.bookOp', { op: 'rename', index: 5, name: 'End' }], ['xlsx.bookOp', { op: 'move', from: 5, to: 0 }], ['xlsx.bookOp', { op: 'delete', index: 1 }])
   })
 
   test('places: hidden columns and tall rows, how the chart moves, a shape in a CONTINUE record', async () => {

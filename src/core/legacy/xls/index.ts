@@ -409,9 +409,9 @@ class XlsBook {
       // a chart sheet: a sheet with its chart alone, at its size
       if (s.type === 2 && at >= 0) {
         drawings.set(k, { xml: chartSheetDrawingXml(chartSheetSize(this.data, at)), charts: [chartOrBox(at, k)] })
-        return { xml: [XML_HEAD, `<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData/></worksheet>`], links: [], notes: [], selected: false, zeros: [] }
+        return { xml: [XML_HEAD, `<worksheet ${NS}><sheetViews><sheetView showGridLines="0" workbookViewId="0"/></sheetViews><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
       }
-      if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/></worksheet>`], links: [], notes: [], selected: false, zeros: [] }
+      if ((s.type !== 0 && s.type !== 1) || at < 0) return { xml: [XML_HEAD, `<worksheet ${NS}><sheetData/>`, '</worksheet>'], links: [], notes: [], selected: false, zeros: [] }
       const model = readSheet(env, this.data, at)
       const charts: string[] = []
       const anchors: Anchor[] = []
