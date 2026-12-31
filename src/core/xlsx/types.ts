@@ -582,8 +582,8 @@ export type Relocation =
   | { kind: 'shift'; sheet: string; axis: 'row' | 'col'; at: number; n: number; rows?: number }
   /** the rows of `range` in another order */
   | { kind: 'sort'; sheet: string; range: Range }
-  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to` */
-  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number }
+  /** the cells of `range` cut and pasted `dr` rows and `dc` columns further, on sheet `to`; `over`: what was there is written over (see `MoveOp.over`), as it is by a paste and not by its Undo */
+  | { kind: 'move'; from: string; to: string; range: Range; dr: number; dc: number; over?: boolean }
   /** a sheet deleted; `order`: the names the sheets had, in the order of the tabs (3-D references of a pending cut follow them) */
   | { kind: 'drop'; sheet: string; order?: string[] }
 

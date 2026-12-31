@@ -44,6 +44,7 @@ import { ANY_NAME, columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSynt
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
+import { nameFrom, refsBack } from './formula'
 import { compare } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
@@ -5179,10 +5180,16 @@ export class XlsxEditor {
         ?.filter((o) => {
           // (the columns it renamed may have renamed what the formula names, too)
           const now = this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? ''
-          const left = which === 'prev' ? o.next : o.prev
-          return now === left || (!!ch.renamed?.length && now === columnRenamer(ch.renamed)(left))
+          const [left, to] = which === 'prev' ? [o.next, o.prev] : [o.prev, o.next]
+          return now === left || (!!ch.renamed?.length && now === columnRenamer(ch.renamed)(left)) || (refsBack(now, left, to) ?? now) !== now
         })
-        .map((o) => ({ ...o, prev: this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? '', next: which === 'prev' ? o.prev : o.next })),
+        // (of several references, those somebody else's change has rewritten since stay as that left them)
+        .map((o) => {
+          const now = this.wb.sheetsData.get(o.sheet)?.formulas.get(o.key) ?? ''
+          const [left, to] = which === 'prev' ? [o.next, o.prev] : [o.prev, o.next]
+          const renamed = now !== left && !!ch.renamed?.length && now === columnRenamer(ch.renamed)(left)
+          return { ...o, prev: now, next: (renamed ? undefined : refsBack(now, left, to)) ?? to }
+        }),
       // (the cells as they are formatted now, given the format of then)
       restyle: looks,
       filtered: ch.filtered,
@@ -6869,7 +6876,7 @@ export class XlsxEditor {
     const ownOf = (x: typeof src) => (x && x.path !== this.wb.sheets[sheet].path ? this.wb.localNames(this.wb.sheets.indexOf(x), op.moved ? undefined : sheet) : undefined)
     const own = ownOf(home)
     const named = (f: string) => (own ? nameSheets(f, home!.name, own) : f)
-    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc } : undefined
+    const move: MoveOp | undefined = op.moved && src ? { from: src.name, to: here, ...this.movedBlock(this.wb.sheets.indexOf(src), op, block), dr, dc, over: true } : undefined
     const styles = this.wb.styles.xfs.length
     // formats given as content are this workbook's entries for them (the index they have here, not the copy's)
     const given = op.styles
@@ -7027,7 +7034,7 @@ export class XlsxEditor {
     Object.assign(ch, { ...(rules && { rules }), ...(parts && { parts }), ...(book && { book }), ...(ref && { ref }), ...(cm && { cm }), ...(tables && { tables }), ...(hosted && { hosted }) })
     await this.relink(sheet, ch, links)
     if (move && h && w && (move.dr || move.dc || move.from !== move.to)) {
-      res.relocated = ch.moved = { kind: 'move', from: src!.path, to: this.wb.sheets[sheet].path, range: { r0: move.r0, c0: move.c0, r1: move.r1, c1: move.c1 }, dr: move.dr, dc: move.dc }
+      res.relocated = ch.moved = { kind: 'move', from: src!.path, to: this.wb.sheets[sheet].path, range: { r0: move.r0, c0: move.c0, r1: move.r1, c1: move.c1 }, dr: move.dr, dc: move.dc, over: true }
     }
     if (others.length) ch.others = others
     if (others.length || book) res.recalc = this.recalcAll()
@@ -8968,34 +8975,82 @@ export function standingCells(cells: XRec['cells']): XRec['cells'] {
 }
 
 /**
+ * What a rule says, whatever cells it is on: `attrs`, and its formulas as they read from cell A1. (A relative formula is
+ * read from its rule's first cell: the same text on other cells is another rule.)
+ */
+const ruleSays = (v: DataValidation, attrs: string) => JSON.stringify([attrs, ...[v.f1, v.f2].map((f) => (f === undefined ? null : nameFrom(f, v.ranges[0].r0, v.ranges[0].c0)))])
+
+/** the formulas of `v` as they are written for the first cell of another rule, `like` */
+const formulasFor = (v: DataValidation, like: DataValidation) => {
+  const [dr, dc] = [like.ranges[0].r0 - v.ranges[0].r0, like.ranges[0].c0 - v.ranges[0].c0]
+  return [v.f1, v.f2].map((f) => f && translateFormula(f, dr, dc))
+}
+
+/**
+ * `left` and `to` of `restoreRules`, with the rules somebody else's change has rewritten or moved since as that made
+ * them: a rule of `now` that says the same as one of `left` but for its references is that one, on whatever cells it is.
+ */
+function rewrittenSince(now: DataValidation[], left: DataValidation[], to: DataValidation[], what: (v: DataValidation) => string): [DataValidation[], DataValidation[]] {
+  const attrs = new Map<DataValidation, string>()
+  for (const v of [...now, ...left, ...to]) if (!attrs.has(v)) attrs.set(v, what(v))
+  const says = (v: DataValidation) => ruleSays(v, attrs.get(v)!)
+  const minus = (a: Range[], b: Range[]) => b.reduce((rest, g) => withoutRange(rest, g), [{ ranges: a, a: {} }] as DataValidation[]).flatMap((v) => v.ranges)
+  const known = new Set(left.map(says))
+  const here = new Map<string, DataValidation[]>()
+  for (const v of now) here.set(says(v), [...(here.get(says(v)) ?? []), v])
+  const others = now.filter((v) => !known.has(says(v)))
+  const [was, will]: (DataValidation | undefined)[][] = [[...left], [...to]]
+  const taken = new Set<DataValidation>()
+  left.forEach((l, i) => {
+    const alike = (v: DataValidation) => attrs.get(v) === attrs.get(l)
+    // (the rule the change made of it, or made it of: the one at its place, else the first like it)
+    const t = to.length === left.length && alike(to[i]) ? i : to.findIndex((v, k) => will[k] === v && alike(v))
+    if (t < 0 || will[t] !== to[t]) return
+    const [f, g] = [formulasFor(l, l), formulasFor(to[t], l)]
+    const back = (n: DataValidation) => formulasFor(n, l).map((x, k) => (x === undefined || f[k] === undefined || g[k] === undefined ? (x === f[k] ? g[k] : null) : (refsBack(x, f[k], g[k]) ?? null)))
+    const same = here.get(says(l))
+    // (as the change left it: nothing to look for)
+    if (same && (same.length > 1 || (!minus(same[0].ranges, l.ranges).length && !minus(l.ranges, same[0].ranges).length))) return
+    const touch = (n: DataValidation) => n.ranges.some((a) => l.ranges.some((b) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0))
+    const like = same ?? others.filter((n) => !taken.has(n) && alike(n))
+    // (on cells it was on, or moved off them as a whole: the only one like it)
+    const n = same?.[0] ?? like.find((n) => (like.length === 1 || touch(n)) && !back(n).includes(null))
+    if (!n) return
+    taken.add(n)
+    const [f1, f2] = back(n)
+    // (cells it comes back to: not where somebody has taken it off cells since, see `restoreRules`)
+    const rest = minus(n.ranges, minus(l.ranges, to[t].ranges))
+    const ranges = minus(l.ranges, n.ranges).length ? rest : [...rest, ...minus(to[t].ranges, rest)]
+    was[i] = n
+    if (!ranges.length) will[t] = undefined
+    else {
+      const v: DataValidation = { ...l, ...(f1 != null ? { f1 } : {}), ...(f2 != null ? { f2 } : {}) }
+      const next = { ...v, ranges }
+      const [a, b] = formulasFor(v, next)
+      will[t] = { ...next, ...(a !== undefined ? { f1: a } : {}), ...(b !== undefined ? { f2: b } : {}) }
+    }
+  })
+  return taken.size ? [was.filter((v) => v !== undefined), will.filter((v) => v !== undefined)] : [left, to]
+}
+
+/**
  * The rules after a change that moved some (`left`: as it left them) is taken back or made again (`to`), where the
  * rules are `now`: as they were when nobody changed them since. Else, cell by cell: the cells whose rules the change
  * changed get theirs back where they are still as it left them, the rest stays as it is. A rule somebody has taken off
  * cells since (removed, replaced, moved by a sort) is given to no cell again: it could not be told from one they took
- * off the cells it is to come back to, which had none by then.
+ * off the cells it is to come back to, which had none by then. A rule of which somebody's change has rewritten a
+ * reference since is the same rule: its other references go back.
  */
 function restoreRules(now: DataValidation[], left: DataValidation[], to: DataValidation[]): DataValidation[] {
   const what = (v: DataValidation) => JSON.stringify(Object.entries(v.a).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-  // (a relative formula is read from its rule's first cell: the same text on other cells is another rule unless it
-  // says the same from there)
-  const rules: DataValidation[] = []
-  // (looked for among those with the same attributes only)
-  const alike = new Map<string, number[]>()
-  const same = (a: DataValidation, b: DataValidation) => {
-    const [dr, dc] = [b.ranges[0].r0 - a.ranges[0].r0, b.ranges[0].c0 - a.ranges[0].c0]
-    const at = (f: string | undefined) => f && translateFormula(f, dr, dc)
-    return at(a.f1) === b.f1 && at(a.f2) === b.f2
-  }
+  ;[left, to] = rewrittenSince(now, left, to, what)
+  const known = new Map<string, number>()
   const byRule = (list: DataValidation[]) => {
     const out = new Map<number, DataValidation>()
     for (const v of list) {
-      const attrs = what(v)
-      const found = alike.get(attrs) ?? []
-      let k = found.find((i) => same(rules[i], v))
-      if (k === undefined) {
-        k = rules.push(v) - 1
-        alike.set(attrs, [...found, k])
-      }
+      const says = ruleSays(v, what(v))
+      let k = known.get(says)
+      if (k === undefined) known.set(says, (k = known.size))
       const had = out.get(k)
       out.set(k, had ? { ...had, ranges: [...had.ranges, ...v.ranges] } : v)
     }

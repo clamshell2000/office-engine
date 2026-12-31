@@ -4,6 +4,7 @@ export type { CellInfo, CellProvider, CellRef, ErrorCode, EvalContext, PivotInfo
 export { FormulaSyntaxError } from './lexer'
 export { movedBy, parseFormula } from './parser'
 export type { Ast, BinOp, Callable } from './parser'
+export { refsBack, sharedEnds } from './back'
 export type { RefAddr } from './refs'
 export { colIndex, colName, quoteSheet } from './refs'
 export { dateOrderOpen, evaluate, evaluateArray, evaluateDynamic, evaluateFormula, evaluateRange } from './evaluate'
