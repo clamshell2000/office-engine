@@ -900,7 +900,7 @@ describe('names beside a plot placed by hand (#1725)', () => {
   const names = async (where: string, o: { extra?: string; legend?: string; right?: boolean; cats?: string } = {}) => {
     const right = o.right ? '<c:crosses val="max"/>' : ''
     const svg = await draw(chart(where + bar(ser(0, 'Income', [2300, 820, 750], { cats: o.cats ?? str(NAMES) }), { dir: 'bar' }) + axis('catAx', 1, 2, 'l', (o.extra ?? '') + right) + axis('valAx', 2, 1, 'b'), { legend: o.legend }), 480, 320)
-    const all = [...svg.matchAll(/<text x="([-\d.]+)" y="[-\d.]+"[^>]*font-size="([\d.]+)"[^>]*text-anchor="(end|start)"[^>]*>([^<]*)<\/text>/g)].map((m) => ({ x: Number(m[1]), text: m[4], wide: textWidth(m[4], Number(m[2])), anchor: m[3] }))
+    const all = [...svg.matchAll(/<text x="([-\d.]+)" y="([-\d.]+)"[^>]*font-size="([\d.]+)"[^>]*text-anchor="(end|start)"[^>]*>([^<]*)<\/text>/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]), text: m[5], wide: textWidth(m[5], Number(m[3])), anchor: m[4] }))
     return all.filter((t) => /[A-Za-z]/.test(t.text) && t.text !== 'Income')
   }
   const lefts = (l: Awaited<ReturnType<typeof names>>) => Math.min(...l.map((t) => t.x - t.wide))
@@ -916,9 +916,20 @@ describe('names beside a plot placed by hand (#1725)', () => {
 
   test('the title of the axis, a legend at the left and outer names keep their place', async () => {
     expect(lefts(await names(layout(0.3), { extra: title }))).toBeGreaterThan(24)
-    expect(lefts(await names(layout(0.4), { legend: 'l' }))).toBeGreaterThan(60)
     const outer = `<c:multiLvlStrRef><c:multiLvlStrCache><c:ptCount val="3"/><c:lvl>${NAMES.map((n, i) => `<c:pt idx="${i}"><c:v>${n}</c:v></c:pt>`).join('')}</c:lvl><c:lvl><c:pt idx="0"><c:v>All</c:v></c:pt></c:lvl></c:multiLvlStrCache></c:multiLvlStrRef>`
     expect(lefts(await names(layout(0.35), { cats: outer }))).toBeGreaterThan(20)
+  })
+
+  test('a legend at the left takes room from the names at its height alone', async () => {
+    const long = str(['Sales of items and other goods', 'Rent of rooms and other goods', 'Sales of items and other goods'])
+    const got = await names(layout(0.5), { legend: 'l', cats: long })
+    const at = (from: number, to: number) => lefts(got.filter((t) => t.y > from && t.y < to))
+    // (the legend, one line in the middle, ends at about 70)
+    expect(at(110, 210)).toBeGreaterThan(70)
+    expect([at(0, 110), at(210, 320)].every((x) => x > 0 && x < 70)).toBe(true)
+    // a legend that a narrow chart puts over the axis is no end of the room: that is the edge
+    const right = await names(layout(0.2, 0.7), { legend: 'r', right: true })
+    expect(right.every((t) => t.x + Math.min(t.wide, 24) <= 480)).toBe(true)
   })
 
   test('at the right too; a plot not placed is as before', async () => {
