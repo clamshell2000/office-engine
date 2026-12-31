@@ -48,6 +48,14 @@ const red = (a: Partial<Anchor>) => floatShape({ w: 3, h: 2, ...a }, 'rect', 'FF
 const blue = (a: Partial<Anchor>) => floatShape({ w: 3, h: 2, x: 1, y: 1, ...a }, 'rect', '0000FF')
 const vml = (style: string) => `<w:r><w:pict><v:rect style="position:absolute;margin-left:0;margin-top:0;width:80pt;height:60pt;${style}" fillcolor="green"/></w:pict></w:r>`
 
+/** a document with this header and footer */
+const edges = (header: string, footer: string): DocxParts => ({
+  files: { 'word/header1.xml': wordPart('hdr', header), 'word/footer1.xml': wordPart('ftr', footer) },
+  rels: ['header', 'footer'].map((k) => `<Relationship Id="r${k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${k}" Target="${k}1.xml"/>`).join(''),
+  types: ['header', 'footer'].map((k) => `<Override PartName="/word/${k}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join(''),
+  sectPr: '<w:headerReference w:type="default" r:id="rheader"/><w:footerReference w:type="default" r:id="rfooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>',
+})
+
 describe('which float is over which', () => {
   const both = async (a: Partial<Anchor>, b: Partial<Anchor>) => order((await layout(p(red(a) + blue(b))))[0].items)
 
@@ -84,14 +92,41 @@ describe('which float is over which', () => {
   })
 
   test('those of the header and the footer are one pile, and with the text there under all of the body', async () => {
-    const parts: DocxParts = {
-      files: { 'word/header1.xml': wordPart('hdr', p(red({ z: 100, vRel: 'page' }) + '<w:r><w:t>head</w:t></w:r>')), 'word/footer1.xml': wordPart('ftr', p(floatShape({ w: 3, h: 2, vRel: 'page', z: 50 }, 'rect', '008000'))) },
-      rels: ['header', 'footer'].map((k) => `<Relationship Id="r${k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${k}" Target="${k}1.xml"/>`).join(''),
-      types: ['header', 'footer'].map((k) => `<Override PartName="/word/${k}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join(''),
-      sectPr: '<w:headerReference w:type="default" r:id="rheader"/><w:footerReference w:type="default" r:id="rfooter"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>',
-    }
+    const parts = edges(p(red({ z: 100, vRel: 'page' }) + '<w:r><w:t>head</w:t></w:r>'), p(floatShape({ w: 3, h: 2, vRel: 'page', z: 50 }, 'rect', '008000')))
     const [page] = await layout(p(blue({ z: 1, behind: true }) + '<w:r><w:t>text</w:t></w:r>'), parts)
     expect(order(page.items)).toEqual(['head', 'green', 'red', 'blue', 'text'])
+  })
+
+  describe('in a header or footer, whose text does not go round them', () => {
+    const SQUARE = '<wp:wrapSquare wrapText="bothSides"/>'
+    const text = (t: string) => `<w:r><w:t>${t}</w:t></w:r>`
+    const shaded = (runs: string) => `<w:p><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="008000"/></w:pPr>${runs}</w:p>`
+    const cell = (content: string, tcPr = '') => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/>${tcPr}</w:tcPr>${content}</w:tc></w:tr></w:tbl>`
+    const of = async (header: string, footer = p('')) => order((await layout(para('body'), edges(header, footer)))[0].items)
+
+    test('one that text goes round is under the text and over its shading', async () => {
+      for (const wrap of [SQUARE, '<wp:wrapTopAndBottom/>']) {
+        const one = shaded(red({ wrap }) + text('edge'))
+        expect(await of(one)).toEqual(['green', 'red', 'edge', 'body'])
+        expect(await of(p(''), one)).toEqual(['green', 'red', 'edge', 'body'])
+      }
+      // of the paragraphs before and after it too, and in a cell, over what that is filled with
+      expect(await of(para('before') + p(red({ wrap: SQUARE, y: -1 })) + para('after'))).toEqual(['red', 'before', 'after', 'body'])
+      const fill = '<w:shd w:val="clear" w:color="auto" w:fill="008000"/>'
+      expect(await of(cell(p(red({ wrap: SQUARE }) + text('edge')), fill) + p(''))).toEqual(['green', 'red', 'edge', 'body'])
+      expect(await of(cell(cell(p(red({ wrap: SQUARE }) + text('edge')), fill) + p('')) + p(''))).toEqual(['green', 'red', 'edge', 'body'])
+    })
+
+    test('one in front of the text goes on covering it, but for one that is under such a float', async () => {
+      expect(await of(shaded(red({}) + text('edge')))).toEqual(['green', 'edge', 'red', 'body'])
+      const two = (a: Partial<Anchor>, b: Partial<Anchor>) => of(p(red(a) + blue(b) + text('edge')))
+      expect(await two({ z: 100, wrap: SQUARE }, { z: 300 })).toEqual(['red', 'edge', 'blue', 'body'])
+      expect(await two({ z: 300, wrap: SQUARE }, { z: 100 })).toEqual(['blue', 'red', 'edge', 'body'])
+      // (they do not touch: nothing says which of them is over the other)
+      expect(await two({ z: 300, wrap: SQUARE }, { z: 100, x: 8 })).toEqual(['red', 'edge', 'blue', 'body'])
+      // and one behind the text is under all of it, the shading too
+      expect(await of(shaded(red({ wrap: SQUARE, z: 1 }) + blue({ behind: true, z: 900 }) + text('edge')))).toEqual(['blue', 'green', 'red', 'edge', 'body'])
+    })
   })
 
   test('the highest place behind the text is still under the shading of a paragraph', () => {

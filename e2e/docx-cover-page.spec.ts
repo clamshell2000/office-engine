@@ -25,16 +25,17 @@ const A4 = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134
 const p = (run: string) => `<w:p>${run}</w:p>`
 const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`
 
-async function open(body: string, parts: DocxParts = {}, params: Record<string, string | number | boolean> = {}) {
+async function open(body: string, parts: DocxParts = {}, params: Record<string, string | number | boolean> = {}, tall = 1500) {
   const blob = await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Line Test" w:hAnsi="Line Test" w:cs="Line Test"/><w:sz w:val="22"/>', sectPr: A4, ...parts })
   const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
   const pages = await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Line Test', src: FONT }]), part: async (n) => (pkg.has(n) ? new Uint8Array(await (await pkg.blob(n)).arrayBuffer()) : null) })
   const bytes = Buffer.from(await blob.arrayBuffer())
   const v = await viewer(
     { src: 'gen/cover.docx', editable: true, fonts: JSON.stringify([{ family: 'Line Test', src: 'gen/line.ttf' }]), ...params },
-    { viewport: { width: 1500, height: 1500 }, setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : bytes, contentType: 'application/octet-stream' })) },
+    { viewport: { width: 1500, height: tall }, setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : bytes, contentType: 'application/octet-stream' })) },
   )
-  await v.page.waitForFunction((n) => document.querySelectorAll('.de-pages .de-page-inner').length >= n, pages.length)
+  // (the pages past the view are not drawn)
+  await v.page.waitForFunction((n) => document.querySelectorAll('.de-pages .de-page-inner').length >= n, Math.min(pages.length, Math.ceil(tall / 1420)))
   await v.page.waitForTimeout(400)
   return { v, pages }
 }
@@ -375,5 +376,101 @@ describe('boxes as high as their text', () => {
     const web = await v.ctx.newPage()
     await web.setContent(text)
     expect(await web.evaluate(() => document.querySelector('.de-flow-float')!.getBoundingClientRect().height)).toBeLessThan(40)
+  })
+})
+
+/** a part of the page's edge, with the one it is of: `header1.xml` or `footer1.xml` */
+const edgePart = (k: 'header' | 'footer', body: string): DocxParts => ({
+  files: { [`word/${k}1.xml`]: wordPart(k === 'header' ? 'hdr' : 'ftr', body) },
+  rels: `<Relationship Id="r${k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${k}" Target="${k}1.xml"/>`,
+  types: `<Override PartName="/word/${k}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`,
+  sectPr: `<w:${k}Reference w:type="default" r:id="r${k}"/>${A4}`,
+})
+const SQUARE = '<wp:wrapSquare wrapText="bothSides"/>'
+const ABOVE_BELOW = '<wp:wrapTopAndBottom/>'
+const shd = (color: string) => `<w:shd w:val="clear" w:color="auto" w:fill="${hex(color)}"/>`
+const shadedPara = (inner: string, color: string, extra = '') => `<w:p><w:pPr>${extra}${shd(color)}</w:pPr>${inner}</w:p>`
+const cellOf = (inner: string, w: number, more = '') => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${more}</w:tcPr>${inner}</w:tc>`
+const tableOf = (rows: string[], widths: number[]) => `<w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b, 0)}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rows.map((r) => `<w:tr>${r}</w:tr>`).join('')}</w:tbl>`
+
+describe('the text of a header or footer that does not go round its floats', () => {
+  const PALE = '147,196,250'
+  const [GREEN, SAND] = ['204,255,204', '255,229,153']
+  /** how many dark points the letters of each word have on screen */
+  async function ink(v: Viewer, words: string[]): Promise<number[]> {
+    const png = await v.page.locator('.de-pages .de-page').first().screenshot()
+    return v.page.evaluate(
+      async ([src, words]) => {
+        const page = document.querySelector('.de-page')!
+        const from = page.getBoundingClientRect()
+        const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${src}`)).blob())
+        const c = new OffscreenCanvas(img.width, img.height).getContext('2d')!
+        c.drawImage(img, 0, 0)
+        const k = img.width / from.width
+        return words.map((word) => {
+          const walk = document.createTreeWalker(page, NodeFilter.SHOW_TEXT)
+          let n = walk.nextNode()
+          while (n && !n.textContent!.includes(word)) n = walk.nextNode()
+          const range = document.createRange()
+          range.selectNodeContents(n!)
+          const b = range.getClientRects()[0]
+          const { data } = c.getImageData((b.left - from.left) * k, (b.top - from.top) * k, b.width * k, b.height * k)
+          let dark = 0
+          for (let i = 0; i < data.length; i += 4) if (data[i] + data[i + 1] + data[i + 2] < 150) dark++
+          return dark
+        })
+      },
+      [png.toString('base64'), words] as const,
+    )
+  }
+  const words = ['Example', 'Street', 'inner', 'beside', 'low']
+  /** (the outlines of the floats are beside the words) a shaded paragraph with a float and one after it; and a shaded cell with one in a row of a fixed height, which goes over the cell beside it */
+  const letterhead = (wrap?: string) =>
+    shadedPara(floatShape({ w: 4, h: 1.5, x: -0.3, y: -0.1, z: 300, wrap }, 'rect', hex(PALE)) + run('Example'), GREEN) +
+    shadedPara(run('Street'), GREEN, '<w:pBdr><w:left w:val="single" w:sz="4" w:space="0" w:color="FF0000"/></w:pBdr>') +
+    p(run('gap')) +
+    tableOf([`<w:trPr><w:trHeight w:val="600" w:hRule="exact"/></w:trPr>${cellOf(p(floatShape({ w: 5.3, h: 1.5, x: -0.3, y: -0.1, z: 300, wrap }, 'rect', hex(PALE)) + run('inner')), 2000, shd(SAND))}${cellOf(shadedPara(run('beside'), GREEN), 4000, shd(SAND))}`, `${cellOf(shadedPara(run('low'), GREEN), 2000, shd(SAND))}${cellOf(p(''), 4000)}`], [2000, 4000]) +
+    p('')
+
+  for (const [k, wrap] of [['header', SQUARE], ['footer', SQUARE], ['header', ABOVE_BELOW], ['header', undefined]] as const)
+    test(`${k}: ${wrap ? 'a float text goes round is under it all, over its shading' : 'one in front of the text covers it, as in Word'}${wrap === ABOVE_BELOW ? ', above and below too' : ''}`, async () => {
+      const { v, pages } = await open(p(run('text')), edgePart(k, letterhead(wrap)))
+      const seen = await ink(v, words)
+      if (wrap) for (const [i, n] of seen.entries()) expect({ word: words[i], shown: n > 40 }).toEqual({ word: words[i], shown: true })
+      // (in the cell of the PDF the words go round the float: its text is not covered there)
+      else expect(seen[0] + seen[1]).toBe(0)
+      // where there are no letters: the float, over the shading of its own paragraph, of the next one and of the cells
+      const at = await v.page.evaluate(() => {
+        const page = document.querySelector('.de-page')!.getBoundingClientRect()
+        const [a, b] = [...document.querySelectorAll('.de-hf .de-float')].map((e) => e.getBoundingClientRect())
+        const rows = [...document.querySelectorAll('.de-hf tr')].map((e) => e.getBoundingClientRect())
+        const px = (x: number, y: number) => [((x - page.left) / page.width) * 21, ((y - page.top) / page.width) * 21]
+        return [px(a.right - 8, a.top + 5), px(a.right - 8, a.bottom - 5), px(a.right + 30, a.top + 5), px(b.right - 8, rows[0].top + 6), px(b.right + 90, rows[0].top + 6)]
+      })
+      const spots = at.map(([x, y]): [number, number] => [x * PX, y * PX])
+      expect(await colors(v, spots)).toEqual([PALE, PALE, GREEN, PALE, GREEN])
+      expect(spots.slice(0, 3).map((s) => covering(pages[0].items, s))).toEqual([PALE, PALE, GREEN])
+      // in the PDF as well: what is drawn after the float is over it
+      const seq = pages[0].items.flatMap(function flat(i): string[] {
+        return i.t === 'group' ? i.items.flatMap(flat) : i.t === 'text' ? [i.text] : i.t === 'path' && i.fill?.t === 'color' && [i.fill.color.r, i.fill.color.g, i.fill.color.b].join() === PALE ? ['float'] : []
+      })
+      expect(seq.indexOf('Example') > seq.lastIndexOf('float')).toBe(!!wrap)
+      expect(seq.indexOf('Street') > seq.lastIndexOf('float')).toBe(!!wrap)
+      expect(v.errors).toEqual([])
+    })
+
+  test('what is over what of its floats stays as the file says', async () => {
+    const at = (x: number, z: number, color: string, wrap?: string) => floatShape({ w: 2, h: 1, hRel: 'page', x, vRel: 'page', y: x % 1 ? 1.6 : 1.1, z, wrap }, 'rect', hex(color))
+    // Text goes round the red ones. The first is over a blue one, which goes under the text with it; the second is under
+    // a blue one, which covers the text; and a blue one alone covers it
+    const floats = at(2, 5, BLUE) + at(3.5, 9, RED, SQUARE) + at(7, 5, RED, SQUARE) + at(8.5, 9, BLUE) + at(12, 1, BLUE)
+    const { v, pages } = await open(p(run('text')), edgePart('header', p(floats + '<w:r><w:tab/><w:tab/></w:r>' + run('word'))))
+    const points: [number, number][] = [[3.75, 1.85], [8.75, 1.85], [2.3, 1.3], [13, 1.3]].map(([x, y]) => [x * PX, y * PX])
+    const want = [RED, BLUE, BLUE, BLUE]
+    expect(points.map((s) => covering(pages[0].items, s))).toEqual(want)
+    expect(await colors(v, points)).toEqual(want)
+    const levels = await v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-hf .de-float')].map((e) => Number(e.style.zIndex) < Number(getComputedStyle(document.querySelector('.de-hf .de-p > [data-o]:not(.de-float)')!).zIndex)))
+    expect(levels).toEqual([true, true, true, false, false])
+    expect(v.errors).toEqual([])
   })
 })

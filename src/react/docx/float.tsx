@@ -5,7 +5,7 @@
  * whenever the page changes.
  */
 import { useRef, type CSSProperties, type ReactNode } from 'react'
-import { byCell, holdOnPage, levelOf, placeInCell, placeObject, PLACES } from '../../core/docx/layout/place'
+import { byCell, holdOnPage, levelOf, placeInCell, placeObject, PLACES, underText } from '../../core/docx/layout/place'
 import type { Float } from '../../core/docx/types'
 import { useIsoLayoutEffect } from '../common/hooks'
 import { isElement, sizeObserver } from '../common/dom'
@@ -18,16 +18,31 @@ type Place = () => (() => void) | undefined
 /** what places each float element, for one who cannot wait for it (see `placeFloats`) */
 const places = new WeakMap<Element, Place>()
 
-/** All are read before any is written: a read after a write lays the page out anew, once for each float. */
-function run(all: Iterable<Place>): boolean {
+/** where each float of a header or footer was put, for what it lies over */
+const stands = new WeakMap<Element, { fl: Float; x: number; y: number; w: number; h: number }>()
+
+/** where a float of a header or footer is drawn in that: those behind its text, the text's shading (0), what is under
+ * the text, the text itself (`PLACES`, see `.de-hf`), what covers it */
+const edgeLevel = (fl: Float, under: boolean) => levelOf(fl) + (fl.behind ? -PLACES - 1 : under ? 0 : PLACES)
+
+/**
+ * All of `root` are read before any is written: a read after a write lays the page out anew, once for each float. (Where
+ * the floats of a header stand says which of them are under its text.)
+ */
+function run(root: Element, all: Iterable<Place>): boolean {
   const writes = [...all].map((f) => f()).filter((w) => !!w)
   for (const write of writes) write()
+  for (const part of root.querySelectorAll('.de-hf')) {
+    const floats = [...part.querySelectorAll<HTMLElement>('.de-float')].flatMap((el) => (stands.has(el) ? [{ el, ...stands.get(el)! }] : []))
+    const under = underText(floats)
+    floats.forEach(({ el, fl }, i) => (el.style.zIndex = String(edgeLevel(fl, under[i]))))
+  }
   return writes.length > 0
 }
 
 /** places every float under `root` at once: for pages that are printed or written to a file */
 export function placeFloats(root: Element): void {
-  run([...root.querySelectorAll('.de-float')].flatMap((el) => places.get(el) ?? []))
+  run(root, [...root.querySelectorAll('.de-float')].flatMap((el) => places.get(el) ?? []))
 }
 
 /** what a page tells (it bubbles) when a float of it has been placed: what is drawn round it goes there too */
@@ -43,7 +58,7 @@ function watch(page: Element, el: Element, place: Place): () => void {
     let soon = false
     let due = 0
     const now = () => {
-      if (run(all)) page.dispatchEvent(new CustomEvent(PLACED, { bubbles: true }))
+      if (run(page, all)) page.dispatchEvent(new CustomEvent(PLACED, { bubbles: true }))
     }
     // (after the floats of this render have all come, before the browser paints)
     const first = () => {
@@ -128,6 +143,7 @@ export function FloatOnPage({ fl, w, h, grows, lean, edge, obj, label, className
           at = box
         }
       } else at = placeObject(fl, wide, tall, own ? own[0] : column[0], column[1], paraTop, s, s.even, lean)
+      if (edge) stands.set(el, { fl, ...at, w: wide, h: tall })
       // (whatever it is positioned in: moved from where it is now by what is missing)
       const now = el.getBoundingClientRect()
       const [left0, top0] = [parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0]
@@ -144,12 +160,12 @@ export function FloatOnPage({ fl, w, h, grows, lean, edge, obj, label, className
     places.set(el, place)
     return watch(page, el, place)
   })
-  // (those behind the text are under its shading too, the others over it, as in the PDF; those of a header or footer are
-  // under all of the body's also where it has no layer of its own, see `.de-hf`)
-  const z = levelOf(fl) - (edge && fl.behind ? PLACES + 1 : 0)
+  // (those behind the text are under its shading too, the others over it, as in the PDF)
+  const under = edge && !fl.behind && fl.wrap !== 'none'
+  const z = edge ? edgeLevel(fl, under) : levelOf(fl)
   const size: CSSProperties = { left: 0, top: 0, zIndex: z, ...(w ? { width: `${w}px` } : {}), ...(grows === 'text' ? {} : { [grows ? 'minHeight' : 'height']: `${h}px` }) }
   return (
-    <span {...obj} ref={host} className={className ? `de-float ${className}` : 'de-float'} data-behind={z < 0 ? '' : undefined} style={{ ...style, ...size }} {...(label ? { role: 'img', 'aria-label': label } : {})}>
+    <span {...obj} ref={host} className={className ? `de-float ${className}` : 'de-float'} data-behind={fl.behind ? '' : undefined} data-under={under ? '' : undefined} style={{ ...style, ...size }} {...(label ? { role: 'img', 'aria-label': label } : {})}>
       {children}
     </span>
   )

@@ -94,6 +94,25 @@ export const levelOf = (fl: Float): number => (fl.z ?? 1) - (fl.behind ? PLACES 
 /** what floats draw, in the order to draw it in; `level`: that of the float each is of (see `levelOf`) */
 export const stacked = <T>(items: readonly T[], level: ReadonlyMap<T, number>): T[] => [...items].sort((a, b) => level.get(a)! - level.get(b)!)
 
+/**
+ * Which floats of a header (or of a footer) are under its text, over its shading: the text does not go round them here,
+ * so one that it goes round in Word would else hide it. With each go those it lies over: what is over what stays as the
+ * file says. `all`: in the order of the text; the others not behind the text cover it, as in Word.
+ */
+export function underText(all: readonly (Box & { fl: Float })[]): boolean[] {
+  const under = all.map(({ fl }) => !fl.behind && fl.wrap !== 'none')
+  if (!under.includes(true)) return under
+  const over = all.flatMap(({ fl }, i) => (fl.behind ? [] : [i])).sort((a, b) => levelOf(all[b].fl) - levelOf(all[a].fl) || b - a)
+  over.forEach((i, k) => {
+    const a = all[i]
+    under[i] ||= over.slice(0, k).some((j) => {
+      const b = all[j]
+      return under[j] && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    })
+  })
+  return under
+}
+
 type Floating = Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }
 
 /**
@@ -108,7 +127,7 @@ export function takesNoRoom(x: Inline): x is Floating {
   return !x.rule && !!(x.w || x.h) && !!(x.diagram || x.wm || x.chart || x.label)
 }
 
-/** whether text goes round one that takes no room (not in a header or footer, where the PDF has it over the text) */
+/** whether text goes round one that takes no room (not in a header or footer, whose text stands over it: see `underText`) */
 export const wrapsText = (x: Inline): x is Floating => takesNoRoom(x) && x.fl.wrap !== 'none'
 
 /**
