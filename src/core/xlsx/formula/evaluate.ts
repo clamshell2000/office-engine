@@ -415,7 +415,7 @@ export class Evaluator implements Ev {
         if (v !== undefined) return v
         return def.omittedAsTrue?.includes(i) ? true : def.omittedAsNA?.includes(i) ? ERR.NA : null
       }), this, false)
-    }, FUNCTIONS[name].min, FUNCTIONS[name].max)
+    }, FUNCTIONS[name].min, FUNCTIONS[name].max, name)
   }
 
   /**
@@ -583,7 +583,7 @@ export class Evaluator implements Ev {
     if (a.sheet !== undefined && !this.hasSheet(a.sheet)) {
       const span = this.span(a.sheet)
       if (!span) return ERR.REF
-      return new UnionV(span.map((s) => new RangeV(s, a.r0, a.c0, a.r1, a.c1)))
+      return new UnionV(span.map((s) => new RangeV(s, a.r0, a.c0, a.r1, a.c1)), true)
     }
     // past Excel's last row only a sheet read from a large text file has such rows: no row there, no cell (a name, as in Excel)
     if (a.r1 > MAX_ROW && a.r1 >= (this.provider.bounds?.(a.sheet ?? this.sheet).rows ?? 0)) return ERR.NAME
