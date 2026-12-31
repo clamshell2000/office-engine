@@ -1003,6 +1003,8 @@ interface SeriesCtx {
   /** a bar chart of one series on a slide, and there the outline of an inverted bar */
   barOfSlide?: boolean
   invertLine?: string
+  /** the series read whose cells are all hidden, in a chart of visible cells only */
+  unseen: Set<ChartSeries>
 }
 
 /** a series read; undefined for one that is not shown */
@@ -1150,7 +1152,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
   const explosion = num(val(kid(ser, 'explosion')))
   if (explosion) values.forEach((_, k) => (points[k] = { explosion, ...points[k] }))
-  return {
+  const out: ChartSeries = {
     name,
     ...(given ? {} : { unnamed: true }),
     cats,
@@ -1176,6 +1178,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(trends.length ? { trends } : {}),
     ...(errors.length ? { errors } : {}),
   }
+  if (shownAt && hidden!.every(Boolean)) sc.unseen.add(out)
+  return out
 }
 
 /**
@@ -1383,6 +1387,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   let seriesIndex = 0
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former
   const listedAt = new Map<number, number>()
+  const unseen = new Set<ChartSeries>()
   const count = plot.c.reduce((a, g) => a + (GROUPS[g.n] ? kids(g, 'ser').length : 0), 0)
   if (count > MAX_SERIES) return null
   for (const g of plot.c) {
@@ -1398,7 +1403,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, unseen, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
@@ -1443,6 +1448,19 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     })
   }
   if (!groups.length || !groups.some((g) => g.series.length)) return null
+  // A series whose cells are all hidden is not in the chart, nor in its legend: the others have the room and the names
+  // of the categories. (Where that is every one of them, the chart stays as it is, without points.)
+  const all = groups.flatMap((g) => g.series)
+  const gone = all.some((s) => !unseen.has(s)) ? unseen : new Set<ChartSeries>()
+  if (gone.size) {
+    for (const g of groups) g.series = g.series.filter((s) => !gone.has(s))
+    groups.splice(0, groups.length, ...groups.filter((g) => g.series.length))
+    // (the legend lists the series, then the trend lines of them all; -1: not in it)
+    const kept = all.filter((s) => !gone.has(s))
+    for (const [at, to] of listedAt) listedAt.set(at, kept.indexOf(all[to]))
+    let n = kept.length
+    all.flatMap((s) => (s.trends ?? []).map(() => s)).forEach((s, k) => listedAt.set(all.length + k, gone.has(s) ? -1 : n++))
+  }
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
   for (const g of groups) {
@@ -1451,7 +1469,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   }
   // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
   // a chart of one series without a title element has that automatic title too unless it was deleted
-  const single = groups.length === 1 && groups[0].series.length === 1
+  // (one left of several has none: it would come and go with a column)
+  const single = all.length === 1
   const titleEl = kid(chart, 'title')
   const auto = (): ChartText => ({ text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size: fontSize * 1.4, bold: false, ...txLook(titleEl, ctx) })
   let title = titleEl ? (richText(titleEl, ctx, fontSize * 1.4, false) ?? (await referencedText(titleEl, ctx, src, fontSize * 1.4)) ?? auto()) : undefined
