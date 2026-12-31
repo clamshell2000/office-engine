@@ -2777,6 +2777,7 @@ export class DocxEditor implements RichHost<Paragraph> {
    */
   private replayGroup(parts: Entry[], from: Entry[], to: Entry[], one: () => void, back: () => void): Entry[] {
     const failed = new Set<string>()
+    const reviewed = new Map(this.gone)
     this.batched(() => {
       const made: { move?: string; entry: Entry }[] = []
       for (const part of parts) {
@@ -2804,6 +2805,8 @@ export class DocxEditor implements RichHost<Paragraph> {
         if (from.length > n) from.pop()
       }
     })
+    // (the marks of a move that failed were in the document for a moment only: it stays reviewed, see `backAgain`)
+    for (const name of failed) if (reviewed.has(name)) this.gone.set(name, reviewed.get(name)!)
     return parts.filter((x) => x.move === undefined || !failed.has(x.move))
   }
 
