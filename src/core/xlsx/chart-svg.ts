@@ -1473,6 +1473,23 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   }
 }
 
+/**
+ * Whether an area ends at an empty cell, straight down to the axis, as the file says of it (*Gaps*). In a stack an empty
+ * cell adds nothing to those above it, and the area goes on.
+ */
+export const gapsAt = (m: ChartModel, g: ChartGroup) => m.blanks === 'gap' && !isStacked(g)
+
+/** the first and last places of each run of values */
+export function stretches(values: (number | null)[]): [number, number][] {
+  const out: [number, number][] = []
+  values.forEach((v, k) => {
+    if (v === null) return
+    if (k && values[k - 1] !== null) out[out.length - 1][1] = k
+    else out.push([k, k])
+  })
+  return out
+}
+
 function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { base: number; plot: Box }) {
   const { valPos, catMid, base, plot } = geo
   let below: number[] | null = null
@@ -1493,11 +1510,17 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   for (const s of g.series) {
     const vals = isStacked(g) ? cumulative(g, s).map((v) => v ?? 0) : s.values.map((v) => v ?? 0)
     const at = ([v, k]: [number, number]) => [catMid(k), valPos(p, v)] as [number, number]
-    const top = joined(vals, geo.seq).map(at)
-    const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq).map(at).reverse()
+    const top = joined(vals, geo.seq)
+    const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq)
     const fill = fillPaint(svg, s.fill, s.look)
+    const paint: Paint = { fill, ...(s.line ? linePaint(s.line) : {}) }
     if (cut) svg.raw(`<g clip-path="url(#${clip})">`)
-    svg.poly([...top, ...floor], { fill, ...(s.line ? linePaint(s.line) : {}) })
+    for (const [from, to] of gapsAt(m, g) ? stretches(top.map(([, k]) => s.values[k] ?? null)) : [[0, top.length - 1]]) {
+      const outline = [...top.slice(from, to + 1).map(at), ...floor.slice(from, to + 1).map(at).reverse()]
+      // (one value between two empty cells has no width: a line shows it is there)
+      if (from === to && !s.line && fill !== 'none') svg.line(...outline[0], ...outline[1], { stroke: s.fill ?? fill, sw: 1 })
+      else svg.poly(outline, paint)
+    }
     if (cut) svg.raw('</g>')
     below = vals
     // a label at the top of each point's value

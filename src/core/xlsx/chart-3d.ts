@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { catLabels, cumulative, extent, fillPaint, gapsAt, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -506,14 +506,20 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       const tops = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => along(v ?? 0))
       const below = isStacked(g) && i > 0 ? cumulative(g, g.series[i - 1]).map((v) => along(v ?? 0)) : tops.map(() => base)
       const face = s.look ? fillPaint(svg, s.fill, s.look) : undefined
-      for (let k = 0; k + 1 < tops.length; k++) {
-        const c0 = catMid(k)
-        const c1 = catMid(k + 1)
-        const front = [P(c0, below[k], z0), P(c1, below[k + 1], z0), P(c1, tops[k + 1], z0), P(c0, tops[k], z0)]
+      // (an area ends at an empty cell, `gapsAt`)
+      const empty = (k: number) => gapsAt(m, g) && (s.values[k] ?? null) === null
+      const drawn = (k: number) => k >= 0 && k + 1 < tops.length && !empty(k) && !empty(k + 1)
+      const slab = (k: number, l: number, c0: number, c1: number) => {
+        const front = [P(c0, below[k], z0), P(c1, below[l], z0), P(c1, tops[l], z0), P(c0, tops[k], z0)]
         const back = front.map((p) => [p[0], p[1], z1] as V3)
         const center = mean([...front, ...back])
         // the faces between one stretch and the next lie inside the slab
-        solids.push({ faces: hexa(front, back, { left: k > 0, right: k + 2 < tops.length }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+        solids.push({ faces: hexa(front, back, { left: drawn(k - 1), right: drawn(l) }), center, fill: s.fill ?? 'none', ...(face ? { face } : {}), line: s.line, key: [-(r * rowDepth), i, -view.depth(center)] })
+      }
+      for (let k = 0; k < tops.length; k++) {
+        if (drawn(k)) slab(k, k + 1, catMid(k), catMid(k + 1))
+        // (one value between two empty cells: a sheet of it, as it has no width)
+        else if (gapsAt(m, g) && !empty(k) && !drawn(k - 1)) slab(k, k, catMid(k) - 0.5, catMid(k) + 0.5)
       }
     })
   } else if (surface) {
