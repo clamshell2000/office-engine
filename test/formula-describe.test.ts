@@ -248,10 +248,37 @@ describe('ranking and percentiles', () => {
     near(ev('QUARTILE.INC(A1:A11,2.9)', d), 40)
     expect(ev('QUARTILE.INC(A1:A11,5)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.INC(A1:A11,-1)', d)).toEqual(E('#NUM!'))
+    // (not cut to 0 first)
+    expect(ev('QUARTILE(A1:A11,-0.5)', d)).toEqual(E('#NUM!'))
+    expect(ev('AGGREGATE(17,6,A1:A11,-0.5)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.EXC(A1:A11,0)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.EXC(A1:A11,4)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE(A1:A2,1)', ['a', 'b'])).toEqual(E('#NUM!'))
     expect(ev('QUARTILE(A1:A3,"q")', [1, 2, 3])).toEqual(E('#VALUE!'))
+  })
+
+  test('SMALL and LARGE with a k that is not whole', () => {
+    const d = [5, 3, 9, 1, 7, 2, 8, 6, 4]
+    for (const [k, small, large] of [
+      ['1', 1, 9],
+      ['1.5', 1, 8],
+      ['2.5', 2, 7],
+      ['COUNT(A1:A9)/2', 4, 5],
+      ['8.999', 8, 1],
+      ['9', 9, 1],
+      // whole but for the rounding: 3.0000000000000004
+      ['0.1*3/0.1', 3, 7],
+      ['B1', 2, 7],
+      ['0.5', E('#NUM!'), E('#NUM!')],
+      ['0.999999', E('#NUM!'), E('#NUM!')],
+      ['0', E('#NUM!'), E('#NUM!')],
+      ['9.1', E('#NUM!'), E('#NUM!')],
+    ] as [string, Value, Value][]) {
+      const got = ['SMALL(A1:A9', 'AGGREGATE(15,6,A1:A9', 'LARGE(A1:A9', 'AGGREGATE(14,6,A1:A9'].map((f) => ev(`${f},${k})`, d, [2.5]))
+      expect([k, ...got]).toEqual([k, small, small, large, large])
+    }
+    expect(ev('SUM(SMALL(A1:A9,{1.5,2.5,3.5}))', d)).toBe(6)
+    expect(ev('SUM(LARGE(A1:A9,{1,2.5}))', d)).toBe(16)
   })
 
   test('PERCENTRANK.EXC', () => {

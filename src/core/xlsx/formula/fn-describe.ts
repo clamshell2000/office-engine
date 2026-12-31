@@ -110,8 +110,9 @@ const kArg = (a: Val[], ev: Ev) => num(ev.scalar(a[1]))
 
 function quartile(a: Val[], ev: Ev, exclusive: boolean): number {
   const xs = sortedNums(a[0], ev)
-  const q = Math.trunc(num(ev.scalar(a[1])))
-  if (q < 0 || q > 4) throw ERR.NUM
+  const k = num(ev.scalar(a[1]))
+  const q = Math.trunc(k)
+  if (k < 0 || q > 4) throw ERR.NUM
   return exclusive ? percentExc(xs, q / 4) : percentInc(xs, q / 4)
 }
 
