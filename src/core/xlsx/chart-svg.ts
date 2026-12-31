@@ -101,60 +101,108 @@ export function highest(xs: readonly number[]): number {
   return m
 }
 
+export interface ScaleOptions {
+  /** the ends and the step the file fixes */
+  min?: number
+  max?: number
+  major?: number
+  /** the most intervals there is room for */
+  ticks?: number
+  /**
+   * What is left past the values. `lines` (columns and areas too): half their spread on the side toward zero where they
+   * are close together far from it, and a twentieth past the others. `points` (a scatter chart, whose points are not
+   * read from a floor): a twentieth on both sides. `none`: as `lines`, with nothing past the largest value: a radar chart,
+   * 100 % stacks and 3D charts end on it. A number (bubbles): this share of what is in view on both sides, past zero too.
+   */
+  room?: 'lines' | 'points' | 'none' | number
+}
+
 /**
- * Excel's automatic bounds: zero kept in view unless the values sit close together far from it, 5 % of the span left
- * past the values, and the smallest step of 1, 2 or 5 × 10ⁿ that keeps the axis to `ticks` intervals (at most 10)
+ * A value axis as Excel lays it out: zero is in view unless the values are within a sixth of the one farthest from it,
+ * there is some room past them (`room`), and the step is the smallest of 1, 2 or 5 × 10ⁿ with which what is to be seen
+ * takes `ticks` intervals at most, ten at most. The ends left to Excel are on the steps, counted from an end that is fixed.
  */
-export function niceScale(lo: number, hi: number, opts: { min?: number; max?: number; major?: number; zero?: boolean; ticks?: number } = {}): Scale {
+export function niceScale(lo: number, hi: number, opts: ScaleOptions = {}): Scale {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) (lo = 0), (hi = 1)
   if (lo > hi) [lo, hi] = [hi, lo]
-  // bounds and a step that are not numbers, or fixed bounds the wrong way round (Excel keeps the minimum then)
-  opts = { ...opts }
-  if (opts.min !== undefined && !Number.isFinite(opts.min)) opts.min = undefined
-  if (opts.max !== undefined && !Number.isFinite(opts.max)) opts.max = undefined
-  if (opts.major !== undefined && !(Number.isFinite(opts.major) && opts.major > 0)) opts.major = undefined
-  if (opts.min !== undefined && opts.max !== undefined && opts.max <= opts.min) opts.max = undefined
-  if (opts.zero !== false) {
-    // values close together far from zero: the axis starts half their spread below them; values all alike keep zero
-    // in view, so bars of them have a height
-    if (lo > 0 && lo > (hi * 5) / 6 && lo !== hi) lo -= (hi - lo) / 2
-    else if (lo > 0) lo = 0
-    if (hi < 0 && hi < (lo * 5) / 6 && lo !== hi) hi += (hi - lo) / 2
-    else if (hi < 0) hi = 0
-  }
-  // room past the values, on the sides that are not zero: the largest value is not left on the top line
-  const span = hi - lo || Math.abs(hi) * 0.1 || 1
-  if (opts.max === undefined && hi !== 0) hi += span * 0.05
-  if (opts.min === undefined && lo !== 0) lo -= span * 0.05
-  if (opts.min !== undefined) lo = opts.min
-  if (opts.max !== undefined) hi = opts.max
-  // one bound fixed past all the values: the other one moves to give the axis a span
-  if (hi < lo) {
-    if (opts.max === undefined) hi = lo
-    else if (opts.min === undefined) lo = hi
+  // bounds and a step that are not numbers say nothing, nor does a maximum at the minimum
+  const given = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? v : undefined)
+  const fixedMin = given(opts.min)
+  let fixedMax = given(opts.max)
+  if (fixedMin !== undefined && fixedMax !== undefined && fixedMax <= fixedMin) fixedMax = undefined
+  const room = opts.room ?? 'lines'
+  // One end fixed past all the values: the axis goes from there to zero, or as far again away from it. Else a fixed end
+  // stands for the values it cuts off: they take no room at the other one.
+  const past = (end: number, away: number) => (end * away < 0 ? 0 : 2 * end)
+  const empty = fixedMin !== undefined ? fixedMax === undefined && hi <= fixedMin : fixedMax !== undefined && lo >= fixedMax
+  if (empty) (lo = fixedMin ?? past(fixedMax!, -1)), (hi = fixedMax ?? past(fixedMin!, 1))
+  else (lo = fixedMin ?? lo), (hi = fixedMax ?? hi)
+  if (!empty) {
+    // (values all alike keep zero in view, so bars of them have a height)
+    const close = lo !== hi && (lo > 0 ? lo >= (hi * 5) / 6 : hi < 0 && hi <= (lo * 5) / 6)
+    const free = { lo: fixedMin === undefined, hi: fixedMax === undefined }
+    if (typeof room === 'number') {
+      const from = close ? lo : Math.min(0, lo)
+      const to = close ? hi : Math.max(0, hi) || (lo === 0 ? 1 : 0)
+      const pad = (to - from) * room
+      if (free.lo) lo = Math.min(from, lo - pad)
+      if (free.hi) hi = Math.max(to, hi + pad)
+    } else {
+      const half = close && room !== 'points' ? (hi - lo) / 2 : 0
+      const floor = lo > 0 ? 'lo' : hi < 0 ? 'hi' : undefined // the side toward zero
+      if (floor === 'lo' && free.lo) lo = close ? lo - half : 0
+      if (floor === 'hi' && free.hi) hi = close ? hi + half : 0
+      const span = room === 'none' ? 0 : (hi - lo) * 0.05
+      if (free.hi && hi !== 0 && !(half && floor === 'hi')) hi += span
+      if (free.lo && lo !== 0 && !(half && floor === 'lo')) lo -= span
+    }
   }
   if (lo === hi) hi = lo === 0 ? 1 : lo + Math.abs(lo) * 0.1
   const most = Math.min(10, Math.max(1, Math.floor(opts.ticks ?? 6)))
-  let step = opts.major
-  if (!step || step <= 0) {
+  let step = given(opts.major) ?? 0
+  if (step <= 0) {
     const rough = (hi - lo) / most
     const mag = 10 ** Math.floor(Math.log10(rough))
-    step = ([1, 2, 5, 10].find((m) => m * mag >= rough * 0.995) ?? 10) * mag
+    step = ([1, 2, 5, 10].find((m) => m * mag >= rough * (1 - 1e-9)) ?? 10) * mag
   }
-  const min = opts.min ?? Math.floor(lo / step + 1e-9) * step
-  let max = opts.max ?? Math.ceil(hi / step - 1e-9) * step
+  const steps = Math.ceil((hi - lo) / step - 1e-9) * step
+  const min = fixedMin ?? (fixedMax !== undefined ? fixedMax - steps : Math.floor(lo / step + 1e-9) * step)
+  let max = fixedMax ?? (fixedMin !== undefined ? fixedMin + steps : Math.ceil(hi / step - 1e-9) * step)
   if (max <= min) max = min + step
   const ticks: number[] = []
   for (let k = 0, v = min; v <= max + step * 1e-6 && k < 200; k++, v = min + k * step) ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v)
   return { min, max, ticks }
 }
 
+/** the scale of a value axis over values from `lo` to `hi`, `len` px long up the side or `across` */
+export function axisScale(m: ChartModel, a: ChartAxis | undefined, [lo, hi]: [number, number], len: number, across: boolean, room: ScaleOptions['room']): Scale {
+  const { size } = textOf(m, a?.text)
+  const opts = { ...fixedOf(a), ticks: intervals(len, size, across), room }
+  const scale = niceScale(lo, hi, opts)
+  if (!across) return scale
+  // Long numbers need more room side by side. (Excel goes by the bare number, not by how it is written, nor by bold.)
+  const widest = highest(scale.ticks.map((v) => textWidth(String(Number(v.toPrecision(10))), size))) + size * 0.7
+  return niceScale(lo, hi, { ...opts, ticks: Math.min(opts.ticks, len / widest) })
+}
+
+/** what the file fixes of a value axis */
+const fixedOf = (a: ChartAxis | undefined): ScaleOptions => ({ min: a?.min, max: a?.max, major: a?.major })
+
+/** the room an axis has past the values of the groups on it */
+export function roomFor(on: ChartGroup[]): ScaleOptions['room'] {
+  // (by the size bubbles may have, whatever these have)
+  const bubbles = on.find((g) => g.type === 'bubble')
+  if (bubbles) return (bubbles.bubbleScale ?? 100) / 600
+  if (on.every((g) => g.type === 'scatter')) return 'points'
+  return on.every((g) => g.grouping === 'percentStacked') ? 'none' : 'lines'
+}
+
 /**
- * How many intervals an automatic value axis of `len` px may have, as Excel allows them: labels of `size` px about
- * 1.6 times their size apart up the side, a label's width or so apart along the bottom
+ * How many intervals an automatic value axis of `len` px may have, as Excel allows them: labels of `size` px a line
+ * apart up the side, a label's width or so apart along the bottom
  */
 export function intervals(len: number, size: number, across: boolean): number {
-  return Math.max(1, Math.floor(len / (across ? Math.max(40, size * 4.5) : size * 1.6)))
+  return across ? (len - size * 1.5) / (size * 3.75) : (len - 11) / (size * 1.22)
 }
 
 function logScale(lo: number, hi: number, base: number, opts: { min?: number; max?: number }): Scale {
@@ -168,8 +216,9 @@ function logScale(lo: number, hi: number, base: number, opts: { min?: number; ma
 
 /** a log axis over `values`: its bounds from the positive ones alone (a log axis has no place for zero or less) */
 function logFor(values: readonly (number | null)[], base: number, opts: { min?: number; max?: number }): Scale {
-  const pos = values.filter((v): v is number => v !== null && v > 0)
-  return logScale(pos.length ? lowest(pos) : 1, pos.length ? highest(pos) : base, base, opts)
+  // (one is always on it, as zero is on a linear one)
+  const pos = values.filter((v): v is number => v !== null && v > 0).concat(1)
+  return logScale(lowest(pos), highest(pos), base, opts)
 }
 
 /** a value a scale can place: anything on a linear one, only positive values on a log one */
@@ -638,19 +687,35 @@ export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [nu
     }
     return [lo, hi]
   }
-  // lines and scatter plot an empty cell as zero where the chart says so: the axis takes it in too
-  const zero = blanks === 'zero' && (g.type === 'line' || g.type === 'scatter')
-  const all = g.series.flatMap((s) => (isStacked(g) ? cumulative(g, s) : s.values)).map((v) => (v === null && zero ? 0 : v)).filter((v): v is number => v !== null)
-  if (!all.length) return [0, 1]
-  const lo = lowest(all)
-  const hi = highest(all)
-  return g.type === 'bubble' ? bubbleRoom(lo, hi) : [lo, hi]
+  // an empty cell is zero where the chart says so: the axis takes it in too (not in stock charts and bubbles, where
+  // nothing is drawn for one)
+  const filled = !isStacked(g) && blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble'
+  if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v) => v ?? 0) })) }
+  const all = g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
+  const known = all.filter((v): v is number => v !== null)
+  return known.length ? [lowest(known), highest(known)] : [0, 1]
 }
 
-/** bubbles reach past their centers: the axes leave them room, as Excel's do, without crossing zero for it */
-function bubbleRoom(lo: number, hi: number): [number, number] {
-  const pad = (hi - lo || Math.abs(hi) || 1) * 0.15
-  return [lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi <= 0 ? Math.min(0, hi + pad) : hi + pad]
+/** whether a series is drawn as a smooth line: its own word, over the chart's style */
+const isSmooth = (g: ChartGroup, s: ChartSeries) => !g.three && (s.smooth ?? (g.type === 'scatter' && (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')))
+
+/** `values`, and the highest and lowest of the smooth line through them where it turns past them (`linePath`) */
+function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (number | null)[] {
+  const v = isSmooth(g, s) ? values.filter((x): x is number => x !== null) : []
+  if (v.length < 3) return values
+  const turns: number[] = []
+  for (let k = 0; k < v.length - 1; k++) {
+    const [p1, p2] = [v[k], v[k + 1]]
+    // the control points, from p1 on, and where the curve's slope a·t² + b·t + c is zero
+    const c = (p2 - v[Math.max(0, k - 1)]) / 6
+    const d = p2 - p1 - (v[Math.min(v.length - 1, k + 2)] - p1) / 6
+    const a = p2 - p1 + 3 * (c - d)
+    const b = 2 * (d - 2 * c)
+    const root = Math.sqrt(b * b - 4 * a * c)
+    for (const t of a ? [(-b + root) / (2 * a), (-b - root) / (2 * a)] : [-c / b])
+      if (t > 0 && t < 1) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
+  }
+  return values.concat(turns)
 }
 
 /** a stacked line's points: each series on top of those before it */
@@ -799,7 +864,16 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const catAxis = catGroups.map((g) => axis(g.axIds[0])).find((a) => a && !a.deleted) ?? axis(catGroups[0]?.axIds[0] ?? '')
   const cats = catLabels(catGroups[0]?.series[0], catAxis, m.date1904)
   const n = Math.max(1, highest(groups.filter((g) => !xValued(g)).flatMap((g) => g.series.map((s) => s.values.length))))
-  const valLen = horizontal ? area.w : area.h
+  // The length of the plot along a value axis, as Excel takes it to find the steps: less the title of the other axis and,
+  // up the side, a line of labels below it (in the size of this axis' own, and there or not) and half of its first and
+  // last label. The room for the names beside bars is in how many steps there may be.
+  const under = groups.some(xValued) ? axis(groups.find(xValued)!.axIds[0]) : catAxis
+  const titleOf = (x: ChartAxis | undefined) => (x?.title ? lineHeight(x.title.size * PX) + 4 : 0)
+  const lengthFor = (a: ChartAxis | undefined) => {
+    if (horizontal) return area.w - titleOf(catAxis)
+    const { size } = textOf(m, a?.text)
+    return area.h - titleOf(under) - lineHeight(size) - 4 - size
+  }
   // a date axis places each point at its date, a band to its base unit (a day, a month or a year): days a week
   // apart are seven bands apart, the firsts of months a band
   const dates = catAxis?.kind === 'date' ? groups.find((g) => !xValued(g))?.series[0]?.catValues : undefined
@@ -834,11 +908,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const lo = lowest(ext.map((e) => e[0]))
     const hi = highest(ext.map((e) => e[1]))
     const pct = on.some((g) => g.grouping === 'percentStacked')
-    // an axis of 100% stacks alone ends at 100% (and -100%), with no headroom above
-    const whole = on.every((g) => g.grouping === 'percentStacked')
     const scale = a?.logBase
       ? logFor(on.flatMap((g) => g.series.flatMap((s) => s.values)), a.logBase, a)
-      : niceScale(lo, hi, { min: a?.min ?? (whole ? lo : undefined), max: a?.max ?? (whole ? hi : undefined), major: a?.major, ticks: intervals(valLen, textOf(m, a?.text).size, horizontal) })
+      : axisScale(m, a, [lo, hi], lengthFor(a), horizontal, roomFor(on))
     const f = a?.format ?? (pct ? '0%' : on[0]?.series.find((s) => s.format)?.format)
     plans.set(id, { axis: a ?? fallbackAxis(id, horizontal ? 'b' : 'l'), scale: { ...scale, format: f }, labels: tickLabels(scale.ticks, a, f, m.date1904) })
   }
@@ -855,10 +927,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     for (const x of on) for (const v of derived.get(x)?.xs ?? []) xs.push(v)
     let sc: Scale
     if (a?.logBase) sc = logFor(xs, a.logBase, a)
-    else {
-      const [lo, hi] = on.some((x) => x.type === 'bubble') ? bubbleRoom(lowest(xs), highest(xs)) : [lowest(xs), highest(xs)]
-      sc = niceScale(lo, hi, { min: a?.min, max: a?.max, major: a?.major, ticks: intervals(area.w, textOf(m, a?.text).size, true) })
-    }
+    else sc = axisScale(m, a, [lowest(xs), highest(xs)], area.w - titleOf(axis(g.axIds[1])), true, roomFor(on))
     // linked to its source: the format of the X values, never the Y values'
     const f = a?.format ?? on.flatMap((x) => x.series).find((s) => s.xFormat)?.xFormat
     xPlans.set(id, { axis: a ?? fallbackAxis(id, 'b'), scale: { ...sc, format: f }, labels: tickLabels(sc.ticks, a, f, m.date1904) })
@@ -1538,9 +1607,7 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
       pts.push(pt)
       runs[runs.length - 1].push(pt)
     })
-    // the series' own word, over the chart's style
-    const smooth = s.smooth ?? (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')
-    if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, smooth), linePaint(s.line))
+    if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, isSmooth(g, s)), linePaint(s.line))
     pts.forEach((pt) => {
       if (s.marker && markerShown(pt.k)) marker(svg, pt.x, pt.y, s.marker)
       if (s.labels) pointLabelAt(svg, m, s, pt.k, pt.x, pt.y)

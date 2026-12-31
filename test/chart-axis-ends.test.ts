@@ -1,0 +1,303 @@
+// Where a chart's value axis begins and ends and its step, against the axes Excel draws for the same charts.
+import { describe, expect, test } from 'bun:test'
+import { DEFAULT_THEME } from '../src/core/theme'
+import { readChart } from '../src/core/xlsx/chart'
+import { niceScale, renderChart } from '../src/core/xlsx/chart-svg'
+import { parseXml } from '../src/core/xml'
+
+const NS = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+type Values = (number | null)[]
+type Ends = [min: number, max: number, step: number]
+
+interface Spec {
+  /** the chart's element, without `Chart`: `line`, `bar`, `radar`, `surface3D`… */
+  type: string
+  values: Values[]
+  /** the X values of a scatter or bubble chart */
+  x?: number[]
+  grouping?: 'clustered' | 'standard' | 'stacked' | 'percentStacked'
+  across?: boolean
+  smooth?: boolean
+  blanks?: 'gap' | 'zero'
+  bubbleScale?: number
+  /** elements of the value axis' scaling: `<c:min val="0"/>` */
+  scaling?: string
+  /** the number format of the value axis' labels */
+  format?: string
+  /** the size of all text, points */
+  font?: number
+  /** the value axis has a title */
+  title?: boolean
+  /** the labels of the value axis are bold */
+  bold?: boolean
+  /** of the other axis: whether it has a title, is deleted or has no labels, and the size of its labels */
+  other?: { title?: boolean; deleted?: boolean; bare?: boolean; font?: number }
+  /** another chart on the same axes: its element without `Chart`, and its values */
+  also?: Spec
+  view?: string
+  w?: number
+  h?: number
+}
+
+const pts = (xs: readonly (string | number | null)[]) => `<c:ptCount val="${xs.length}"/>${xs.map((v, i) => (v === null ? '' : `<c:pt idx="${i}"><c:v>${v}</c:v></c:pt>`)).join('')}`
+const nums = (xs: Values, format = 'General') => `<c:numLit><c:formatCode>${format}</c:formatCode>${pts(xs)}</c:numLit>`
+
+const look = (attrs: string) => `<c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr${attrs}/></a:pPr></a:p></c:txPr>`
+
+/** the chart's element, and its axes' ids */
+function group(s: Spec): string {
+  const xy = s.type === 'scatter' || s.type === 'bubble'
+  const kind = s.type.startsWith('bar') ? `<c:barDir val="${s.across ? 'bar' : 'col'}"/>` : s.type === 'radar' ? '<c:radarStyle val="marker"/>' : s.type === 'scatter' ? '<c:scatterStyle val="lineMarker"/>' : ''
+  const series = s.values.map((v, i) => {
+    const [cat, val] = xy ? ['xVal', 'yVal'] : ['cat', 'val']
+    const smooth = s.type === 'line' || s.type === 'scatter' || s.smooth ? `<c:smooth val="${s.smooth ? 1 : 0}"/>` : ''
+    const sizes = s.type === 'bubble' ? `<c:bubbleSize>${nums(v.map((_, k) => k + 1))}</c:bubbleSize>` : ''
+    return `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:${cat}>${xy ? nums(s.x!) : `<c:strLit>${pts(v.map((_, k) => 'abcdef'[k]))}</c:strLit>`}</c:${cat}><c:${val}>${nums(v)}</c:${val}>${sizes}${smooth}</c:ser>`
+  })
+  const grouping = /^(bar|line|area)/.test(s.type) ? `<c:grouping val="${s.grouping ?? (s.type.startsWith('bar') ? 'clustered' : 'standard')}"/>` : ''
+  const overlap = s.type === 'bar' && s.grouping?.includes('tacked') ? '<c:overlap val="100"/>' : ''
+  return `<c:${s.type}Chart>${kind}${grouping}${series.join('')}${overlap}${s.bubbleScale ? `<c:bubbleScale val="${s.bubbleScale}"/>` : ''}<c:axId val="1"/><c:axId val="2"/>${s.type.startsWith('surface') ? '<c:axId val="3"/>' : ''}</c:${s.type}Chart>`
+}
+
+function xml(s: Spec): string {
+  const xy = s.type === 'scatter' || s.type === 'bubble'
+  const [low, side] = s.across ? ['l', 'b'] : ['b', 'l']
+  const o = s.other ?? {}
+  const title = '<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>Region</a:t></a:r></a:p></c:rich></c:tx></c:title>'
+  const first = `<c:delete val="${o.deleted ? 1 : 0}"/><c:axPos val="${low}"/>${o.title ? title : ''}${o.bare ? '<c:tickLblPos val="none"/>' : ''}${o.font ? look(` sz="${o.font * 100}"`) : ''}<c:crossAx val="2"/>`
+  return `<c:chartSpace ${NS}><c:chart><c:autoTitleDeleted val="1"/>${s.view ?? ''}<c:plotArea>${group(s)}${s.also ? group(s.also) : ''}${
+    xy ? `<c:valAx><c:axId val="1"/><c:scaling/>${first}</c:valAx>` : `<c:catAx><c:axId val="1"/>${first}</c:catAx>`
+  }<c:valAx><c:axId val="2"/><c:scaling>${s.scaling ?? ''}</c:scaling><c:delete val="0"/><c:axPos val="${side}"/>${s.title ? title : ''}<c:numFmt formatCode="${s.format ?? (s.grouping === 'percentStacked' ? '0.0%' : 'General')}" sourceLinked="0"/>${s.bold ? look(' b="1"') : ''}<c:crossAx val="1"/></c:valAx>${
+    s.type.startsWith('surface') ? '<c:serAx><c:axId val="3"/><c:delete val="0"/><c:axPos val="b"/><c:crossAx val="1"/></c:serAx>' : ''
+  }</c:plotArea><c:dispBlanksAs val="${s.blanks ?? 'gap'}"/></c:chart>${s.font ? look(` sz="${s.font * 100}"`) : ''}</c:chartSpace>`
+}
+
+const modelOf = (s: Spec) => readChart(parseXml(xml(s)), { theme: DEFAULT_THEME, date1904: false, read: async () => null })
+
+/** the value axis as it is drawn: its first and last label and the step between them, up the side or `across` */
+async function ends(s: Spec, across = !!s.across): Promise<Ends> {
+  const model = await modelOf(s)
+  const svg = renderChart(model!, s.w ?? 480, s.h ?? 288)
+  expect(svg).not.toMatch(/NaN|Infinity/)
+  const labels = [...svg.matchAll(/<text x="[-\d.]+" y="[-\d.]+"([^>]*)>(-?[\d.]+)(%?)<\/text>/g)]
+  const v = labels.filter((m) => m[1].includes('text-anchor="end"') !== across).map((m) => (m[3] ? Number(m[2]) / 100 : Number(m[2])))
+  const near = (x: number) => Number(x.toPrecision(8))
+  return [v[0], v[v.length - 1], near(v[1] - v[0])]
+}
+
+/** the size of most charts measured */
+const PLAIN = { w: 384, h: 260, font: 10 }
+const line = (v: Values, o: Partial<Spec> = {}): Spec => ({ type: 'line', values: [v], ...o })
+const fixed = (o: { min?: number; max?: number }) => (o.max === undefined ? '' : `<c:max val="${o.max}"/>`) + (o.min === undefined ? '' : `<c:min val="${o.min}"/>`)
+const scale = (lo: number, hi: number, o: Parameters<typeof niceScale>[2] = {}): Ends => {
+  const s = niceScale(lo, hi, { ticks: 10, ...o })
+  return [s.min, s.max, s.ticks[1] - s.ticks[0]].map((v) => Number(v.toPrecision(8))) as Ends
+}
+
+describe('chart axes: values close together', () => {
+  test('the axis starts half their spread below them, and not a step lower', async () => {
+    expect(await ends(line([98, 99, 100]))).toEqual([97, 100.5, 0.5])
+    expect(await ends(line([500, 530, 560]))).toEqual([470, 570, 10])
+    expect(await ends({ type: 'area', values: [[98, 99, 100]] })).toEqual([97, 100.5, 0.5])
+    expect(scale(-560, -500)).toEqual([-570, -470, 10])
+  })
+
+  test('a sixth of the largest value apart is still close; further apart, or all alike, zero is in view', () => {
+    expect(scale(50, 60)[0]).toBe(44)
+    expect(scale(49, 60)[0]).toBe(0)
+    expect(scale(-60, -50)[1]).toBe(-44)
+    expect(scale(60, 60)[0]).toBe(0)
+  })
+
+  test('the points of a scatter chart have the same room on both sides', async () => {
+    const chart: Spec = { type: 'scatter', values: [[98, 99, 100]], x: [500, 530, 560] }
+    expect(await ends(chart)).toEqual([97.5, 100.5, 0.5])
+    expect(await ends(chart, true)).toEqual([490, 570, 10])
+    expect(await ends({ type: 'scatter', values: [[84, 90, 100]], x: [46000, 46100, 46200] })).toEqual([82, 102, 2])
+  })
+
+  test('bubbles have the room their size may take, past zero too', async () => {
+    const chart: Spec = { type: 'bubble', values: [[98, 99, 100]], x: [500, 530, 560] }
+    expect(await ends(chart)).toEqual([97.5, 100.5, 0.5])
+    expect(await ends(chart, true)).toEqual([490, 570, 10])
+    expect(await ends({ type: 'bubble', values: [[10, 20, 100]], x: [1, 2, 3] })).toEqual([-20, 120, 20])
+    expect(await ends({ type: 'bubble', values: [[20.1, 21.3, 22.5]], x: [1, 2, 3], bubbleScale: 200 })).toEqual([19, 23.5, 0.5])
+    expect(await ends({ type: 'bubble', values: [[44.9, 50.8, 56.8]], x: [1, 2, 3], bubbleScale: 30 })).toEqual([0, 60, 10])
+  })
+
+  test('bubbles below zero and at zero, on both axes', async () => {
+    const below: Spec = { type: 'bubble', values: [[-5, 10, 30]], x: [-3, 4, 9], ...PLAIN }
+    expect(await ends(below)).toEqual([-15, 40, 5])
+    expect(await ends(below, true)).toEqual([-5, 15, 5])
+    expect(await ends({ type: 'bubble', values: [[-5, -10, -30]], x: [-3, -4, -9], ...PLAIN })).toEqual([-35, 0, 5])
+    const none: Spec = { type: 'bubble', values: [[0, 0]], x: [1, 2], ...PLAIN }
+    expect(await ends(none)).toEqual([-0.2, 1, 0.2])
+    expect(await ends(none, true)).toEqual([0, 2.5, 0.5])
+  })
+
+  test('columns and points on the same axis: the room of columns', async () => {
+    const also: Spec['also'] = { type: 'scatter', values: [[98.5, 99, 99.5]], x: [1, 2, 3] }
+    expect(await ends({ type: 'bar', values: [[98, 99, 100]], also, ...PLAIN })).toEqual([97, 100.5, 0.5])
+  })
+})
+
+describe('chart axes: as many steps as there is room for, ten at most', () => {
+  test('the step is the smallest that fits: what is to be seen is not rounded', () => {
+    expect(scale(0, 99.5 / 1.05)).toEqual([0, 100, 10])
+    expect(scale(0, 100.5 / 1.05)).toEqual([0, 120, 20])
+    // ten steps' worth, whose rounded ends are eleven apart
+    expect(scale(0.994, 1.12)).toEqual([0.92, 1.14, 0.02])
+  })
+
+  test('ends and steps that fit but for the last digit of a sum fit', () => {
+    // (0.9 - 0.6 is a little more than 0.3, 1.1 - 0.5 than 0.6, and so on)
+    const at = (lo: number, hi: number, o: Parameters<typeof niceScale>[2]) => niceScale(lo, hi, { room: 'none', ticks: 3, ...o }).ticks.map((v) => Number(v.toPrecision(12)))
+    expect(at(0.6, 0.9, { min: 0.6 })).toEqual([0.6, 0.7, 0.8, 0.9])
+    expect(at(0.5, 1.1, { min: 0.5 })).toEqual([0.5, 0.7, 0.9, 1.1])
+    expect(at(1.7, 1.8, {})).toEqual([1.65, 1.7, 1.75, 1.8])
+    expect(at(-1.8, -1.7, {})).toEqual([-1.8, -1.75, -1.7, -1.65])
+    // zero is zero, not what is left of 0.3 - 3 × 0.1
+    expect(niceScale(0, 0.3, { room: 'none', ticks: 3, max: 0.3 }).ticks[0]).toBe(0)
+    // and a step far past the values is still one
+    expect(niceScale(0, 1, { major: 1e12 })).toMatchObject({ min: 0, max: 1e12 })
+  })
+
+  test('one where there is no room at all', () => {
+    for (const ticks of [0.9, 0, -3]) expect(scale(0, 30, { ticks })).toEqual([0, 50, 50])
+  })
+
+  test('up the side by the height of the labels', async () => {
+    const steps = async (top: number, h: number, font: number) => {
+      const [min, max, step] = await ends(line([0, top / 2.1, top / 1.05], { w: 110, h, font, format: '0.00' }))
+      return Math.round((max - min) / step)
+    }
+    expect(await steps(3.95, 105, 8)).toBe(2)
+    expect(await steps(5.9, 150, 10)).toBe(3)
+    expect(await steps(9.95, 303, 14)).toBe(10)
+    expect(await steps(3.95, 219, 20)).toBe(2)
+    expect(await steps(7.95, 355, 20)).toBe(8)
+  })
+
+  test('along the bottom by their width, that of the bare number', async () => {
+    const bars = (top: number, w: number, format: string) => ends({ type: 'bar', across: true, values: [[0, top / 1.05]], w, h: 150, format })
+    expect(await bars(3.95, 242, '0')).toEqual([0, 4, 1])
+    expect(await bars(3.95, 130, '0')).toEqual([0, 5, 5])
+    expect(await bars(3.95, 450, '0.00')).toEqual([0, 4, 0.5])
+    expect(await bars(3.95e6, 272, '0.00')).toEqual([0, 4e6, 1e6])
+    expect(await bars(3.95e6, 488, '0.00')).toEqual([0, 4e6, 1e6])
+    expect(await bars(3.95e10, 272, '0')).toEqual([0, 4e10, 2e10])
+    expect(await bars(3.95e10, 560, '0')).toEqual([0, 4e10, 1e10])
+    expect(await bars(7.95e10, 680, '0')).toEqual([0, 8e10, 2e10])
+    // (0.3 has the width of 0.3, not of 0.30000000000000004)
+    expect(await ends({ type: 'bar', across: true, values: [[0.5, 0.93]], w: 560, h: 150, font: 10 })).toEqual([0, 1, 0.1])
+  })
+
+  test('bold labels have the steps of plain ones', async () => {
+    for (const bold of [false, true]) expect(await ends({ type: 'bar', across: true, values: [[1.9e6, 3.95e6]], w: 584, h: 150, font: 10, bold })).toEqual([0, 4.5e6, 5e5])
+  })
+
+  describe('up the side there is a line of labels below', () => {
+    // (the first height with four steps, or eight, and one a little lower)
+    const steps = async (h: number, other: Spec['other'], o: Partial<Spec> = {}) => {
+      const [min, max, step] = await ends({ type: 'bar', values: [[10, 20, 37.9]], w: 300, h, font: 10, other, ...o })
+      return (max - min) / step
+    }
+
+    test('of the size of the axis\' own, whatever is there', async () => {
+      for (const other of [{}, { font: 6 }, { font: 28 }, { bare: true }, { deleted: true }]) {
+        expect([other, await steps(121, other), await steps(130, other), await steps(190, other), await steps(198, other)]).toEqual([other, 2, 4, 4, 8])
+      }
+      const points: Partial<Spec> = { type: 'scatter', x: [1, 2, 3] }
+      expect([await steps(121, { font: 18 }, points), await steps(128, { font: 18 }, points)]).toEqual([2, 4])
+    })
+
+    test('and the title of the other axis', async () => {
+      for (const o of [{}, { type: 'scatter', x: [1, 2, 3] }]) {
+        expect([await steps(142, { title: true }, o), await steps(149, { title: true }, o)]).toEqual([2, 4])
+        expect([await steps(212, { title: true }, o), await steps(219, { title: true }, o)]).toEqual([4, 8])
+      }
+    })
+  })
+
+  test('along the bottom the title of the other axis is beside it', async () => {
+    const bars = (w: number, title: boolean) => ends({ type: 'bar', across: true, values: [[20, 37.9]], w, h: 120, font: 10, other: { title } })
+    expect(await bars(450, false)).toEqual([0, 40, 5])
+    expect(await bars(450, true)).toEqual([0, 40, 10])
+    expect(await bars(464, true)).toEqual([0, 40, 5])
+    const points = (w: number, title: boolean) => ends({ type: 'scatter', values: [[1, 2, 3]], x: [10, 20, 37.9], w, h: 150, font: 10, title }, true)
+    expect(await points(248, false)).toEqual([0, 40, 10])
+    expect(await points(248, true)).toEqual([0, 40, 20])
+    expect(await points(452, true)).toEqual([0, 40, 10])
+    expect(await points(464, true)).toEqual([0, 40, 5])
+  })
+})
+
+describe('chart axes: ends the file fixes', () => {
+  test('a fixed minimum hides a value far below it, which then takes no room above', async () => {
+    expect(await ends({ type: 'line', values: [[12, 20, 30], [15, -1000, 10]], scaling: fixed({ min: 0 }) })).toEqual([0, 35, 5])
+    expect(await ends({ type: 'bar', values: [[31, 28, -41, 25]], scaling: fixed({ min: 0 }) })).toEqual([0, 35, 5])
+  })
+
+  test('the steps are counted from the fixed end', async () => {
+    const at = (v: Values, o: { min?: number; max?: number }) => ends(line(v, { w: 300, scaling: fixed(o) }))
+    expect(await at([-24.8, 21.2, 67.2], { min: -33.6 })).toEqual([-33.6, 86.4, 20])
+    expect(await at([-60.9, -31.4, -1.99], { max: 11.1 })).toEqual([-68.9, 11.1, 10])
+    expect(await at([33.3, 63.4, 93.6], { max: 87.6 })).toEqual([-2.4, 87.6, 10])
+  })
+
+  test('an end fixed past all the values: the axis goes on to zero, or as far again away from it', () => {
+    expect(scale(4, 20, { min: 100 })).toEqual([100, 200, 10])
+    expect(scale(4, 20, { min: 30 })).toEqual([30, 60, 5])
+    expect(scale(4, 20, { max: -5 })).toEqual([-10, -5, 0.5])
+    expect(scale(4, 20, { max: 2 })).toEqual([0, 2, 0.2])
+    expect(scale(-20, -4, { min: -2 })).toEqual([-2, 0, 0.2])
+  })
+
+  test('an end fixed right on the last value', async () => {
+    expect(scale(-30, -10, { max: -30 })).toEqual([-60, -30, 5])
+    expect(await ends(line([10, 20, 30], { ...PLAIN, scaling: fixed({ min: 30 }) }))).toEqual([30, 60, 5])
+    expect(await ends(line([10, 20, 30], { ...PLAIN, scaling: fixed({ max: 10 }) }))).toEqual([0, 10, 1])
+  })
+
+  test('a minimum above the maximum: the axis is upside down', async () => {
+    const label = async (scaling: string) => [...renderChart((await modelOf(line([10, 20, 30], { ...PLAIN, scaling })))!, 384, 260).matchAll(/y="([\d.]+)"[^>]*text-anchor="end"[^>]*>(\d+)</g)].map((m) => [Number(m[2]), Number(m[1])])
+    const turned = await label(fixed({ min: 50, max: 5 }))
+    expect(turned.map((l) => l[0])).toEqual([5, 10, 15, 20, 25, 30, 35, 40, 45, 50])
+    expect(turned[0][1]).toBeLessThan(turned[9][1])
+    // (and the right way up again where the file turns it too)
+    const back = await label('<c:orientation val="maxMin"/>' + fixed({ min: 50, max: 5 }))
+    expect(back[0][1]).toBeGreaterThan(back[9][1])
+    expect(await ends(line([10, 20, 30], { ...PLAIN, scaling: fixed({ min: 10, max: 10 }) }))).toEqual([10, 35, 5])
+  })
+})
+
+describe('chart axes: what is to be seen', () => {
+  test('a smooth line may turn past its points', async () => {
+    const v = [10, 95, 95, 10]
+    expect(await ends(line(v, { w: 300, smooth: true }))).toEqual([0, 120, 20])
+    expect(await ends(line(v, { w: 300 }))).toEqual([0, 100, 10])
+    expect(await ends(line([5.85, 86.3, 9.08, 3.22, 52], { w: 300, smooth: true }))).toEqual([-10, 100, 10])
+    expect(await ends({ type: 'scatter', values: [[13.6, 67.6, 0.353, 13.1, 2.34]], x: [1, 2, 3, 4, 5], smooth: true, w: 300 })).toEqual([-10, 80, 10])
+  })
+
+  test('empty cells drawn as zero are on the axis of columns and areas too', async () => {
+    for (const type of ['bar', 'area']) {
+      expect(await ends({ type, values: [[490, null, 500]], blanks: 'zero', w: 300 })).toEqual([0, 600, 100])
+      expect(await ends({ type, values: [[490, null, 500]], w: 300 })).toEqual([484, 502, 2])
+    }
+  })
+
+  test('but no bubble or stock mark is drawn for one', async () => {
+    for (const blanks of ['gap', 'zero'] as const) {
+      expect(await ends({ type: 'stock', values: [[490, null, 500], [480, null, 485], [485, null, 492]], blanks, ...PLAIN })).toEqual([470, 505, 5])
+      expect(await ends({ type: 'bubble', values: [[490, null, 500]], x: [1, 2, 3], blanks, ...PLAIN })).toEqual([488, 502, 2])
+    }
+  })
+
+  test('one is always on a log axis', async () => {
+    const log = async (v: number[]) => (await ends(line(v, { scaling: '<c:logBase val="10"/>' }))).slice(0, 2)
+    expect(await log([20, 50, 90])).toEqual([1, 100])
+    expect(await log([0.2, 0.5, 0.9])).toEqual([0.1, 1])
+    expect(await log([0.002, 0.03, 0.07])).toEqual([0.001, 1])
+  })
+})

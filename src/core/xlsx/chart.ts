@@ -425,6 +425,8 @@ function richText(el: XEl | undefined, ctx: ColorCtx, defSize: number, defBold: 
   // the first run's own look over its paragraph's defaults (`a:pPr/a:defRPr`), over the body's (`a:lstStyle`)
   const para = kid(kid(paras[0], 'pPr'), 'defRPr')
   const list = kid(kid(kid(rich, 'lstStyle'), 'lvl1pPr'), 'defRPr')
+  // a text without defaults takes none from the chart: it is 18 pt and plain, as any text of a drawing
+  if (!para && !list) (defSize = 18), (defBold = false)
   const look = runLook(list, ctx, defSize, defBold)
   const own = runLook(kid(kids(paras[0], 'r')[0], 'rPr'), ctx, 0, defBold)
   const mid = runLook(para, ctx, 0, defBold)
@@ -1272,6 +1274,8 @@ function shownLabels(l: DataLabels | undefined, shownAt: ((k: number) => number 
 
 function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {
   const scaling = kid(el, 'scaling')
+  const [low, high] = ['min', 'max'].map((n) => num(val(kid(scaling, n))))
+  const turned = low !== undefined && high !== undefined && low > high
   const fmt = kid(el, 'numFmt')
   const crosses = val(kid(el, 'crosses'))
   const grid = kid(el, 'majorGridlines')
@@ -1299,10 +1303,11 @@ function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {
     kind: el.n === 'catAx' ? 'cat' : el.n === 'dateAx' ? 'date' : el.n === 'serAx' ? 'ser' : 'val',
     pos: val(kid(el, 'axPos'), 'b')!,
     deleted: on(kid(el, 'delete')),
-    reverse: val(kid(scaling, 'orientation')) === 'maxMin',
+    // (a minimum above the maximum: the axis is upside down)
+    reverse: (val(kid(scaling, 'orientation')) === 'maxMin') !== turned,
     logBase: num(val(kid(scaling, 'logBase'))),
-    min: num(val(kid(scaling, 'min'))),
-    max: num(val(kid(scaling, 'max'))),
+    min: turned ? high : low,
+    max: turned ? low : high,
     major: num(val(kid(el, 'majorUnit'))),
     format: fmt && fmt.a.sourceLinked !== '1' ? fmt.a.formatCode : undefined,
     gridlines: !!kid(el, 'majorGridlines'),
@@ -1453,13 +1458,11 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   // a chart of one series without a title element has that automatic title too unless it was deleted
   const single = groups.length === 1 && groups[0].series.length === 1
   const titleEl = kid(chart, 'title')
-  const auto = (): ChartText => ({ text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size: fontSize * 1.4, bold: false, ...txLook(titleEl, ctx) })
-  let title = titleEl ? (richText(titleEl, ctx, fontSize * 1.4, false) ?? (await referencedText(titleEl, ctx, src, fontSize * 1.4)) ?? auto()) : undefined
+  const size = fontSize * 1.2
+  const auto = (): ChartText => ({ text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size, bold: true, ...textLookOf(titleEl, ctx) })
+  let title = titleEl ? (richText(titleEl, ctx, size, true) ?? (await referencedText(titleEl, ctx, src, size, true)) ?? auto()) : undefined
   if (!titleEl && single && !groups[0].series[0].unnamed && !on(kid(chart, 'autoTitleDeleted')) && groups[0].type !== 'scatter') title = auto()
-  if (title) {
-    if (!title.size) title.size = fontSize * 1.4
-    title.color ??= textColor
-  }
+  if (title) title.color ??= textColor
   const legend = kid(chart, 'legend')
   const legendText = textLookOf(legend, ctx)
   const spPr = kid(root, 'spPr')
