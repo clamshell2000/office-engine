@@ -4,6 +4,7 @@ import { cellDecimal } from '../../core/docx/cell-decimal'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
+import { formParts, smallCapParts, smallCapSize } from '../../core/docx/capitals'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
@@ -172,7 +173,6 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (s.hl || s.shd) css.background = cssColor(s.hl ?? s.shd)
   if (s.va) css.verticalAlign = s.va === 'sup' ? 'super' : 'sub'
   if (s.caps) css.textTransform = 'uppercase'
-  if (s.smallCaps) css.fontVariant = 'small-caps'
   if (s.spacing) css.letterSpacing = `${s.spacing}pt`
   // (the text of a document has neither, see `.de-doc`, unless the run asks)
   const set = fontFeatures(s, s.sz ?? usual, text)
@@ -268,9 +268,32 @@ function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
   return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
 }
 
-/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height */
-function letters(s: RunStyle, node: ReactNode, exact?: boolean): ReactNode {
-  const text = exact && s.em ? marked(node, s.em) : node
+/** what stands in a run in capitals as it is typed: see `formParts` */
+const AS_IS: CSSProperties = { textTransform: 'none' }
+
+/**
+ * Text in capitals (the run's own `text-transform` makes them) or in small capitals, as the PDF sets it: the browser's
+ * small capitals are of another size, have wide spaces, and like its capitals make two characters of ß. (The smaller
+ * letters add nothing to the height of their line.) `usual`: see `runCss`
+ */
+function inCapitals(node: ReactNode, s: RunStyle, usual: number): ReactNode {
+  if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{inCapitals(x as ReactNode, s, usual)}</Fragment>)
+  if (isValidElement<{ children?: ReactNode }>(node)) return node.props.children === undefined ? node : cloneElement(node, {}, inCapitals(node.props.children, s, usual))
+  if (typeof node !== 'string') return node
+  const form = (text: string): ReactNode => {
+    const parts = formParts(text)
+    return parts.length === 1 && !parts[0].kept ? text : parts.map((x, i) => (x.kept ? <span key={i} style={AS_IS}>{x.text}</span> : x.text))
+  }
+  if (s.caps) return form(node)
+  const sz = s.sz ?? usual
+  const css: CSSProperties = { fontSize: `${smallCapSize(sz) / sz}em`, lineHeight: 0, textTransform: 'uppercase' }
+  return smallCapParts(node).map((p, i) => (p.small ? <span key={i} style={css}>{form(node.slice(p.from, p.to))}</span> : node.slice(p.from, p.to)))
+}
+
+/** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height; `usual`: see `runCss` */
+function letters(s: RunStyle, node: ReactNode, usual = 10, exact?: boolean): ReactNode {
+  const own = exact && s.em ? marked(node, s.em) : node
+  const text = s.caps || s.smallCaps ? inCapitals(own, s, usual) : own
   return struckApart(s) ? <span style={{ textDecorationLine: 'line-through', textDecorationStyle: s.dstrike ? 'double' : 'solid', textDecorationColor: 'currentcolor' }}>{text}</span> : text
 }
 
@@ -954,7 +977,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {letters(s, pieces ?? text, exact)}
+          {letters(s, pieces ?? text, ctx.sz, exact)}
         </span>
       )
       // a note's own mark leads back to where the note is called
@@ -973,7 +996,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
         <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
-          {letters(s, String(v), exact)}
+          {letters(s, String(v), ctx.sz, exact)}
         </span>
       )
     }
@@ -995,13 +1018,13 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
-                {letters(s, text)}
+                {letters(s, text, ctx.sz)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
-                <rt style={runCss(guideLook(x.ruby.text, x.ruby.s), ctx.sz, x.ruby.text)} data-guide={x.ruby.text} />
+                <rt style={{ ...runCss(guideLook(x.ruby.text, x.ruby.s), ctx.sz, x.ruby.text), ...(x.ruby.s.smallCaps ? { fontVariant: 'small-caps' } : {}) }} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (
-            letters(s, text, exact)
+            letters(s, text, ctx.sz, exact)
           )}
         </span>,
       )
@@ -1081,7 +1104,8 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
-  const [look, text] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const [look, own] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, exact)
+  const text = m.s.caps || m.s.smallCaps ? inCapitals(own, m.s, usual ?? 10) : own
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span

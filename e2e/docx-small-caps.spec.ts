@@ -1,0 +1,153 @@
+/** Small caps and All caps on screen: every character where the PDF has it, and typed in as before (#1733) */
+import { expect, test } from 'bun:test'
+import { BlobSource } from '../src/core/source'
+import { capitals } from '../src/core/docx/capitals'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
+import { OpcPackage } from '../src/core/opc'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx } from '../test/docx-builder'
+import { buildFont } from '../test/font-tables'
+import { useBrowser, viewer, type Viewer } from './harness'
+
+useBrowser({ args: ['--font-render-hinting=none'] })
+
+const CHARS = [...Array.from({ length: 95 }, (_, i) => 0x20 + i), ...[...'\u00a0ßŉǰéÉ'].map((c) => c.charCodeAt(0))]
+const FONT = buildFont({ family: 'Caps Test', advances: [500, ...CHARS.map((c) => (c === 32 || c === 0xa0 ? 250 : 380 + ((c * 67) % 290)))], chars: CHARS.map((c, i) => [c, i + 1]), hhea: [930, -240, 90], win: [930, 240], typo: [930, -240, 90] })
+const WORDS = 'the of a Water average, Treaty voyage office groß file 12 final. Define report answer Latter yellow tone NATO area'.split(' ')
+const words = (n: number, from = 0) => Array.from({ length: n }, (_, i) => WORDS[(from * 7 + i * 5) % WORDS.length]).join(' ')
+const SMALL = '<w:smallCaps/>'
+const r = (t: string, rPr = SMALL) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${t}</w:t></w:r>`
+const p = (runs: string, pPr = '') => `<w:p><w:pPr>${pPr}</w:pPr>${runs}</w:p>`
+const plain = p(r('The next paragraph', ''))
+
+const BODIES: Record<string, string> = {
+  'small caps over several lines': p(r(words(60))) + plain,
+  'all caps over several lines': p(r(words(60), '<w:caps/>')) + plain,
+  'of other sizes and looks': p(r(words(20), `${SMALL}<w:sz w:val="22"/>`)) + p(r(words(20), `${SMALL}<w:b/><w:i/><w:sz w:val="28"/>`)) + p(r(words(9), `${SMALL}<w:spacing w:val="30"/><w:u w:val="single"/>`)) + plain,
+  'justified and centered': p(r(words(40)), '<w:jc w:val="both"/>') + p(r(words(30)), '<w:jc w:val="center"/>') + plain,
+  'lines of an exact height': p(r(words(40)), '<w:spacing w:line="300" w:lineRule="exact"/>') + plain,
+  'lines of at least a height': p(r(words(40)), '<w:spacing w:line="260" w:lineRule="atLeast"/>') + plain,
+  'one word a line, without a capital': p(r('small')) + p(r('some words')) + p(r('ß')) + plain,
+  'cut by the page end': p(r(words(900))) + plain,
+  'runs, tabs, raised text': p(r('One two') + r(' ') + r('three') + '<w:r><w:tab/></w:r>' + r('after a tab') + r('2nd up', `${SMALL}<w:vertAlign w:val="superscript"/>`) + r(' normal text ', '') + r('ŉ and ǰ')) + plain,
+}
+
+const file = (body: string) => bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Caps Test" w:hAnsi="Caps Test" w:cs="Caps Test"/><w:sz w:val="24"/>', sectPr: '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>' })
+const open = async (blob: Blob, opts: Record<string, unknown> = {}) => {
+  const bytes = Buffer.from(await blob.arrayBuffer())
+  const v = await viewer({ src: 'gen/caps.docx', name: 'caps.docx', editable: true, onSave: true, fonts: JSON.stringify([{ family: 'Caps Test', src: 'gen/caps.ttf' }]), ...opts } as never, {
+    viewport: { width: 1100, height: 1400 },
+    setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : bytes, contentType: 'application/octet-stream' })),
+  })
+  await v.page.locator('.de-page [data-pa]').first().waitFor()
+  await v.page.waitForTimeout(400)
+  return v
+}
+
+interface Char {
+  ch: string
+  x: number
+}
+/** the characters of the PDF's page in the order of the text, and where the last line stands */
+async function printed(blob: Blob): Promise<{ chars: Char[]; last: number }> {
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+  const doc = await DocxDocument.open(pkg, (await pkg.mainPart()).path)
+  const [page] = await docxPages(await readDocx(doc), { fonts: new FontBook([{ family: 'Caps Test', src: FONT }]), part: async () => null })
+  type Text = Extract<DrawItem, { t: 'text' }>
+  const texts = page.items.filter((i): i is Text => i.t === 'text')
+  const chars = texts.flatMap((t) => {
+    let x = t.x
+    return t.clusters!.map((c, i) => {
+      const at = x
+      x += t.advances![i]
+      return { ch: t.text[c], x: at }
+    })
+  })
+  return { chars: chars.filter((c) => c.ch.trim()), last: texts.at(-1)!.y - texts[0].y }
+}
+/** the same on screen (characters as they are typed) */
+const shown = (v: Viewer): Promise<{ chars: Char[]; tops: number[] }> =>
+  v.page.evaluate(() => {
+    const page = document.querySelector('.de-pages .de-page-inner') as HTMLElement
+    const from = page.getBoundingClientRect()
+    const z = from.width / page.offsetWidth || 1
+    const chars: { ch: string; x: number }[] = []
+    const range = document.createRange()
+    const walk = document.createTreeWalker(page.querySelector('.de-page-body')!, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null)
+      for (let i = 0; i < n.length; i++) {
+        if (!/[^\s\u200b]/.test(n.data[i])) continue
+        range.setStart(n, i)
+        range.setEnd(n, i + 1)
+        chars.push({ ch: n.data[i], x: (range.getClientRects()[0].left - from.left) / z })
+      }
+    return { chars, tops: [...page.querySelectorAll('.de-page-body [data-pa]')].map((e) => (e.getBoundingClientRect().top - from.top) / z) }
+  })
+
+for (const [name, body] of Object.entries(BODIES))
+  test(name, async () => {
+    const blob = await file(body)
+    const [pdf, v] = [await printed(blob), await open(blob)]
+    const screen = await shown(v)
+    expect(screen.chars.map((c) => capitals(c.ch)).join('')).toBe(pdf.chars.map((c) => capitals(c.ch)).join(''))
+    expect(screen.chars.map((c, i) => [i, c.ch, c.x - pdf.chars[i].x]).filter(([, , d]) => Math.abs(d as number) > 1)).toEqual([])
+    // (as high as in the PDF: from the first line to the paragraph after them)
+    const first = name === 'lines of an exact height' ? 20 : 0
+    if (name !== 'cut by the page end') expect(Math.abs(screen.tops.at(-1)! - screen.tops[0] - pdf.last) < 2.5 + first).toBe(true)
+    expect(v.errors).toEqual([])
+    await v.page.close()
+  }, 60_000)
+
+test('the caret stops once at each character, and what is typed there comes in at it', async () => {
+  const v = await open(await file(p(r('Ab, groß Cd e')) + plain))
+  const at = () => v.page.evaluate(() => { const s = getSelection()!; const q = document.createRange(); q.selectNodeContents(document.querySelector('.de-page-body [data-pa="0"]')!); q.setEnd(s.focusNode!, s.focusOffset); return q.toString().replace(/\u200b/g, '').length })
+  await v.selectText('A', 'start')
+  const stops = [await at()]
+  for (let i = 0; i < 13; i++) (await v.page.keyboard.press('ArrowRight'), stops.push(await at()))
+  expect(stops).toEqual(Array.from({ length: 14 }, (_, i) => i))
+  for (let i = 0; i < 5; i++) await v.page.keyboard.press('ArrowLeft')
+  await v.page.keyboard.type('ß xY')
+  const text = () => v.page.evaluate(() => document.querySelector('.de-page-body [data-pa="0"]')!.textContent!.replace(/\u200b/g, ''))
+  expect(await text()).toBe('Ab, großß xY Cd e')
+  for (let i = 0; i < 6; i++) await v.page.keyboard.press('Backspace')
+  expect(await text()).toBe('Ab, gr Cd e')
+  await v.page.keyboard.press('Control+z')
+  await v.page.keyboard.press('Control+z')
+  expect(await text()).toBe('Ab, groß Cd e')
+  await v.page.keyboard.press('Control+Shift+End')
+  expect(v.errors).toEqual([])
+  await v.page.close()
+}, 60_000)
+
+test('ß is drawn as one letter, in the web page of the document too', async () => {
+  const v = await open(await file(p(r('groß', '<w:caps/>')) + p(r('groß')) + p(r('grob', '<w:caps/>'))))
+  const look = (page: Viewer['page']) => page.evaluate(() => {
+    const out: [string, number][] = []
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null) {
+      const css = getComputedStyle(n.parentElement!)
+      if (n.data === 'ß') out.push([css.textTransform, +(parseFloat(css.fontSize)).toFixed(1)])
+    }
+    return out
+  })
+  expect(await look(v.page)).toEqual([['none', 16], ['none', 12.7]])
+  const { text } = await v.downloadAs('Web page')
+  const page = await v.ctx.newPage()
+  await page.setContent(text)
+  expect(await look(page)).toEqual([['none', 16], ['none', 12.7]])
+  expect(v.errors).toEqual([])
+  await v.page.close()
+}, 60_000)
+
+test('what is copied is the text as typed', async () => {
+  const v = await open(await file(p(r('Water groß, ab')) + plain))
+  await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await v.selectText('W', 'start')
+  await v.page.keyboard.press('Shift+End')
+  await v.page.keyboard.press('Control+c')
+  expect(await v.page.evaluate(() => navigator.clipboard.readText())).toBe('Water groß, ab')
+  await v.page.close()
+}, 60_000)
