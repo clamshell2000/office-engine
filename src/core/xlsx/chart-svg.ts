@@ -248,6 +248,11 @@ export function pointFill(s: ChartSeries, k: number): Fill {
   return { fill: p?.color ?? s.fill, look: p?.look ?? (p?.color ? undefined : s.look) }
 }
 
+/** whether bar `k` of `s` is drawn otherwise when its value is negative: its own word, or its series' */
+export const inverts = (s: ChartSeries, k: number): boolean => s.points[k]?.invertIfNegative ?? s.invertIfNegative
+/** the color chosen for that */
+export const invertFill = (s: ChartSeries, k: number): string | undefined => s.points[k]?.invertFill ?? s.invertFill
+
 /** the outline of point `k` of `s`: its series', or its own where it has no fill */
 export function pointLine(s: ChartSeries, k: number): LineLook | null {
   const p = s.points[k]
@@ -1403,11 +1408,12 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const pt = s.points[k]
       const own = pointFill(s, k)
       // (no fill is none for a negative value too)
-      const inverted = raw < 0 && s.invertIfNegative && own.fill !== null
-      const turned = s.invertFill ?? '#ffffff'
+      const inverted = raw < 0 && inverts(s, k) && own.fill !== null
+      const chosen = invertFill(s, k)
+      const turned = chosen ?? '#ffffff'
       const fill = inverted ? turned : pt?.look || pt?.color !== undefined ? fillPaint(svg, own.fill, own.look) : paints[i]
       const edge = pointLine(s, k)
-      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted && !s.invertFill ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
+      const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted && !chosen ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
       const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined

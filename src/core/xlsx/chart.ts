@@ -101,6 +101,9 @@ export interface ChartPoint {
   look?: FillLook
   /** the outline the file gives a point without a fill (null: none), all that is seen of it */
   line?: LineLook | null
+  /** bars: as its series' of the same name, where the point has its own word */
+  invertIfNegative?: boolean
+  invertFill?: string
   /** pie slices: % of the radius */
   explosion?: number
 }
@@ -554,6 +557,12 @@ function fillOf(spPr: XEl | undefined, ctx: ColorCtx): string | null | undefined
   if (look?.kind === 'gradient') return look.stops[0].color
   if (look?.kind === 'pattern') return look.fg
   return undefined
+}
+
+/** the color chosen for negative bars of a series or point; none where it is white, which a file says when nobody chose one */
+function invertFillOf(el: XEl, ctx: ColorCtx): { invertFill?: string } {
+  const c = fillOf(kid(extension(el, 'invertSolidFillFmt'), 'spPr'), ctx)
+  return c && c.toLowerCase() !== '#ffffff' ? { invertFill: c } : {}
 }
 
 /** a shape's gradient or pattern fill */
@@ -1134,6 +1143,8 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
       ...points[k],
       ...(c || none ? { color: c } : {}),
       ...(edge !== undefined ? { line: edge } : {}),
+      ...(kid(dPt, 'invertIfNegative') ? { invertIfNegative: on(kid(dPt, 'invertIfNegative')) } : {}),
+      ...invertFillOf(dPt, ctx),
       ...(pl ? { look: pl } : {}),
       ...(kid(dPt, 'explosion') ? { explosion: num(val(kid(dPt, 'explosion')), 0) } : {}),
     }
@@ -1144,8 +1155,6 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
     if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
   }
-  // (white is what a file says when nobody chose a color)
-  const invertFill = fillOf(kid(extension(ser, 'invertSolidFillFmt'), 'spPr'), ctx)
   const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
   const ranged = extension(ser, 'datalabelsRange')
   // (texts there is no room for are none: a field of the label's text would say its kind)
@@ -1173,7 +1182,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
     invertIfNegative: on(kid(ser, 'invertIfNegative'), sc.barOfSlide),
-    ...(invertFill && invertFill.toLowerCase() !== '#ffffff' ? { invertFill } : {}),
+    ...invertFillOf(ser, ctx),
     ...(sc.invertLine ? { invertLine: sc.invertLine } : {}),
     points,
     labels,

@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, invertFill, inverts, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -638,7 +638,10 @@ function barSolids(svg: Svg, g: ChartGroup, geo: BarGeo) {
         r1 = Math.max(0, 1 - (p1 - base) / span)
       }
       const solid = column(P, cc, zc, a, half, p0, p1, sidesOf(shape), r0, r1)
-      const { fill, look } = pointFill(s, k)
+      const own = pointFill(s, k)
+      // (one with a color chosen for it: a white one without its outline is not told from the background)
+      const chosen = raw < 0 && own.fill !== null && inverts(s, k) ? invertFill(s, k) : undefined
+      const { fill, look } = chosen ? { fill: chosen, look: undefined } : own
       const line = pointLine(s, k)
       if (fill === null && !line) return
       solids.push({ ...solid, fill: fill ?? 'none', ...(look ? { face: fillPaint(svg, fill, look) } : {}), line, key: [...order(solid.center, r), stacked ? Math.abs(p0 - base) : 0] })

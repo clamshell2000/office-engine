@@ -837,6 +837,22 @@ describe('the color chosen for negative bars (#1612)', () => {
     expect((await drawn(chosen(red), '<c:spPr><a:noFill/></c:spPr><c:invertIfNegative val="1"/>')).fills).toEqual(['none', 'none', 'none'])
   })
 
+  test('a point has its own word, and its own color', async () => {
+    const point = (own: string, ext = '') => `${blue}<c:invertIfNegative val="1"/><c:dPt><c:idx val="1"/>${own}<c:spPr><a:solidFill><a:srgbClr val="00B050"/></a:solidFill></c:spPr>${ext}</c:dPt>`
+    const fill = async (before: string, after = chosen(red)) => (await drawn(after, before)).fills[1]
+    expect(await fill(point(''))).toBe('#ff0000')
+    expect(await fill(point('<c:invertIfNegative val="0"/>'))).toBe('#00b050')
+    expect(await fill(point('<c:invertIfNegative val="1"/>', chosen(red.replace('FF0000', 'FFC000'))))).toBe('#ffc000')
+    // (the series is not inverted, the point is)
+    expect(await fill(point('<c:invertIfNegative val="1"/>').replace('val="1"/><c:dPt>', 'val="0"/><c:dPt>'))).toBe('#ff0000')
+  })
+
+  test('columns in 3D have it; without one chosen they are as before', async () => {
+    const solid3 = async (after: string, invert = 1) => draw(chart(bar(ser(0, 'S', [40, -25, 30], { before: `${blue}<c:invertIfNegative val="${invert}"/>`, after })).replaceAll('barChart>', 'bar3DChart>') + AXES).replace('<c:plotArea>', '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D><c:plotArea>'))
+    expect(await solid3(chosen(red))).toMatch(/fill="#[a-f0-9]{2}0000"/i)
+    expect(await solid3(chosen(red), 0)).toBe(await solid3(''))
+  })
+
   test('a label in it is read on that color', async () => {
     const label = '<c:dLbls><c:dLblPos val="ctr"/><c:showVal val="1"/></c:dLbls>'
     const color = async (fill: string) => /fill="([^"]+)"[^>]*>-25</.exec((await drawn(chosen(fill), `${blue}<c:invertIfNegative val="1"/>${label}`)).svg)![1]
