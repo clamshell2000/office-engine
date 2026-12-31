@@ -391,8 +391,11 @@
  * - 148: a field `(40)`, `($1,234.50)` or `5.5 %` of a text file is a number (each copy reads the file itself), and a formula
  *   reads more texts as numbers (`2-Jan`, `January1`, `1/2026`, `6 PM`, `5€`, `$-5`): a copy of before holds other values;
  *   the drag of the fill handle counts up a lone number beside a text or a date, and `2 pcs`, and repeats dates at uneven steps
+ * - 149: TEXT gives what Excel gives for more formats (days and months in every language, `e`, `b`, other calendars and
+ *   digits, a second point, minutes after the seconds, TRUE, a minus before a text) and #VALUE! where a letter of a date
+ *   is beside the digits of a number: a copy of before computes other texts
  */
-export const OPS_REV = 148
+export const OPS_REV = 149
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

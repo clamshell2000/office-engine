@@ -68,7 +68,8 @@ describe('P1-009: TEXT() formats like the cell does', () => {
   })
   test('@ with a number and with text', () => {
     expect(text('TEXT(123,"@")')).toBe('123')
-    expect(text('TEXT(12.5,"""x""@")')).toBe('x12.5')
+    // (a section for text says nothing of a number: #1702)
+    expect(text('TEXT(12.5,"""x""@")')).toBe('12.5')
     expect(text('TEXT("abc","""x""@")')).toBe('xabc')
   })
   test('characters between the digits', () => {
@@ -485,8 +486,9 @@ describe('N1-012 / N3-006: General fits the column', () => {
     expect(formatGeneral(1e10)).toBe('10000000000')
     expect(formatGeneral(1e11)).toBe('1E+11')
     expect(formatGeneral(123456789012)).toBe('1.23457E+11')
-    expect(formatGeneral(1.5e-5)).toBe('1.5E-05')
-    expect(formatGeneral(0.00001234)).toBe('1.234E-05')
+    expect(formatGeneral(1.5e-5)).toBe('0.000015')
+    expect(formatGeneral(0.00001234)).toBe('0.00001234')
+    expect(formatGeneral(0.0000123456)).toBe('1.23456E-05')
     expect(formatGeneral(0.0001)).toBe('0.0001')
     expect(formatGeneral(-0.00123)).toBe('-0.00123')
     expect(formatGeneral(1.23456789e-10)).toBe('1.23457E-10')

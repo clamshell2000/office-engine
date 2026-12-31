@@ -1,5 +1,5 @@
 /** TEXT(): the format codes of the cell display (`../numfmt`), applied to a value. */
-import { formatText as formatTextCell, formatValue } from '../numfmt'
+import { formatText as formatTextCell, formatValue, refusedByText } from '../numfmt'
 import { getDate1904 } from './dates'
 import { ERR, FormulaError, type Value } from './types'
 import { parseNumberText } from './values'
@@ -28,7 +28,9 @@ export function roundHalf(x: number, d: number): number {
 /** TEXT(value, format). Throws FormulaError on invalid input. */
 export function formatText(v: Value, fmt: string): string {
   if (v instanceof FormulaError) throw v
-  if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE'
+  if (refusedByText(fmt)) throw ERR.VALUE
+  // (TRUE is a text to a format: `;;;` hides it)
+  if (typeof v === 'boolean') return formatTextCell(v ? 'TRUE' : 'FALSE', fmt)
   let n: number
   if (typeof v === 'string') {
     // (`@` shows a text as it is: not `Mar 5` as the number of the day)

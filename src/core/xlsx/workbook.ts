@@ -2223,7 +2223,7 @@ export class XlsxWorkbook {
             break
           }
           case T_BOOL:
-            cells.push([c, v ? 'TRUE' : 'FALSE', s, 2])
+            cells.push([c, formatText(v ? 'TRUE' : 'FALSE', xf.numFmt), s, 2])
             break
           case T_ERR:
             cells.push([c, v as string, s, 2])
@@ -2345,7 +2345,7 @@ export class XlsxWorkbook {
         if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
-      else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'
+      else if (t === T_BOOL) text[i] = formatText(v ? 'TRUE' : 'FALSE', xf.numFmt)
       else if (t === T_ERR) text[i] = v as string
       else if (t === T_DATE) {
         const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null

@@ -36,7 +36,7 @@ export const S = {
   readsRtl: 21,
   readsLtr: 22,
   left: 23,
-  /** right to left, a number with dots after it up to the edge (`@*.`) */
+  /** right to left, a number with dots after it up to the edge (`0*.`) */
   dotted: 24,
   /** right to left, a number with dots between its sign and it (`"$"*.0`) */
   dottedSum: 25,
@@ -44,7 +44,7 @@ export const S = {
 
 /** fonts, fills, borders and the cell formats of `S` */
 export const STYLES =
-  `${HEAD}<styleSheet xmlns="${NS}"><numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="@*."/><numFmt numFmtId="166" formatCode="&quot;$&quot;*.0"/></numFmts>` +
+  `${HEAD}<styleSheet xmlns="${NS}"><numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="0*."/><numFmt numFmtId="166" formatCode="&quot;$&quot;*.0"/></numFmts>` +
   '<fonts count="3"><font><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="16"/><color rgb="FF1F3864"/><name val="Calibri"/></font></fonts>' +
   '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FF4472C4"/></patternFill></fill></fills>' +
   '<borders count="7"><border/>' +

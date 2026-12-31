@@ -154,13 +154,12 @@ describe('numfmt', () => {
     expect([f(Infinity, '# ?/?'), f(-Infinity, '# ??/??'), f(NaN, '# ?/?'), f(1e308, '# ?/?%'), f(Infinity, '0.00E+00')]).toEqual(['Infinity', '-Infinity', 'NaN', 'Infinity', 'Infinity'])
     expect([f(Infinity, '"$"#,##0'), f(1e308, '0%'), f(NaN, 'yyyy-mm-dd')]).toEqual(['$Infinity', 'Infinity%', '########'])
   })
-  test('a letter is a year or an era only where a recorded value says so', () => {
-    // `B1` and `B2` before a date name a calendar
-    expect([f(45000, 'B2dd/mm/yyyy'), f(45000, '[$-1170000]b2dd/mm/yyyy;@'), f(45000, 'B1yyyy-mm-dd')]).toEqual(['215/03/2023', '215/03/2023', '12023-03-15'])
-    expect(f(45000, '[$-404]e/m/d')).toBe('e/3/15')
-    expect([f(0, '0;0;e'), f(-1, '0;b')]).toEqual(['e', '-1'])
+  test('`e` is the year and `b` the Buddhist one, but not beside a number (#1701)', () => {
+    expect(f(45000, '[$-404]e/m/d')).toBe('2023/3/15')
+    expect([f(0, '0;0;e'), f(-1, '0;b')]).toEqual(['1900', '########'])
     expect(f(45000, '[$-411]0 ge')).toBe('45000 e')
-    expect(f(5, '@"x"@')).toBe('5x5')
+    // (a section for text shows a number as General does, #1702)
+    expect(f(5, '@"x"@')).toBe('5')
   })
   test('the sign of a fraction is kept whatever its literals hold; under 1/999 the value is what it was', () => {
     expect([f(0.001, '# ???/???'), f(-0.001, '# ???/???'), f(-0.0001, '# ???/???'), f(-0.001, '?/?'), f(-0.01, '# ?/8')]).toEqual(['   1/999', '-   1/999', '-0        ', '0/1', '-0    '])
@@ -187,7 +186,7 @@ describe('numfmt', () => {
     expect(f(1, 'b')).toBe('43')
     expect(f(1, '@@')).toBe('1')
     // letters of a word typed without quotes are no year, nor are those beside a number
-    expect([f(5, '0 lb'), f(5, '0 e'), f(5, 'Free')]).toEqual(['5 l', '5 e', 'Free'])
+    expect([f(5, '0 lb'), f(5, '0 e'), f(5, 'Free')]).toEqual(['5 lb', '5 e', 'Free'])
   })
   // https://github.com/p10node/office-engine/issues/369
   test('`aaa` and `aaaa` are the day of the week, in the language of the section', () => {
