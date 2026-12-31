@@ -56,6 +56,7 @@ import { useEditBox } from './editbox'
 import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
+import { ownColor } from '../../core/xlsx/styles'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addressed, addsRange, areasOf, filledNow, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, runAfter, takeOut, withoutDeleted, type Area, type CellsHeld, type Filled, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
@@ -1889,7 +1890,7 @@ const BOXES = new WeakMap<object, CSSProperties>()
 function boxOf(css: Record<string, string | number>): CSSProperties {
   let box = BOXES.get(css)
   if (!box) {
-    const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ruleSides: _rs, ...rest } = css
+    const { textAlign: _a, direction: _di, textRotate: _r, alignItems: _v, whiteSpace: _w, shrinkToFit: _s, centerAcross: _c, fillText: _f, distributed: _d, valignSpread: _vs, borderTop: _t, borderBottom: _b, borderLeft: _l, borderRight: _rt, weakSides: _k, ruleSides: _rs, autoColor: _ac, ...rest } = css
     // the fill is a color or a gradient of colors, never more: `background` would load a url() in it
     if (rest.background !== undefined) rest.background = cssPaint(rest.background) as string
     const pads = cellPads(css)
@@ -3168,7 +3169,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
             </span>
           ) : text && (
             <span style={tilt ? tilted(rot, fontPx(css.fontSize, basePx) * 1.2) : rot ? rotated(rot, textW, fontPx(css.fontSize, basePx) * 1.2) : over ? { flex: 'none', ...(over.shift ? { position: 'relative', left: over.shift } : {}) } : (block ?? shrink ?? anchored)}>
-              {times > 1 ? (runs ? Array.from({ length: times }, (_, n) => runs.map((x, i) => <span key={`${n}:${i}`} style={runCss(x)}>{oneLine(x.t)}</span>)) : text.repeat(times)) : runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, !!(css.color || color)) : text}
+              {times > 1 ? (runs ? Array.from({ length: times }, (_, n) => runs.map((x, i) => <span key={`${n}:${i}`} style={runCss(x)}>{oneLine(x.t)}</span>)) : text.repeat(times)) : runs ? runs.map((x, i) => <span key={i} style={runCss(x)}>{whiteSpace ? x.t : oneLine(x.t)}</span>) : links?.length ? linked(text, links, ownColor(css) || !!color) : text}
             </span>
           )}
         </div>

@@ -14,6 +14,7 @@ import { fitCell, fontPx } from './fit'
 import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
+import { ownColor } from '../../core/xlsx/styles'
 import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, boxState } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
@@ -415,7 +416,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const look = m ? lookAt(looks.get(m.r0), m.c0) : lookAt(looks.get(r), c)
       const raw = look?.text ?? value
       const color = look?.css?.color !== undefined ? undefined : look?.text !== undefined ? look.color : format
-      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, checkbox: _check, distributed, valignSpread, alignItems, whiteSpace, direction, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const { textAlign, textRotate, shrinkToFit, centerAcross: _across, fillText: _fill, checkbox: _check, distributed, valignSpread, alignItems, whiteSpace, direction, autoColor: _auto, ...rest } = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       const taken = look?.icon && !look.hide ? ICON_ROOM : 0
       // like the grid: fewer decimals or ### when a number does not fit
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
@@ -477,7 +478,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       }
       const href = text ? hrefs.get(m ? key(m.r0, m.c0) : key(r, c)) : undefined
       if (href) content = <a href={href}>{content}</a>
-      else if (kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, own.color !== undefined || !!color)
+      else if (kind === 0 && content === text && look?.text === undefined) content = withLinks(text, raw, !!whiteSpace, ownColor(own) || !!color)
       // "Distributed": every line to both edges, a lone word in the middle
       const lone = !!distributed && !/\s/.test(text)
       if (distributed && !rot) content = <span style={{ display: 'block', textAlign: lone ? 'center' : 'justify', textAlignLast: lone ? 'center' : 'justify' }}>{content}</span>
