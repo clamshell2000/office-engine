@@ -1,7 +1,7 @@
 /**
  * OfficeArt shapes of a PowerPoint drawing → PresentationML shapes: groups (their child coordinate space kept),
  * preset and freeform geometry, fills (solid, gradient, picture), lines, pictures, placeholders, text bodies,
- * click actions. Positions are master units (576 per inch) or a group's child units, scaled to EMU alike.
+ * click actions. Positions are master units (576 per inch), written as EMU, or in a group units of its own (`spaceOf`).
  */
 import type { Part } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
@@ -11,11 +11,14 @@ import { geomXml, isLineType } from '../art/geometry'
 import { anchorAttrs, blipXml, fillXml, lineExplicit, lineXml, rotationOf, solid, srcRectXml, srgb, turned, xfrmXml } from '../art/paint'
 import { P, Props, readFopt, shapeColors, type Prop } from '../art/props'
 import type { BlipStore } from './escher'
-import { emu, paragraphsXml, type TextEnv } from './paragraphs'
+import { paragraphsXml, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
 import { ppt9, readStyle9, readText, type TextBlock } from './text'
 
 const MAX_DEPTH = 32
+
+/** left, top, right, bottom */
+export type Anchor = [number, number, number, number]
 
 export interface ShapeInfo {
   sp: Rec
@@ -25,12 +28,21 @@ export interface ShapeInfo {
   /** FSP flags: 1 group, 2 child, 4 patriarch, 8 deleted, 0x10 OLE, 0x40 flipH, 0x80 flipV, 0x400 background */
   flags: number
   props: Props
-  /** left, top, right, bottom (child anchor in groups, else the client anchor) */
-  anchor?: [number, number, number, number]
+  /** where it stands (child anchor in groups, else the client anchor) */
+  anchor?: Anchor
   clientData?: Rec
   textbox?: Rec
   /** OEPlaceholderAtom: placement id and placeholder type */
   ph?: { pos: number; type: number }
+}
+
+/** the anchor of a shape container */
+function anchorOf(sp: Rec, child: boolean): Anchor | undefined {
+  const ca = sp.kid(RT.ChildAnchor)
+  const cl = sp.kid(RT.ClientAnchor)
+  if (ca && (child || !cl)) return [ca.i32(0), ca.i32(4), ca.i32(8), ca.i32(12)]
+  if (cl) return cl.len >= 16 ? [cl.i32(4), cl.i32(0), cl.i32(8), cl.i32(12)] : [cl.i16(2), cl.i16(0), cl.i16(4), cl.i16(6)]
+  return undefined
 }
 
 /** reads a shape container (the master shapes table resolves hspMaster: properties it does not set) */
@@ -40,12 +52,6 @@ export function shapeInfo(sp: Rec, masters?: Map<number, Props>, child = false):
   for (const r of sp.kids()) if (r.type === RT.FOPT || r.type === RT.SecondaryFOPT || r.type === RT.TertiaryFOPT) readFopt(r, own)
   const hsp = own.get(P.hspMaster)?.value
   const props = new Props(own, hsp !== undefined ? masters?.get(hsp) : undefined)
-  const ca = sp.kid(RT.ChildAnchor)
-  const cl = sp.kid(RT.ClientAnchor)
-  let anchor: ShapeInfo['anchor']
-  if (ca && (child || !cl)) anchor = [ca.i32(0), ca.i32(4), ca.i32(8), ca.i32(12)]
-  else if (cl) anchor = cl.len >= 16 ? [cl.i32(4), cl.i32(0), cl.i32(8), cl.i32(12)] : [cl.i16(2), cl.i16(0), cl.i16(4), cl.i16(6)]
-  else if (ca) anchor = [ca.i32(0), ca.i32(4), ca.i32(8), ca.i32(12)]
   const clientData = sp.kid(RT.ClientData)
   const pa = clientData?.kid(RT.OEPlaceholderAtom)
   return {
@@ -54,7 +60,7 @@ export function shapeInfo(sp: Rec, masters?: Map<number, Props>, child = false):
     spt: fsp?.inst ?? 0,
     flags: fsp?.u32(4) ?? 0,
     props,
-    anchor,
+    anchor: anchorOf(sp, child),
     clientData,
     textbox: sp.kid(RT.ClientTextbox),
     ph: pa ? { pos: pa.i32(0), type: pa.u8(4) } : undefined,
@@ -110,11 +116,24 @@ export interface DrawCtx {
   masters: Map<number, Props>
   /** cNvPr ids */
   ids: { n: number }
+  /** where a placeholder stands that has no position of its own: its anchor on the master (undefined: it has none there) */
+  place?: (s: ShapeInfo) => Anchor | undefined
   /** shapes left out (placeholders of a master shown elsewhere…) */
   skip?: (s: ShapeInfo) => boolean
   /** a replacement text for a shape (footer values) */
   textFor?: (s: ShapeInfo, block: TextBlock | undefined) => TextBlock | undefined
 }
+
+/** the space a shape stands in: the slide's, in master units, or a group's own */
+interface Space {
+  /** what a unit is written as */
+  unit: number
+  /** how many master units a unit is on the slide, across and down */
+  sx: number
+  sy: number
+}
+
+const SLIDE: Space = { unit: 1587.5, sx: 1, sy: 1 }
 
 interface Box {
   x: number
@@ -124,12 +143,16 @@ interface Box {
   rot: number
   flipH: boolean
   flipV: boolean
+  space: Space
 }
 
+/** the number PowerPoint writes for each side of the anchor of a shape that has no position */
+const NOWHERE = -2147483647
+/** the anchor holds a position */
+export const placed = (a: Anchor) => a.every((v) => v > NOWHERE)
+
 /** the shape's frame (rotated by 45-135 or 225-315 degrees the anchor holds the turned box: width and height swap) */
-function frameOf(s: ShapeInfo): Box | undefined {
-  if (!s.anchor) return undefined
-  const [l, t, r, b] = s.anchor
+function frameOf(s: ShapeInfo, space: Space, [l, t, r, b]: Anchor): Box {
   let w = Math.max(0, r - l)
   let h = Math.max(0, b - t)
   let x = l
@@ -142,17 +165,59 @@ function frameOf(s: ShapeInfo): Box | undefined {
     x = cx - w / 2
     y = cy - h / 2
   }
-  return { x, y, w, h, rot, flipH: !!(s.flags & 0x40), flipV: !!(s.flags & 0x80) }
+  return { x, y, w, h, rot, flipH: !!(s.flags & 0x40), flipV: !!(s.flags & 0x80), space }
 }
 
-const C = 27273042316900
-const coord = (v: number) => Math.max(-C, Math.min(C, emu(v)))
-const ext = (v: number) => Math.max(0, Math.min(C, emu(v)))
+/** the largest number a frame can hold: PowerPoint takes a file with a larger one for damaged */
+const MAX = 0x7fffffff
+const coord = (v: number, { unit }: Space) => Math.max(-MAX, Math.min(MAX, Math.round(v * unit)))
+const ext = (v: number, space: Space) => Math.max(0, coord(v, space))
 
-/** the a:xfrm of a frame in master units (of a group: with the space of its children) */
-function frameXml(b: Box, child?: [number, number, number, number]): string {
-  const ch = child ? { x: coord(child[0]), y: coord(child[1]), cx: ext(child[2]), cy: ext(child[3]) } : undefined
-  return xfrmXml({ x: coord(b.x), y: coord(b.y), cx: ext(b.w), cy: ext(b.h), rot: b.rot, flipH: b.flipH, flipV: b.flipV }, ch)
+/**
+ * How far from the slide's corner a shape on it may begin, and half of how far it may reach: many times a slide's size.
+ * A shape that is said to be further away (one with no position, a chart PowerPoint took out of a group) is out of sight
+ * all the same, and a group made of it and the others still has numbers PowerPoint reads.
+ */
+const FAR = 2 ** 28
+
+/** the a:xfrm of a frame (of a group: with the space of its children) */
+function frameXml(b: Box, child?: { at: Rect; space: Space }): string {
+  const ch = child && { x: coord(child.at[0], child.space), y: coord(child.at[1], child.space), cx: ext(child.at[2], child.space), cy: ext(child.at[3], child.space) }
+  const side = (at: number, size: number) => {
+    const [p, n] = [coord(at, b.space), ext(size, b.space)]
+    if (b.space !== SLIDE) return [p, n]
+    const near = Math.max(-FAR, Math.min(FAR, p))
+    return [near, Math.min(n, 2 * FAR - near)]
+  }
+  const [[x, cx], [y, cy]] = [side(b.x, b.w), side(b.y, b.h)]
+  return xfrmXml({ x, y, cx, cy, rot: b.rot, flipH: b.flipH, flipV: b.flipV }, ch)
+}
+
+/** left, top, width, height */
+type Rect = [number, number, number, number]
+
+/** the size of a frame on the slide, in master units */
+function sizeOf({ w, h, rot, space: { sx, sy } }: Box): [number, number] {
+  return turned(rot) ? [w * sy, h * sx] : [w * sx, h * sy]
+}
+
+/**
+ * The space of a group's children, which take `at` in it and are shown in the frame `f`. A group counts in units of its
+ * own: master units mostly, but EMU too (PowerPoint keeps those of a group that comes from a .pptx). They are written
+ * like the slide's where the numbers stay small enough, so that half a unit is not lost, and as they are where not (a
+ * frame's far side has to be a small enough number too, also of a shape that is turned or moved later: half of `MAX`).
+ */
+function spaceOf(grp: Rec, at: Rect, f: Box): Space {
+  const largest = ([l, t, r, b]: Anchor) => Math.max(...[l, t, r, b, r - l, b - t].map(Math.abs))
+  let most = largest([at[0], at[1], at[0] + at[2], at[1] + at[3]])
+  for (const k of grp.kids().slice(1)) {
+    const a = anchorOf((k.type === RT.SpgrContainer && k.kids()[0]) || k, true)
+    if (a && placed(a)) most = Math.max(most, largest(a))
+  }
+  const [w, h] = sizeOf(f)
+  // (a group of one upright or level line has no width or height to tell the scale by: the other way's is taken)
+  const [sx, sy] = [at[2] && w / at[2], at[3] && h / at[3]]
+  return { unit: most * SLIDE.unit <= MAX / 2 ? SLIDE.unit : Math.min(1, MAX / 2 / most), sx: sx || sy || 1, sy: sy || sx || 1 }
 }
 
 /** the bodyPr of WordArt: its warp, and no room taken from the frame */
@@ -199,7 +264,7 @@ export class DrawingWriter {
   /** the shapes of a drawing (its group tree) */
   async drawing(dg: Rec | undefined): Promise<string> {
     const top = dg?.kid(RT.SpgrContainer)
-    return top ? this.children(top, false, 0) : ''
+    return top ? this.children(top, SLIDE, 0) : ''
   }
 
   /** the background shape's fill of a drawing */
@@ -210,7 +275,7 @@ export class DrawingWriter {
     return this.fill(s.props)
   }
 
-  private async children(grp: Rec, inGroup: boolean, depth: number): Promise<string> {
+  private async children(grp: Rec, space: Space, depth: number): Promise<string> {
     if (depth > MAX_DEPTH) return ''
     let out = ''
     const kids = grp.kids()
@@ -219,8 +284,8 @@ export class DrawingWriter {
       // the first shape of a group container describes the group itself
       if (i === 0 && k.type === RT.SpContainer) continue
       try {
-        if (k.type === RT.SpgrContainer) out += await this.group(k, inGroup, depth + 1)
-        else if (k.type === RT.SpContainer) out += await this.shape(shapeInfo(k, this.c.masters, inGroup))
+        if (k.type === RT.SpgrContainer) out += await this.group(k, space, depth + 1)
+        else if (k.type === RT.SpContainer) out += await this.shape(shapeInfo(k, this.c.masters, space !== SLIDE), space)
       } catch {
         // a malformed shape must not break the slide
       }
@@ -244,21 +309,32 @@ export class DrawingWriter {
     return info ? this.c.env.link(info) : ''
   }
 
-  private async group(grp: Rec, inGroup: boolean, depth: number): Promise<string> {
+  /** the frame of a shape: where it has no position, that of its placeholder on the master */
+  private frame(s: ShapeInfo, space: Space): Box | undefined {
+    const { anchor } = s
+    if (!anchor) return undefined
+    return frameOf(s, space, (space === SLIDE && !placed(anchor) && this.c.place?.(s)) || anchor)
+  }
+
+  private async group(grp: Rec, space: Space, depth: number): Promise<string> {
     const first = grp.kids()[0]
-    if (!first || first.type !== RT.SpContainer) return this.children(grp, inGroup, depth)
-    const s = shapeInfo(first, this.c.masters, inGroup)
+    if (!first || first.type !== RT.SpContainer) return this.children(grp, space, depth)
+    const s = shapeInfo(first, this.c.masters, space !== SLIDE)
     if (this.hidden(s) || (this.c.skip && this.c.skip(s))) return ''
-    const f = frameOf(s)
-    const kids = await this.children(grp, true, depth)
-    if (!kids) return ''
-    const spgr = first.kid(RT.FSPGR)
-    if (!f) return kids
-    let child: [number, number, number, number] = [f.x, f.y, f.w, f.h]
-    if (spgr) {
-      const [l, t, r, b] = [spgr.i32(0), spgr.i32(4), spgr.i32(8), spgr.i32(12)]
-      if (r > l && b > t) child = [l, t, r - l, b - t]
+    const f = this.frame(s, space)
+    let child: { at: Rect; space: Space } | undefined
+    if (f) {
+      let at: Rect = [f.x, f.y, f.w, f.h]
+      const spgr = first.kid(RT.FSPGR)
+      if (spgr) {
+        const [l, t, r, b] = [spgr.i32(0), spgr.i32(4), spgr.i32(8), spgr.i32(12)]
+        // (one upright or level line alone has no width or height)
+        if (r >= l && b >= t && (r > l || b > t)) at = [l, t, r - l, b - t]
+      }
+      child = { at, space: spaceOf(grp, at, f) }
     }
+    const kids = await this.children(grp, child?.space ?? space, depth)
+    if (!kids || !f) return kids
     return `<p:grpSp>${this.nv('GrpSp', s, 'Group', '<p:cNvGrpSpPr/>')}<p:grpSpPr>${frameXml(f, child)}</p:grpSpPr>${kids}</p:grpSp>`
   }
 
@@ -284,9 +360,9 @@ export class DrawingWriter {
     return this.c.textFor ? this.c.textFor(s, block) : block
   }
 
-  async shape(s: ShapeInfo): Promise<string> {
+  private async shape(s: ShapeInfo, space: Space): Promise<string> {
     if (this.hidden(s) || (this.c.skip && this.c.skip(s))) return ''
-    const f = frameOf(s)
+    const f = this.frame(s, space)
     if (!f) return ''
     const p = s.props
     const ph = phXml(s.ph)
@@ -336,8 +412,9 @@ export class DrawingWriter {
     const font = p.str(P.gtextFont)
     const color = this.colors(p).fill ?? '000000'
     const lines = artLines(text)
+    const [w, h] = sizeOf(f)
     // (master units are eighths of a point)
-    const size = Math.max(1, Math.min(4000, Math.floor(artSize(lines, f.w / 8, f.h / 8, font, p.flag(0x00ff, 5, false)))))
+    const size = Math.max(1, Math.min(4000, Math.floor(artSize(lines, w / 8, h / 8, font, p.flag(0x00ff, 5, false)))))
     const latin = font ? `<a:latin typeface="${escAttr(font)}"/>` : ''
     const bold = p.flag(0x00ff, 5, false) ? ' b="1"' : ''
     const italic = p.flag(0x00ff, 4, false) ? ' i="1"' : ''

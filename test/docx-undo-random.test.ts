@@ -24,14 +24,15 @@ const numbers = (seed: number) => (n: number) => {
   return ((t ^ (t >>> 14)) >>> 0) % n
 }
 
-function body(rnd: (n: number) => number) {
+/** `held`: with content controls around paragraphs, and fields of more than a letter to be cut */
+function body(rnd: (n: number) => number, held = false) {
   let k = 0
   const words = () => Array.from({ length: 1 + rnd(4) }, () => ['some', 'text', 'later', 'name', 'city', 'of'][rnd(6)] + k++).join(' ')
   const changed = (tag: string, inner: string) => `<w:${tag} w:id="${++k + 900}" w:author="Ann" w:date="2026-01-01T00:00:00Z">${inner}</w:${tag}>`
   const piece = (): string => {
     const kind = rnd(14)
     if (kind < 4) return run(words() + ' ', ['', '<w:b/>', '<w:i/>', '<w:color w:val="FF0000"/>'][rnd(4)])
-    if (kind === 4) return field('PAGE', run('3'))
+    if (kind === 4) return held ? field('DATE \\@ "d MMMM yyyy"', run(`${words()} 2026`)) : field('PAGE', run('3'))
     if (kind === 5) return `<w:hyperlink w:anchor="m1">${run(words())}</w:hyperlink>`
     if (kind === 6) return sdt(`<w:alias w:val="c${k++}"/><w:text/>`, run(words()))
     if (kind === 7) return `<w:bookmarkStart w:id="${++k + 50}" w:name="b${k}"/>${run(words())}<w:bookmarkEnd w:id="${k + 50}"/>`
@@ -46,7 +47,10 @@ function body(rnd: (n: number) => number) {
   const table = () => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${Array.from({ length: 1 + rnd(3) }, () => `<w:tr>${cell()}${cell()}</w:tr>`).join('')}</w:tbl>`
   const n = 3 + rnd(6)
   const at = rnd(n)
-  return Array.from({ length: n }, (_, i) => (i === at ? p(run('A '), rangeStart(), run(`word${k++}`), rangeEnd(), run(' more')) : rnd(5) ? par() : table())).join('') + p(run('End'))
+  const blocks = Array.from({ length: n }, (_, i) => (i === at ? p(run('A '), rangeStart(), run(`word${k++}`), rangeEnd(), run(' more')) : rnd(5) ? par() : table()))
+  // (one to three of them at a time)
+  for (let i = 0; held && i < blocks.length; i++) if (!rnd(3)) blocks.splice(i, 0, sdt(`<w:id w:val="${++k}"/>${rnd(2) ? '<w:text w:multiLine="1"/>' : ''}`, blocks.splice(i, 1 + rnd(3)).join('')))
+  return blocks.join('') + p(run('End'))
 }
 
 const clipboard = () => {
@@ -59,9 +63,9 @@ function places(ed: DocxEditor, blocks: Block[], pre = ''): string[] {
   return blocks.flatMap((b, i) => (b.t === 'p' ? (ed.para(pre + i) ? [pre + i] : []) : b.t === 'tbl' ? b.rows.flatMap((r, ri) => r.cells.flatMap((c, ci) => places(ed, c.blocks, `${pre}${i}.${ri}.${ci}.`))) : []))
 }
 
-async function check(seed: number, steps: number) {
+async function check(seed: number, steps: number, held = false) {
   const rnd = numbers(seed)
-  const { ed, st, client } = await open(body(rnd), commentParts())
+  const { ed, st, client } = await open(body(rnd, held), commentParts())
   const settle = async () => {
     while (ed.busy) await new Promise((r) => setTimeout(r, 1))
     await new Promise((r) => setTimeout(r, 1))
@@ -69,7 +73,7 @@ async function check(seed: number, steps: number) {
   const file = async () => (await client.call('save')) as Blob
   const xml = async () => (await ZipArchive.open(new BlobSource(await file()))).text('word/document.xml')
   const text = () => docxToText(st.blocks)
-  const log = [`seed ${seed}`]
+  const log = [`seed ${seed}${held ? ' held' : ''}`]
   const opened = { text: text(), xml: await xml() }
   if (!rnd(3)) {
     ed.tracking = true
@@ -135,4 +139,8 @@ const SEEDS = Number(process.env.SEEDS ?? 60)
 const STEPS = Number(process.env.STEPS ?? 10)
 test(`${SEEDS} random documents: Undo of everything gives the file back, Redo the last text`, async () => {
   for (let seed = Number(process.env.FROM ?? 1), end = seed + SEEDS; seed < end; seed++) await check(seed, STEPS)
+}, 600_000)
+
+test(`${SEEDS} more with content controls around paragraphs`, async () => {
+  for (let seed = Number(process.env.FROM ?? 1), end = seed + SEEDS; seed < end; seed++) await check(seed, STEPS, true)
 }, 600_000)

@@ -12,7 +12,7 @@ import { plainLine } from '../../core/docx/border-lines'
 import { withoutHidden } from '../../core/docx/table-look'
 import { findMath, mathSource } from '../../core/math/scan'
 import { texMathml } from '../../core/math/tex'
-import { codeText } from '../../core/plainmerge'
+import { codeText, dirSaid, type MadeTable } from '../../core/plainmerge'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
 import { safeHref } from '../../core/url'
 import { headerRows, headingLevel, listItem, ListLevels, type ListItem } from '../../core/docx/structure'
@@ -1012,6 +1012,8 @@ interface HtmlCtx {
   looks?: boolean
   /** what is filled has its fill written */
   fills?: boolean
+  /** of a `file`: it goes where text runs right to left */
+  rtl?: boolean
 }
 
 /** a fill as CSS, with the color of the text on it that has none of its own (one partly clear: the page's); '' for none */
@@ -1101,7 +1103,16 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   // (a saved file's cell is its paragraphs as lines)
   if (ctx.as === 'file') {
     const all = shown(paras.map((p) => ({ p, h: htmlInline(p.runs, false, ctx.images, true).trim() })))
-    return `<${tag}${scope}${span}>${all.map((x) => x.h).join('<br>')}${lastLine(all[all.length - 1]?.p.runs ?? [])}</${tag}>`
+    /** those that run the same way, and what says so where it is another than that of the text around */
+    const parts: { dir: string; of: typeof all }[] = []
+    for (const x of all.length ? all : paras.slice(0, 1).map((p) => ({ p, h: '' }))) {
+      const dir = !!x.p.ps.bidi === !!ctx.rtl ? '' : dirSaid(x.p.ps.bidi)
+      if (parts.at(-1)?.dir === dir) parts.at(-1)!.of.push(x)
+      else parts.push({ dir, of: [x] })
+    }
+    const text = (of: typeof all) => of.map((x) => x.h).join('<br>') + lastLine(of.at(-1)?.p.runs ?? [])
+    if (parts.length > 1) return `<${tag}${scope}${span}>${parts.map(({ dir, of }) => `<p${dir}>${text(of) || '<br>'}</p>`).join('')}</${tag}>`
+    return `<${tag}${scope}${span}${parts[0]?.dir ?? ''}>${text(parts[0]?.of ?? [])}</${tag}>`
   }
   // paragraphs alone are lines of the cell; with a list, a heading, code or a table in it, it is written like the body
   if (paras.length < c.items.length || paras.some((p) => p.marker || headingOf(p)) || c.items.some((i) => i.over)) return `<${tag}${scope}${span}${styleAttr(lines || fill)}>${htmlBlocks(c.items, ctx)}</${tag}>`
@@ -1240,6 +1251,9 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
 export function docxBodyHtml(blocks: Block[], images?: Pictures, as: HtmlForm = 'page', looks = false): string {
   return htmlBlocks(walk(blocks), { images, as, ids: new Set(), looks })
 }
+
+/** a table made in the editor as what goes into the file saved over itself (see `mergeSource`) */
+export const fileTable = (images: Pictures): MadeTable => (t, rtl) => htmlBlocks(walk([t]), { images, as: 'file', ids: new Set(), rtl })
 
 /** The pictures of a document (paragraphs, table cells and text boxes) as data URLs, by part path; `part` reads a package part. */
 export async function pictureData(blocks: Block[], part: (target: string) => Promise<Blob>): Promise<Pictures> {

@@ -13,9 +13,15 @@ import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_CHARS } from '../types'
 
 /** functions whose arguments come in pairs: an odd count (1) or an even one (0) */
-const PAIRS: Record<string, number> = { COUNTIFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1 }
+const PAIRS: Record<string, number> = { COUNTIFS: 0, IFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1, SORTBY: 1 }
 
-/** the arguments that have to be cells: Excel takes no value, sum or array there */
+/** whether a count of arguments leaves a pair half given (the order of SORTBY may be left out after a single array) */
+const halfPair = (name: string, n: number) => PAIRS[name] !== undefined && n % 2 !== PAIRS[name] && !(name === 'SORTBY' && n === 2)
+
+/**
+ * The arguments that have to be cells: Excel takes no value, sum or array there. (Not here: AGGREGATE, and the criteria
+ * of the database functions, where it opens a file with any of them.)
+ */
 const RANGE_ARGS: Record<string, (i: number) => boolean> = {
   SUMIF: (i) => i === 0 || i === 2,
   AVERAGEIF: (i) => i === 0 || i === 2,
@@ -34,13 +40,22 @@ const RANGE_ARGS: Record<string, (i: number) => boolean> = {
   ROW: (i) => i === 0,
   COLUMN: (i) => i === 0,
   AREAS: (i) => i === 0,
+  CELL: (i) => i === 1,
+  ISFORMULA: (i) => i === 0,
+  FORMULATEXT: (i) => i === 0,
+  PHONETIC: (i) => i === 0,
 }
+for (const name of 'DAVERAGE DCOUNT DCOUNTA DGET DMAX DMIN DPRODUCT DSTDEV DSTDEVP DSUM DVAR DVARP'.split(' ')) RANGE_ARGS[name] = (i) => i === 0
 
-/** the functions of Excel that may give cells (any that is not Excel's may, too) */
-const GIVE_CELLS = new Set('_TRO_ALL _TRO_LEADING _TRO_TRAILING ANCHORARRAY CHOOSE CHOOSECOLS CHOOSEROWS DROP EXPAND IF IFERROR IFNA IFS INDEX INDIRECT LET OFFSET SINGLE SWITCH TAKE TRIMRANGE XLOOKUP'.split(' '))
+/**
+ * The functions of Excel that may give cells (any that is not Excel's may, too). What IFERROR, IFNA, CHOOSECOLS,
+ * CHOOSEROWS and EXPAND give is an array to Excel, also where it is the cells they were given.
+ */
+const GIVE_CELLS = new Set('_TRO_ALL _TRO_LEADING _TRO_TRAILING ANCHORARRAY CHOOSE DROP IF IFS INDEX INDIRECT LAMBDA LET OFFSET REDUCE SINGLE SWITCH TAKE TRIMRANGE XLOOKUP'.split(' '))
 
-/** the largest number Excel takes */
+/** the largest number Excel takes, and the one closest to 0 (one below 2.2E-308 it reads as 0, down to this) */
 const MAX_NUMBER = 9.99999999999999e307
+const MIN_NUMBER = 1e-309
 
 /** what a formula is read with: the workbook's sheets and defined names (lower case) */
 export interface Book {
@@ -308,8 +323,8 @@ export type ExcelFault =
    * all, nothing to calculate, "C" or "R" taken for a name (they mean a column and a row)
    */
   | { kind: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty' | 'rc'; name: string }
-  /** a number larger than Excel takes */
-  | { kind: 'big'; name?: undefined }
+  /** a number larger than Excel takes, or closer to 0 */
+  | { kind: 'big' | 'small'; name?: undefined }
   /** no formula of Excel's grammar: there is nothing to say of it but that */
   | { kind: 'grammar'; name?: undefined }
 
@@ -319,12 +334,16 @@ const OF_ARGS = new Set<ExcelFault['kind']>(['few', 'many', 'range'])
 /** what an argument that has to be cells may not be */
 const VALUES = new Set<Ast['type']>(['num', 'str', 'bool', 'array', 'unary', 'percent', 'binary'])
 
-const isValue = (a: Ast): boolean => VALUES.has(a.type) || (a.type === 'call' && a.name !== INTERSECT && excelArity(a.name) !== undefined && !GIVE_CELLS.has(a.name))
+const isValue = (a: Ast): boolean =>
+  VALUES.has(a.type) ||
+  // (a reference that was deleted is the one error that stands for cells)
+  (a.type === 'err' && a.code !== '#REF!') ||
+  (a.type === 'call' && a.name !== INTERSECT && excelArity(a.name) !== undefined && !GIVE_CELLS.has(a.name))
 
-/** the faults of the calls of a formula; `params`: gets the names LET and LAMBDA give (lower case) */
-function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty') => void, params?: Set<string>): void {
+/** the faults of the calls of a formula, whose tokens it returns; `params`: gets the names LET and LAMBDA give (lower case) */
+function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | 'many' | 'range' | 'twice' | 'noName' | 'empty') => void, params?: Set<string>): Token[] {
   const r = read(f)
-  if (!r) return
+  if (!r) return []
   const { toks, close } = r
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i]
@@ -336,7 +355,7 @@ function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | '
     if (args.length < count[0]) each(t, 'few')
     // (more than any function takes is said by the limits of a formula)
     else if (args.length > count[1] && count[1] < 255) each(t, 'many')
-    else if (PAIRS[t.v] !== undefined && args.length % 2 !== PAIRS[t.v]) each(t, 'few')
+    else if (halfPair(t.v, args.length)) each(t, 'few')
     else if (t.v === 'LET' || t.v === 'LAMBDA') {
       const seen = new Set<string>()
       for (let a = 0; a < args.length - 1; a += t.v === 'LET' ? 2 : 1) {
@@ -354,7 +373,9 @@ function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | '
       const bad =
         cells &&
         args.some(([from, to], a) => {
-          if (!cells(a) || from === to) return false
+          if (!cells(a)) return false
+          // (left empty between its commas it is a value, too)
+          if (from === to) return true
           try {
             return isValue(parseFormula(f.slice(toks[from].s, toks[to - 1].e)))
           } catch {
@@ -364,6 +385,20 @@ function callFaults(f: string, each: (t: Token & { t: 'func' }, fault: 'few' | '
       if (bad) each(t, 'range')
     }
   }
+  return toks
+}
+
+/** what keeps a number, as it is written, from being one Excel reads */
+function numberFault(text: string): ExcelFault | undefined {
+  const n = Number(text)
+  if (n > MAX_NUMBER) return { kind: 'big' }
+  if (n >= MIN_NUMBER) return undefined
+  const [, digits, power = '0'] = /^([^e]*)(?:e(.*))?$/i.exec(text)!
+  // (1E-400 is none of ours either: it is read as 0)
+  if (/[1-9]/.test(digits)) return { kind: 'small' }
+  // (nor does Excel read every 0: not 0E-400 and 0E400)
+  const last = Number(power) - (digits.split('.')[1]?.length ?? 0)
+  return Math.abs(last) > 308 ? { kind: 'grammar' } : undefined
 }
 
 /** a name of these holds a sign no name of Excel does */
@@ -371,9 +406,9 @@ const NO_NAME = /^\.|\$|[\p{Sm}\p{Pd}\p{Pi}\p{Pf}\p{Ps}\p{Pe}\p{Zs}\u2018\u201a\
 
 /** whether the tree is one of Excel's grammar: what a colon, a space or a comma in brackets join are cells */
 function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefined {
-  const first = (list: Ast[], cells = false): ExcelFault | undefined => {
+  const first = (list: Ast[], not?: (x: Ast) => boolean): ExcelFault | undefined => {
     for (const x of list) {
-      const fault = cells && VALUES.has(x.type) ? ({ kind: 'grammar' } as const) : grammar(x, book, params)
+      const fault = not?.(x) ? ({ kind: 'grammar' } as const) : grammar(x, book, params)
       if (fault) return fault
     }
     return undefined
@@ -384,8 +419,6 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
     return NO_NAME.test(name) ? { kind: 'grammar' } : undefined
   }
   switch (a.type) {
-    case 'num':
-      return Math.abs(a.value) <= MAX_NUMBER ? undefined : { kind: 'big' }
     case 'name':
       return named(a.name)
     case 'unary':
@@ -394,13 +427,13 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
     case 'binary':
       return first([a.left, a.right])
     case 'range':
-      return first([a.left, a.right], true)
+      return first([a.left, a.right], isValue)
     case 'union':
-      return first(a.items, true)
+      return first(a.items, isValue)
     case 'invoke':
-      return first([a.fn], true) ?? first(a.args)
+      return first([a.fn], (x) => VALUES.has(x.type)) ?? first(a.args)
     case 'call':
-      if (a.name === INTERSECT) return first(a.args, true)
+      if (a.name === INTERSECT) return first(a.args, isValue)
       return named(a.name) ?? first(a.args)
     default:
       return undefined
@@ -411,7 +444,9 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
 export function excelFault(f: string, book: Book = {}): ExcelFault | undefined {
   let fault: ExcelFault | undefined
   const params = new Set<string>()
-  callFaults(f, (t, kind) => (fault ??= { kind, name: t.v }), params)
+  const toks = callFaults(f, (t, kind) => (fault ??= { kind, name: t.v }), params)
+  // (the numbers of an array, too)
+  for (const t of toks) if (t.t === 'num') fault ??= numberFault(f.slice(t.s, t.e))
   if (fault) return fault
   try {
     return grammar(parseFormula(f, undefined, book.callable), book, params)

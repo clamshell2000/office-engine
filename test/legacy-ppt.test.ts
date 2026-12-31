@@ -332,6 +332,167 @@ describe('PowerPoint 97-2003', () => {
     expect(await zip.text('ppt/slides/slide1.xml')).toContain('<a:outerShdw')
   })
 
+  /** the frames of a drawing part as the file has them, in its order: off and ext, of a group chOff and chExt too */
+  const frames = async (b: PptBuilder, part = 'ppt/slides/slide1.xml') => {
+    const xml = (await (await pptx(b.build())).text(part))!
+    return [...xml.matchAll(/<a:xfrm[^>]*>(.*?)<\/a:xfrm>/g)].slice(1).map((m) => [...m[1].matchAll(/"(-?\d+)"/g)].map((v) => Number(v[1])))
+  }
+  /** where the first slide's shapes are seen, in master units */
+  const boxes = async (b: PptBuilder) => shapes((await openPpt(b.build())).slides[0]).map(({ box: { x, y, w, h } }) => [x, y, w, h].map((v) => Math.round(v * 6)))
+  const MAX = 2147483647
+
+  test('a group whose own units are EMU: its numbers are written as they are, what is in it stands where it stood (#1521)', async () => {
+    const red: [number, number][] = [[P.fillColor, oa('FF0000')]]
+    const b = oneSlide(() => [
+      group([756, 1449, 6000, 1500], [1200000, -2300000, 9600000, 2400000], [
+        shape({ spt: 3, child: true, at: [1200000, -2300000, 2400000, 2400000], props: red }),
+        // (a group in it, in small units again, and one shape out of the frame)
+        group([3600000, -2300000, 4800000, 1200000], [0, 0, 400, 100], [shape({ spt: 1, child: true, at: [100, 0, 300, 100], props: red })], true),
+        shape({ spt: 1, child: true, at: [13200000, 100000, 2400000, 2400000], props: red }),
+      ]),
+    ])
+    expect(await frames(b)).toEqual([
+      [1200150, 2300288, 9525000, 2381250, 1200000, -2300000, 9600000, 2400000],
+      [1200000, -2300000, 2400000, 2400000],
+      [3600000, -2300000, 4800000, 1200000, 0, 0, 635000, 158750],
+      [158750, 0, 476250, 158750],
+      [13200000, 100000, 2400000, 2400000],
+    ])
+    expect(await boxes(b)).toEqual([[756, 1449, 1500, 1500], [756 + 2250, 1449, 2250, 750], [756 + 7500, 1449 + 1500, 1500, 1500]])
+  })
+
+  test('a group in small units keeps the half unit of a turned shape in it', async () => {
+    const b = oneSlide(() => [group([600, 900, 1000, 1000], [0, 0, 10, 10], [shape({ spt: 1, child: true, at: [1, 1, 3, 2], props: [[P.rotation, fixed(90)]] })])])
+    // (the anchor holds the turned box: the shape is 2 by 3 about the same middle)
+    expect(await boxes(b)).toEqual([[600 + 150, 900 + 50, 200, 300]])
+  })
+
+  test('no frame has a number of more than 32 bits, whatever a group counts in (#1521)', async () => {
+    const at = 2000000000
+    const b = oneSlide(() => [
+      group([600, 900, 3000, 1500], [at, -at, 100000000, 50000000], [shape({ spt: 1, child: true, at: [at + 50000000, -at, 50000000, 50000000] })]),
+      group([600, 900, 3000, 1500], [-at, -at, 2 * at, 2 * at], [shape({ spt: 1, child: true, at: [0, 0, at, at], props: [[P.rotation, fixed(90)]] })]),
+      group([600, 900, 3000, 1500], [0, 0, 1300000, 650000], [shape({ spt: 1, child: true, at: [650000, 0, 650000, 1300000], props: [[P.rotation, fixed(90)]] })]),
+    ])
+    for (const f of await frames(b)) {
+      for (const v of f) expect(Math.abs(v)).toBeLessThanOrEqual(MAX)
+      // (nor its far side)
+      expect(f[0] + f[2]).toBeLessThanOrEqual(MAX)
+      expect(f[1] + f[3]).toBeLessThanOrEqual(MAX)
+    }
+    expect(await boxes(b)).toEqual([[2100, 900, 1500, 1500], [2475, 1275, 750, 1500], [1350, 1650, 3000, 1500]])
+  })
+
+  test('a shape far off the slide is written near enough to be grouped with the others (#1521)', async () => {
+    // (PowerPoint takes a chart out of its group and writes where it was in EMU; the last one has no position)
+    const b = oneSlide(() => [
+      shape({ spt: 1, at: [600, 900, 1500, 300] }),
+      shape({ spt: 1, at: [863600, 3000000, 3759200, 2100000] }),
+      shape({ spt: 1, at: [3000, -4000000, 300, 8000000], props: [[P.rotation, fixed(90)]] }),
+      shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true }),
+    ])
+    const [near, ...far] = await frames(b)
+    expect(near).toEqual([952500, 1428750, 2381250, 476250])
+    // (turned any way: a shape reaches at most half its two sides from its middle)
+    const reach = far.flatMap(([x, y, w, h]) => [x + w / 2, y + h / 2].flatMap((c) => [c - (w + h) / 2, c + (w + h) / 2]))
+    expect(Math.max(...reach) - Math.min(...reach)).toBeLessThanOrEqual(MAX)
+    // (the chart is off the slide, which is 51206400 wide at most)
+    expect(far[0][0]).toBeGreaterThan(51206400)
+  })
+
+  test('a group of one upright or level line, in units of its own: the line stands where the group does', async () => {
+    const line = (at: [number, number, number, number]) => [shape({ spt: 20, child: true, at })]
+    const b = oneSlide(() => [
+      group([600, 900, 0, 1500], [1000000, 2000000, 0, 5000000], line([1000000, 2000000, 0, 5000000])),
+      group([1200, 900, 1500, 0], [77, 88, 400, 0], line([77, 88, 400, 0])),
+    ])
+    expect(await boxes(b)).toEqual([[600, 900, 0, 1500], [1200, 900, 1500, 0]])
+  })
+
+  test('WordArt in a group is as large as the group shows it, whatever units the group counts in', async () => {
+    const text: [number, Uint8Array][] = [[0x00c0, new Uint8Array(Buffer.from('Hello\0', 'utf16le'))]]
+    const b = oneSlide(() => [
+      shape({ spt: 136, at: [600, 900, 1600, 400], complex: text }),
+      group([600, 1500, 1600, 400], [6000000, 3000000, 4000000, 1000000], [shape({ spt: 136, child: true, at: [6000000, 3000000, 4000000, 1000000], complex: text })]),
+      group([600, 2100, 1600, 400], [0, 0, 16, 4], [shape({ spt: 136, child: true, at: [0, 0, 16, 4], complex: text })]),
+    ])
+    const [alone, ...grouped] = shapes((await openPpt(b.build())).slides[0]).map((e) => e.text!.paras[0].runs[0].sz)
+    expect(alone).toBe(40)
+    expect(grouped).toEqual([alone, alone])
+  })
+
+  test('a note whose shapes have no position is saved in the place of the notes master, all of its text with it (#1522)', async () => {
+    const paras = ['Greet the guests', 'Show the numbers', 'Ask for questions']
+    const deck = (master?: Uint8Array[]) => {
+      const b = new PptBuilder()
+      b.master(defaultMaster())
+      b.notesMaster = master
+      b.slide({
+        shapes: [],
+        notes: { type: TX.notes, paras },
+        notesShapes: [
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x0b, 2] }),
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x0c, 3], text: { type: TX.notes, paras } }),
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x08, 4], text: { type: TX.other, paras: ['7'] } }),
+        ],
+      })
+      return b
+    }
+    // PowerPoint writes such shapes where the notes master has no placeholders: the ones the saved master has are meant
+    const bare = deck([])
+    const on = await frames(bare, 'ppt/notesMasters/notesMaster1.xml')
+    const [picture, body, number] = await frames(bare, 'ppt/notesSlides/notesSlide1.xml')
+    expect([picture, body]).toEqual(on)
+    expect(body[2]).toBeGreaterThan(5000000)
+    // (nothing says where the number is: out of sight, as PowerPoint has it, in numbers it can read)
+    expect(number).toEqual([-(2 ** 28), -(2 ** 28), 0, 0])
+    const xml = (await (await pptx(bare.build())).text('ppt/notesSlides/notesSlide1.xml'))!
+    expect([...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1])).toEqual([...paras, '7'])
+
+    const own = deck([shape({ spt: 1, at: [1000, 300, 2000, 1500], ph: [5, 0] }), shape({ spt: 1, at: [300, 2000, 3500, 3000], ph: [6, 1] }), shape({ spt: 1, at: [2500, 5400, 1500, 200], ph: [8, 5] })])
+    const wanted = [[1587500, 476250, 3175000, 2381250], [476250, 3175000, 5556250, 4762500]]
+    expect(await frames(own, 'ppt/notesMasters/notesMaster1.xml')).toEqual(wanted)
+    expect(await frames(own, 'ppt/notesSlides/notesSlide1.xml')).toEqual([...wanted, [3968750, 8572500, 2381250, 317500]])
+  })
+
+  test('a placeholder of a slide with no position stands where the master has it; another shape is out of sight (#1522)', async () => {
+    const text = (t: string) => ({ type: TX.other, paras: [t] })
+    const at: [number, number, number, number] = [0, 0, 0, 0]
+    const b = oneSlide(() => [
+      shape({ spt: 1, at, nowhere: true, ph: [0x0d, 0], text: text('Title') }),
+      shape({ spt: 1, at, nowhere: true, ph: [0x0e, 1], text: text('Body') }),
+      shape({ spt: 1, at, nowhere: true, ph: [0x09, 3], text: text('Footer') }),
+      shape({ spt: 202, at, nowhere: true, text: text('A box') }),
+      group(at, [0, 0, 100, 100], [shape({ spt: 3, child: true, at: [0, 0, 100, 100] })], false, { nowhere: true }),
+    ])
+    const [title, body, footer, ...others] = await boxes(b)
+    expect([title, body, footer]).toEqual([[432, 173, 4896, 720], [432, 1008, 4896, 2851], [1968, 3936, 1824, 288]])
+    expect(others.map(([, , w, h]) => [w, h])).toEqual([[0, 0], [0, 0]])
+    for (const f of await frames(b)) for (const v of f) expect(Math.abs(v)).toBeLessThanOrEqual(MAX)
+  })
+
+  test('very many placeholders with no position, over a master of very many shapes, cost what placed ones do', async () => {
+    const n = 4000
+    const deck = (nowhere: boolean) => {
+      const b = new PptBuilder()
+      b.master({ ...defaultMaster(), shapes: Array.from({ length: n }, () => shape({ spt: 1, at: [1, 1, 5, 5] })) })
+      b.slide({ shapes: Array.from({ length: n }, () => shape({ spt: 1, at: [0, 0, 5, 5], nowhere, ph: [0x0e, 1] })) })
+      return b.build()
+    }
+    const time = async (bytes: Uint8Array) => {
+      let best = Infinity
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now()
+        await pptx(bytes)
+        best = Math.min(best, performance.now() - t)
+      }
+      return best
+    }
+    const placed = await time(deck(false))
+    // (15 to 20 times as long when the master is read for each)
+    expect(await time(deck(true))).toBeLessThan(placed * 5)
+  }, 60_000)
+
   test('a shape with one flip is turned the other way: the file turns it first (#833)', async () => {
     const [H, V] = [0x40, 0x80]
     const pib = (b: PptBuilder) => b.picture(png(1, 1, [255, 0, 0]))

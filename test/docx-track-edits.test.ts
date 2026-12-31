@@ -519,6 +519,77 @@ describe('what an accepted or rejected mark leaves, page breaks and looks includ
     })
   }
 
+  describe('what is selected from a page break on into a table (#1535)', () => {
+    const tbl = (c: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${p(c)}</w:tc></w:tr></w:tbl>`
+    /** the page break put into a sentence */
+    const broken = async () => {
+      const d = await file(p(t('First')) + p(t('Deposit first, balance on delivery.')) + tbl(t('Cell')) + p(t('Last')))
+      at(d, '1', 15)
+      d.ed.insertPageBreak()
+      await d.settle()
+      return d
+    }
+
+    for (const [accept, want] of [[false, ['Deposit first, balance on delivery.']], [true, ['Deposit first, |', 'balance on delivery.']]] as const) {
+      test(`${accept ? 'accepted: the break stays' : 'rejected: the sentence is one again'}, in the saved file too`, async () => {
+        const d = await broken()
+        // (from the top of the page it starts)
+        at(d, '2', 0, '4.0.0.0', 2)
+        expect(d.ed.review(accept)).toBe(2)
+        await d.settle()
+        expect(await saved(d)).toEqual(['First', ...want, 'Cell', 'Last'])
+        expect(d.ed.changeCount()).toBe(0)
+        d.ed.undo()
+        await d.settle()
+        expect(await saved(d)).toEqual(['First', 'Deposit first, |', 'balance on delivery.', 'Cell', 'Last'])
+        expect(d.ed.changeCount()).toBe(2)
+      })
+    }
+
+    test('the same without the table', async () => {
+      const d = await broken()
+      at(d, '2', 0, '3', 4)
+      expect(d.ed.review(false)).toBe(2)
+      await d.settle()
+      expect(await saved(d)).toEqual(['First', 'Deposit first, balance on delivery.', 'Cell', 'Last'])
+    })
+
+    test('from inside the text of the page: the break is not selected, and stays a change', async () => {
+      const d = await file(p(t('First')) + p(t('Deposit first, ') + `<w:ins w:id="3" ${BY}>${BR}</w:ins>` + ins('new ') + t('balance.')) + tbl(t('Cell')))
+      at(d, '2', 1, '3.0.0.0', 2)
+      expect(d.ed.review(false)).toBe(1)
+      await d.settle()
+      expect(await saved(d)).toEqual(['First', 'Deposit first, |nbalance.', 'Cell'])
+      expect(d.ed.changeCount()).toBe(2)
+    })
+
+    test('up to inside a paragraph a page break cuts: what is behind it stays as it was', async () => {
+      const d = await file(tbl(t('Cell')) + p(ins('A') + t('one') + `<w:ins w:id="3" ${BY}>${BR}</w:ins>` + ins('B') + t('two')) + p(t('Last')))
+      at(d, '0.0.0.0', 0, '1', 2)
+      expect(d.ed.review(false)).toBe(1)
+      await d.settle()
+      expect(await saved(d)).toEqual(['Cell', 'one|Btwo', 'Last'])
+      expect(d.ed.changeCount()).toBe(2)
+    })
+  })
+
+  test('the part after an accepted page break deleted with the paragraph mark: the saved file keeps the order of the page', async () => {
+    const d = await file(p(t('one')) + p('') + p(t('Last')))
+    at(d, '0', 3)
+    d.ed.insertPageBreak()
+    await d.settle()
+    // (the caret at the break: on that alone)
+    at(d, '1', 0)
+    expect(d.ed.review(true)).toBe(1)
+    await d.settle()
+    opDelete(d.ed, at(d, '1', 0, '2', 0))
+    await d.settle()
+    const screen = shown(d)
+    expect(screen[0]).toBe('one')
+    const again = await open(await d.client.call('save'), {}, 'again.docx')
+    expect(shown(again)).toEqual(screen)
+  })
+
   test('a page break just inserted goes without a trace with a deletion over it', async () => {
     const d = await file(p(t('Alpha')) + p('') + p(t('Gamma')))
     at(d, '1', 0)

@@ -369,8 +369,19 @@
  * - 144: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
+ * - 145: a paragraph pasted from a page keeps which way its text runs (`ParaDirty.bidi`), and one of an HTML file, of a
+ *   block of HTML in a Markdown file and of HTML a document holds whole runs as the page says: a copy of before holds the
+ *   document without that;
+ *   more formulas that Excel does not read are the text typed where they come by a paste or without being asked
+ *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, IFS with half a pair, 1E-310), and COUNTIF
+ *   over what REDUCE gives is a formula: a copy of before holds a formula where this one holds a text, and the other
+ *   way round;
+ *   in a group of a binary presentation (.ppt) that counts in EMU the frames are written as they are, a group of one
+ *   level or upright line has it in its place, and WordArt in a group has the size it is shown at;
+ *   a placeholder of a .ppt that has no position of its own stands where its master has it: other documents than those of a
+ *   copy of before (each copy converts the upload itself)
  */
-export const OPS_REV = 144
+export const OPS_REV = 145
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

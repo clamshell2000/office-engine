@@ -290,10 +290,15 @@ export function hiddenBy(sheets: string[]): (el: Styled) => boolean | 'unseen' {
 
 export type Align = 'left' | 'center' | 'right' | 'justify'
 
-/** where a block stands: how its lines are aligned ('' as they come), and how far in, in points */
+/** where a block stands: how its lines are aligned ('' as they come), how far in, in points, and which way its text runs */
 export interface Place {
   align: Align | ''
+  /** at the side its lines begin at */
   indent: number
+  /** at the other side: that of a block in it whose text runs the other way */
+  end?: number
+  /** right to left */
+  rtl?: boolean
 }
 
 export const NOWHERE: Place = { align: '', indent: 0 }
@@ -303,20 +308,36 @@ const NO_INDENT = new Set(['BODY', 'HTML', 'UL', 'OL', 'LI', 'TABLE', 'TBODY', '
 
 const PT: Record<string, number> = { pt: 1, px: 0.75, in: 72, cm: 28.35, mm: 2.835, pc: 12, em: 11, rem: 12, '': 0.75 }
 
+/** which way an element says its text runs, right to left or not: `direction` counts before `dir`; undefined: it does not say */
+export function runsLeft(direction: string | null | undefined, dir: string | null): boolean | undefined {
+  const css = direction?.trim().toLowerCase()
+  const said = css === 'rtl' || css === 'ltr' ? css : dir?.toLowerCase()
+  return said === 'rtl' ? true : said === 'ltr' ? false : undefined
+}
+
 /** the place an element gives what it holds, inside `outer` */
 export function placeOf(el: Styled, outer: Place): Place {
   const style = el.getAttribute('style') ?? ''
-  const said = /(?:^|;)\s*text-align\s*:\s*(left|center|right|justify|start)\b/i.exec(style)?.[1] ?? (el.tagName === 'CENTER' ? 'center' : /^(?:left|center|right|justify)$/i.exec(el.getAttribute('align') ?? '')?.[0])
+  const rtl = runsLeft(/(?:^|;)\s*direction\s*:\s*(rtl|ltr)\b/i.exec(style)?.[1], el.getAttribute('dir')) ?? !!outer.rtl
+  // (of the page itself only the direction is read)
+  const said = /^(?:BODY|HTML)$/.test(el.tagName) ? undefined : (/(?:^|;)\s*text-align\s*:\s*(left|center|right|justify|start|end)\b/i.exec(style)?.[1] ?? (el.tagName === 'CENTER' ? 'center' : /^(?:left|center|right|justify)$/i.exec(el.getAttribute('align') ?? '')?.[0]))?.toLowerCase()
   // (a table's `align` moves the table, not its text)
-  const align = said && el.tagName !== 'TABLE' ? (said.toLowerCase().replace('start', 'left') as Align) : outer.align
-  let indent = outer.indent
+  const align = said && el.tagName !== 'TABLE' ? (said === 'start' || said === 'end' ? ((said === 'end') === rtl ? 'left' : 'right') : (said as Align)) : outer.align
+  let [indent, end = 0] = rtl === !!outer.rtl ? [outer.indent, outer.end] : [outer.end ?? 0, outer.indent]
   if (!NO_INDENT.has(el.tagName) && /margin|padding/i.test(style)) {
-    for (const side of ['margin', 'padding']) {
-      const v = new RegExp(`(?:^|;)\\s*${side}-left\\s*:\\s*(\\d*\\.?\\d+)(pt|px|in|cm|mm|pc|em|rem)?`, 'i').exec(style)
-      if (v) indent += Number(v[1]) * PT[(v[2] ?? '').toLowerCase()]
+    const of = (side: string) => {
+      let n = 0
+      for (const what of ['margin', 'padding']) {
+        const v = new RegExp(`(?:^|;)\\s*${what}-${side}\\s*:\\s*(\\d*\\.?\\d+)(pt|px|in|cm|mm|pc|em|rem)?`, 'i').exec(style)
+        if (v) n += Number(v[1]) * PT[(v[2] ?? '').toLowerCase()]
+      }
+      return n
     }
+    indent += of(rtl ? 'right' : 'left')
+    end += of(rtl ? 'left' : 'right')
   }
-  return align === outer.align && indent === outer.indent ? outer : { align, indent }
+  if (align === outer.align && indent === outer.indent && end === (outer.end ?? 0) && rtl === !!outer.rtl) return outer
+  return { align, indent, ...(end ? { end } : {}), ...(rtl ? { rtl } : {}) }
 }
 
 /** a number of `rgb()` or `hsl()`: a percentage is so many hundredths of `whole`, a bare one counts in steps of `one` */

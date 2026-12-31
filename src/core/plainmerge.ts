@@ -60,6 +60,8 @@ interface Unit {
   /** how its lines are aligned ('': as they come), and the half inches it stands in by */
   al: string
   ind: number
+  /** whether its text runs right to left */
+  rtl: boolean
   chars: Ch[]
 }
 
@@ -143,7 +145,7 @@ function keyed(): (c: Ch) => string {
   }
 }
 
-const unitKey = (u: Unit) => `${u.h}${u.list}${u.lv}${u.al}${u.ind}\u0001${u.chars.map(keyed()).join('')}`
+const unitKey = (u: Unit) => `${u.h}${u.list}${u.lv}${u.al}${u.ind}${u.rtl ? 'r' : ''}\u0001${u.chars.map(keyed()).join('')}`
 
 /** one object for each character and look: a large file has millions of characters */
 const looks = new Map<string, { look: Look; chars: Map<string, Ch> }>()
@@ -159,8 +161,8 @@ function charOf(look: Look): (t: string) => Ch {
   }
 }
 
-/** left is where text comes anyway */
-const alignment = (a: string | undefined) => (a === 'center' || a === 'right' ? a : a === 'justify' || a === 'distribute' ? 'justify' : '')
+/** the side a text begins at is where it comes anyway: the left, or of one that runs right to left (`rtl`) the right */
+const alignment = (a: string | undefined, rtl = false) => (a === 'center' || a === (rtl ? 'left' : 'right') ? a : a === 'justify' || a === 'distribute' ? 'justify' : '')
 
 /** a paragraph of the file as the document it opens as has it; `page`: the look the page gives all its text, those of a drawing's words too */
 function fileUnit(p: ImportPara, page: RunSet): Unit {
@@ -177,7 +179,7 @@ function fileUnit(p: ImportPara, page: RunSet): Unit {
       for (const t of r.text) if (!CONTROL.test(t)) chars.push(ch(t))
     }
   }
-  return { h, list: p.list === 'number' ? 2 : p.list ? 1 : 0, lv: (p.list && p.level) || 0, al: alignment(p.align), ind: p.indent ?? 0, chars }
+  return { h, list: p.list === 'number' ? 2 : p.list ? 1 : 0, lv: (p.list && p.level) || 0, al: alignment(p.align, p.bidi), ind: p.indent ?? 0, rtl: !!p.bidi, chars }
 }
 
 interface DocPara {
@@ -198,14 +200,14 @@ interface DocPara {
 const levelOf = (p: Paragraph) => p.pd?.ilvl ?? p.ilvl ?? 0
 
 /** a table as the comparison takes it: one thing among the paragraphs around it */
-const tableUnit = (n: number): Unit => ({ h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [{ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: `table${n}`, alt: '', w: 0, h: 0 } }] })
+const tableUnit = (n: number): Unit => ({ h: 0, list: 0, lv: 0, al: '', ind: 0, rtl: false, chars: [{ t: '\uFFFC', look: NO_LOOK, img: { url: '', key: `table${n}`, alt: '', w: 0, h: 0 } }] })
 
 /** the paragraphs of the edited document; `table` puts a table among them (without it: written whole). `ids`: see `owners` */
 function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Table, out: DocPara[]) => void, out: DocPara[] = [], ids?: Map<Inline, string>): DocPara[] {
   for (const b of blocks) {
     if (b.t === 'tbl') {
       if (table) table(b, out)
-      else out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [] }, pid: 0, table: b })
+      else out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, rtl: false, chars: [] }, pid: 0, table: b })
     }
     if (b.t !== 'p') continue
     const h = b.ps.outline !== undefined && b.ps.outline < 6 ? b.ps.outline + 1 : 0
@@ -236,7 +238,7 @@ function docParas(blocks: Block[], images: Map<string, string>, table?: (b: Tabl
     }
     const list = h ? 0 : b.lst === 'number' ? 2 : b.lst === 'bullet' ? 1 : 0
     out.push({
-      unit: { h, list, lv: list ? levelOf(b) : 0, al: alignment(b.ps.align), ind: b.lst ? 0 : Math.round((b.ps.indL ?? 0) / 36), chars },
+      unit: { h, list, lv: list ? levelOf(b) : 0, al: alignment(b.ps.align, b.ps.bidi), ind: b.lst ? 0 : Math.round((b.ps.indL ?? 0) / 36), rtl: !!b.ps.bidi, chars },
       pid: b.pid ?? 0,
       from: b.from,
       num: b.marker?.num?.n,
@@ -694,25 +696,35 @@ class Writer {
 
   /**
    * The start tag `tag`, standing its paragraph where `u` does: as it is, when it does already. `el`: what it begins,
-   * or is like.
+   * or is like; `outer`: where what is around it stands its text.
    */
-  placed(el: LElement, tag: string, u: Unit): string {
-    const outer = placeAround(el)
+  placed(el: LElement, tag: string, u: Unit, outer = placeAround(el)): string {
     const own = element(el.tagName, tag.slice(el.tagName.length + 1, -1))
     const has = placeOf(own, outer)
-    if (alignment(has.align) === u.al && (u.list || indentSteps(has) === u.ind)) return tag
+    if (!!has.rtl === u.rtl && stands(has, u)) return tag
     const head = /^<[^\s/>]+/.exec(tag)![0]
-    let style = ''
-    const rest = tag.slice(head.length, -1).replace(ATTR_NAME, (m, n: string) => {
-      const name = n.toLowerCase()
-      if (name === 'style') style = own.getAttribute('style') ?? ''
-      return name === 'style' || name === 'align' ? '' : m
-    })
-    const css = style.split(';').filter((d) => d.trim() && !/^\s*(?:text-align|margin-left|padding-left)\s*:/i.test(d)).map((d) => d.trim())
-    const bare = placeOf(element(el.tagName, css.length ? ` style="${escAttr(css.join(';'))}"` : ''), outer)
-    if (alignment(bare.align) !== u.al) css.push(`text-align:${u.al || 'left'}`)
-    if (!u.list && indentSteps(bare) !== u.ind) css.push(`margin-left:${Math.max(0, u.ind * 36 - outer.indent)}pt`)
-    return head + rest.replace(/\s+$/, '') + (css.length ? ` style="${escAttr(css.join(';'))}"` : '') + '>'
+    const cut = (attrs: string, name: string) => attrs.replace(SPACED_ATTR, (m, _space: string, n: string) => (n.toLowerCase() === name ? '' : m)).replace(/\s+$/, '')
+    // (the style is written behind the others)
+    let attrs = cut(tag.slice(head.length, -1), 'style')
+    let css = (own.getAttribute('style') ?? '').split(';').map((d) => d.trim()).filter(Boolean)
+    const all = () => attrs + (css.length ? ` style="${escAttr(css.join(';'))}"` : '')
+    const at = () => placeOf(element(el.tagName, all()), outer)
+    if (!!has.rtl !== u.rtl) {
+      attrs = cut(attrs, 'dir')
+      css = css.filter((d) => !/^direction\s*:/i.test(d))
+      if (!!at().rtl !== u.rtl) attrs += dirSaid(u.rtl)
+    }
+    if (!stands(at(), u)) {
+      /** where its lines begin */
+      const side = u.rtl ? 'right' : 'left'
+      const says = new RegExp(`^(?:text-align|(?:margin|padding)-${side})\\s*:`, 'i')
+      attrs = cut(attrs, 'align')
+      css = css.filter((d) => !says.test(d))
+      const bare = at()
+      if (alignment(bare.align, u.rtl) !== u.al) css.push(`text-align:${u.al || side}`)
+      if (!u.list && indentSteps(bare) !== u.ind) css.push(`margin-${side}:${Math.max(0, u.ind * 36 - bare.indent)}pt`)
+    }
+    return head + all() + '>'
   }
 
   /** only a look, and nothing that could be pointed at: it goes when it has nothing left */
@@ -1112,12 +1124,24 @@ function without(t: Table, has: Ctx): Table {
   return { ...t, rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(block) })) })) }
 }
 
-/** where the elements around `el` stand what it holds */
+/** the attribute that makes text run right to left, or not */
+export const dirSaid = (rtl: boolean | undefined) => ` dir="${rtl ? 'rtl' : 'ltr'}"`
+
+/** where the elements around `el` stand it */
 function placeAround(el: LElement): Place {
   const up: LElement[] = []
-  for (let a = el.parent; a?.parent; a = a.parent) up.push(a)
+  for (let a = el.parent; a?.parent; a = a.parent) if (!FORMATS.has(a.tagName)) up.push(a)
   return up.reduceRight((place, a) => placeOf(a, place), NOWHERE)
 }
+
+/** where `el` stands what it holds */
+const placeIn = (el: LElement): Place => (el.parent ? placeOf(el, placeAround(el)) : NOWHERE)
+
+/** where an element put beside the paragraph `f` of the file stands: one of the same list, when that is an item */
+const placeBeside = (f: FilePara): Place => (f.item?.parent ? placeIn(f.item.parent) : f.own || f.table || f.atom ? placeAround(f.el) : placeIn(f.el))
+
+/** whether what is at `at` is aligned and indented as `u` is */
+const stands = (at: Place, u: Unit) => alignment(at.align, u.rtl) === u.al && (!!u.list || indentSteps(at) === u.ind)
 
 /** a leaf that knows the character of the file it shows */
 type Kept = Leaf & { i?: number; k?: number }
@@ -1341,7 +1365,7 @@ class Edits {
     readonly plan: Plan,
     /** paragraphs of the document written whole from it */
     readonly all: Set<DocPara>,
-    readonly table: (t: Table) => string,
+    readonly table: MadeTable,
     /** no element is taken apart to make or unmake a list item: only the text is written */
     readonly asItStands = false,
   ) {
@@ -1467,19 +1491,19 @@ class Edits {
     return this.w.write(contentOf(this.w, this.doc, this.plan, j, ctxOf(model), pre, this.all.has(this.doc[j]), this.leavesOf), after, part)
   }
 
-  /** a paragraph of the document as an element of its own */
-  written(j: number, near?: FilePara): Written {
+  /** a paragraph of the document as an element of its own, which is put where `at` says */
+  written(j: number, near?: FilePara, at = near ? placeBeside(near) : placeIn(this.w.file.body ?? this.w.file.root)): Written {
     const d = this.doc[j]
     const { w } = this
-    if (d.table) return { list: 0, html: this.table(without(d.table, ctxOf((near?.item ?? near?.el)?.parent ?? w.file.body ?? w.file.root))) }
+    if (d.table) return { list: 0, html: this.table(without(d.table, ctxOf((near?.item ?? near?.el)?.parent ?? w.file.body ?? w.file.root)), at.rtl) }
     if (d.source !== undefined) return { list: 0, html: d.source }
     const model = this.model(j)
     const { h, list } = d.unit
     const element_ = (tag: string, start: string, inner: string) => `${start}${inner}</${w.name(tag)}>`
     const moved = this.plan.moved.has(j)
-    const start = (el: LElement) => w.placed(el, moved ? w.tag(el) : w.without(el, 'value'), d.unit)
+    const start = (el: LElement, outer = at) => w.placed(el, moved ? w.tag(el) : w.without(el, 'value'), d.unit, outer)
     /** a start tag made here */
-    const made = (tag: string) => w.placed(element(tag.toUpperCase(), '', 0, 0), `<${w.name(tag)}>`, d.unit)
+    const made = (tag: string) => w.placed(element(tag.toUpperCase(), '', 0, 0), `<${w.name(tag)}>`, d.unit, at)
     const tagOf = (el: LElement) => el.tagName.toLowerCase()
     if (list) {
       const item = model?.item ?? near?.item
@@ -1487,9 +1511,9 @@ class Edits {
       let inner = this.content(j, model?.item ? model.el : (item ?? model?.el), -1)
       // (an empty line: the `<br>` that shows it is inside the box)
       if (box && showsNothing(inner)) inner = `${inner.trim()}<${w.name('br')}>`
-      if (box) inner = element_(tagOf(box), start(box), inner)
+      if (box) inner = element_(tagOf(box), start(box, placeAround(box)), inner)
       // (a paragraph that becomes an item: what its element says, the item says)
-      const was = !item && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit) : undefined
+      const was = !item && model?.own && /^(?:P|DIV|H[1-6])$/.test(model.el.tagName) && model.el.from >= 0 ? w.placed(model.el, `<${w.name('li')}${w.tag(model.el).slice(model.el.tagName.length + 1, -1)}>`, d.unit, at) : undefined
       return { list, html: element_('li', item ? start(item) : (was ?? made('li')), !box && showsNothing(inner) ? `${inner.trim()}<${w.name('br')}>` : inner), num: d.num, fmt: d.p?.marker?.num?.fmt, level: d.unit.lv }
     }
     const el = model && !model.item && model.own && !model.atom ? model.el : undefined
@@ -1551,7 +1575,8 @@ class Edits {
     const { list: kind, h } = this.doc[group[0][0]].unit
     const to = h ? 0 : kind
     const { num, p } = this.doc[group[0][0]]
-    const open = to ? `<${w.name(to === 2 ? 'ol' : 'ul')}${to === 2 ? olSays(num, p?.marker?.num?.fmt) : ''}>` : ''
+    const { rtl } = placeIn(list)
+    const open = to ? `<${w.name(to === 2 ? 'ol' : 'ul')}${to === 2 ? olSays(num, p?.marker?.num?.fmt) : ''}${!rtl !== !placeAround(list).rtl ? dirSaid(rtl) : ''}>` : ''
     const close = to ? `</${w.name(to === 2 ? 'ol' : 'ul')}>` : ''
     const sep = this.between(list.from >= 0 ? list.from : first.from)
     const [up, down] = this.split(first, next)
@@ -1587,7 +1612,7 @@ class Edits {
       const attrs = w.without(li, 'value')
       // (the item's id and name go along: `without` drops them, as for a copy)
       const own = [...src.slice(li.from + li.tagName.length + 1, li.inner).matchAll(ATTR_NAME)].filter((m) => /^(?:id|name)$/i.test(m[1])).map((m) => ' ' + m[0]).join('')
-      this.put(li.from, li.inner, w.placed(element(tag.toUpperCase(), '', 0, 0), `<${tag}${own}${attrs.slice(li.tagName.length + 1, -1)}>`, u))
+      this.put(li.from, li.inner, w.placed(element(tag.toUpperCase(), '', 0, 0), `<${tag}${own}${attrs.slice(li.tagName.length + 1, -1)}>`, u, placeAround(li.parent!)))
       // the paragraph ends before the first block after its text
       const block = li.childNodes.find((c): c is LElement => c.nodeType === 1 && (c as LElement).from >= f.ce && isBlock(c as LElement))
       const at = block ? this.trimmed(block.from) : stop
@@ -1612,7 +1637,14 @@ class Edits {
   /** new paragraphs, after the one of the file `P` and before `N` (their places in it) */
   private insert(group: number[], P: FilePara | undefined, N: FilePara | undefined, next: number | undefined) {
     if (!group.length) return
-    const items = group.map((j) => this.written(j, P?.item ? P : N))
+    /** those of `js`, for a place that stands them so */
+    const put = (js: number[], at: Place) => js.map((j) => this.written(j, P?.item ? P : N, at))
+    // (items go into the list of `P`, or of `N`; what does not is written again for where it goes: `apart`)
+    const [body, root] = [this.w.file.body, this.w.file.root]
+    const into = (P?.item ?? N?.item)?.parent
+    const inside = into ? placeIn(into) : P || N ? placeBeside((P ?? N)!) : placeIn(body ?? root)
+    const items = put(group, inside)
+    const apart = (from: number, to: number, at: Place) => (at === inside ? items.slice(from, to) : put(group.slice(from, to), at))
     const itemEnd = (el: LElement) => this.trimmed(el.to)
     /** the table a paragraph is a row of (one inside a cell, read as lines): nothing is put among its rows */
     const around = (el: LElement) => {
@@ -1644,7 +1676,7 @@ class Edits {
         return
       }
       if (!(N.item && N.item !== P.item)) {
-        this.put(pos, pos, this.wrap(items, this.w.file.eol).join(''), 1)
+        this.put(pos, pos, this.wrap(apart(0, items.length, placeIn(P.item)), this.w.file.eol).join(''), 1)
         return
       }
     }
@@ -1653,9 +1685,9 @@ class Edits {
       let lead = 0
       while (lead < items.length && items[lead].list === kind && (!lead || this.goesOn(items[lead - 1], items[lead]))) lead++
       const sep = this.between(P.item.from)
-      const rest = items.slice(lead)
       const list = P.item.parent
       const outer = listsOf(P.item).at(-1)!
+      const rest = apart(lead, items.length, placeAround(N && within(N.el, outer) ? list : outer))
       const inside = items.slice(0, lead).map((x) => x.html)
       const last = list.childNodes.filter((c) => c.nodeType === 1 && (c as LElement).tagName === 'LI').at(-1) === P.item
       // (a list in a list, at its end: they stand after it, in the item around)
@@ -1672,7 +1704,7 @@ class Edits {
       return
     }
     const k = trailing()
-    const head = items.slice(0, k)
+    const head = apart(0, k, P ? placeBeside(P) : N?.item ? placeAround(listsOf(N.item).at(-1) ?? N.item) : inside)
     if (N?.item) this.before(N.item.from, N.item.from, items.slice(k).map((x) => x.html))
     if (P) this.after(endOfPara(P), startOfPara(P), this.wrap(head, this.between(startOfPara(P))))
     else if (N) {
@@ -1680,7 +1712,6 @@ class Edits {
       const pos = el ? el.from : startOfPara(N)
       this.before(pos, pos, this.wrap(head, this.between(pos)))
     } else {
-      const { body, root } = this.w.file
       const box = body ?? (root.childNodes.find((c) => c.nodeType === 1 && (c as LElement).tagName === 'HTML') as LElement | undefined) ?? root
       this.after(this.trimmed(box.innerEnd), undefined, this.wrap(head, this.w.file.eol))
     }
@@ -1705,7 +1736,7 @@ class Edits {
     const before = siblings[siblings.indexOf(first.el) - 1] as LElement | undefined
     const after = last.own ? (siblings[siblings.indexOf(last.el) + 1] as LElement | undefined) : undefined
     const same = (el: LElement | undefined) => kind && el?.nodeType === 1 && LISTS.has(el.tagName) && listKind(el) === kind && el.to > el.innerEnd
-    const html = items.map((x) => x.html)
+    const inside = (list: LElement) => group.map(([j, f]) => this.written(j, f, placeIn(list)).html)
     // (a numbered list the page begins again, or whose number is not the next one, is a list of its own)
     const { doc } = this
     const [top, end] = [group[0][0], group[group.length - 1][0]]
@@ -1716,10 +1747,10 @@ class Edits {
     const goesOn = kind !== 2 || beside(top - 1, -1) === items[0].num! - 1
     const comesTo = kind !== 2 || (beside(end + 1, 1) === items[items.length - 1].num! + 1 && (numberIn(after?.getAttribute?.('start') ?? null) ?? 1) === items[0].num)
     if (same(before) && goesOn) {
-      this.after(this.trimmed(before!.innerEnd), lis(before!)[0]?.from, html)
+      this.after(this.trimmed(before!.innerEnd), lis(before!)[0]?.from, inside(before!))
       for (const [, f] of group) this.removeElement(f.el)
     } else if (same(after) && comesTo) {
-      this.before(lis(after!)[0]?.from ?? after!.inner, lis(after!)[0]?.from, html)
+      this.before(lis(after!)[0]?.from ?? after!.inner, lis(after!)[0]?.from, inside(after!))
       for (const [, f] of group) this.removeElement(f.el)
     } else this.put(from, to, w.apart(first)[0] + this.wrap(items, sep).join(sep) + w.apart(last)[1])
   }
@@ -1817,7 +1848,7 @@ class Edits {
       if (i < 0 || (p.kept[j] && !apart.has(i)) || (relisted.has(j) && !this.asItStands && !(f.item && !f.atom))) return
       const u = doc[j].unit
       const { h } = u
-      const moved = u.al !== f.unit.al || u.ind !== f.unit.ind
+      const moved = u.al !== f.unit.al || u.ind !== f.unit.ind || u.rtl !== f.unit.rtl
       // the element that is the paragraph, when one is
       const whole = f.own || (!!f.unit.h && /^H[1-6]$/.test(f.el.tagName))
       // (an item that leaves its list and is its own element: its tags are made with the list's)
@@ -1830,7 +1861,7 @@ class Edits {
       const [box, unbox] =
         gone ? ['', '']
         : tagged && !own ? [`<${tag}>`, `</${tag}>`]
-        : (moved || apart.has(i)) && !whole && h === f.unit.h && f.ce > f.cs ? [moved ? w.placed(element('P', '', 0, 0), `<${line}>`, u) : `<${line}>`, `</${line}>`]
+        : (moved || apart.has(i)) && !whole && h === f.unit.h && (f.ce > f.cs || (moved && u.chars.length)) ? [moved ? w.placed(element('P', '', 0, 0), `<${line}>`, u, placeIn(f.el)) : `<${line}>`, `</${line}>`]
         : ['', '']
       const part = f.enter.length || f.exit.length ? f : undefined
       let inner = this.content(j, f.el, f.ce, box ? undefined : part)
@@ -1876,7 +1907,7 @@ class Edits {
       if (prev && (!f || apart || (f.item && (doc[j].unit.list !== doc[prev[0]].unit.list || !doc[j].unit.h !== !doc[prev[0]].unit.h)) || home[j] !== home[prev[0]] + 1 || f.item?.parent !== prev[1].item?.parent || (!f.item && f.el.parent !== prev[1].el.parent))) relist(doc[j]?.num)
       if (f?.atom) {
         // (a drawing whose words were edited: what is shown in its place is written over it)
-        this.put(f.el.from, f.el.to, this.written(j).html)
+        this.put(f.el.from, f.el.to, this.written(j, undefined, placeBeside(f)).html)
       } else if (f) group.push([j, f])
     }
     // what is new
@@ -1972,7 +2003,7 @@ function reading(u: Unit): string {
     broke = c.t === '\n' && !c.math
     out += broke ? '\n' : key(c)
   }
-  return out ? `${u.h}${u.list}${u.lv}${u.al}${u.ind}\u0001${out}` : ''
+  return out ? `${u.h}${u.list}${u.lv}${u.al}${u.ind}${u.rtl ? 'r' : ''}\u0001${out}` : ''
 }
 
 /** the paragraphs of a file, those of its tables where the tables stand */
@@ -2093,7 +2124,7 @@ function cellTag(w: Writer, like: LElement | undefined, cell: DocCell): string {
  * The paragraphs of the document by the box of the file they stand in, and the changes of the rows and cells of its
  * tables themselves.
  */
-function align(file: File, blocks: Block[], images: Map<string, string>, table: (t: Table) => string): { boxes: Map<Box, DocPara[]>; whole: DocPara[]; structure: Splice[]; dropped: [number, number][]; out: Set<number> } {
+function align(file: File, blocks: Block[], images: Map<string, string>, table: MadeTable): { boxes: Map<Box, DocPara[]>; whole: DocPara[]; structure: Splice[]; dropped: [number, number][]; out: Set<number> } {
   const { src } = file
   const boxes = new Map<Box, DocPara[]>()
   const structure: Splice[] = []
@@ -2155,14 +2186,18 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   /** a cell made in the editor, or typed into where the file had none */
   const newCell = (cell: DocCell, like: LElement | undefined) => {
     const paras = docParas(cell.blocks, images, undefined, [], ids)
+    const start = cellTag(w, like, cell)
+    const at = placeOf(element('TD', start.slice(3, -1), 0, 0), like ? placeAround(like) : NOWHERE)
     const inner = paras.map((d) => {
       const base = like ? ctxOf(like) : {}
-      if (d.table) return table(without(d.table, base))
+      if (d.table) return table(without(d.table, base), at.rtl)
       const leaves: Leaf[] = d.unit.chars.map((c) => ({ t: c.t, s: -1, e: -1, raw: w.char(c, false), chain: c.math ? [] : c.img ? w.linkChain([], c.look.href) : w.chain(base, [[]], c.look, 0) }))
       const html = w.write(leaves, -1) || (paras.length > 1 ? `<${w.name('br')}>` : '')
-      return paras.length > 1 ? `<${w.name('p')}>${html}</${w.name('p')}>` : html
+      const p = w.placed(element('P', '', 0, 0), `<${w.name('p')}>`, d.unit, at)
+      // (a line of the cell itself, where nothing is to be said of it)
+      return paras.length > 1 || (html && p.length > 3) ? `${p}${html}</${w.name('p')}>` : html
     })
-    return `${cellTag(w, like, cell)}${inner.join('')}</${w.name(like?.tagName.toLowerCase() ?? 'td')}>`
+    return `${start}${inner.join('')}</${w.name(like?.tagName.toLowerCase() ?? 'td')}>`
   }
   const merge = (t: Table, ft: FileTable) => {
     const found = (id: number | undefined) => {
@@ -2242,7 +2277,7 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
     }
     const ft = [...n].filter(([x]) => !taken.has(x)).sort((a, b) => b[1] - a[1])[0]?.[0]
     if (!ft) made.add(t)
-    if (!ft) return void out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, chars: [] }, pid: 0, table: t })
+    if (!ft) return void out.push({ unit: { h: 0, list: 0, lv: 0, al: '', ind: 0, rtl: false, chars: [] }, pid: 0, table: t })
     taken.add(ft)
     out.push({ unit: tableUnit(-ft.pid - 1), pid: ft.pid, moves: ft.el, source: '' })
     merge(t, ft)
@@ -2266,11 +2301,11 @@ function align(file: File, blocks: Block[], images: Map<string, string>, table: 
   const whole: DocPara[] = []
   docParas(blocks, images, (t, out) => t.rows.forEach((r) => r.cells.forEach((c) => {
     if (!made.has(t)) return void docParas(c.blocks, images, undefined, out, ids)
-    // (the paragraphs of a cell of such a table are its lines, and read as one paragraph)
+    // (the paragraphs of a cell of such a table that run the same way are its lines, and read as one paragraph)
     const ps = docParas(c.blocks, images, undefined, [], ids)
     ps.forEach((d, k) => {
       const last = out[out.length - 1]
-      if (!k || d.table || last.table) return void out.push(d)
+      if (!k || d.table || last.table || last.unit.rtl !== d.unit.rtl) return void out.push(d)
       for (const x of [charOf(last.unit.chars.at(-1)?.look ?? NO_LOOK)('\n'), ...d.unit.chars]) last.unit.chars.push(x)
     })
   })), whole, ids)
@@ -2303,6 +2338,9 @@ function keptCheck(file: File, doc: DocPara[], dropped: [number, number][], out:
   return (text, written) => missing(file.src, file.root, text, written, paras, removed, out, links, pictures)
 }
 
+/** a table made in the editor as HTML; `rtl`: it stands where text runs right to left */
+export type MadeTable = (t: Table, rtl?: boolean) => string
+
 export interface SavedHtml {
   text: string
   /** the first words of the paragraphs the file does not read back as the document shows them */
@@ -2317,7 +2355,7 @@ export const firstWords = (paras: Paragraph[]): string[] => paras.map((p) => wor
  * pictures by the part that holds them, as data: URLs; `table`: the elements of a table made in the editor. `opened`:
  * the document `source` opens as, which tells its pictures in `blocks` (without it, a picture changed is written anew).
  */
-export function mergeSource(source: string, blocks: Block[], table: (t: Table) => string, images: Map<string, string> = new Map(), opened: Block[] = [], away = false): SavedHtml {
+export function mergeSource(source: string, blocks: Block[], table: MadeTable, images: Map<string, string> = new Map(), opened: Block[] = [], away = false): SavedHtml {
   const file = readFile(source, away)
   file.pictures = filePictures(file.boxes, file.from, opened)
   const { boxes, whole, structure, dropped, out } = align(file, blocks, images, table)
