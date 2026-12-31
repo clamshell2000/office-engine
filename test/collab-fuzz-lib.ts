@@ -1160,6 +1160,8 @@ async function pptxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
       const e = await pickEl()
       if (!e) return `${a.fam}: no shape on slide ${slide}`
       await c.call('pptx.shapes', slide, [a.fam === 'line' ? { op: 'line', top: e.top, color: a.color as string, w: a.w as number } : { op: 'format', top: e.top, ...(a.how as { step: 1 }) }])
+      // (as the view does for a shape that grows to its text: some height)
+      if (a.fam === 'formatShape' && e.t === 'shape' && e.sid !== undefined) await c.call('pptx.shapes', slide, [{ op: 'fit', top: e.top, sizes: [[e.sid, { h: 20 + ((a.pick as number) % 180) }]] }])
       return `slide ${slide} shape ${e.top} ${a.fam} ${JSON.stringify(a.how ?? a.color)}`
     }
     case 'anchor': {

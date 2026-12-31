@@ -1,6 +1,6 @@
 /**
- * What is done to shapes that are only selected: a turned one flipped (#1642), copies over all shapes (#1644), and comments
- * that go with their shape (#1646). Alone and in a room.
+ * What is done to shapes that are only selected: a turned one flipped (#1642), copies over all shapes (#1644), comments
+ * that go with their shape (#1646), and boxes that grow to a text formatted as a whole (#1647). Alone and in a room.
  */
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
@@ -11,8 +11,10 @@ import { CollabHub } from '../src/collab/hub'
 import type { Snapshot } from '../src/collab/protocol'
 import { MemoryTransport } from '../src/collab/transport'
 import type { DocComment } from '../src/core/comments'
-import type { Box, ShapeOp, SlideModel } from '../src/core/pptx/types'
+import type { TextSize } from '../src/core/pptx/fit'
+import type { Box, ShapeOp, SlideEl, SlideModel } from '../src/core/pptx/types'
 import { DocumentClient } from '../src/core/worker/client'
+import { differ, growing, textKey } from '../src/react/pptx/measure'
 import { flipBox, topsOf } from '../src/react/pptx/shapes'
 
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
@@ -45,6 +47,10 @@ const open = (b: Blob) => DocumentClient.open(b, { worker: false })
 const shapes = async (c: Client, ...ops: ShapeOp[]) => (await c.call('pptx.shapes', 0, ops))!
 const read = (c: Client) => c.call('pptx.slide', 0)
 const top = (m: SlideModel, id: number) => m.els.find((e) => e.top === id)!
+const boxOf = (m: { els: SlideEl[] }, sid: number) => {
+  const { x, y, w, h } = m.els.find((e): e is Extract<SlideEl, { t: 'shape' }> => e.t === 'shape' && e.sid === sid)!.box
+  return [x, y, w, h].map((v) => Math.round(v * 100) / 100)
+}
 const texts = (m: SlideModel) => m.els.flatMap((e) => (e.t === 'shape' && e.top !== undefined && e.text ? [e.text.paras[0].runs[0].text] : []))
 const parts = async (c: Client) => unzipSync(new Uint8Array(await (await c.call('save')).arrayBuffer()))
 const part = async (c: Client, name: RegExp) => strFromU8(Object.entries(await parts(c)).find(([n]) => name.test(n))![1])
@@ -359,6 +365,118 @@ describe('a comment made on a shape', () => {
   })
 })
 
+describe('the box of a text formatted as a whole', () => {
+  const format = (top: number): ShapeOp => ({ op: 'format', top, set: { sz: 36 } })
+  const fit = (top: number, sizes: [number, TextSize][]): ShapeOp => ({ op: 'fit', top, sizes })
+
+  test('gets the size of the text in the same step, from the side the text is anchored to', async () => {
+    for (const [body, want] of [['', [100, 100, 200, 150]], [' anchor="ctr"', [100, 55, 200, 150]], [' anchor="b"', [100, 10, 200, 150]], [' wrap="none"', [100, 100, 300, 150]]] as const) {
+      const c = await open(deck(sp(2, [100, 100, 200, 60], { body })))
+      expect(boxOf(await shapes(c, format(2)), 2)).toEqual([100, 100, 200, 60])
+      expect(boxOf(await shapes(c, fit(2, [[2, { w: 300, h: 150 }]])), 2)).toEqual([...want])
+      const undone = (await c.call('pptx.undo', false))!.model!
+      expect(boxOf(undone, 2)).toEqual([100, 100, 200, 60])
+      expect(undone.els.find((e) => e.t === 'shape' && e.text)).toMatchObject({ text: { paras: [{ runs: [{ sz: 18 }] }] } })
+      expect(await c.call('pptx.undo', false)).toBeNull()
+      expect(boxOf((await c.call('pptx.undo', true))!.model!, 2)).toEqual([...want])
+      c.destroy()
+    }
+  })
+
+  test('also of those a group holds, which grows with them; one that does not grow to its text is left', async () => {
+    const c = await open(deck(group(10, [400, 100, 400, 200], [0, 0, 200, 100], sp(11, [0, 0, 50, 40]) + sp(13, [150, 60, 50, 40])) + sp(3, [0, 0, 100, 50], { fit: '<a:noAutofit/>' }) + sp(4, [0, 0, 100, 50], { fit: '<a:normAutofit/>' })))
+    const m = await shapes(c, fit(10, [[11, { h: 100 }], [13, { h: 160 }]]), fit(3, [[3, { h: 90 }]]), fit(4, [[4, { h: 90 }]]))
+    expect([boxOf(m, 11), boxOf(m, 13), boxOf(m, 3), boxOf(m, 4)]).toEqual([[400, 100, 100, 100], [700, 220, 100, 160], [0, 0, 100, 50], [0, 0, 100, 50]])
+    expect([m.groups![10].y, m.groups![10].h]).toEqual([100, 280])
+    c.destroy()
+  })
+
+  test('what comes as a size and is none changes nothing', async () => {
+    for (const sizes of [undefined, 7, [null], [7], [[2, null]], [[2, 90]], [[2, { h: NaN }]], [[99, { h: 90 }]], [['2', { h: '90' }]]]) {
+      const c = await open(deck(ABC))
+      expect(boxOf(await shapes(c, { op: 'fit', top: 2, sizes } as unknown as ShapeOp), 2)).toEqual([100, 100, 200, 60])
+      expect(await c.call('pptx.history')).toEqual({ undo: 0, redo: 0 })
+      c.destroy()
+    }
+  })
+
+  test('given another width, it is as high as the text there, whatever height it was given', async () => {
+    for (const h of [60, 200]) {
+      const c = await open(deck(ABC))
+      expect(boxOf(await shapes(c, { op: 'xfrm', top: 2, box: { x: 100, y: 100, w: 90, h }, size: { h: 130 } }), 2)).toEqual([100, 100, 90, 130])
+      c.destroy()
+    }
+  })
+
+  test('also of a shape written in two ways: both get the size', async () => {
+    const two = `<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14">${sp(2, [100, 100, 200, 60])}</mc:Choice><mc:Fallback>${sp(2, [100, 100, 200, 60])}</mc:Fallback></mc:AlternateContent>`
+    const c = await open(deck(two))
+    expect(boxOf(await shapes(c, fit(2, [[2, { h: 150 }]])), 2)).toEqual([100, 100, 200, 150])
+    expect((await part(c, /slides\/slide1\.xml$/)).split(`cy="${150 * PX}"`).length - 1).toBe(2)
+    c.destroy()
+  })
+
+  test('that comes later belongs to the last step made on the slide, and what was undone can still be made again', async () => {
+    const c = await open(deck(ABC))
+    const undo = async (redo = false) => (await c.call('pptx.undo', redo))!.model!
+    await shapes(c, format(2))
+    await shapes(c, { op: 'xfrm', top: 3, box: { x: 0, y: 0, w: 50, h: 50 } })
+    // (something done on another slide in between is no step of this one)
+    await c.call('pptx.shapes', 1, [{ op: 'insert', kind: 'rect', box: { x: 1, y: 1, w: 5, h: 5 } }])
+    expect(boxOf(await shapes(c, fit(2, [[2, { h: 150 }]])), 2)[3]).toBe(150)
+    expect(await c.call('pptx.history')).toEqual({ undo: 3, redo: 0 })
+    await undo()
+    let m = await undo()
+    expect([boxOf(m, 2)[3], boxOf(m, 3)[2]]).toEqual([60, 200])
+    // sized again where one step of two is undone: that one still goes on from there
+    m = await shapes(c, fit(2, [[2, { h: 150 }]]))
+    expect(await c.call('pptx.history')).toEqual({ undo: 1, redo: 2 })
+    m = await undo(true)
+    expect([boxOf(m, 2)[3], boxOf(m, 3)[2]]).toEqual([150, 50])
+    m = await undo()
+    expect([boxOf(m, 2)[3], boxOf(m, 3)[2]]).toEqual([150, 200])
+    m = await undo()
+    expect(boxOf(m, 2)[3]).toBe(60)
+    expect(m.els.find((e) => e.t === 'shape')).toMatchObject({ text: { paras: [{ runs: [{ sz: 18 }] }] } })
+    // after a change of layout, which is kept as whole parts
+    const { layouts, current } = await c.call('pptx.layouts', 0)
+    await shapes(c, { op: 'layout', layout: layouts.find((l) => l.path !== current)!.path })
+    await shapes(c, fit(2, [[2, { h: 150 }]]))
+    expect((await c.call('pptx.history')).undo).toBe(1)
+    expect(boxOf(await undo(), 2)[3]).toBe(60)
+    expect(boxOf(await undo(true), 2)[3]).toBe(150)
+    c.destroy()
+  })
+
+  test('is not given when the step it would belong to is undone: that can still be made again', async () => {
+    const c = await open(deck(ABC))
+    await shapes(c, format(2))
+    await c.call('pptx.undo', false)
+    expect(boxOf(await shapes(c, fit(2, [[2, { h: 150 }]])), 2)).toEqual([100, 100, 200, 60])
+    expect(await c.call('pptx.history')).toEqual({ undo: 0, redo: 1 })
+    expect((await c.call('pptx.undo', true))!.model!.els.find((e) => e.t === 'shape')).toMatchObject({ text: { paras: [{ runs: [{ sz: 36 }] }] } })
+    c.destroy()
+  })
+
+  test('alone, with no step made before it, it is one', async () => {
+    const c = await open(deck(ABC))
+    await shapes(c, fit(2, [[2, { h: 150 }]]))
+    expect(boxOf((await c.call('pptx.undo', false))!.model!, 2)[3]).toBe(60)
+    c.destroy()
+  })
+
+  test('is asked for of shapes that grow to their text alone, and is another where the eye sees it', async () => {
+    const c = await open(deck(ABC + sp(5, [0, 0, 9, 9], { fit: '' }) + sp(6, [0, 0, 9, 9], { body: ' vert="vert"' }) + sp(7, [0, 0, 9, 9], { body: ' numCol="2"' }) + group(10, [0, 0, 9, 9], [0, 0, 9, 9], sp(11, [0, 0, 5, 5]))))
+    const m = await read(c)
+    expect(growing(m, [2, 5, 6, 7, 10]).map((e) => e.sid)).toEqual([2, 11])
+    const [a, b] = growing(m, [2, 3])
+    expect(textKey(a.text)).not.toBe(textKey(b.text))
+    expect(textKey(growing(await shapes(c, { op: 'duplicate', top: 2 }), topsOf(await read(c))).at(-1)!.text)).toBe(textKey(a.text))
+    expect([differ({ w: 10, h: 10 }, { w: 10.4, h: 10.4 }), differ({ h: 10 }, { h: 11 }), differ({ w: 10, h: 10 }, { w: 11, h: 10 }), differ(undefined, { h: 1 }), differ({ h: 1 }, undefined)]).toEqual([false, true, true, false, false])
+    c.destroy()
+  })
+})
+
 describe('in a room', () => {
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
   type Copy = { client: Client; collab: Collab }
@@ -408,6 +526,11 @@ describe('in a room', () => {
   const ACTS: Record<string, (c: Client) => Promise<unknown>> = {
     flip: async (c) => shapes(c, { op: 'xfrm', top: 2, box: flipBox({ x: 100, y: 100, w: 200, h: 60, rot: 30 }, 'flipH') }),
     copy: (c) => shapes(c, { op: 'duplicate', top: 2 }, { op: 'duplicate', top: 3 }),
+    size: async (c) => {
+      const done = shapes(c, { op: 'format', top: 2, step: 1 }, { op: 'format', top: 10, step: 1 })
+      return Promise.all([done, shapes(c, { op: 'fit', top: 2, sizes: [[2, { h: 120 }]] }, { op: 'fit', top: 10, sizes: [[11, { h: 90 }]] })])
+    },
+    narrow: (c) => shapes(c, { op: 'xfrm', top: 2, box: { x: 100, y: 100, w: 90, h: 60 }, size: { h: 130 } }),
     move: (c) => shapes(c, box(2, 500)),
     remove: (c) => shapes(c, { op: 'delete', top: 2 }),
     group: (c) => shapes(c, { op: 'group', tops: [2, 3] }),
@@ -416,7 +539,7 @@ describe('in a room', () => {
     uncomment: (c) => c.call('comments.set', ID(1), null),
   }
   const names = Object.keys(ACTS)
-  for (const mine of ['flip', 'copy', 'comment', 'uncomment']) {
+  for (const mine of ['flip', 'copy', 'size', 'narrow', 'comment', 'uncomment']) {
     test(`${mine}, while the other does each of the others: one document, also after Undo and Redo of both`, async () => {
       for (const theirs of names) {
         const file = DECK()
@@ -498,5 +621,114 @@ describe('in a room', () => {
     await c.call('comments.set', ID(1), { ...ON(1), at: { ...ON(1).at, x: 1, y: 2 } as DocComment['at'] })
     expect(await place(c, 1)).toEqual([700, 328])
     c.destroy()
+  })
+
+  test('a size that comes later is taken back and made again with the step it belongs to', async () => {
+    const file = DECK()
+    const hub = new CollabHub()
+    const [a, b] = [await join(hub, 'Ann', file), await join(hub, 'Bob', file)]
+    const fit = (h: number): ShapeOp => ({ op: 'fit', top: 2, sizes: [[2, { h }]] })
+    const now = async () => {
+      await settle([a, b])
+      const [m, n] = [await read(a.client), await read(b.client)]
+      expect(boxOf(n, 2)).toEqual(boxOf(m, 2))
+      const el = m.els.find((e) => e.top === 2)!
+      return [boxOf(m, 2)[3], el.t === 'shape' && el.text!.paras[0].runs[0].sz, topsOf(m).length]
+    }
+    await shapes(a.client, { op: 'format', top: 2, set: { sz: 36 } })
+    await shapes(a.client, fit(120))
+    await shapes(a.client, { op: 'duplicate', top: 2 })
+    await a.client.call('pptx.shapes', 1, [{ op: 'insert', kind: 'rect', box: { x: 1, y: 1, w: 5, h: 5 } }])
+    await shapes(a.client, fit(150))
+    expect(await now()).toEqual([150, 36, 5])
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 3, redo: 0 })
+    const undo = (redo = false) => a.client.call('pptx.undo', redo)
+    await undo()
+    expect(await now()).toEqual([150, 36, 5])
+    await undo()
+    expect(await now()).toEqual([120, 36, 4])
+    // (with something to be made again: that stays)
+    await shapes(a.client, fit(140))
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 1, redo: 2 })
+    await undo()
+    expect(await now()).toEqual([60, 18, 4])
+    expect(await undo()).toBeNull()
+    await undo(true)
+    expect(await now()).toEqual([140, 36, 4])
+    await undo(true)
+    expect((await now()).slice(1)).toEqual([36, 5])
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 2, redo: 1 })
+    leave(await same(hub, file, [a, b]), a, b)
+  })
+
+  const format = (top: number, sz: number): ShapeOp => ({ op: 'format', top, set: { sz } })
+  const fitted = (top: number, h: number): ShapeOp => ({ op: 'fit', top, sizes: [[top, { h }]] })
+
+  test('a size that comes when its step is undone changes nothing, and that can still be made again', async () => {
+    const file = DECK()
+    const hub = new CollabHub()
+    const [a, b] = [await join(hub, 'Ann', file), await join(hub, 'Bob', file)]
+    await shapes(a.client, format(2, 36))
+    await a.client.call('pptx.undo', false)
+    await shapes(a.client, fitted(2, 150))
+    await settle([a, b])
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 0, redo: 1 })
+    for (const c of [a, b]) expect(boxOf(await read(c.client), 2)).toEqual([100, 100, 200, 60])
+    await a.client.call('pptx.undo', true)
+    await settle([a, b])
+    for (const c of [a, b]) expect((await read(c.client)).els.find((e) => e.t === 'shape')).toMatchObject({ text: { paras: [{ runs: [{ sz: 36 }] }] } })
+    leave(a, b)
+  })
+
+  test('sizes take no place among the steps that can be taken back', async () => {
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', DECK())
+    for (let i = 1; i <= 205; i++) {
+      await shapes(a.client, format(2, 10 + i))
+      await shapes(a.client, fitted(2, 60 + i))
+    }
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 200, redo: 0 })
+    let n = 0
+    while (await a.client.call('pptx.undo', false)) n++
+    // (as many as without them: what is taken back is recorded too)
+    expect(n).toBe(150)
+    const el = (await read(a.client)).els.find((e) => e.t === 'shape')!
+    expect([el.t === 'shape' && el.text!.paras[0].runs[0].sz, el.box.h]).toEqual([10 + 55, 60 + 55])
+    leave(a)
+  }, 60_000)
+
+  test('typing that is taken back wholly is passed over by Undo with the size that came for it', async () => {
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', DECK())
+    const { client: c } = a
+    await shapes(c, { op: 'xfrm', top: 3, box: { x: 0, y: 0, w: 50, h: 50 } })
+    const stamp = await c.call('pptx.stamp')
+    await c.call('pptx.setText', 0, 2, [{ k: 0, runs: [{ text: 'typed' }] }], undefined, true)
+    await shapes(c, fitted(2, 90))
+    expect(await c.call('pptx.entered', stamp)).toBe(1)
+    await c.call('pptx.setText', 0, 2, [{ k: 0, runs: [{ text: 'S2' }] }], undefined, false)
+    await shapes(c, fitted(2, 70))
+    await c.call('pptx.forget', stamp)
+    expect((await c.call('pptx.history')).undo).toBe(1)
+    await c.call('pptx.undo', false)
+    // (only the step before it is taken back)
+    expect([boxOf(await read(c), 3), boxOf(await read(c), 2)[3]]).toEqual([[140, 120, 200, 60], 70])
+    leave(a)
+  })
+
+  test('a size goes with its step when a deleted slide takes that out of what can be taken back', async () => {
+    const link = '<a:rPr lang="en-US" sz="1800"><a:hlinkClick r:id="rId77" action="ppaction://hlinksldjump"/></a:rPr>'
+    const z = await unzipSync(new Uint8Array(await deck(ABC.replace('<a:rPr lang="en-US" sz="1800"/><a:t>S3', `${link}<a:t>S3`)).arrayBuffer()))
+    const rels = 'ppt/slides/_rels/slide1.xml.rels'
+    z[rels] = strToU8(strFromU8(z[rels]).replace('</Relationships>', '<Relationship Id="rId77" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide2.xml"/></Relationships>'))
+    const hub = new CollabHub()
+    const a = await join(hub, 'Ann', new Blob([zipSync(z) as Uint8Array<ArrayBuffer>]))
+    await shapes(a.client, format(3, 36))
+    await shapes(a.client, fitted(2, 90))
+    await a.client.call('pptx.slides', { op: 'delete', index: 1 })
+    expect(await a.client.call('pptx.history')).toEqual({ undo: 0, redo: 0 })
+    expect(await a.client.call('pptx.undo', false)).toBeNull()
+    expect(boxOf(await read(a.client), 2)[3]).toBe(90)
+    leave(a)
   })
 })
