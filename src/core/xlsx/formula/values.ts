@@ -76,6 +76,14 @@ const MIXED_RE = /^([+-])?\s*(\d+)\s+(\d+)\/(\d+)$/
 /** a sign, a currency sign with one after it perhaps, the number, `%` or a currency sign: those a cell reads too (`MONEY`) */
 const NUM_RE = new RegExp(`^([+-])?\\s*(?:([${MONEY}])\\s*(?:([+-])\\s*)?)?(?=[\\d.])((?:\\d{1,3}(?:,\\d{3})+|\\d*)(?:\\.\\d*)?(?:[eE][+-]?\\d+)?)\\s*([%${MONEY}])?$`)
 
+/** Digits as a number. Excel keeps the first 15 and takes zeros for the rest: 1234567890123456 is 1234567890123450. */
+export function readNumber(s: string): number {
+  if (s.length < 16) return Number(s)
+  let seen = 0
+  const kept = (d: string) => ((seen > 0 || d !== '0') && ++seen > 15 ? '0' : d)
+  return Number(s.replace(/^[^eE]+/, (m) => m.replace(/\d/g, kept)))
+}
+
 /**
  * Numeric text -> number (plain, 1,234.5, (5), 50%, $3, $-3, 5€, 1E3, 1 1/2, dates, times); null when not numeric.
  * `ofThisYear` false: not a day without its year (`2-Jan`).
@@ -103,7 +111,7 @@ export function parseNumberText(s: string, ofThisYear = true): number | null {
     const money = before ?? (percent ? undefined : after)
     // (one sign and one currency; and not `1.500 €`, which may as well be a thousand and a half)
     if ((sign && second) || (before && after && !percent) || (money && EITHER_WAY.includes(money) && /^[1-9]\d{0,2}\.\d{3}$/.test(digits))) return null
-    const n = Number(digits.replace(/,/g, ''))
+    const n = readNumber(digits.replace(/,/g, ''))
     if (!Number.isNaN(n)) return (sign ?? second) === '-' ? -n / (percent ? 100 : 1) : n / (percent ? 100 : 1)
   }
   return parseDateText(t, ofThisYear)
@@ -182,6 +190,23 @@ export function num(v: Value): number {
 export function int(v: Value): number {
   return Math.trunc(num(v))
 }
+
+/** how little a number may be below a whole one, and still be that one where Excel asks for a place, a count, a day */
+export const NEARLY = 2 ** -22
+
+/**
+ * The whole number of an argument, for the functions of Excel that take one all but whole for whole: 0.29*100, which is
+ * 28.999999999999996 in binary, is 29 to LEFT, DATE, INDEX… (-2.5 is -3 to them). The others cut it off as it is, see
+ * `int`: MID, REPT, CHOOSE, EDATE, OFFSET and most of the later ones.
+ */
+export function whole(v: Value): number {
+  return Math.floor(num(v) + NEARLY)
+}
+
+/** the number of decimals of ROUND, FIXED and DOLLAR: as `whole`, but -2.5 is -2 */
+export function decimals(n: number): number {
+  return Math.trunc(n < 0 ? n - NEARLY : n + NEARLY)
+}
 export function str(v: Value): string {
   const s = toStr(v)
   if (s instanceof FormulaError) throw s
@@ -198,10 +223,43 @@ export function check<T extends Value>(v: T): Exclude<T, FormulaError> {
   return v as Exclude<T, FormulaError>
 }
 
+// ---------------------------------------------------------------- what binary fractions leave
+
+/** a double and the word of it that has its exponent */
+const f64 = new Float64Array(1)
+const u32 = new Uint32Array(f64.buffer)
+const HIGH = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1 ? 1 : 0
+const exponent = (x: number) => {
+  f64[0] = x
+  return (u32[HIGH] >>> 20) & 0x7ff
+}
+
+/**
+ * `r`, what adding to `x` (or taking from it) gave, as Excel ends a formula or a SUM: 0 when only the noise of the last
+ * binary digits is left of `x` (0.1+0.2-0.3), that is when `r` is 50 powers of 2 or more below it. It is the exponents
+ * that count, and those of `x` alone: 1E+15 less 999999999999999 is 1.
+ */
+export function settled(x: number, r: number): number {
+  // (seldom so near: the exponents are looked at then only)
+  if (Math.abs(r) > Math.abs(x) * 2 ** -48 || r === 0) return r
+  return exponent(r) <= exponent(x) - 50 ? 0 : r
+}
+
 // ---------------------------------------------------------------- comparison
 
+/** a number to its 15th digit, which is all that Excel shows, and reads, of one */
+export function digits15(x: number): number {
+  // (a whole number, or one with up to 4 decimals, has no more of them: that is quick to see)
+  return Math.abs(x) < 1e11 && Math.round(x * 1e4) / 1e4 === x ? x : Number(x.toPrecision(15))
+}
+
+/** two numbers next to each other: the rest of a calculation is between them */
+export const near = (a: number, b: number) => a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+
+/** equal numbers: next to each other, or the same to the 15th digit (1111222233334444 in a cell, and typed in a formula) */
 export function numEq(a: number, b: number): boolean {
-  return a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+  if (near(a, b)) return true
+  return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
 
 /**
@@ -217,6 +275,12 @@ export const plain = (s: string) => {
   }
   return true
 }
+
+/**
+ * Texts of ASCII and of Latin letters each written as one character (Vietnamese among them): two of them are equal by
+ * `compareText` when `fold` makes them one, and only then. (Not \u0133, \u0149, \u017f and the like, which equal other letters.)
+ */
+export const latin = (s: string) => /^[ -~\u00c0-\u00d6\u00d8-\u00de\u00e0-\u00f6\u00f8-\u0131\u0134-\u013e\u0141-\u0148\u014a-\u017e\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]*$/.test(s)
 
 /** text order: plain ASCII (letters, digits, spaces) sorts as its lower case does, the rest by collation */
 export function compareText(a: string, b: string): number {
@@ -258,8 +322,10 @@ export function valueEq(a: Value, b: Value): boolean {
 
 export const hasWildcard = (s: string) => /[*?~]/.test(s)
 
-/** One UTF-16 unit as a case-insensitive RegExp compares it. */
+/** One UTF-16 unit as a case-insensitive RegExp compares it; a no-break or a full-width character is the plain one, as in Excel. */
 function foldUnit(ch: string): string {
+  if (ch === '\u00a0' || ch === '\u3000') return ' '
+  if (ch >= '\uff01' && ch <= '\uff5e') ch = String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
   const u = ch.toUpperCase()
   return u.length !== 1 || (ch.charCodeAt(0) >= 128 && u.charCodeAt(0) < 128) ? ch : u
 }
@@ -305,11 +371,12 @@ export interface Wildcard {
 }
 
 /**
- * A pattern of Excel (`*` any characters, `?` one, `~` before one of the three: itself), without regard to case.
+ * A pattern of Excel (`*` any characters, `?` one, `~` before any character: that one itself, at the end: nothing),
+ * without regard to case. `begins`: a text that only begins with it fits too.
  * Matched run by run, each at the first place it fits: the time is the text times the pattern, whatever the pattern
  * (a RegExp of `a*a*a*…b` goes back over every split of the text, and a worker cannot stop it).
  */
-export function wildcard(pat: string): Wildcard {
+export function wildcard(pat: string, begins = false): Wildcard {
   const runs: Run[] = []
   let text = ''
   let any: boolean[] = []
@@ -324,10 +391,11 @@ export function wildcard(pat: string): Wildcard {
       end()
       continue
     }
-    const literal = ch === '~' && i + 1 < pat.length && '*?~'.includes(pat[i + 1])
-    text += literal ? pat[++i] : ch
+    if (ch === '~' && ++i === pat.length) break
+    text += pat[i]
     any.push(ch === '?')
   }
+  if (begins) end()
   end()
   const first = runs[0]
   const last = runs[runs.length - 1]
@@ -361,6 +429,7 @@ export function wildcard(pat: string): Wildcard {
 /** a condition that holds of the cells equal to one value: they can be found by it, without trying each */
 export type Equality =
   | { type: 'number'; n: number; read: (text: string) => number | null }
+  /** the texts equal to it by `compareText` */
   | { type: 'text'; text: string }
   | { type: 'boolean'; value: boolean }
   | { type: 'error'; code: ErrorCode }
@@ -393,8 +462,24 @@ const errCode = (s: string): ErrorCode | undefined => {
   return ERROR_CODES.find((c) => c === up) ?? (Object.hasOwn(ERROR_TYPE_EXTRA, up) ? (up as ErrorCode) : undefined)
 }
 
-/** Criteria of COUNTIF/SUMIF/...: "<5", ">=10", "<>x", "=abc", "a*c", 3, TRUE, "" (blank). */
-export function criteria(crit: Value): Matcher {
+/** the place of an error among the errors, as `<` and `>` of a criterion have them: its ERROR.TYPE */
+const errOrder = (code: ErrorCode): number => ERROR_TYPE_EXTRA[code] ?? ERROR_CODES.indexOf(code) + 1
+
+/** a text of a criterion that is a pattern: only with a `*` or a `?` in it is a `~` more than the sign it is (`~*` is a pattern, `a~~b` is none) */
+export const isPattern = (s: string) => /[*?]/.test(s)
+
+/** whether a text is equal to `x`, as Excel compares texts (`compareText`) */
+function sameText(x: string): (v: string) => boolean {
+  if (!plain(x)) return (v) => compareText(v, x) === 0
+  const up = fold(x)
+  return (v) => v === x || (plain(v) ? v.length === up.length && fold(v) === up : compareText(v, x) === 0)
+}
+
+/**
+ * Criteria of COUNTIF/SUMIF/...: "<5", ">=10", "<>x", "=abc", "a*c", 3, TRUE, "" (blank). `begins`: those of the
+ * database functions, where a text without an operator fits the texts that begin with it (`Ap` finds Apple).
+ */
+export function criteria(crit: Value, begins = false): Matcher {
   if (crit instanceof FormulaError) {
     const code = crit.code
     return equal({ type: 'error', code }, (v) => v instanceof FormulaError && v.code === code)
@@ -409,6 +494,7 @@ export function criteria(crit: Value): Matcher {
   const rest = m[2]
   const eq = op === '' || op === '='
   if (rest === '') {
+    if (op === '' && begins) return (v) => typeof v === 'string'
     if (op === '') return equal({ type: 'blank', text: true }, (v) => v === null || v === '')
     if (op === '=') return equal({ type: 'blank', text: false }, (v) => v === null)
     // every cell that is not truly empty, also one whose formula gives ""
@@ -418,8 +504,8 @@ export function criteria(crit: Value): Matcher {
   const n = parseNumberText(rest)
   if (n !== null) {
     if (eq) return isNumber(n)
-    // a number kept as text is equal to it (as for =), so it is not <> it
-    if (op === '<>') return (v) => !((typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n))
+    // (a number kept as text is `=` to it and `<>` it alike: what is not equal is asked of the numbers alone)
+    if (op === '<>') return (v) => !(typeof v === 'number' && numEq(v, n))
     return (v) => typeof v === 'number' && cmpOp(op, compare(v, n))
   }
   const up = rest.toUpperCase()
@@ -432,13 +518,21 @@ export function criteria(crit: Value): Matcher {
   const ec = errCode(rest)
   if (ec) {
     const hit = (v: Value) => v instanceof FormulaError && v.code === ec
-    return op === '<>' ? (v) => !hit(v) : equal({ type: 'error', code: ec }, hit)
-  }
-  if (eq || op === '<>') {
-    const re = wildcard(rest)
-    const hit = (v: Value) => typeof v === 'string' && re.test(v)
     if (op === '<>') return (v) => !hit(v)
-    return hasWildcard(rest) ? hit : equal({ type: 'text', text: fold(rest) }, hit)
+    if (!eq) return (v) => v instanceof FormulaError && cmpOp(op, errOrder(v.code) - errOrder(ec))
+    return equal({ type: 'error', code: ec }, hit)
   }
-  return (v) => typeof v === 'string' && cmpOp(op, compare(v, rest))
+  if (!eq && op !== '<>') return (v) => typeof v === 'string' && cmpOp(op, compare(v, rest))
+  const start = begins && op === ''
+  if (isPattern(rest)) {
+    const re = wildcard(rest, start)
+    return op === '<>' ? (v) => !(typeof v === 'string' && re.test(v)) : (v) => typeof v === 'string' && re.test(v)
+  }
+  if (start) {
+    const head = fold(rest)
+    return (v) => typeof v === 'string' && fold(v).startsWith(head)
+  }
+  const same = sameText(rest)
+  if (op === '<>') return (v) => !(typeof v === 'string' && same(v))
+  return equal({ type: 'text', text: rest }, (v) => typeof v === 'string' && same(v))
 }

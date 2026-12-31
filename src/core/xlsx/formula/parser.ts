@@ -18,7 +18,8 @@ export type Ast =
   | { type: 'array'; rows: Value[][] }
   | { type: 'unary'; op: '-' | '+'; arg: Ast }
   | { type: 'percent'; arg: Ast }
-  | { type: 'binary'; op: BinOp; left: Ast; right: Ast }
+  /** `last`: the + or - a formula, a name's definition or the body of a LAMBDA ends with (see `ends`) */
+  | { type: 'binary'; op: BinOp; left: Ast; right: Ast; last?: true }
   | { type: 'range'; left: Ast; right: Ast }
   | { type: 'union'; items: Ast[] }
   | { type: 'call'; name: string; args: Ast[] }
@@ -76,6 +77,18 @@ class Parser {
   private nest = 0
   /** operators read: each puts what is before it one level down */
   private ops = 0
+  /** what was in the parentheses read last */
+  private closed?: Ast
+
+  /**
+   * `x` is a whole formula: when its last operation is a + or -, that one leaves no noise of the binary digits (see
+   * `settled`). One in parentheses does, as in Excel: `=1.1-1-0.1` is 0 and `=(1.1-1-0.1)` is not.
+   */
+  ends(x: Ast): Ast {
+    if (x.type === 'binary' && (x.op === '+' || x.op === '-') && x !== this.closed) x.last = true
+    return x
+  }
+
   private deeper(): void {
     if (++this.ops > MAX_OPS) this.fail('too many operators')
   }
@@ -231,13 +244,16 @@ class Parser {
         return this.callable?.(t.sheet, t.v) ? this.called({ type: 'name', name: t.v, sheet: t.sheet }) : { type: 'name', name: t.v, sheet: t.sheet }
       case 'func': {
         this.expectPunc('(')
-        return this.called({ type: 'call', name: t.v, args: this.args() })
+        const args = this.args()
+        if (t.v === 'LAMBDA' && args.length) this.ends(args[args.length - 1])
+        return this.called({ type: 'call', name: t.v, args })
       }
       case 'punc':
         if (t.v === '(') {
           const first = this.expr()
           if (!this.isPunc(',')) {
             this.expectPunc(')')
+            this.closed = first
             return this.called(first)
           }
           const items = [first]
@@ -331,7 +347,7 @@ export function parseFormula(text: string, written?: WrittenOut[], callable?: Ca
   const p = new Parser(toks, spaced, written, callable)
   const ast = p.expr()
   if (p.i < toks.length) throw new FormulaSyntaxError('unexpected token', toks[p.i].s)
-  return ast
+  return p.ends(ast)
 }
 
 /**

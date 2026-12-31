@@ -255,10 +255,54 @@ describe('pictures', () => {
     expect(own(m, 53, 'pic').fx).toEqual({ biLevel: 0.5 })
     expect(own(m, 54, 'pic').fx).toEqual({ lum: { bright: 0.7, contrast: -0.7 } })
     expect(own(m, 55, 'pic').geom).toBe('triangle')
-    // the washout of PowerPoint leaves black light, and short of white
-    const [l] = pictureSteps(own(m, 54, 'pic').fx)!.levels
-    expect(l.intercept[0]).toBeCloseTo(0.805)
-    expect(l.slope[0] + l.intercept[0]).toBeCloseTo(0.895)
+  })
+
+  test('percentages with their sign (#1790)', async () => {
+    const m = await (await open(deck(pic(50, '<a:lum bright="20%" contrast="-30%"/>') + pic(51, '<a:alphaModFix amt="40%"/>') + pic(52, '<a:biLevel thresh="30%"/>') + pic(53, '<a:biLevel/><a:alphaModFix/><a:lum/>')))).slide()
+    expect([50, 51, 52, 53].map((id) => own(m, id, 'pic').fx)).toEqual([{ lum: { bright: 0.2, contrast: -0.3 } }, { alpha: 0.4 }, { biLevel: 0.3 }, { biLevel: 0.5 }])
+  })
+
+  // what PowerPoint makes of the grays 5, 54, 103, 152, 201 and 250 (read from the pictures in the PDF it writes; Word and Excel do the same)
+  const LEVELS: [bright: number, contrast: number, grays: number[]][] = [
+    [0.2, 0, [56, 105, 154, 203, 252, 255]],
+    [-0.2, 0, [0, 3, 52, 101, 150, 199]],
+    [0.5, 0, [132, 181, 231, 255, 255, 255]],
+    [-0.5, 0, [0, 0, 0, 25, 74, 123]],
+    [0, 0.4, [0, 5, 87, 168, 250, 255]],
+    [0.7, -0.7, [207, 221, 236, 251, 255, 255]],
+    [0.2, -0.3, [85, 119, 154, 188, 222, 255]],
+    [0.2, 0.4, [0, 73, 155, 236, 255, 255]],
+    [-0.3, -0.4, [0, 22, 52, 81, 110, 140]],
+    [0.3, -1, [166, 166, 166, 166, 166, 166]],
+    [-0.3, 1, [0, 0, 0, 0, 255, 255]],
+    [1, 1, [255, 255, 255, 255, 255, 255]],
+    [-1, -1, [0, 0, 0, 0, 0, 0]],
+  ]
+  const worst = (got: ArrayLike<number>, office: number[]) => Math.max(...office.map((v, i) => Math.abs(v - got[i])))
+
+  test('brightness is added and cut off at black and white, half of it before the contrast and half after (#1790)', () => {
+    for (const [bright, contrast, grays] of LEVELS) {
+      const px = new Uint8Array([5, 54, 103, 152, 201, 250].flatMap((v) => [v, v, v, 255]))
+      paintPixels(px, pictureSteps({ lum: { bright, contrast } }))
+      expect([bright, contrast, worst([...px].filter((_, i) => i % 4 === 0), grays) <= 1]).toEqual([bright, contrast, true])
+    }
+    // each channel by itself
+    const red = new Uint8Array([5, 0, 250, 255])
+    paintPixels(red, pictureSteps({ lum: { bright: 0.2, contrast: 0.4 } }))
+    expect([...red]).toEqual([0, 0, 255, 255])
+  })
+
+  test('the same in a PDF: a picture, a picture that fills a shape and one that is the background (#1790)', async () => {
+    const lum = '<a:lum bright="-20000"/>'
+    const fill = `<a:blipFill><a:blip r:embed="rIdP">${lum}</a:blip><a:stretch><a:fillRect/></a:stretch></a:blipFill>`
+    const { page } = await open(deck(pic(50, lum) + sp(51, fill), { 'ppt/slides/slide1.xml': (x) => x.replace(/<p:cSld([^>]*)>(<p:bg>.*?<\/p:bg>)?/s, `<p:cSld$1><p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:bg>`) }))
+    const images = flat((await page()).items).filter((i): i is Extract<DrawItem, { t: 'image' }> => i.t === 'image')
+    expect(images).toHaveLength(3)
+    // red and white, a fifth of the range darker
+    for (const i of images) {
+      const px = await decodePng(i.image.bytes)
+      expect([0, 1].map((k) => [...px.color.subarray(k * px.channels, k * px.channels + 3)])).toEqual([[204, 0, 0], [204, 204, 204]])
+    }
   })
 
   test('in a PDF: transparency, the outline, a PNG\'s colors and a gray JPEG', async () => {

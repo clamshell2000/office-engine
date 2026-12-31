@@ -51,15 +51,71 @@ export function gamma(x: number): number {
   return SQRT2PI * p * Math.exp(-t) * p * a
 }
 
-/** ln B(a, b) */
-export function lnBeta(a: number, b: number): number {
-  return gammaln(a) + gammaln(b) - gammaln(a + b)
+// Γ of a large argument is a very large number, and what the laws below take of it is the small difference of a few of
+// them: gammaln(1e10) - gammaln(1e10 - 0.5) has six digits left. From here on the large parts are taken out by hand.
+const SMALL = 10
+
+/** ln Γ(z) less Stirling's formula, (z - 1/2) ln z - z + ln √(2π): 1 / 12z and smaller */
+function stirling(z: number): number {
+  if (z < 15) return gammaln(z) - (z - 0.5) * Math.log(z) + z - LN_SQRT2PI
+  const q = 1 / (z * z)
+  return (1 / 12 - (1 / 360 - (1 / 1260 - (1 / 1680 - q / 1188) * q) * q) * q) / z
 }
 
-/** ln C(n, k) for real n ≥ k ≥ 0 */
-export function lnChoose(n: number, k: number): number {
-  return gammaln(n + 1) - gammaln(k + 1) - gammaln(n - k + 1)
+/** x ln(x / m) - x + m, 0 where x is m. `d` is x - m: near each other that is all that counts, and the caller knows it better. */
+function deviance(x: number, m: number, d: number): number {
+  if (m <= 0) return Infinity
+  if (Math.abs(d) >= 0.1 * (x + m)) return x * Math.log(x / m || TINY) - d
+  const v = d / (x + m)
+  let sum = d * v
+  let term = 2 * x * v
+  for (let k = 3; k < 100; k += 2) {
+    term *= v * v
+    const next = sum + term / k
+    if (next === sum) break
+    sum = next
+  }
+  return sum
 }
+
+/** ln B(a, b) */
+export function lnBeta(a: number, b: number): number {
+  if (a + b < SMALL) return gammaln(a) + gammaln(b) - gammaln(a + b)
+  if (a < b) return lnBeta(b, a)
+  return LN_SQRT2PI + (b - 0.5) * Math.log(b) - b * Math.log(a) - (a + b - 0.5) * Math.log1p(b / a) + stirling(a) + stirling(b) - stirling(a + b)
+}
+
+/** x^a e^-x / Γ(a), what the densities of the gamma, chi-square and Poisson laws are made of. `d` is a - x. */
+export function gammaPower(a: number, x: number, d = a - x): number {
+  if (x <= 0) return 0
+  if (a < SMALL) return Math.exp(-x + a * Math.log(x) - gammaln(a))
+  return Math.sqrt(a / (2 * Math.PI)) * Math.exp(-stirling(a) - deviance(a, x, d))
+}
+
+/** x^a y^b / B(a, b) with y = 1 - x, the same for the beta, F, t and binomial laws. `d` is a y - b x: 0 at the mean. */
+export function betaPower(x: number, y: number, a: number, b: number, d = a * y - b * x): number {
+  if (x <= 0 || y <= 0) return 0
+  const n = a + b
+  if (n < SMALL) return Math.exp(a * Math.log(x) + b * Math.log(y) - lnBeta(a, b))
+  return Math.sqrt((a * (b / n)) / (2 * Math.PI)) * Math.exp(stirling(n) - stirling(a) - stirling(b) - deviance(a, n * x, d) - deviance(b, n * y, -d))
+}
+
+/**
+ * The area under a density from a point outwards: `f(u)` at the distance u, falling on a scale of about `scale`. For
+ * the laws with very large parameters, whose series take a term for each of √a steps: these are 59 for any of them.
+ */
+function tail(f: (u: number) => number, scale: number): number {
+  let sum = 0
+  // u = e^(t - e^-t): the sum over equal steps of t has all digits
+  for (let k = -28; k <= 30; k++) {
+    const e = Math.exp(-k / 8)
+    const u = scale * Math.exp(k / 8 - e)
+    sum += f(u) * u * (1 + e)
+  }
+  return sum / 8
+}
+/** from here on (for the beta law: both parameters) by `tail` */
+const LARGE = 1e4
 
 /** C(n, k) for integers (exact while it fits a number) */
 export function choose(n: number, k: number): number {
@@ -73,6 +129,7 @@ export function choose(n: number, k: number): number {
 /** regularized lower incomplete gamma P(a, x), a > 0 */
 export function gammaP(a: number, x: number): number {
   if (x <= 0) return 0
+  if (a > LARGE) return x < a ? gammaTail(a, x) : 1 - gammaTail(a, x)
   if (x < a + 1) return gammaSeries(a, x)
   return 1 - gammaCf(a, x)
 }
@@ -80,11 +137,25 @@ export function gammaP(a: number, x: number): number {
 /** regularized upper incomplete gamma Q(a, x) = 1 - P(a, x), a > 0: keeps its digits where P is close to 1 */
 export function gammaQ(a: number, x: number): number {
   if (x <= 0) return 1
+  if (a > LARGE) return x < a ? 1 - gammaTail(a, x) : gammaTail(a, x)
   if (x < a + 1) return 1 - gammaSeries(a, x)
   return gammaCf(a, x)
 }
 
+/** the smaller side: P(a, x) below a, Q(a, x) from a on */
+function gammaTail(a: number, x: number): number {
+  const d = a - x
+  const out = d > 0 ? -1 : 1
+  const f = (u: number) => {
+    const at = x + out * u
+    return at > 0 ? gammaPower(a, at, d - out * u) / at : 0
+  }
+  return f(0) && tail(f, 1 / (Math.abs(d) / x + 1 / Math.sqrt(a)))
+}
+
 function gammaSeries(a: number, x: number): number {
+  const p = gammaPower(a, x)
+  if (p === 0) return 0
   let ap = a
   let del = 1 / a
   let sum = del
@@ -94,10 +165,12 @@ function gammaSeries(a: number, x: number): number {
     sum += del
     if (Math.abs(del) < Math.abs(sum) * EPS) break
   }
-  return sum * Math.exp(-x + a * Math.log(x) - gammaln(a))
+  return sum * p
 }
 
 function gammaCf(a: number, x: number): number {
+  const p = gammaPower(a, x)
+  if (p === 0) return 0
   // modified Lentz
   let b = x + 1 - a
   let c = 1 / TINY
@@ -115,7 +188,7 @@ function gammaCf(a: number, x: number): number {
     h *= del
     if (Math.abs(del - 1) < EPS) break
   }
-  return Math.exp(-x + a * Math.log(x) - gammaln(a)) * h
+  return p * h
 }
 
 /** error function */
@@ -148,40 +221,53 @@ export function erfc(x: number): number {
   return gammaQ(0.5, x * x)
 }
 
-/** regularized incomplete beta I_x(a, b), a, b > 0 */
-export function betaI(x: number, a: number, b: number): number {
+/** regularized incomplete beta I_x(a, b), a, b > 0. `y` is 1 - x, for a caller who knows it with more digits. */
+export function betaI(x: number, a: number, b: number, y = 1 - x): number {
   if (x <= 0) return 0
-  if (x >= 1) return 1
-  const bt = Math.exp(a * Math.log(x) + b * Math.log1p(-x) - lnBeta(a, b))
-  if (x < (a + 1) / (a + b + 2)) return (bt * betaCf(x, a, b)) / a
-  return 1 - (bt * betaCf(1 - x, b, a)) / b
+  if (y <= 0) return 1
+  if (a > LARGE && b > LARGE) return a * y > b * x ? betaTail(x, y, a, b) : 1 - betaTail(y, x, b, a)
+  const p = betaPower(x, y, a, b)
+  // the fraction ends soon for an x below (a + 1) / (a + b + 2): asked this way, for an x that differs from 1 in `y` only
+  const below = a * y - b * x + 1 > 2 * x
+  if (p === 0) return below ? 0 : 1
+  if (below) return Math.min(p / betaCf(x, y, a, b), 1)
+  const rest = 1 - p / betaCf(y, x, b, a)
+  // (next to nothing all the same, for a very small b: only the rounding of 1 is left there. Near x = 1 the fraction asked
+  // the other way does not end)
+  return rest < 0.01 && y > 1e-4 ? p / betaCf(x, y, a, b) : Math.max(rest, 0)
 }
 
-function betaCf(x: number, a: number, b: number): number {
-  const qab = a + b
-  const qap = a + 1
-  const qam = a - 1
-  let c = 1
-  let d = 1 - (qab * x) / qap
-  if (Math.abs(d) < TINY) d = TINY
-  d = 1 / d
-  let h = d
+/** I_x(a, b) below the mean */
+function betaTail(x: number, y: number, a: number, b: number): number {
+  const n = a + b
+  const d = a * y - b * x
+  const f = (u: number) => (u < x ? betaPower(x - u, y + u, a, b, d + n * u) / ((x - u) * (y + u)) : 0)
+  return f(0) && tail(f, 1 / (d / (x * y) + Math.sqrt(n / (x * y))))
+}
+
+/**
+ * The continued fraction I_x(a, b) is `betaPower` divided by (its even part, modified Lentz). The common form begins
+ * with 1 - (a + b) x / (a + 1), which has no digits left when a is large and x next to 1; here that is a y - b x.
+ */
+function betaCf(x: number, y: number, a: number, b: number): number {
+  const d = a * y - b * x
+  let h = (a * (d + 1)) / (a + 1)
+  if (h === 0) h = TINY
+  let c = h
+  let e = 0
   for (let m = 1; m < 100000; m++) {
-    const m2 = 2 * m
-    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2))
-    d = 1 + aa * d
-    if (Math.abs(d) < TINY) d = TINY
-    c = 1 + aa / c
+    const k = a + 2 * m
+    // (m - 1 first: an `a` of 1e-20 is lost in a + 1)
+    const before = a + (2 * m - 1)
+    const t = (m * (b - m) * x) / before
+    const an = (((a + (m - 1)) / before) * (a + b + (m - 1)) * x) * t
+    const bn = m + t + ((a + m) / (k + 1)) * (d + 1 + m * (1 + y))
+    e = bn + an * e
+    if (Math.abs(e) < TINY) e = TINY
+    c = bn + an / c
     if (Math.abs(c) < TINY) c = TINY
-    d = 1 / d
-    h *= d * c
-    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2))
-    d = 1 + aa * d
-    if (Math.abs(d) < TINY) d = TINY
-    c = 1 + aa / c
-    if (Math.abs(c) < TINY) c = TINY
-    d = 1 / d
-    const del = d * c
+    e = 1 / e
+    const del = c * e
     h *= del
     if (Math.abs(del - 1) < EPS) break
   }
@@ -230,15 +316,14 @@ export function normInv(p: number): number {
 
 /**
  * The x in [lo, hi] where the increasing function `f` is `target`: bisection, for the inverses of distribution
- * functions (always converges; about 1e-15 of the interval). `hi` may be Infinity: the bracket is grown first.
+ * functions (always converges, to neighbouring numbers). `lo` may be -Infinity: the bracket is grown first. From 0 on
+ * the size of the result is found before its digits, so one of 1e-200 or 1e200 has as many as one near 1. Infinity: it is
+ * larger than any number.
  */
 export function invert(f: (x: number) => number, target: number, lo: number, hi: number): number {
-  if (!Number.isFinite(hi)) {
-    hi = Math.max(1, lo + 1)
-    for (let k = 0; k < 2000 && f(hi) < target; k++) {
-      lo = hi
-      hi *= 2
-    }
+  if (hi === Infinity) {
+    hi = Number.MAX_VALUE
+    if (f(hi) < target) return Infinity
   }
   if (!Number.isFinite(lo)) {
     lo = Math.min(-1, hi - 1)
@@ -246,9 +331,15 @@ export function invert(f: (x: number) => number, target: number, lo: number, hi:
       hi = lo
       lo *= 2
     }
+    if (hi > 0 && f(0) < target) lo = 0
+    else hi = Math.min(hi, 0)
+  }
+  if (lo === 0) {
+    lo = Number.MIN_VALUE
+    if (f(lo) >= target) return 0
   }
   for (let k = 0; k < 400; k++) {
-    const mid = lo + (hi - lo) / 2
+    const mid = lo > 0 && hi / lo > 4 ? Math.sqrt(lo) * Math.sqrt(hi) : lo + (hi - lo) / 2
     if (mid === lo || mid === hi) break
     if (f(mid) < target) lo = mid
     else hi = mid

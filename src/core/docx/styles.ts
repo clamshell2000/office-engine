@@ -536,6 +536,12 @@ export class StyleSheet {
     return out
   }
 
+  /** the id of the built-in style List Paragraph (its name is the same in every language of Word, its id is not) */
+  listPara(): string | undefined {
+    for (const d of this.defs.values()) if (d.type === 'paragraph' && d.name.toLowerCase() === 'list paragraph') return d.id
+    return undefined
+  }
+
   has(id: string): boolean {
     return this.defs.has(id)
   }

@@ -1344,8 +1344,14 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     },
     duplicate: () => onEach((top) => ({ op: 'duplicate', top }), true),
     remove: () => {
-      onEach((top) => ({ op: 'delete', top }))
+      const sel = targets()
+      if (!sel) return
       select(0, [])
+      const path = meta.slides[sel.slide]?.path
+      // (the empty placeholders that stay are selected, for the next Delete to take them: not when the person has gone on)
+      void runShapes(sel.slide, sel.tops.map((top) => ({ op: 'delete', top }))).then((m) => {
+        if (m?.left && !selRef.current && !editor.active && lookedAt.current.path === path) select(lookedAt.current.index, m.left)
+      })
     },
     fill: (color: string | null) => onEach((top) => ({ op: 'fill', top, color })),
     line: (p: { color?: string | null; w?: number; dash?: string }) => onEach((top) => ({ op: 'line', top, ...p })),

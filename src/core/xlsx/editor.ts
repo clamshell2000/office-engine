@@ -11,7 +11,7 @@ import { checkedComment, type DocComment } from '../comments'
 import { copyComments, longComments, writeXlsxComments } from './comments'
 import {
   clone, el, escAttr, escText, relIdAttrs, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, setOrdered, textContent,
-  type RChild, type RNode,
+  type RChild, type RNode, xText,
 } from '../raw'
 import { comparable, searcher } from '../find'
 import { decodeEntities, kid, kids, parseXml } from '../xml'
@@ -62,7 +62,7 @@ import { rowSays,
   followColumns,
   followingCells,
   parseRange,
-  colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
+  colAt, colName, decodeX, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
   withZeros,
   ROW_KEEP,
@@ -7455,9 +7455,9 @@ export class XlsxEditor {
         if (edits.length) this.formulaTouched = true
       }
       for (const n of names) {
-        const f = textContent(n)
+        const f = decodeX(textContent(n))
         const g = fn(f)
-        if (g !== f) n.c = [escText(g)]
+        if (g !== f) n.c = [escText(xText(g))]
       }
     }
     let recalc: number[] | undefined
@@ -8293,10 +8293,11 @@ function copyLocalNames(root: RNode, original: RNode, copy: RNode, renamed: (f: 
   const local = all.filter((n) => getAttr(n, 'localSheetId') === String(list.indexOf(original)) && getAttr(n, 'name') !== '_xlnm._FilterDatabase')
   const own = new Set(local.map((n) => getAttr(n, 'name')!.toLowerCase()))
   // (not one of a 3-D reference: the copy is not an end of it)
-  const points = (n: RNode) => !own.has((getAttr(n, 'name') ?? '').toLowerCase()) && renamed(textContent(n)) !== textContent(n) && !refsIn(textContent(n)).some((a) => a.sheet?.includes(':'))
+  const said = (n: RNode) => decodeX(textContent(n))
+  const points = (n: RNode) => !own.has((getAttr(n, 'name') ?? '').toLowerCase()) && renamed(said(n)) !== said(n) && !refsIn(said(n)).some((a) => a.sheet?.includes(':'))
   const global = all.filter((n) => getAttr(n, 'localSheetId') === undefined && !/^_xl/i.test(getAttr(n, 'name') ?? '') && points(n))
   for (const n of [...local, ...global]) {
-    const made: RNode = { ...n, c: [escText(renamed(textContent(n)))] }
+    const made: RNode = { ...n, c: [escText(xText(renamed(said(n))))] }
     setAttr(made, 'localSheetId', String(list.indexOf(copy)))
     dn!.c.push(made)
   }
@@ -8420,11 +8421,6 @@ function attrsXml(x: Record<string, string> | undefined): string {
   return out
 }
 
-/** text as ST_Xstring (ECMA-376 §22.4.2.4): a literal _xHHHH_ is escaped, what XML cannot hold is written _xHHHH_ (reading decodes both) */
-function xText(s: string): string {
-  return s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_').replace(/[\u0000-\u0008\u000b-\u001f\uFFFE\uFFFF]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`)
-}
-
 /** whether all of `g` is in `outer` */
 const holdsRange = (outer: Range, g: Range) => g.r0 >= outer.r0 && g.r1 <= outer.r1 && g.c0 >= outer.c0 && g.c1 <= outer.c1
 
@@ -8507,7 +8503,7 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
     const written = formulaForFile(f, wb.formulaBook(), f.includes('[') ? tableAt(wb, d, r, c) : undefined)
     // (nothing of it that Excel would read: the text stays, and the file opens)
     if ('text' in written) return `<${P}c r="${ref}"${s} t="inlineStr"><${P}is><${P}t xml:space="preserve">${escText(xText(written.text))}</${P}t></${P}is></${P}c>`
-    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${d.xtra.get(key)?.f ?? ''}>${escText(written.f)}</${P}f>`
+    const fx = `<${P}f${arr ? ` t="array" ref="${cells}"` : ''}${d.xtra.get(key)?.f ?? ''}>${escText(xText(written.f))}</${P}f>`
     if (t === T_NUM) return `<${P}c r="${ref}"${s}>${fx}<${P}v>${String(v)}</${P}v></${P}c>`
     if (t === T_BOOL) return `<${P}c r="${ref}"${s} t="b">${fx}<${P}v>${v ? 1 : 0}</${P}v></${P}c>`
     if (t === T_ERR) return `<${P}c r="${ref}"${s} t="e">${fx}<${P}v>${escText(errorValue(v))}</${P}v></${P}c>`
@@ -9409,7 +9405,7 @@ class RowPatcher {
         const f = kidOf(cell, 'f')
         if (f && this.fix.has(key)) {
           f.a = ''
-          f.c = [escText(this.fix.get(key)!)]
+          f.c = [escText(xText(this.fix.get(key)!))]
           f.self = false
         }
         // (not over a plain cell that holds the value already: a formula typed here and taken back, to put a

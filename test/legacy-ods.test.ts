@@ -330,6 +330,21 @@ describe('ods → xlsx: tables', () => {
     expect(xml).toContain('<border diagonalDown="1">')
   })
 
+  // (`_x0041_` in a workbook is an A)
+  test('a text that looks like an escaped character in a workbook is shown as it is: in a cell, a formula, its result and a name', async () => {
+    const body =
+      `<table:table table:name="S"><table:table-row>${cellXml('office:value-type="string"', 'id_x0041_b')}` +
+      cellXml('table:formula="of:=&quot;_x0041_&quot;&amp;&quot;!&quot;" office:value-type="string" office:string-value="_x0041_!"', '_x0041_!') +
+      `${cellXml('table:formula="of:=LEN(Code)" office:value-type="float" office:value="7"', '7')}</table:table-row></table:table>` +
+      '<table:named-expressions><table:named-expression table:name="Code" table:expression="of:=&quot;_x0041_&quot;"/></table:named-expressions>'
+    const { engine, sheet } = await openBook(await ods(body))
+    const s = await sheet(0)
+    expect(s.row(0, 3)).toEqual(['id_x0041_b', '_x0041_!', '7'])
+    expect((await s.detail(0, 1))!.formula).toBe('="_x0041_"&"!"')
+    await engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '=Code' }, { r: 1, c: 1, input: '=B1' }]])
+    expect((await sheet(0)).row(1, 2)).toEqual(['_x0041_', '_x0041_!'])
+  })
+
   test('sheet names Excel does not take are renamed, and the formulas and names follow', async () => {
     const long = 'Q1: Sales/Costs [draft] with a name longer than Excel allows'
     const body =

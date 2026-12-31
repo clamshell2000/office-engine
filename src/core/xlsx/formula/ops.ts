@@ -1,21 +1,19 @@
 /** The operators of a formula on two values. */
 import type { BinOp } from './parser'
 import { ERR, FormulaError, type Value } from './types'
-import { compare, toNum, toStr } from './values'
+import { compare, settled, toNum, toStr } from './values'
 
-/** the last + or - of a formula gives 0 for what is only the noise of the binary digits left (0.1+0.2-0.3), as in Excel */
-const NOISE = 1e-15
-
+/** `last`: the last operation of a formula, where a + or - leaves no noise of the binary digits (see `settled`) */
 function arith(op: BinOp, x: number, y: number, last = false): Value {
   let r: number
   switch (op) {
     case '+':
       r = x + y
-      if (last && Number.isFinite(r) && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
+      if (last) r = settled(x, r)
       break
     case '-':
       r = x - y
-      if (last && Number.isFinite(r) && Math.abs(r) <= NOISE * Math.max(Math.abs(x), Math.abs(y))) r = 0
+      if (last) r = settled(x, r)
       break
     case '*':
       r = x * y

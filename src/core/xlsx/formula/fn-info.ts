@@ -4,7 +4,7 @@ import { A, S, type Ev, type FnDef } from './fn'
 import { colName, quoteSheet, sameSheet } from './refs'
 import { stripFunctionPrefixes } from './transform'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, LambdaV, num, RangeV, str, UnionV, type Val } from './values'
+import { ArrayV, bool, LambdaV, RangeV, str, UnionV, whole, type Val } from './values'
 
 /** the one cell a reference argument names (its first, as Excel takes it) */
 function cellOf(v: Val): RangeV {
@@ -91,9 +91,9 @@ function cellInfo(a: Val[], ev: Ev): Value {
 }
 
 function address(a: Value[]): string {
-  const row = Math.trunc(num(a[0]))
-  const col = Math.trunc(num(a[1]))
-  const abs = a.length > 2 && a[2] !== null ? Math.trunc(num(a[2])) : 1
+  const row = whole(a[0])
+  const col = whole(a[1])
+  const abs = a.length > 2 && a[2] !== null ? whole(a[2]) : 1
   const a1 = a.length > 3 && a[3] !== null ? bool(a[3]) : true
   if (abs < 1 || abs > 4) throw ERR.VALUE
   const absRow = abs === 1 || abs === 2
