@@ -11,7 +11,7 @@
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
-import { escAttr, escText } from '../../raw'
+import { escAttr, escText, xText } from '../../raw'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
 import { child, children, descendants, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
@@ -301,8 +301,8 @@ class OdsConverter {
 
   private value(k: ONode): Val {
     const out = this.read(k)
-    if (out.f !== undefined) out.fx = escText(out.f)
-    if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(out.v)
+    if (out.f !== undefined) out.fx = escText(xText(out.f))
+    if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(xText(out.v))
     return out
   }
 
@@ -693,7 +693,7 @@ class OdsConverter {
       const base = /^\$?([A-Z]+)\$?(\d+)$/.exec(rangeOnSheet(n.attrs['table:base-cell-address'] ?? '')?.range ?? '')
       if (base) v = nameFrom(v, Number(base[2]) - 1, colIndex(base[1]))
       used.add(name.toLowerCase())
-      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(v)}</definedName>`)
+      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(xText(v))}</definedName>`)
     }
   }
 

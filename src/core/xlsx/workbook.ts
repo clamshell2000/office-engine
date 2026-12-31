@@ -35,6 +35,7 @@ import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
+import { settled } from './formula/values'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
@@ -66,7 +67,8 @@ export const T_EMPTY = 6
 
 export { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS } from './limits'
 
-const decodeX = (s: string) => (s.indexOf('_x') >= 0 ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s)
+/** text of a cell or a formula as the file has it (ST_Xstring, ECMA-376 §22.4.2.4): `_x000D_` is a return. Written by `xText` */
+export const decodeX = (s: string) => (s.indexOf('_x') >= 0 ? s.replace(/_x([0-9A-Fa-f]{4})_/g, (_, h: string) => String.fromCharCode(parseInt(h, 16))) : s)
 
 export function colIndex(letters: string): number {
   let c = 0
@@ -1039,7 +1041,7 @@ class SheetHandler implements SaxHandler {
         if (again) this.d.xtra.delete(key)
         if (this.formula) {
           // (another program may have left the prefixes of newer functions out)
-          this.formula = withFunctionPrefixes(this.formula, undefined, this.names)
+          this.formula = withFunctionPrefixes(decodeX(this.formula), undefined, this.names)
           this.d.formulas.set(key, this.formula)
           if (!this.d.clock && CLOCK.test(this.formula)) this.d.clock = true
         }
@@ -1626,7 +1628,7 @@ export class XlsxWorkbook {
       // (local to a sheet that is not a worksheet: no formula of a cell can use it)
       if (local !== undefined && local < 0) continue
       const list = names.get(name.toLowerCase())
-      const def: DefinedName = { name, text: n.t.trim(), local, ...(n.a.hidden === '1' || n.a.hidden === 'true' ? { hidden: true } : {}) }
+      const def: DefinedName = { name, text: decodeX(n.t.trim()), local, ...(n.a.hidden === '1' || n.a.hidden === 'true' ? { hidden: true } : {}) }
       if (list) list.push(def)
       else names.set(name.toLowerCase(), [def])
     }
@@ -2394,6 +2396,7 @@ export class XlsxWorkbook {
     let active: number | undefined
     // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
     let lost = 0
+    let before = 0
     const scan = (cols: [number, number][], r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, d.rowHidden(r))) return
       for (let k = 0; k < row.length; k += 4) {
@@ -2415,6 +2418,7 @@ export class XlsxWorkbook {
           out.numericCount++
           const sum = out.sum + num
           if (Number.isFinite(sum)) {
+            before = out.sum
             lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
             out.sum = sum
           }
@@ -2446,6 +2450,8 @@ export class XlsxWorkbook {
       }
     }
     if (Number.isFinite(out.sum + lost)) out.sum += lost
+    // (0 for numbers that balance, as SUM of them is)
+    out.sum = settled(before, out.sum)
     const shown = active ?? first
     if (shown !== undefined) {
       // (said only where it writes something: General, and cells with an error, leave the figures as they are)

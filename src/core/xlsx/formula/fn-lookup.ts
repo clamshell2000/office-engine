@@ -5,7 +5,7 @@ import { INTERSECT } from './parser'
 import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, wildcard, type Val } from './values'
+import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -102,7 +102,7 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
   const x = lookupValue(a[0], ev) ?? 0
   const d = grid(a[1], ev)
-  const idx = int(ev.scalar(a[2]))
+  const idx = whole(ev.scalar(a[2]))
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
   const size = vertical ? d[0].length : d.length
   if (idx < 1) throw ERR.VALUE
@@ -140,8 +140,8 @@ function xlookup(a: Val[], ev: Ev): Val {
   if (!vertical && look.length !== 1) throw ERR.VALUE
   if (vertical ? ret.length !== look.length : ret[0].length !== look[0].length) throw ERR.VALUE
   const notFound = a.length > 3 && a[3] !== null ? a[3] : undefined
-  const mode = a.length > 4 ? int(ev.scalar(a[4])) : 0
-  const search = a.length > 5 ? int(ev.scalar(a[5])) : 1
+  const mode = a.length > 4 ? whole(ev.scalar(a[4])) : 0
+  const search = a.length > 5 ? whole(ev.scalar(a[5])) : 1
   const list = line(look, 'all')
   const last = search < 0
   let i = -1
@@ -161,8 +161,8 @@ function xmatch(a: Val[], ev: Ev): number {
   const x = lookupValue(a[0], ev)
   const d = grid(a[1], ev)
   if (d.length > 1 && d[0].length > 1) throw ERR.VALUE
-  const mode = a.length > 2 && a[2] !== null ? int(ev.scalar(a[2])) : 0
-  const search = a.length > 3 && a[3] !== null ? int(ev.scalar(a[3])) : 1
+  const mode = a.length > 2 && a[2] !== null ? whole(ev.scalar(a[2])) : 0
+  const search = a.length > 3 && a[3] !== null ? whole(ev.scalar(a[3])) : 1
   if (search !== 1 && search !== -1 && search !== 2 && search !== -2) throw ERR.VALUE
   const list = line(d, 'all')
   const last = search === -1
@@ -205,9 +205,9 @@ function index(a: Val[], ev: Ev): Val {
   }
   const h = src instanceof RangeV || src instanceof ArrayV ? src.h : 1
   const w = src instanceof RangeV || src instanceof ArrayV ? src.w : 1
-  let r = int(ev.scalar(a[1]))
+  let r = whole(ev.scalar(a[1]))
   let c: number
-  if (a.length > 2) c = int(ev.scalar(a[2]))
+  if (a.length > 2) c = whole(ev.scalar(a[2]))
   else if (h === 1) [r, c] = [1, r]
   else if (w === 1) c = 1
   else c = 0

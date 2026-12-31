@@ -127,7 +127,7 @@ export function sheetXml(env: SheetEnv, m: SheetModel, index: number, extra: She
       case FORMULA: {
         const f = v as FormulaCell
         const { text, array } = formulaOf(f, r, c)
-        const fx = text === undefined ? '' : array ? `<f t="array" ref="${array}">${escText(text)}</f>` : `<f>${escText(text)}</f>`
+        const fx = text === undefined ? '' : array ? `<f t="array" ref="${array}">${xstr(text)}</f>` : `<f>${xstr(text)}</f>`
         switch (f.kind) {
           case 0: {
             if (f.value === 0) {

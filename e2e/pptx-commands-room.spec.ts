@@ -1,6 +1,7 @@
 /** In a room, what a command or a slide show is on stays that while others change the slide list (#843) */
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { SAMPLES, useBrowser, viewer } from './harness'
 
 useBrowser()
@@ -32,10 +33,10 @@ function slowSend() {
   }
 }
 
-/** Ann and Bob in a room with the sample presentation */
-async function pair() {
+/** Ann and Bob in a room with the sample presentation, or `file` */
+async function pair(file: Uint8Array = readFileSync(`${SAMPLES}/sample.pptx`)) {
   const id = `p${Math.random().toString(36).slice(2, 8)}`
-  await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: readFileSync(`${SAMPLES}/sample.pptx`), headers: { 'X-File-Name': 'sample.pptx' } })
+  await fetch(`${HTTP}/rooms/${id}/file`, { method: 'PUT', body: file as Uint8Array<ArrayBuffer>, headers: { 'X-File-Name': 'sample.pptx' } })
   const join = async (user: string) => {
     const v = await viewer({ src: `${HTTP}/rooms/${id}/file?base=0`, name: 'shared.pptx', collab: `ws://localhost:${PORT}/collab`, room: id, user, editable: true }, { setup: (v) => v.page.addInitScript(slowSend) })
     await v.page.locator('.de-thumb').nth(2).waitFor()
@@ -181,26 +182,51 @@ test('a slide deleted and a shape of another moved before the room answered: eac
   expect(ann.errors).toEqual([])
 })
 
-test('the shape one is typing in is deleted by another: the slide stays on screen, without it', async () => {
-  const [ann, bob] = await pair()
-  const slide = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] .de-slide')
-  const shapes = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').count()
-  const [was, title] = [await shapes(ann), slide(ann).locator('[data-sid] .de-txt').first()]
-  const rest = (await slide(ann).textContent())!.replace((await title.textContent())!, '')
-  await title.click()
-  await ann.page.locator('.de-txt-edit').waitFor()
-  // Bob selects the box, not its text
-  const at = (await slide(bob).locator('[data-sid]').first().boundingBox())!
-  await bob.page.mouse.click(at.x + 20, at.y + at.height / 2)
-  await bob.page.keyboard.press('Escape')
-  await bob.page.locator('.de-shape-sel').waitFor()
-  // Ann types without a pause while the deletion arrives: something is always still to be written
-  const typing = ann.page.keyboard.type(' abcdefghijklmnop', { delay: 100 })
-  await ann.page.waitForTimeout(700)
-  await bob.page.keyboard.press('Delete')
-  await typing
-  for (const v of [ann, bob]) await v.page.waitForFunction((n) => document.querySelectorAll('.de-slide-frame[data-slide="1"] [data-sid]').length === n, was - 1)
-  await ann.page.waitForTimeout(500)
-  for (const v of [ann, bob]) expect(await slide(v).textContent()).toBe(rest)
-  expect(ann.errors).toEqual([])
-})
+/** the sample with its title as a plain text box, where the title is */
+function boxed(): Uint8Array {
+  const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
+  const at = 'ppt/slides/slide1.xml'
+  const xml = strFromU8(z[at])
+  const box = xml.replace('<p:ph type="ctrTitle"/>', '').replace('<p:spPr/>', '<p:spPr><a:xfrm><a:off x="685800" y="2130425"/><a:ext cx="7772400" cy="1470025"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>')
+  expect(box).not.toBe(xml)
+  z[at] = strToU8(box)
+  return zipSync(z)
+}
+
+// (a title leaves its empty placeholder: nothing of what is typed in the one deleted may come into it)
+for (const [what, file, stays] of [
+  ['a text box', boxed, 0],
+  ['a title', undefined, 1],
+] as const)
+  test(`${what} one is typing in is deleted by another: the slide stays on screen, without it and without what is typed`, async () => {
+    const [ann, bob] = await pair(file?.())
+    const slide = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] .de-slide')
+    const shapes = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').count()
+    const [was, title] = [await shapes(ann), slide(ann).locator('[data-sid] .de-txt').first()]
+    const text = (await title.textContent())!
+    const [sid, rest] = [await slide(ann).locator('[data-sid]').first().getAttribute('data-sid'), (await slide(ann).textContent())!.replace(text, '')]
+    await title.click()
+    await ann.page.locator('.de-txt-edit').waitFor()
+    // Bob selects the box, not its text
+    const at = (await slide(bob).locator('[data-sid]').first().boundingBox())!
+    await bob.page.mouse.click(at.x + 20, at.y + at.height / 2)
+    await bob.page.keyboard.press('Escape')
+    await bob.page.locator('.de-shape-sel').waitFor()
+    // Ann types without a pause while the deletion arrives: something is always still to be written
+    const typing = ann.page.keyboard.type(' abcdefghijklmnop', { delay: 100 })
+    await ann.page.waitForTimeout(700)
+    await bob.page.keyboard.press('Delete')
+    await typing
+    for (const v of [ann, bob]) await v.page.waitForFunction((sid) => !!document.querySelector('.de-slide-frame[data-slide="1"] .de-slide') && !document.querySelector(`.de-slide-frame[data-slide="1"] [data-sid="${sid}"]`), sid)
+    await ann.page.waitForTimeout(500)
+    for (const v of [ann, bob]) {
+      expect(await slide(v).textContent()).toBe(rest)
+      expect(await shapes(v)).toBe(was - 1 + stays)
+      expect(await slide(v).locator('[data-placeholder]').count()).toBe(stays)
+    }
+    // the deletion undone: it is there again, and only it
+    await bob.page.keyboard.press('ControlOrMeta+z')
+    for (const v of [ann, bob]) await v.page.waitForFunction((sid) => !!document.querySelector(`.de-slide-frame[data-slide="1"] [data-sid="${sid}"]`)?.textContent, sid)
+    expect([await shapes(ann), await shapes(bob)]).toEqual([was, was])
+    expect(ann.errors).toEqual([])
+  })

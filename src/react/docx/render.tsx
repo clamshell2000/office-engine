@@ -1,5 +1,6 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
+import { cellDecimal } from '../../core/docx/cell-decimal'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
@@ -882,6 +883,17 @@ function tabbedParts(text: string, p: Paragraph, tabs: boolean): string[] {
   return text.match(/\t|[^\t\n]*\n|[^\t\n]+/g)!
 }
 
+/** whether a line break stands before character `at` of a paragraph */
+function breakBefore(p: Paragraph, at: number): boolean {
+  let o = 0
+  for (const x of p.runs) {
+    const n = x.t === 'text' ? x.text.length : 1
+    if (at <= o + n) return x.t === 'text' && x.text[at - o - 1] === '\n'
+    o += n
+  }
+  return false
+}
+
 /** a note's mark while reading, where the view shows the notes: a link to its text (which the view follows itself) */
 const noteLink = (ctx: RenderCtx, note: readonly string[] | undefined, named: object | undefined, child: ReactNode): ReactNode =>
   ctx.notes && note && !ctx.editable && !ctx.measuring ? (
@@ -1247,6 +1259,8 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // a code block: its text colored by its language (not while measuring: colors do not change the layout)
   const code = p.code !== undefined && !ctx.measuring ? codeTokens(p) : null
   const tabs = tabsLaidOut(p)
+  // (the lines of a number at the decimal tab stop of its cell: each in elements of its own, see `layoutDecimals`)
+  const dec = ctx.cell ? cellDecimal(p) : undefined
   // (a paragraph split across pages is one heading, or one item, at its first part)
   const outlined = ctx.web && first && !ctx.repeat
   const heading = first && !ctx.repeat && !ctx.edge && !ctx.measuring && !ctx.inHeading && p.runs.some((x) => x.t !== 'text' || !!x.text.trim()) ? headingLevel(p) : undefined
@@ -1278,7 +1292,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       // (a tracked change keeps its author's color)
       const pieces = code && x.t === 'text' && !x.tc ? codePieces(code, a, b) : undefined
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
-      const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs) : []
+      const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
       if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} later={!first} />)
       else {
@@ -1323,6 +1337,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       data-end={end?.k}
       title={end ? tcTitle(ctx, end, false) : undefined}
       data-tabs={tabs ? tabsAttr(p.ps.tabs) : undefined}
+      data-dec={dec === undefined ? undefined : `${dec}${first || breakBefore(p, from) ? '' : '<'}${last || breakBefore(p, to) ? '' : '>'}`}
       data-code={p.code}
       spellCheck={p.code !== undefined ? false : undefined}
       contentEditable={ctx.editable && !editable ? false : undefined}

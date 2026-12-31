@@ -16,6 +16,7 @@ import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
 import { decimalAt } from '../../decimal'
+import { cellDecimal } from '../cell-decimal'
 import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
@@ -1150,6 +1151,39 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     start = ln.next
   }
   return lines
+}
+
+/**
+ * Lines of a paragraph of a table cell, `width` px wide, with those between two line breaks (or the ends of the
+ * paragraph) moved to its decimal tab stop as if a tab stood before them (see `cellDecimal`). Only as far as there is room
+ * for all of the line: no line ends elsewhere for it. One beside a float that has not that room stays, as on the screen.
+ */
+export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
+  const at = cellDecimal(m.p)
+  if (at === undefined) return lines
+  const pos = at * PX
+  return lines.map((ln, k) => {
+    if (!ln.last || !startsLine(m, ln.from)) return ln
+    // (a hanging indent is a stop too: see `tabStop`)
+    if (pos <= ln.x + 0.01 || (!k && m.indFirst < 0 && ln.x < m.indL - 0.01 && pos > m.indL)) return ln
+    const gap = pos - ln.x - following(m, ln.from, true)
+    const free = ln.w - following(m, ln.from, false)
+    const beside = ln.x + ln.w < width - m.padR - 0.01
+    const by = gap > free && beside ? 0 : Math.min(gap, free)
+    return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
+  })
+}
+
+/** whether a line that begins at `at` is the paragraph's first, or comes after a line break */
+function startsLine(m: MPara, at: Pos): boolean {
+  for (let k = at.s; k >= 0; k--) {
+    const s = m.segs[k]
+    if (k === at.s && !at.i) continue
+    if (s.k !== 'text') return false
+    const c = s.text[k === at.s ? at.i - 1 : s.text.length - 1]
+    if (c !== undefined) return c === '\n' || c === '\r'
+  }
+  return true
 }
 
 /** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */

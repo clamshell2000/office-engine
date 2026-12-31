@@ -3,7 +3,7 @@ import { dateToSerial, daysInMonth, getDate1904, parseDateText, serialSeconds, s
 import { days360, yearfrac } from './daycount'
 import { A, opt, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { bool, num, RangeV, str, UnionV, type Val } from './values'
+import { bool, num, RangeV, str, UnionV, whole, type Val } from './values'
 
 /** 31/12/9999: past it Excel has no date (a code like 20240115 is not one) */
 const MAX_SERIAL = 2958466
@@ -14,6 +14,13 @@ function serial(v: Value): number {
   return n
 }
 const day = (v: Value) => Math.floor(serial(v))
+
+/** the day a date is shown as: a time less than half a second before midnight is midnight, as HOUR and a format have it (#1681) */
+function shownDay(v: Value): number {
+  const n = serial(v)
+  const d = Math.floor(n)
+  return Math.round((n - d) * 86400) === 86400 ? serial(d + 1) : d
+}
 
 function addMonths(start: number, months: number, eom: boolean): number {
   const p = serialToYmd(start)
@@ -49,6 +56,7 @@ function datedif(s: number, e: number, unit: string): number {
   const a = serialToYmd(s)
   const b = serialToYmd(e)
   const months = (b.y - a.y) * 12 + (b.m - a.m) - (b.d < a.d ? 1 : 0)
+  const days = () => (b.d >= a.d ? b.d - a.d : (b.m === 1 ? 31 : daysInMonth(b.y, b.m - 1)) - a.d + b.d)
   switch (unit.toUpperCase()) {
     case 'D':
       return e - s
@@ -58,18 +66,12 @@ function datedif(s: number, e: number, unit: string): number {
       return Math.floor(months / 12)
     case 'YM':
       return months % 12
-    case 'MD': {
-      if (b.d >= a.d) return b.d - a.d
-      const pm = b.m === 1 ? 12 : b.m - 1
-      const py = b.m === 1 ? b.y - 1 : b.y
-      return daysInMonth(py, pm) - a.d + b.d
-    }
-    case 'YD': {
-      // the anniversary of 29 Feb in a year without one is 1 March (DATE overflows the day), not 28 Feb
-      let anniv = ymdToSerial(b.y, a.m, a.d)
-      if (anniv > e) anniv = ymdToSerial(b.y - 1, a.m, a.d)
-      return e - anniv
-    }
+    case 'MD':
+      return days()
+    case 'YD':
+      // Excel counts the whole months of YM in the year of the first date, not in that of the second, and then the days of
+      // MD (#1685)
+      return ymdToSerial(a.y, a.m + (months % 12), a.d) - s + days()
   }
   throw ERR.NUM
 }
@@ -96,27 +98,27 @@ export const DATE: Record<string, FnDef> = {
   TODAY: A(0, 0, (_a, ev) => Math.floor(dateToSerial(ev.now()))),
   NOW: A(0, 0, (_a, ev) => dateToSerial(ev.now())),
   DATE: S(3, 3, ([y, m, d]) => {
-    let yy = Math.trunc(num(y))
+    let yy = whole(y)
     if (yy >= 0 && yy < 1900) yy += 1900
     if (yy < 0 || yy > 9999) throw ERR.NUM
-    const s = ymdToSerial(yy, Math.trunc(num(m)), Math.trunc(num(d)))
+    const s = ymdToSerial(yy, whole(m), whole(d))
     if (s < 0 || s > lastDay()) throw ERR.NUM
     return s
   }),
   TIME: S(3, 3, ([h, m, s]) => {
-    const t = Math.trunc(num(h)) * 3600 + Math.trunc(num(m)) * 60 + Math.trunc(num(s))
+    const t = whole(h) * 3600 + whole(m) * 60 + whole(s)
     if (t < 0) throw ERR.NUM
     return (t % 86400) / 86400
   }),
-  YEAR: S(1, 1, ([x]) => serialToYmd(day(x)).y),
-  MONTH: S(1, 1, ([x]) => serialToYmd(day(x)).m),
-  DAY: S(1, 1, ([x]) => serialToYmd(day(x)).d),
+  YEAR: S(1, 1, ([x]) => serialToYmd(shownDay(x)).y),
+  MONTH: S(1, 1, ([x]) => serialToYmd(shownDay(x)).m),
+  DAY: S(1, 1, ([x]) => serialToYmd(shownDay(x)).d),
   HOUR: S(1, 1, ([x]) => Math.floor(serialSeconds(serial(x)) / 3600)),
   MINUTE: S(1, 1, ([x]) => Math.floor((serialSeconds(serial(x)) % 3600) / 60)),
   SECOND: S(1, 1, ([x]) => serialSeconds(serial(x)) % 60),
   WEEKDAY: S(1, 2, (a) => {
-    const dow = serialToYmd(day(a[0])).dow
-    const spec = WEEKDAY_START[Math.trunc(opt(a, 1, 1))]
+    const dow = serialToYmd(shownDay(a[0])).dow
+    const spec = WEEKDAY_START[a.length > 1 ? whole(a[1]) : 1]
     if (!spec) throw ERR.NUM
     return ((dow - spec[0] + 7) % 7) + spec[1]
   }),
@@ -161,7 +163,7 @@ export const DATE: Record<string, FnDef> = {
     if (n === null) throw ERR.VALUE
     return n - Math.floor(n)
   }),
-  DAYS360: S(2, 3, (a) => days360(day(a[0]), day(a[1]), a.length > 2 && bool(a[2]))),
+  DAYS360: S(2, 3, (a) => days360(shownDay(a[0]), shownDay(a[1]), a.length > 2 && bool(a[2]))),
   YEARFRAC: S(2, 3, (a) => {
     const basis = Math.trunc(opt(a, 2, 0))
     if (basis < 0 || basis > 4) throw ERR.NUM
@@ -190,8 +192,8 @@ export const DATE: Record<string, FnDef> = {
 }
 
 /**
- * The days of a list of holidays: numbers, and dates written as text ({"2006/1/2","2006/1/16"}). In a range, a cell
- * that holds neither is passed over; a text given as such that is not a date is #VALUE!.
+ * The days of a list of holidays: numbers, and dates written as text ({"2006/1/2","2006/1/16"}). A text that is no date is
+ * #VALUE!, in a range too: left out without a word, a day off would be missing (#1680). An empty cell is passed over.
  */
 function holidays(v: Val, ev: Ev): number[] {
   const out: number[] = []
@@ -201,7 +203,7 @@ function holidays(v: Val, ev: Ev): number[] {
     else if (typeof x === 'string') {
       const n = parseDateText(x.trim())
       if (n !== null) out.push(Math.floor(n))
-      else if (strict && x !== '') throw ERR.VALUE
+      else if (x !== '') throw ERR.VALUE
     } else if (typeof x === 'boolean' && strict) throw ERR.VALUE
   }
   if (v instanceof RangeV) ev.forEach(v, (x) => take(x, false))
