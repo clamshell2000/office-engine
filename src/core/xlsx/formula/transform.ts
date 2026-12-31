@@ -244,8 +244,11 @@ export interface MoveOp {
   dc: number
   /** only the fixed (`$`) rows / columns go along (see `ShiftOp.fixed`) */
   fixed?: boolean
-  /** the cells the block was put on were written over: what names them names them no more (see `landedOn`) */
-  over?: boolean
+  /**
+   * the cells the block was put on were written over: what names them names them no more (see `landedOn`). `fixed`: only
+   * what names them by fixed (`$`) rows, as a formula does that each row of a table reads in its own row
+   */
+  over?: boolean | 'fixed'
   /** the names local to the sheet `from`: a formula that leaves it with the block goes on using them (see `nameSheets`) */
   own?: LocalName
 }
@@ -326,7 +329,7 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
       here && (a.kind === 'cols' ? op.r0 <= 0 && op.r1 >= MAX_ROW : rows[0] >= op.r0 && rows[1] <= op.r1) && (a.kind === 'rows' ? op.c0 <= 0 && op.c1 >= MAX_COL - 1 : cols[0] >= op.c0 && cols[1] <= op.c1)
     // (the cells of a rule read more than the reference says: an end is taken along only where each of them reads it)
     const swept = (!(a.ar0 && a.ar1) && s.r0 !== s.r1) || (!(a.ac0 && a.ac1) && s.c0 !== s.c1)
-    const left = op.over && !op.fixed && !inside && !swept && sameSheet(sheet, op.to) ? landedOn(a, op, here) : undefined
+    const left = op.over && (op.over !== 'fixed' || (a.ar0 && a.ar1)) && !op.fixed && !inside && !swept && sameSheet(sheet, op.to) ? landedOn(a, op, here) : undefined
     if (left === null) return refError(t)
     const ends = !left && !inside && here && !swept && sameSheet(op.to, op.from) ? stretched(a, op) : undefined
     const target = inside ? op.to : sheet
@@ -386,6 +389,8 @@ type Block = Pick<RefAddr, 'r0' | 'c0' | 'r1' | 'c1'>
  * `here`: the block is of the same sheet, and may hold cells of the range itself. Where nothing of the range is left but
  * those, it is where they are now: `B1:B6`, of which B1:B5 went to B4, is `B4:B8`. Where its first part went over its
  * last one, or further, it goes from what is left to the end of that part: `B1:B6`, of which B1:B3 went to B5, is `B4:B7`.
+ * Where its middle went over its end and past it, it ends with it, so that none of its cells is left out: `B2:B6`, of
+ * which B3:B4 went to B6, is `B2:B7` (not measured in Excel).
  */
 function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefined {
   const g: Block = { r0: a.kind === 'cols' ? 0 : a.r0, r1: a.kind === 'cols' ? MAX_ROW : a.r1, c0: a.kind === 'rows' ? 0 : a.c0, c1: a.kind === 'rows' ? MAX_COL - 1 : a.c1 }
@@ -414,6 +419,8 @@ function landedOn(a: RefAddr, op: MoveOp, here: boolean): Block | null | undefin
   if (wide && !dc && dr < 0 && op.r1 === g.r1 && to.r0 <= g.r0) return { ...g, r0: to.r0, r1: op.r0 - 1 }
   if (high && !dr && dc > 0 && op.c0 === g.c0 && to.c1 >= g.c1) return { ...g, c0: op.c1 + 1, c1: to.c1 }
   if (high && !dr && dc < 0 && op.c1 === g.c1 && to.c0 <= g.c0) return { ...g, c0: to.c0, c1: op.c0 - 1 }
+  if (wide && !dc && op.r0 > g.r0 && op.r1 < g.r1) return dr > 0 && to.r1 > g.r1 ? { ...g, r1: to.r1 } : dr < 0 && to.r0 < g.r0 ? { ...g, r0: to.r0 } : undefined
+  if (high && !dr && op.c0 > g.c0 && op.c1 < g.c1) return dc > 0 && to.c1 > g.c1 ? { ...g, c1: to.c1 } : dc < 0 && to.c0 < g.c0 ? { ...g, c0: to.c0 } : undefined
   return undefined
 }
 

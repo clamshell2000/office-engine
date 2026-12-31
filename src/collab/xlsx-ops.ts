@@ -371,7 +371,7 @@ function relocationOf(o: XOp): Relocation | undefined {
   }
   if (op.op === 'sort') return { kind: 'sort', sheet: o.sheet, range: op.range }
   const cut = cutRange(o)
-  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc, ...(op.op === 'paste' && !op.skip?.length ? { over: true } : {}) } : undefined
+  return cut && (cut.dr || cut.dc || cut.sheet !== o.sheet) ? { kind: 'move', from: cut.sheet, to: o.sheet, range: cut.range, dr: cut.dr, dc: cut.dc, over: true } : undefined
 }
 
 /**

@@ -44,8 +44,8 @@ function shiftRef(g: Ref, rows_: boolean, i: number, n: number): Ref {
 
 /**
  * What is left of a reference the block was put on, cell by cell (undefined: no other than before): what is neither
- * written over nor moved, if that is one rectangle; where nothing is, its cells that moved; and both together, one
- * rectangle, where the cells that moved went over the other end.
+ * written over nor moved, if that is one rectangle; where nothing is, its cells that moved; both together, one
+ * rectangle, where the cells that moved went over the other end; and what is around both, where its middle went past an end.
  */
 function writtenOver(g: NonNullable<Ref>, b: Range, dr: number, dc: number): Ref | undefined {
   const to = { r0: b.r0 + dr, c0: b.c0 + dc, r1: b.r1 + dr, c1: b.c1 + dc }
@@ -68,7 +68,15 @@ function writtenOver(g: NonNullable<Ref>, b: Range, dr: number, dc: number): Ref
   // (the block goes straight over the other end, or past it, and holds nothing else before the range)
   const past = (lo: number, hi: number, x0: number, x1: number, d: number) => (d > 0 ? x0 === lo && x1 + d >= hi : x1 === hi && x0 + d <= lo)
   const straight = dr && !dc ? past(g.r0, g.r1, b.r0, b.r1, dr) : dc && !dr ? past(g.c0, g.c1, b.c0, b.c1, dc) : false
-  return straight ? (one([...stays, ...went]) ?? undefined) : undefined
+  if (straight) return one([...stays, ...went]) ?? undefined
+  // (its middle, across all of it, goes straight over one end and past it: every cell of it that is left is in the new one)
+  const [lines, across] = dr ? [stays.map(([r]) => r), b.c0 <= g.c0 && b.c1 >= g.c1] : [stays.map(([, c]) => c), b.r0 <= g.r0 && b.r1 >= g.r1]
+  if (!(dr && dc) && across && lines.some((x) => x < (dr ? b.r0 : b.c0)) && lines.some((x) => x > (dr ? b.r1 : b.c1))) {
+    const all = [...stays, ...went]
+    const out = { ...g, r0: Math.min(...all.map(([r]) => r)), c0: Math.min(...all.map(([, c]) => c)), r1: Math.max(...all.map(([r]) => r)), c1: Math.max(...all.map(([, c]) => c)) }
+    return holds(g, out) ? undefined : { ...out, r0: Math.min(out.r0, g.r0), c0: Math.min(out.c0, g.c0), r1: Math.max(out.r1, g.r1), c1: Math.max(out.c1, g.c1) }
+  }
+  return undefined
 }
 
 function moveRef(g: Ref, b: Range, dr: number, dc: number): Ref {

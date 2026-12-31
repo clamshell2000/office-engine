@@ -21,6 +21,7 @@
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
+import { partsOf, refsBack } from './formula'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
@@ -776,11 +777,180 @@ export interface SectionEdit {
   holder?: string
 }
 
+/** the ranges of `list` without the cells of `cut` */
+const without = (list: Range[], cut: Range[]): Range[] => cut.reduce((rest, c) => rest.flatMap((g) => outside(g, c)), list)
+
+/**
+ * The cells `now` of a rule with what a change did to them (from `left` to `to`) done, cell by cell: those it took away
+ * go, those it gave come, the others are as somebody else left them. Undefined: not lists of ranges.
+ */
+function areasBack(now: string, left: string, to: string): string | undefined {
+  if (now === left) return to
+  if (left === to) return now
+  const [n, l, t] = [areasOf(now), areasOf(left), areasOf(to)]
+  if (!n || !l || !t) return undefined
+  const rest = without(n, without(l, t))
+  const out = joined([...rest, ...without(without(t, l), rest)])
+  if (!without(out, t).length && !without(t, out).length) return to
+  return out.length ? topFirst(out).map(areaText).join(' ') : undefined
+}
+
+/** a place in an entry of a sheet that says cells: a list of ranges, or a formula ('': a sparkline that reads nothing) */
+interface Slot {
+  areas?: boolean
+  text: string
+  /** the ranges of the rule a formula is of: it is written for the first cell of them */
+  rule?: { areas?: Slot; byCorner: boolean }
+  put(text: string, like: Slot): void
+  /** the `<xm:f>` of a sparkline or of the dates of a group, which is left out where it reads nothing */
+  f?: RNode
+}
+
+/** an entry as the places in it that say cells, and the rest of it (`frame`) */
+function slotsOf(entry: RNode): { frame: string; slots: Slot[] } {
+  const slots: Slot[] = []
+  let frame = ''
+  const walk = (n: RNode, rule?: Slot['rule']) => {
+    const name = local(n.q)
+    if (name === 'conditionalFormatting' || name === 'dataValidation') rule = { byCorner: name === 'conditionalFormatting' }
+    const rest = { ...n }
+    for (const [attr, areas] of [['sqref', true], ['val', false]] as const) {
+      const text = (areas ? !!rule : name === 'cfvo') ? getAttr(n, attr) : undefined
+      if (text === undefined) continue
+      setAttr(rest, attr, undefined)
+      slots.push({ areas, text, rule, put: (x) => setAttr(n, attr, x) })
+      if (areas) rule!.areas = slots.at(-1)
+    }
+    const group = name === 'sparklineGroup'
+    if (group) setAttr(rest, 'dateAxis', undefined)
+    frame += `<${n.q}${rest.a}>`
+    if (group || name === 'sparkline') {
+      const f = kidOf(n, 'f')
+      slots.push({
+        text: f ? textContent(f) : '',
+        f,
+        put: (x, like) => {
+          n.c = n.c.filter((k) => k !== f)
+          const node = f ?? (like.f && clone(like.f))
+          if (group) setAttr(n, 'dateAxis', x && node ? '1' : undefined)
+          if (!x || !node) return
+          node.c = [escText(x)]
+          const at = n.c.findIndex((k) => isNode(k) && local(k.q) === (group ? 'sparklines' : 'sqref'))
+          n.c.splice(at < 0 ? n.c.length : at, 0, node)
+        },
+      })
+      for (const k of n.c) if (k !== f) isNode(k) ? walk(k, rule) : (frame += k)
+    } else if ((FORMULAS.has(name) || name === 'sqref') && !n.c.some(isNode)) {
+      const areas = name === 'sqref'
+      slots.push({ areas, text: textContent(n), rule, put: (x) => (n.c = [escText(x)]) })
+      if (areas && rule) rule.areas = slots.at(-1)
+    } else for (const k of n.c) isNode(k) ? walk(k, rule) : (frame += k)
+    frame += '>'
+  }
+  walk(entry)
+  return { frame, slots }
+}
+
+/**
+ * The entry `now` of a sheet with what a change did to it (from `left` to `to`) done, though somebody else's change has
+ * rewritten a part of it since: each range and each reference of it by itself. Undefined where they differ in more.
+ */
+function entryBack(now: RNode, left: Slot[], to: { frame: string; slots: Slot[] }): RNode | undefined {
+  const out = clone(now)
+  const { frame, slots } = slotsOf(out)
+  if (to.frame !== frame) return undefined
+  const said = new Map<Slot, string>()
+  for (const [i, s] of slots.entries()) {
+    if (!s.areas) continue
+    const next = areasBack(s.text, left[i].text, to.slots[i].text)
+    if (next === undefined) return undefined
+    said.set(s, next)
+  }
+  /** the first cell of a rule, for which its formulas are written */
+  const first = (s: Slot, text = s.rule?.areas?.text) => {
+    const list = text === undefined ? undefined : areasOf(text)
+    return list && (s.rule!.byCorner ? originOf(list) : list[0])
+  }
+  for (const [i, s] of slots.entries()) {
+    if (s.areas) continue
+    const [l, t] = [left[i], to.slots[i]]
+    const own = s.rule?.areas && said.get(s.rule.areas)
+    const at = [first(s), first(l), first(t), own === undefined ? undefined : first(s, own)]
+    // (all of them as they would be written for the first cell the rule had as the change left it)
+    const from = (text: string, a: Range | undefined, b: Range | undefined) => (a && b ? writtenFor(text, a, b) : text)
+    const [a, b] = [from(s.text, at[0], at[1]), from(t.text, at[2], at[1])]
+    if (lost(s.text, a) || lost(t.text, b)) return undefined
+    const back = a === l.text ? b : l.text === b || !a || !b || !l.text ? a : refsBack(a, l.text, b, true)
+    const next = back === undefined ? undefined : from(back, at[1], at[3])
+    if (next === undefined || lost(back!, next)) return undefined
+    if (next !== s.text) said.set(s, next)
+  }
+  for (const [i, s] of slots.entries()) {
+    const next = said.get(s)
+    if (next !== undefined && next !== s.text) s.put(next, to.slots[i])
+  }
+  return out
+}
+
+/** the sections whose entries hold several references: one of them rewritten since, the others still go back */
+const MANY = new Set(['conditionalFormatting', 'extLst'])
+
+const cellsKey = (slots: Slot[]) => slots.reduce((key, s) => (s.areas ? `${key}\0${s.text}` : key), '')
+
+/** finds an entry that somebody else's change has rewritten since: it says the same but for the cells */
+class Rewritten<K> {
+  private byFrame?: Map<string, { at: K; slots: Slot[]; on?: Range[] }[]>
+  /** the same, of those on the same cells */
+  private byCells = new Map<string, { at: K; slots: Slot[] }[]>()
+  constructor(private entries: () => Iterable<[K, RNode]>) {}
+
+  add(at: K, x: RNode) {
+    if (!this.byFrame) return
+    const { frame, slots } = slotsOf(x)
+    for (const [index, key] of [[this.byFrame, frame], [this.byCells, frame + cellsKey(slots)]] as const) {
+      const had = index.get(key)
+      if (had) had.push({ at, slots })
+      else index.set(key, [{ at, slots }])
+    }
+  }
+
+  /**
+   * The entry that `prev` has become, of those `free` for it, and what `next` makes of it: the one that differs in the
+   * fewest places, on cells `prev` was on unless it is the only one like it.
+   */
+  find(prev: string, next: string[], node: (at: K) => RNode, free: (at: K) => boolean): { at: K; became: RNode[] } | undefined {
+    if (!this.byFrame) {
+      this.byFrame = new Map()
+      for (const [at, x] of this.entries()) this.add(at, x)
+    }
+    const left = slotsOf(nodeOf(prev))
+    const same = (this.byCells.get(left.frame + cellsKey(left.slots)) ?? []).filter((x) => free(x.at))
+    const like: { at: K; slots: Slot[]; on?: Range[] }[] = same.length ? same : (this.byFrame.get(left.frame) ?? []).filter((x) => free(x.at))
+    const cells = (slots: Slot[]) => slots.flatMap((s) => (s.areas ? (areasOf(s.text) ?? []) : []))
+    const on = cells(left.slots)
+    let best: { at: K; n: number } | undefined
+    for (const x of like) {
+      if (like.length > 1 && on.length && !(x.on ??= cells(x.slots)).some((g) => on.some((h) => meets(g, h)))) continue
+      const n = left.slots.reduce((n, s, i) => n + (s.text === x.slots[i].text ? 0 : s.areas ? left.slots.length : 1), 0)
+      if (!best || n < best.n) best = { at: x.at, n }
+    }
+    if (!best) return undefined
+    const became: RNode[] = []
+    for (const xml of next) {
+      const back = entryBack(node(best.at), left.slots, slotsOf(nodeOf(xml)))
+      if (!back) return undefined
+      became.push(back)
+    }
+    return { at: best.at, became }
+  }
+}
+
 /**
  * `list` with `changes` made: an entry that reads as a change's `prev` (by `key`) gives way to what it became, one that
- * is not there any more is passed over. `made`: an entry from its text.
+ * is not there any more is passed over. `made`: an entry from its text. `many`: the list is of entries with several
+ * references each, and one that somebody else's change has rewritten since is found, too (`Rewritten`).
  */
-function changed<T>(list: T[], changes: SectionEdit['changes'], key: (x: T) => string, made: (xml: string) => T): T[] {
+function changed<T>(list: T[], changes: SectionEdit['changes'], key: (x: T) => string, made: (xml: string) => T, many?: boolean): T[] {
   const at = new Map<string, number[]>()
   list.forEach((x, i) => {
     const k = key(x)
@@ -792,6 +962,7 @@ function changed<T>(list: T[], changes: SectionEdit['changes'], key: (x: T) => s
   for (const found of at.values()) found.reverse()
   const became = new Map<number, T[]>()
   const came = new Map<number, T[]>()
+  const missed: [string, string[]][] = []
   for (const [place, prev, next] of changes) {
     if (prev === '') {
       const to = place < 0 || place > list.length ? list.length : place
@@ -800,6 +971,12 @@ function changed<T>(list: T[], changes: SectionEdit['changes'], key: (x: T) => s
     }
     const i = at.get(key(made(prev)))?.pop()
     if (i !== undefined) became.set(i, next.map(made))
+    else if (many) missed.push([prev, next])
+  }
+  const others = missed.length ? new Rewritten(() => (list as RNode[]).entries()) : undefined
+  for (const [prev, next] of missed) {
+    const found = others!.find(prev, next, (i) => list[i] as RNode, (i) => !became.has(i))
+    if (found) became.set(found.at, found.became as T[])
   }
   const out: T[] = []
   for (let i = 0; i <= list.length; i++) {
@@ -822,16 +999,21 @@ interface Link<T> {
  * cost of following a sheet does not grow with the list times the changes made to it before. `keyOf`: the key of the
  * entry a change says was there.
  */
-function changedAll<T>(list: T[], sets: SectionEdit['changes'][], key: (x: T) => string, made: (xml: string) => T, keyOf: (prev: string) => string): T[] {
-  if (sets.length < 2) return sets.length ? changed(list, sets[0], key, made) : list
+function changedAll<T>(list: T[], sets: SectionEdit['changes'][], key: (x: T) => string, made: (xml: string) => T, keyOf: (prev: string) => string, many?: boolean): T[] {
+  if (sets.length < 2) return sets.length ? changed(list, sets[0], key, made, many) : list
   let head: Link<T> = { x: list[0] }
   let tail = head
   let index = new Map<string, { at: number; found: Link<T>[] }>()
+  const links = function* (): Iterable<[Link<T>, RNode]> {
+    for (let l = head.next; l; l = l.next) yield [l, l.x as RNode]
+  }
+  let others = new Rewritten(links)
   const known = (link: Link<T>) => {
     const k = key(link.x)
     const q = index.get(k)
     if (q) q.found.push(link)
     else index.set(k, { at: 0, found: [link] })
+    if (many) others.add(link, link.x as RNode)
   }
   /** `x` before `before` (none: at the end) */
   const insert = (x: T, before?: Link<T>) => {
@@ -847,6 +1029,7 @@ function changedAll<T>(list: T[], sets: SectionEdit['changes'][], key: (x: T) =>
     head.next = undefined
     tail = head
     index = new Map()
+    others = new Rewritten(links)
     for (const x of items) insert(x)
   }
   const items = () => {
@@ -858,7 +1041,7 @@ function changedAll<T>(list: T[], sets: SectionEdit['changes'][], key: (x: T) =>
   for (const set of sets) {
     // (entries put back at their places: counted in the list as it is)
     if (set.some(([at, prev]) => prev === '' && at >= 0)) {
-      load(changed(items(), set, key, made))
+      load(changed(items(), set, key, made, many))
       continue
     }
     // every one is found before any is changed: a change does not match what another of the same set made
@@ -868,11 +1051,22 @@ function changedAll<T>(list: T[], sets: SectionEdit['changes'][], key: (x: T) =>
       while (q && q.at < q.found.length && q.found[q.at].gone) q.at++
       return q?.found[q.at++]
     })
+    const became = new Map<number, T[]>()
+    if (many && found.some((link, i) => !link && set[i][1] !== '')) {
+      const taken = new Set(found)
+      set.forEach(([, prev, next], i) => {
+        if (found[i] || prev === '') return
+        const other = others.find(prev, next, (link) => link.x as RNode, (link) => !link.gone && !taken.has(link))
+        if (!other) return
+        taken.add((found[i] = other.at))
+        became.set(i, other.became as T[])
+      })
+    }
     set.forEach(([, prev, next], i) => {
       const link = found[i]
       if (prev === '') for (const xml of next) insert(made(xml))
       else if (link) {
-        for (const xml of next) insert(made(xml), link)
+        for (const x of became.get(i) ?? next.map(made)) insert(x, link)
         link.gone = true
         link.prev!.next = link.next
         if (link.next) link.next.prev = link.prev
@@ -968,7 +1162,7 @@ function replay(nodes: RChild[], log: RefChange[], path: string, name: string): 
   const waiting = new Map<string, SectionEdit[]>()
   const flush = () => {
     for (const [section, edits] of waiting) {
-      const list = changedAll(entriesOf(nodes, section), edits.map((e) => e.changes), (n) => serialize([n]), nodeOf, (prev) => prev)
+      const list = changedAll(entriesOf(nodes, section), edits.map((e) => e.changes), (n) => serialize([n]), nodeOf, (prev) => prev, MANY.has(section))
       nodes = setSection(nodes, section, list, edits[0].prefix, edits.find((e) => e.holder !== undefined)?.holder)
     }
     waiting.clear()
@@ -1685,7 +1879,7 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
     for (const rel of (await pkg.rels(s.path).catch(() => undefined))?.values() ?? []) {
       if (!rel.type.endsWith('/table') || rel.external) continue
       const table = (xml: string) => {
-        if (t.kind === 'move' && carried?.has(rel.target)) return movedTable(xml, t.move)
+        if (t.kind === 'move') return carried?.has(rel.target) ? movedTable(xml, t.move) : besideMove(xml, t.move, s.name)
         // (a row inserted above the first one takes that place: the column formula is written for it as before)
         const anchored = shift && ((f: string) => shiftFormula(f, { sheet: (t as { sheet: string }).sheet, formulaSheet: s.name, ...shift, fixed: true }))
         const next = followTable(xml, shift, (f, name) => (rename ? rename(f, name) : rw.formula(f, s.name)), found, anchored)
@@ -1755,14 +1949,52 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
   const want = new Map<string, string>()
   for (const [before, prev, next, nPrev, nNext] of patch.edits) want.set(`${before}\n${which === 'prev' ? next : prev}\n${which === 'prev' ? nNext : nPrev}`, which === 'prev' ? prev : next)
   const seen = new Map<string, number>()
+  const met = new Set<string>()
+  const done = new Set<number>()
   let before = ''
-  const out = list.map((token) => {
+  const out = list.map((token, i) => {
     const key = before + '\n' + token
     const n = seen.get(key) ?? 0
     seen.set(key, n + 1)
     before = token
-    return want.get(`${key}\n${n}`) ?? token
+    const at = `${key}\n${n}`
+    const to = want.get(at)
+    if (to === undefined) return token
+    met.add(at)
+    done.add(i)
+    return to
   })
+  // A name of several areas, or a formula of several references, that somebody else's change has rewritten since: those
+  // of its references that are as the change left them. Only where it is plain which one it is: the one that follows
+  // the same token (a name says which it is), of several the one that shares the most references.
+  let after: Map<string, number[]> | undefined
+  for (const [at, next] of want) {
+    if (met.has(at)) continue
+    if (!after) {
+      after = new Map()
+      for (let i = 1; i < list.length; i++) {
+        if (list[i].startsWith('<')) continue
+        const had = after.get(list[i - 1])
+        if (had) had.push(i)
+        else after.set(list[i - 1], [i])
+      }
+    }
+    const [before, left] = at.split('\n')
+    if (left.startsWith('<') || next.startsWith('<')) continue
+    const [was, to] = [textContent(left), textContent(next)]
+    const refs = partsOf(was)?.refs
+    const like = (after.get(before) ?? []).flatMap((i) => {
+      if (done.has(i)) return []
+      const now = textContent(list[i])
+      const back = refsBack(now, was, to, true)
+      return back === undefined ? [] : [{ i, back, n: partsOf(now)!.refs.filter((r, k) => r.text === refs![k].text).length }]
+    })
+    const top = like.reduce((n, x) => Math.max(n, x.n), 0)
+    const [most, equal] = like.filter((x) => x.n === top)
+    if (!most || equal || (like.length > 1 && !top)) continue
+    out[most.i] = escText(most.back)
+    done.add(most.i)
+  }
   return out.join('')
 }
 
@@ -1796,12 +2028,38 @@ function movedTable(xml: string, m: MoveOp): string {
     const kind = local(n.q)
     if (kind === 'calculatedColumnFormula' || kind === 'totalsRowFormula') {
       const was = textContent(n)
-      const now = moveRefsInFormula(was, m, m.to, m.from)
+      // (a cell that the table lands on is gone for the row that read it, not for the others: see `besideMove`)
+      const now = moveRefsInFormula(was, kind === 'calculatedColumnFormula' && m.over ? { ...m, over: 'fixed' } : m, m.to, m.from)
       if (now !== was) n.c = [escText(now)]
     } else for (const k of n.c) if (isNode(k)) walk(k)
   }
   walk(rootEl(nodes)!)
   return serialize(nodes)
+}
+
+/**
+ * A table of the sheet `home` that stays where it is, after a move of other cells. The formula of a calculated column is
+ * written for its first row of data and read by each of them, and by those the table gets: what the move did to the
+ * cells of one row is said by the formula of that row alone.
+ */
+function besideMove(xml: string, m: MoveOp, home: string): string {
+  const nodes = parseRaw(xml)
+  const table = rootEl(nodes)
+  const at = areasOf((table && getAttr(table, 'ref')?.replace(/\$/g, '')) ?? '')?.[0]
+  if (!table || !at) return xml
+  const rows = at.r1 - at.r0 - (getAttr(table, 'headerRowCount') !== '0' ? 1 : 0) - (Number(getAttr(table, 'totalsRowCount')) || 0)
+  let changed = false
+  for (const f of kidsOf(kidOf(table, 'tableColumns'), 'tableColumn').flatMap((col) => kidsOf(col))) {
+    const column = local(f.q) === 'calculatedColumnFormula'
+    if (!column && local(f.q) !== 'totalsRowFormula') continue
+    const was = textContent(f)
+    // (one row under the first at least: the next that is typed)
+    const now = moveRefsInFormula(was, m, home, home, true, column ? { r0: 0, c0: 0, r1: Math.max(1, rows), c1: 0 } : undefined)
+    if (now === was) continue
+    f.c = [escText(now)]
+    changed = true
+  }
+  return changed ? serialize(nodes) : xml
 }
 
 /**
