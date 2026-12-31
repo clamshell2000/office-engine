@@ -472,22 +472,23 @@ test('a heading copied with its mark (a triple click) stands before what it is p
 
 const RTL = '<w:p><w:pPr><w:bidi/><w:ind w:start="720"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t>שלום</w:t></w:r></w:p>'
 
-test('a right-to-left paragraph stays on its side, in another document and back', async () => {
+test('a right-to-left paragraph stays one, on its side and with its indent, in another document and back', async () => {
   const from = await open(await bareDocx(RTL + para('end')))
   await selectParas(from, 0, 1)
   await press(from, 'ControlOrMeta+c')
   const data = await clipboard(from)
   expect(data['text/html']).toContain('margin-right:36pt')
-  // left to right: at the right, the indent (of the other side) not brought
+  // into one that runs left to right (what the file calls left is the side its lines begin at: the right)
   const ltr = await open(await bareDocx(para('S')))
   await select(ltr, 'S', 1)
   await press(ltr, 'Enter')
   await give(ltr, data['text/html'], data['text/plain'], false)
   await press(ltr, 'ControlOrMeta+v')
   let x = (await body(ltr)).match(/<p[ >][^]*?<\/p>/g)![1]
-  expect(x).toContain('<jc w:val="right"/>')
-  expect(x).not.toContain('<ind ')
-  // and back into a right-to-left one: still at the right, which the file of such a paragraph calls its start
+  expect(x).toContain('<bidi/>')
+  expect(x).not.toMatch(/<jc w:val="(right|end)"\/>/)
+  expect(x).toMatch(/<ind w:(left|start)="720"\/>/)
+  // and back into a right-to-left one
   await ltr.page.getByText('שלום').click({ clickCount: 3 })
   await press(ltr, 'ControlOrMeta+c')
   const again = await clipboard(ltr)
