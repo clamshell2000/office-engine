@@ -215,7 +215,7 @@ export function parseDateText(s: string, ofThisYear = true): number | null {
     const [mo, d] = getDayFirst() ? [m[2], m[1]] : [m[1], m[2]]
     return at(dateSerial(year2(m[3]), Number(mo), Number(d)), m[4])
   }
-  if ((m = MY_RE.exec(s))) return dateSerial(Number(m[2]), Number(m[1]), 1)
+  if (ofThisYear && (m = MY_RE.exec(s))) return dateSerial(Number(m[2]), Number(m[1]), 1)
   return parseTime(s)
 }
 

@@ -76,6 +76,13 @@ describe('a text a formula calculates with', () => {
   test('a part of a text cut at a sign stays a text where its number would say nothing', () => {
     expect(value('INDEX(SPLIT("Mar 5,12",","),1,1)')).toBe('Mar 5')
     expect(value('INDEX(SPLIT("Mar 5,12",","),1,2)')).toBe(12)
+    expect(value('INDEX(SPLIT("INV;12-2026",";"),1,2)')).toBe('12-2026')
+    for (const t of ['Mar 5', '6 PM', '5€', '1/2026', 'DEC2024', '007']) expect(value(`TEXT("${t}","@")`)).toBe(t)
+    expect(value('TEXT("6 PM","hh:mm")')).toBe('18:00')
+  })
+
+  test('a number alone is no day of this year', () => {
+    for (const t of ['5', '12', ' 7 ', '31']) expect(value(`DATEVALUE("${t}")`)).toBe('#VALUE!')
   })
 
   test('a long text is not looked through for a date', () => {
@@ -111,6 +118,8 @@ describe('negative numbers in parentheses in a text file (#1557)', () => {
   const READ: [string, number, typeof point][] = [
     ['(40)', -40, point], ['(5.25)', -5.25, point], ['(5.50)', -5.5, point], ['(1,234.50)', -1234.5, point], ['($20.00)', -20, point], ['($1,234.50)', -1234.5, point], ['(5%)', -0.05, point],
     ['5.5 %', 0.055, point], ['-5 %', -0.05, point], ['(5.5 %)', -0.055, point], ['(50 ₫)', -50, point], ['(1.234,50)', -1234.5, comma], ['(12,5)', -12.5, comma],
+    // (more characters than General writes)
+    ['(123456789.12)', -123456789.12, point], ['(1234567890.12)', -1234567890.12, point], ['(123456789012)', -123456789012, point], ['(123456789,12)', -123456789.12, comma], ['(12345.123456)', -12345.123456, point],
   ]
   for (const [t, v, signs] of READ)
     test(t, () => {
@@ -120,7 +129,7 @@ describe('negative numbers in parentheses in a text file (#1557)', () => {
       const shown = formatValue(v, fieldFormat(fmt), false).text
       expect(signs.decimalComma ? shown.replace(/[.,]/g, (c) => (c === '.' ? ',' : '.')) : shown).toBe(t)
     })
-  for (const t of ['(0)', '(007)', '(-5)', '($-5)', '(+5)', '(1E5)', '(.5)', '(5.)', '()', '(', '(5', '((5))', '(5) x', '(abc)', '(1,2)', '(12345678901234567)', '1,234.5 %'])
+  for (const t of ['(0)', '(007)', '(-5)', '($-5)', '(+5)', '(1E5)', '(.5)', '(5.)', '()', '(', '(5', '((5))', '(5) x', '(abc)', '(1,2)', '(12345678901234567)', '(1.12345678901234)', '1,234.5 %'])
     test(`${t} stays text`, () => expect(fieldForm(t, point).k).toBeNull())
 
   test('they count in a sum, and the file is written as it was', async () => {

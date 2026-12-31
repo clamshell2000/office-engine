@@ -21,7 +21,7 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownBefore, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { checkboxComplements } from './checkbox'
 import { quoteSheet, THIS_BOOK } from './formula/refs'
@@ -299,8 +299,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
  * less than 0 and shows as zero (`zeros`, see `shownCol`): up to 0.24.0 that had a minus (`-0`, `-0 m2`), and is named
  * so in the files saved then. Not where cells show it with the minus still, as with the format `0;-0`.
  *
- * So too for what the text section of a format showed then (`before`: what that was, and what the cells show now): `3`
- * for -3 in `0;@`. Not where another cell shows 3: the file does not say which of the two was meant.
+ * So too for what a cell showed otherwise then (`before`: what that was, and what the cells show now): `3` for -3 in
+ * `0;@`, `1E-05` for 0.00001. Not where another cell shows 3: the file does not say which of the two was meant.
  */
 export function withZeros(shown: string[], text: string[], zeros: Set<string>, before?: Map<string, Set<string>>): string[] {
   if (!zeros.size && !before?.size) return shown
@@ -2314,7 +2314,7 @@ export class XlsxWorkbook {
   /**
    * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
    * where the cell is not one): what the sheet's filter compares, and lists in order. `zeros` gets what those below 0
-   * show that show as zero does; `before` what the text section of a format showed up to 0.24.0 (see `withZeros`).
+   * show that show as zero does; `before` what they showed up to 0.24.0 where that was another text (see `withZeros`).
    */
   async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>, before?: Map<string, Set<string>>): Promise<{ text: string[]; num: Float64Array }> {
     const n = Math.max(0, r1 - r0 + 1)
@@ -2341,12 +2341,14 @@ export class XlsxWorkbook {
           if (zeroAs.get(xf.numFmt) === text[i]) zeros.add(text[i])
         }
         // (one that shows nothing now is no longer told from an empty cell)
-        const was = before && text[i] ? shownAsText(num[i], xf.numFmt) : undefined
-        if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
+        if (before && text[i]) for (const was of shownBefore(num[i], xf.numFmt, text[i], this.date1904)) before.set(was, (before.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
-      else if (t === T_BOOL) text[i] = formatText(v ? 'TRUE' : 'FALSE', xf.numFmt)
-      else if (t === T_ERR) text[i] = v as string
+      else if (t === T_BOOL) {
+        const own = v ? 'TRUE' : 'FALSE'
+        text[i] = formatText(own, xf.numFmt)
+        if (before && text[i] && text[i] !== own) before.set(own, (before.get(own) ?? new Set()).add(text[i]))
+      } else if (t === T_ERR) text[i] = v as string
       else if (t === T_DATE) {
         const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null
         text[i] = serial === null ? (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '') : formatValue(serial, xf.numFmt, this.date1904).text

@@ -13,7 +13,7 @@ interface Pkg {
   text: string
 }
 
-const SEPARATOR = '\n\n' + '-'.repeat(80) + '\n\n'
+export const SEPARATOR = '\n\n' + '-'.repeat(80) + '\n\n'
 const pkgCache = new Map<string, Pkg | null>()
 
 function pkgDirOf(id: string): string | null {
@@ -45,21 +45,26 @@ function readPkg(dir: string): Pkg | null {
   return pkg
 }
 
-/** the preset shape definitions in our own source: under Ecma International's notice, which goes with every copy */
-const PRESETS = 'src/core/pptx/presets.ts'
+/** data of others in our own source: each under the notice of who made it, which goes with every copy */
+const IN_SOURCE = [
+  { file: 'src/core/pptx/presets.ts', of: 'Ecma International', name: 'ECMA-376 preset shape definitions', version: '5th edition', license: 'Ecma International notice' },
+  { file: 'src/core/xlsx/date-names.ts', of: 'Unicode, Inc.', name: 'Unicode CLDR names of months and days', version: '48', license: 'Unicode-3.0' },
+]
 
-export function ecmaPresets(): Pkg {
-  // (the notice is the block comment at the head of the module: minifying drops it)
-  const text = /\/\*\n([\s\S]*?)\n\*\//.exec(readFileSync(resolve(import.meta.dirname, '..', PRESETS), 'utf8'))?.[1]
-  if (!text?.includes('Ecma International')) throw new Error(`${PRESETS} has lost its notice`)
-  return { name: 'ECMA-376 preset shape definitions', version: '5th edition', license: 'Ecma International notice', text }
-}
+let inSource: (Pkg & { file: string })[] | undefined
+export const dataInSource = (): (Pkg & { file: string })[] =>
+  (inSource ??= IN_SOURCE.map(({ file, of, ...pkg }) => {
+    // (the notice is the block comment at the head of the module: minifying drops it)
+    const text = /\/\*\n([\s\S]*?)\n\*\//.exec(readFileSync(resolve(import.meta.dirname, '..', file), 'utf8'))?.[1]
+    if (!text?.includes(of)) throw new Error(`${file} has lost its notice`)
+    return { ...pkg, file, text }
+  }))
 
 function bundledPkgs(chunk: Rolldown.RenderedChunk): Pkg[] {
   const byName = new Map<string, Pkg>()
   for (const [id, mod] of Object.entries(chunk.modules)) {
     if (!mod.renderedLength) continue
-    if (id.replaceAll('\\', '/').endsWith(`/${PRESETS}`)) byName.set(PRESETS, ecmaPresets())
+    for (const { file, ...pkg } of dataInSource()) if (id.replaceAll('\\', '/').endsWith(`/${file}`)) byName.set(file, pkg)
     const dir = pkgDirOf(id)
     const pkg = dir && readPkg(dir)
     if (pkg) byName.set(`${pkg.name}@${pkg.version}`, pkg)

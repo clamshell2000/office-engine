@@ -81,6 +81,20 @@ describe('days and months in the language of the format (#1695)', () => {
   })
   test('a date replaced in its text is read back', () => {
     expect(readAsShown('7 aprile 2026', DAY, '[$-410]d mmmm yyyy')).toBe(DAY + 31)
+    expect(readAsShown('7 Απρίλιος 2026', DAY, '[$-408]d mmmm yyyy')).toBe(DAY + 31)
+  })
+  test('they are the same in every browser: none is asked for its own', () => {
+    const own = Intl.DateTimeFormat
+    // (as Chromium answers for Kazakh, and for Greek beside a day)
+    Intl.DateTimeFormat = class {
+      static supportedLocalesOf = (l: string) => [l]
+      format = () => 'M03'
+    } as never
+    try {
+      expect(['43F', '443', '42C', '44E', '45C', '436'].map((c) => f(DAY, `[$-${c}]mmmm`))).toEqual(['Наурыз', 'Mart', 'mart', 'मार्च', 'March', 'Maart'])
+    } finally {
+      Intl.DateTimeFormat = own
+    }
   })
 })
 

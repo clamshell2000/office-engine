@@ -1,4 +1,5 @@
 /** Excel number-format subset: General, fixed/grouped/percent/scientific/fraction, dates & times, sections & colors. */
+import { DATE_NAMES } from './date-names'
 import { INDEXED } from '../color'
 import { dict } from '../dict'
 import { foreignDecimal } from '../number-input'
@@ -231,44 +232,9 @@ function lcidOf(tag: string): number | undefined {
   return at < 0 ? undefined : 0x0400 + at + 1
 }
 
-/** short names that Excel has otherwise than `Intl` (Windows' own): of the months, of the days; empty: those of `Intl` */
-const SHORT: Record<string, [months: string, days: string]> = {
-  pt: ['jan,fev,mar,abr,mai,jun,jul,ago,set,out,nov,dez', 'dom,seg,ter,qua,qui,sex,sáb'],
-  sv: ['jan,feb,mar,apr,maj,jun,jul,aug,sep,okt,nov,dec', 'sön,mån,tis,ons,tor,fre,lör'],
-  da: ['jan,feb,mar,apr,maj,jun,jul,aug,sep,okt,nov,dec', 'sø,ma,ti,on,to,fr,lø'],
-  nb: ['', 'søn,man,tir,ons,tor,fre,lør'],
-  ru: ['янв.,фев.,март,апр.,май,июнь,июль,авг.,сен.,окт.,ноя.,дек.', ''],
-  uk: ['Січ,Лют,Бер,Кві,Тра,Чер,Лип,Сер,Вер,Жов,Лис,Гру', 'Нд,Пн,Вт,Ср,Чт,Пт,Сб'],
-  bg: ['яну,фев,мар,апр,май,юни,юли,авг,сеп,окт,ное,дек', ''],
-  el: ['Ιαν,Φεβ,Μαρ,Απρ,Μαϊ,Ιουν,Ιουλ,Αυγ,Σεπ,Οκτ,Νοε,Δεκ', 'Κυρ,Δευ,Τρι,Τετ,Πεμ,Παρ,Σαβ'],
-  th: ['', 'อา.,จ.,อ.,พ.,พฤ.,ศ.,ส.'],
-  lt: ['saus.,vas.,kov.,bal.,geg.,birž.,liep.,rugp.,rugs.,spal.,lapkr.,gruod.', ''],
-  ar: ['', 'الأحد,الاثنين,الثلاثاء,الأربعاء,الخميس,الجمعة,السبت'],
-}
-
 const formatter = (tag: string, calendar: string, options: Intl.DateTimeFormatOptions) =>
   new Intl.DateTimeFormat(`${tag}-u-ca-${calendar}-nu-latn`, { ...options, timeZone: 'UTC' })
 
-/** the names of a language that has no table here (undefined: the machine does not know them either) */
-function namesFrom(tag: string): Names | undefined {
-  try {
-    if (!Intl.DateTimeFormat.supportedLocalesOf(tag).length) return undefined
-    // (1 January 2023 was a Sunday)
-    const all = (options: Intl.DateTimeFormatOptions) => {
-      const f = formatter(tag, 'gregory', options)
-      return Array.from({ length: options.month ? 12 : 7 }, (_, i) => f.format(options.month ? Date.UTC(2023, i, 15) : Date.UTC(2023, 0, 1 + i)))
-    }
-    const [months, days] = SHORT[tag] ?? []
-    return {
-      months: all({ month: 'long' }),
-      monthsShort: months ? words(months) : all({ month: 'short' }),
-      days: all({ weekday: 'long' }),
-      daysShort: days ? words(days) : all({ weekday: 'short' }),
-    }
-  } catch {
-    return undefined
-  }
-}
 const asked = new Map<string, Names>()
 
 function namesOf(lcid: number | undefined): Names {
@@ -278,7 +244,10 @@ function namesOf(lcid: number | undefined): Names {
   const tag = own ? undefined : languageOf(lcid)
   if (own || !tag || tag === 'en' || tag === '-') return own ?? EN
   let names = asked.get(tag)
-  if (!names) asked.set(tag, (names = namesFrom(tag) ?? EN))
+  if (!names) {
+    const of = DATE_NAMES[tag]?.map(words)
+    asked.set(tag, (names = of ? { months: of[0], monthsShort: of[1], days: of[2], daysShort: of[3] } : EN))
+  }
   return names
 }
 
@@ -618,6 +587,27 @@ export function shownAsText(v: number, fmt: string | undefined): string | undefi
   const count = forNumbers(secs)
   if (count === secs.length || secs[0].isDate || secs.some((s) => s.cond) || (count === 1 ? v === 0 : v < 0)) return undefined
   return formatText(formatGeneral(Math.abs(v)), fmt)
+}
+
+/**
+ * The texts a number was shown as up to 0.24.0, where they are others than `text`, which it shows now: `1E-05` for
+ * 0.00001, `5 pcs` in `@" pcs"`, `low` for -5 in `"low"`, `5` in `0.`, English months in a format of another language.
+ * A filter in a file saved then names the number so.
+ */
+export function shownBefore(v: number, fmt: string | undefined, text: string, date1904 = false): string[] {
+  const was: (string | undefined)[] = [shownAsText(v, fmt)]
+  if (!fmt || /^\s*general\s*$/i.test(fmt)) {
+    if (v && Math.abs(v) < 1e-4) was.push(v.toExponential(5).replace(/\.?0*e([+-])(\d+)$/, (_, sign: string, e: string) => `E${sign}${e.padStart(2, '0')}`))
+  } else {
+    const secs = compile(fmt)
+    if (secs[0].isDate) {
+      if (fmt.includes('[$-')) was.push(formatValue(v, fmt.replace(/\[\$-[^\]]*\]/g, ''), date1904).text)
+    } else if (secs.length === 1 && !secs[0].hasDigits) {
+      if (secs[0].toks.some((t) => t.k === 'text')) was.push(formatText(formatGeneral(v), fmt))
+      if (v < 0) was.push(text.replace('-', ''))
+    } else if (/\d\.(?!\d)/.test(text)) was.push(text.replace(/(\d)\.(?!\d)/, '$1'))
+  }
+  return [...new Set(was)].filter((s) => s !== undefined && s !== '' && s !== text) as string[]
 }
 
 /**

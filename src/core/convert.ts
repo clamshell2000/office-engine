@@ -385,7 +385,7 @@ const SPACED = Array.from({ length: 5 }, (_, i) => `0${zeros(i)} %`)
 /** the formats of the numbers that are read in parentheses too, as accounting writes a negative one: `(40)`, `(1,234.50)` */
 const IN_PARENTHESES = [
   'General',
-  ...Array.from({ length: 6 }, (_, i) => '0' + zeros(i + 1)),
+  ...Array.from({ length: 7 }, (_, i) => '0' + zeros(i)),
   ...Array.from({ length: 7 }, (_, i) => '#,##0' + zeros(i)),
   ...Array.from({ length: 5 }, (_, i) => '0' + zeros(i) + '%'),
   ...SPACED,
@@ -631,8 +631,10 @@ function inParentheses(t: string, signs: FieldSigns): { k: number; fmt: number }
   if (!t.endsWith(')') || !/^[$€£¥]?[\d.,]/.test(inner) || /[eE]/.test(inner)) return undefined
   const { k, fmt } = fieldForm(inner, signs)
   // (a number without a format is shown as it is read: `.5` and `5.` would be written in other digits)
-  if (typeof k !== 'number' || !k || (!fmt && String(k) !== (signs.decimalComma ? inner.replace(',', '.') : inner)) || !PARENTHESIZED[fmt]) return undefined
-  return { k: -k, fmt: PARENTHESIZED[fmt] }
+  if (typeof k !== 'number' || !k || (!fmt && String(k) !== (signs.decimalComma ? inner.replace(',', '.') : inner))) return undefined
+  // (General writes 11 characters: a longer number has a format of its decimals)
+  const own = fmt || inner.length <= 11 ? PARENTHESIZED[fmt] : FIELD_FORMAT.get(parenthesized('0' + zeros(inner.split(/[.,]/)[1]?.length ?? 0)))
+  return own ? { k: -k, fmt: own } : undefined
 }
 
 /** Value written for a CSV field: numbers (but not codes like "007") and booleans keep their type. */
