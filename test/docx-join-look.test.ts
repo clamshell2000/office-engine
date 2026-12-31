@@ -1,6 +1,7 @@
 /**
  * Which paragraph's look (style, list, alignment, page break before) is left when two become one, as in Word: a
- * selection from the start of one into another leaves that of the other (#1593).
+ * selection from the start of one into another leaves that of the other (#1593), and the page shows what the file has, after a
+ * paste with a table too (#1594).
  */
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Block, Inline, Paragraph } from '../src/core/docx/types'
@@ -71,6 +72,13 @@ const typed = (text: string, ...s: [string, number, string, number]): Act => (d)
 const enter = (...s: [string, number, string, number]): Act => (d) => opEnter(d.ed, at(d, sel(...s)))
 const back = (pa: string): Act => (d) => opBackspace(d.ed, at(d, sel(pa, 0)))
 const del = (pa: string, o: number): Act => (d) => opDeleteForward(d.ed, at(d, sel(pa, o)))
+/** what `from` copies of `s`, pasted at `to` */
+const copied = (from: Doc, s: Sel) => {
+  const data = new Map<string, string>()
+  const dt = { files: [], setData: (t: string, v: string) => data.set(t, v), getData: (t: string) => data.get(t) ?? '' } as unknown as DataTransfer
+  from.ed.copy(s, dt, false)
+  return dt
+}
 
 /** `act` done: what is shown is what the file has; undone, all is as it was; done again, as it became */
 async function does(d: Doc, act: Act, want?: string[]) {
@@ -299,6 +307,89 @@ describe('a selection from the start of a paragraph into another: what is left i
   })
 })
 
+describe('a table and a paragraph pasted before text: the page shows what is saved (#1594)', () => {
+  const source = p('Before') + cell(p('c')) + p(r('Notices') + r(' red', '<w:color w:val="FF0000"/>'), HEAD) + p('z')
+  for (const [name, into, o] of [
+    ['at the start', p('text here'), 0],
+    ['in the middle', p('text here'), 5],
+    ['at the end', p('text here'), 9],
+    ['in a quote', p('text here', QUOTE), 0],
+    ['in an empty one', p(''), 0],
+  ] as const) {
+    for (const tracking of [false, true]) {
+      test(`${name}${tracking ? ', as a change' : ''}`, async () => {
+        const d = await file(p('a') + into + source)
+        d.ed.setTracking(tracking)
+        const [kind] = look(d.blocks[1]).split(' ')
+        await does(d, (d) => d.ed.pasteRich(at(d, sel('1', o)), copied(d, sel('3.0.0.0', 0, '4', 11))))
+        // the look of the paragraph pasted into, and the color that is the text's own
+        const line = drawn(d).find((x) => x.includes('Notices'))!
+        const mark = tracking ? 'ins' : ''
+        expect(line).toStartWith(`${kind} Notices red`)
+        expect(line).toContain(into.includes('"Q"') ? `{Notices:i11${mark}+ red:i11#ff0000${mark}` : `{Notices:11${mark}+ red:11#ff0000${mark}`)
+      })
+    }
+  }
+})
+
+/** a repeatable random number below `n` */
+const dice = (seed: number) => (n: number) => {
+  seed = (Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9) | 0
+  return ((seed ^ (seed >>> 13)) >>> 0) % n
+}
+
+test('made-up documents: joins of every kind, the page is the file, Undo and Redo bring all back', async () => {
+  const KINDS = ['', '', HEAD, QUOTE, ITEM, MID, PAGE]
+  let joins = 0
+  for (let seed = 1; seed <= Number(process.env.SEEDS ?? 40); seed++) {
+    const of = dice(seed)
+    const line = (i: number) => p(of(4) ? r(`t${i}`) + (of(3) ? '' : r('red', '<w:color w:val="FF0000"/>')) : '', KINDS[of(KINDS.length)])
+    const body = Array.from({ length: 4 + of(4) }, (_, i) => (!i || of(6) ? line(i) : cell(line(i) + line(i + 10)))).join('') + p('End')
+    const d = await file(body + p('x', QUOTE) + cell(p('c', MID)) + p('Notes', HEAD) + p('y'))
+    // (what is copied and pasted stands at the end)
+    const steps: string[] = []
+    const states = [drawn(d)]
+    const check = async () => {
+      await d.settle()
+      const again = await d.reopen()
+      expect([`seed ${seed}`, ...steps, ...drawn(again)]).toEqual([`seed ${seed}`, ...steps, ...drawn(d)])
+      again.close()
+    }
+    for (let k = 0; k < 4; k++) {
+      const src = d.blocks.length - 4
+      const tops = d.blocks.slice(0, src - 1).flatMap((_, i) => (d.ed.para(String(i)) ? [i] : []))
+      if (!tops.length) break
+      const [i, j] = [tops[of(tops.length)], tops[of(tops.length)]].sort((a, b) => a - b)
+      const len = (i: number) => (d.blocks[i] as Paragraph).runs.reduce((n, x) => n + (x.t === 'text' ? x.text.length : 1), 0)
+      const [a, b] = [of(2) ? 0 : of(len(i) + 1), of(len(j) + 1)]
+      const s = sel(String(i), i === j ? Math.min(a, b) : a, String(j), i === j ? Math.max(a, b) : b)
+      const how = of(6)
+      ;[
+        () => opDelete(d.ed, at(d, s)),
+        () => opInsert(d.ed, at(d, s), 'X'),
+        () => opEnter(d.ed, at(d, s)),
+        () => opBackspace(d.ed, at(d, sel(String(j), 0))),
+        () => opDeleteForward(d.ed, at(d, sel(String(i), len(i)))),
+        () => d.ed.pasteRich(at(d, s), copied(d, [sel(`${src}`, 0, `${src + 2}`, 5), sel(`${src + 1}.0.0.0`, 0, `${src + 2}`, 5), sel(`${src + 2}`, 0, `${src + 3}`, 1)][of(3)])),
+      ][how]()
+      if (i !== j) joins++
+      steps.push(`${how} ${JSON.stringify(s)}`)
+      await check()
+      const now = drawn(d)
+      if (now.join('\n') !== states.at(-1)!.join('\n')) states.push(now)
+    }
+    const last = states.at(-1)!
+    while (d.ed.canUndo) d.ed.undo()
+    await check()
+    expect([`seed ${seed}`, ...drawn(d)]).toEqual([`seed ${seed}`, ...states[0]])
+    while (d.ed.canRedo) d.ed.redo()
+    await check()
+    expect([`seed ${seed}`, ...drawn(d)]).toEqual([`seed ${seed}`, ...last])
+    open.splice(0).forEach((d) => d.close())
+  }
+  expect(joins).toBeGreaterThan(60)
+}, 60_000)
+
 describe('in a room', () => {
   const shape = (blocks: Block[]) => blocks.map(look)
   const body = p('Term', HEAD) + p('All work is done.') + p('End')
@@ -330,5 +421,14 @@ describe('in a room', () => {
       opInsert(b.ed, sel('0', 0), 'x')
       await shows()
     }
+  })
+
+  test('a table and a heading pasted by one, text typed behind it by the other', async () => {
+    const { a, b, shows } = await docxRoom(p('one') + p('text here', QUOTE) + cell(p('c')) + p('Notices', HEAD) + p('z'), shape, PARTS)
+    a.ed.pasteRich(sel('1', 0), copied(a, sel('2.0.0.0', 0, '3', 7)))
+    opInsert(b.ed, sel('1', 9), '!')
+    expect(await shows()).toEqual([' one', '[ c]', 'Q Noticestext here!', '[ c]', 'H Notices', ' z'])
+    a.ed.undo()
+    expect(await shows()).toEqual([' one', 'Q text here!', '[ c]', 'H Notices', ' z'])
   })
 })

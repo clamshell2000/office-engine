@@ -5181,7 +5181,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (tables && !over) this.movesText([p], [...(head.t === 'p' && plen(left) ? [mid[0] as Paragraph] : []), rest].map((x) => [x.pid!, linesOf([x])]), o)
       to = over ? { i: out.length, o: 0 } : { i: out.length - 1, o: plen(tail) }
     }
-    if (tables) this.asTracked(() => this.replaceBlocks(c.at, 1, out, at(to.i, to.o)))
+    // (the text joined to the paragraph pasted into looks as that one's style says, as in Word and as without a table)
+    if (tables) this.asTracked(() => this.replaceBlocks(c.at, 1, out, at(to.i, to.o), true, true))
     else this.replace([pa], out as Paragraph[], at(to.i, to.o), opts)
   }
 
