@@ -934,6 +934,15 @@ def('trpaddl', tpad('l'))
 def('trpaddr', tpad('r'))
 def('trpaddt', tpad('t'))
 def('trpaddb', tpad('b'))
+// (Word knows one distance for all sides, and writes it for each)
+for (const side of ['l', 't', 'r', 'b']) {
+  def(`trspd${side}`, (r, p) => {
+    if (p) r.row.spacing = p
+  })
+  def(`trspdf${side}`, (r, p) => {
+    if (p) r.row.spacingFts = p
+  })
+}
 def('cellx', (r, p) => {
   const row = r.row
   const c = r.cell

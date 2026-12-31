@@ -1,7 +1,7 @@
 /** OpenDocument tables in text (table:table) → WordprocessingML tables: column grid, spans, borders, shading, padding. */
 import { tblHeadXml } from '../word'
 import { children, isRtl, type ONode, toHex, toPt } from './common'
-import { bdrXml, borders, type Bdr, SIDES, tw, type Side } from './odt-props'
+import { bdrXml, border, borders, type Bdr, SIDES, tw, type Side } from './odt-props'
 
 /** what the table converter needs from the document converter */
 export interface TableHost {
@@ -147,7 +147,9 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     const p = host.props('table-cell', name, 'style:table-cell-properties')
     const { bdr, pad } = borders(p)
     // (a cell's padding is in w:tcMar: a line that says it too stands off the others in Word)
-    const sides = SIDES.filter((s) => bdr[s])
+    const line = (tag: string, b: Bdr | undefined) => (b ? bdrXml(tag, { ...b, space: 0 }) : '')
+    const across = (way: string) => border(p[`style:diagonal-${way}`], p[`style:diagonal-${way}-widths`])
+    const lines = SIDES.map((s) => line(s, bdr[s])).join('') + line('tl2br', across('tl-br')) + line('tr2bl', across('bl-tr'))
     let rest = ''
     const mar = SIDES.filter((s) => pad[s])
     if (mar.length) rest += `<w:tcMar>${mar.map((s) => `<w:${s} w:w="${tw(pad[s]!)}" w:type="dxa"/>`).join('')}</w:tcMar>`
@@ -157,7 +159,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     const va = p['style:vertical-align']
     if (va === 'middle' || va === 'bottom') rest += `<w:vAlign w:val="${va === 'middle' ? 'center' : 'bottom'}"/>`
     l = {
-      borders: sides.length ? `<w:tcBorders>${sides.map((s) => bdrXml(s, { ...(bdr[s] as Bdr), space: 0 })).join('')}</w:tcBorders>` : '',
+      borders: lines && `<w:tcBorders>${lines}</w:tcBorders>`,
       fill: toHex(p['fo:background-color']),
       clear: p['fo:background-color'] === 'transparent',
       rest,

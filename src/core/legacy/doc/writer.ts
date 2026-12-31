@@ -5,7 +5,7 @@
 import { escAttr, escText } from '../../raw'
 import type { Part } from '../../ooxml'
 import { FIELD_NAMES, FLT, formField, hyperlink, dttm, type FieldInfo, type Frame } from './fields'
-import { AutoNumbers, CELL_FLOW, ffDataXml, formShown, RowMarks, tblHeadXml, type FormField, type TablePos } from '../word'
+import { AutoNumbers, CELL_FLOW, ffDataXml, formShown, RowMarks, spacingXml, tblHeadXml, type FormField, type TablePos } from '../word'
 import { overStyles } from '../../docx/toggle'
 import type { DocModel } from './model'
 import { Embeddings } from './embed'
@@ -498,7 +498,8 @@ export class Writer {
     // (a right-to-left table counts from the right: there "right" as a side of the page is its start)
     const jc = t0.bidi ? (t0.jcLogical ?? (t0.jc === 1 ? 1 : 0)) : t0.jc
     if (jc) tblPr += `<w:jc w:val="${jc === 1 ? 'center' : 'right'}"/>`
-    else if (grid[0]) tblPr += `<w:tblInd w:w="${grid[0]}" w:type="dxa"/>`
+    if (t0.spacing) tblPr += spacingXml(t0.spacing)
+    if (!jc && grid[0]) tblPr += `<w:tblInd w:w="${grid[0]}" w:type="dxa"/>`
     const sides = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV']
     const tb = sides.map((s, k) => (t0.brc[k] !== undefined ? brcXml(s, t0.brc[k]!) : '')).join('')
     if (tb) tblPr += `<w:tblBorders>${tb}</w:tblBorders>`
@@ -517,6 +518,7 @@ export class Writer {
       if (tap.cantSplit) trPr += '<w:cantSplit/>'
       if (tap.rowH) trPr += `<w:trHeight w:val="${Math.abs(tap.rowH)}" w:hRule="${tap.rowH < 0 ? 'exact' : 'atLeast'}"/>`
       if (tap.header) trPr += '<w:tblHeader/>'
+      if (tap.spacing !== t0.spacing) trPr += spacingXml(tap.spacing)
       trPr += marks
       x += `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}`
       for (const c of cells) {
@@ -528,7 +530,7 @@ export class Writer {
         if (tc) {
           if (tc.vm === 3) tcPr += '<w:vMerge w:val="restart"/>'
           else if (tc.vm === 1) tcPr += '<w:vMerge/>'
-          const b = ['top', 'left', 'bottom', 'right'].map((s, k) => (tc.brc[k] !== undefined ? brcXml(s, tc.brc[k]!) : '')).join('')
+          const b = ['top', 'left', 'bottom', 'right', 'tl2br', 'tr2bl'].map((s, k) => (tc.brc[k] !== undefined ? brcXml(s, tc.brc[k]!) : '')).join('')
           if (b) tcPr += `<w:tcBorders>${b}</w:tcBorders>`
           if (tc.shd) tcPr += `<w:shd w:val="clear" w:color="auto" w:fill="${tc.shd}"/>`
           if (tc.pad.some((v) => v !== undefined))

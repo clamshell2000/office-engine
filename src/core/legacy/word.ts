@@ -97,6 +97,9 @@ export function tblHeadXml(pos: TablePos | undefined, bidi: boolean): string {
   return bidi ? x + '<w:bidiVisual/>' : x
 }
 
+/** `w:tblCellSpacing` (twips): half the room between two cells, as `.doc` and RTF say it too */
+export const spacingXml = (half: number): string => `<w:tblCellSpacing w:w="${Math.max(0, Math.min(15840, half))}" w:type="dxa"/>`
+
 /**
  * Whether a table row is a tracked change: the mark at its end says so. Word marks that end alone where a whole row was
  * put in or taken out. Where some of its cells are marked and others are not, the row is not one: rejecting it would take
