@@ -156,23 +156,20 @@ export interface SettingsOpts {
   tab?: number
   background: boolean
   evenOdd: boolean
-  /** numbering formats of the notes (undefined: the document has none) */
-  footnotes?: string
-  endnotes?: string
+  /** `noteProps` of the footnotes and the endnotes */
+  notePr: string
   /** the space below a paragraph and the space above the next are added up, not the larger of the two taken */
   addSpace?: boolean
 }
 
 /** settings.xml */
 export function settingsXml(o: SettingsOpts): string {
-  const fmt = (f: string) => (f ? `<w:numFmt w:val="${f}"/>` : '')
   return (
     `${XML_HEAD}<w:settings ${NS}>` +
     (o.background ? '<w:displayBackgroundShape/>' : '') +
     `<w:defaultTabStop w:val="${tw(o.tab && o.tab > 1 ? o.tab : 36)}"/>` +
     (o.evenOdd ? '<w:evenAndOddHeaders/>' : '') +
-    (o.footnotes !== undefined ? `<w:footnotePr>${fmt(o.footnotes)}<w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>` : '') +
-    (o.endnotes !== undefined ? `<w:endnotePr>${fmt(o.endnotes)}<w:endnote w:id="-1"/><w:endnote w:id="0"/></w:endnotePr>` : '') +
+    o.notePr +
     `<w:compat>${o.addSpace ? '<w:doNotUseHTMLParagraphAutoSpacing/>' : ''}` +
     '<w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>' +
     '</w:settings>'

@@ -10,6 +10,7 @@ import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
+import { type NoteProps, noteProps } from '../word'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
 import { numFmt } from './number-kinds'
@@ -1050,6 +1051,19 @@ export class OdtConverter implements DrawHost, TableHost {
 
   private anyHeaders = false
 
+  /** how the notes are numbered: in each section, which Word goes by, and in the settings, which name the separators too */
+  private notePr(refs?: { foot: string; end: string }): string {
+    const of = (cls: 'footnote' | 'endnote'): NoteProps => {
+      const a = this.noteConf[cls]
+      // (the file counts from 0)
+      const start = Number(a['text:start-value'])
+      const at = a['text:start-numbering-at']
+      return { fmt: pageFmt(a['style:num-format']), start: start > 0 && start < 32767 ? Math.floor(start) + 1 : undefined, restart: at === 'page' ? 'eachPage' : at === 'chapter' ? 'eachSect' : undefined }
+    }
+    if (!refs) return noteProps('footnotePr', of('footnote'), 'decimal') + noteProps('endnotePr', of('endnote'), 'lowerRoman')
+    return noteProps('footnotePr', of('footnote'), '', refs.foot) + noteProps('endnotePr', of('endnote'), '', refs.end)
+  }
+
   private sectPrXml(s: Sect, prev: Sect | undefined): string {
     const l = this.layoutOf(s.master)
     // a first page style followed by another ("First Page" → "Default"): Word's different first page
@@ -1085,7 +1099,7 @@ export class OdtConverter implements DrawHost, TableHost {
     const type = s.type && prev ? `<w:type w:val="${s.type}"/>` : ''
     const pg = l.numFmt || s.pgStart ? `<w:pgNumType${l.numFmt ? ` w:fmt="${l.numFmt}"` : ''}${s.pgStart ? ` w:start="${s.pgStart}"` : ''}/>` : ''
     return (
-      `<w:sectPr>${refs}${type}<w:pgSz w:w="${tw(l.pw)}" w:h="${tw(l.ph)}"${l.pw > l.ph ? ' w:orient="landscape"' : ''}/>` +
+      `<w:sectPr>${refs}${this.notePr()}${type}<w:pgSz w:w="${tw(l.pw)}" w:h="${tw(l.ph)}"${l.pw > l.ph ? ' w:orient="landscape"' : ''}/>` +
       `<w:pgMar w:top="${tw(top)}" w:right="${tw(l.mr)}" w:bottom="${tw(bottom)}" w:left="${tw(l.ml)}" w:header="${tw(header)}" w:footer="${tw(footer)}" w:gutter="0"/>` +
       pg +
       (cols ? `<w:cols w:num="${cols.n}" w:space="${tw(cols.gap)}"${cols.sep ? ' w:sep="1"' : ''}/>` : '<w:cols w:space="720"/>') +
@@ -1173,8 +1187,7 @@ export class OdtConverter implements DrawHost, TableHost {
           evenOdd: this.evenOdd,
           // (LibreOffice adds the spaces up unless the document says not to)
           addSpace: this.pkg.setting('AddParaTableSpacing') !== 'false',
-          footnotes: this.footnotes.length ? pageFmt(this.noteConf.footnote['style:num-format']) : undefined,
-          endnotes: this.endnotes.length ? pageFmt(this.noteConf.endnote['style:num-format']) : undefined,
+          notePr: this.notePr({ foot: this.footnotes.length ? '<w:footnote w:id="-1"/><w:footnote w:id="0"/>' : '', end: this.endnotes.length ? '<w:endnote w:id="-1"/><w:endnote w:id="0"/>' : '' }),
         }),
         type: `${WML}.settings+xml`,
         rel: 'settings',
