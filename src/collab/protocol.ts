@@ -399,8 +399,11 @@
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
  *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
+ * - 150: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
+ *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
+ *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
  */
-export const OPS_REV = 149
+export const OPS_REV = 150
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
