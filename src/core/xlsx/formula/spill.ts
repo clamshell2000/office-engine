@@ -4,6 +4,7 @@
  * (the cell of the formula's own row or column), so without the mark such a formula is another one.
  * https://learn.microsoft.com/en-us/office/vba/excel/concepts/cells-and-ranges/range-formula-vs-formula2
  */
+import { RANGE_ARGS } from './excel'
 import type { FnDef } from './fn'
 import { FUNCTIONS } from './functions'
 import { INTERSECT, type Ast } from './parser'
@@ -11,7 +12,7 @@ import { parseStructured } from './structured'
 
 /**
  * What a part of a formula may give: one value; the several of an array constant, which the older language works on
- * too; several cells or values; an array of references (OFFSET of arrays).
+ * too; several cells or values; an array of references (OFFSET of arrays, INDIRECT of several texts).
  */
 const ONE = 0
 const CONSTANT = 1
@@ -115,6 +116,12 @@ const CHOOSING: Record<string, (i: number, n: number) => boolean> = {
  */
 const MARKED_FOR_CONSTANTS = new Set('IFS SWITCH LOOKUP INDEX OFFSET'.split(' '))
 
+/**
+ * The functions that count or add up cells and take nothing but cells for them (`RANGE_ARGS`): given a list of
+ * references there, they work on each. (SUM and the like take arrays too, and Excel adds up no list of references.)
+ */
+const OF_EACH = new Set('SUMIF SUMIFS COUNTIF COUNTIFS COUNTBLANK AVERAGEIF AVERAGEIFS MAXIFS MINIFS SUBTOTAL RANK RANK.EQ RANK.AVG'.split(' '))
+
 /** whether argument `i` of `n` takes one value: an array there gives a result for each element */
 function takesOne(name: string, def: FnDef, i: number, n: number): boolean {
   if (def.kind === 'lazy') return !!CHOOSING[name]?.(i, n)
@@ -185,6 +192,8 @@ interface Walk {
   lifted: boolean
   /** what each name looked into gives: a definition is walked once, however often it is named */
   known: Map<string, Kind>
+  /** the arguments of each INDIRECT that gives a reference for every text of a constant list (see `constantLists`) */
+  lists: Set<Ast[]>
 }
 
 /** where an expression stands: in a place the older language intersects, in an array parameter, in a sum of arrays */
@@ -192,8 +201,11 @@ const PLAIN = 0
 const ARRAY = 1
 const SUMMED = 2
 
-/** what `ast` may give; `inArray`: whether the older language works on arrays where it stands */
-function kindOf(ast: Ast, walk: Walk, scope: ReadonlyMap<string, Kind>, inArray: number, depth: number): Kind {
+/**
+ * What `ast` may give. `inArray`: whether the older language works on arrays where it stands; `each`: whether the
+ * function it is given to works on each reference of a list there (`OF_EACH`).
+ */
+function kindOf(ast: Ast, walk: Walk, scope: ReadonlyMap<string, Kind>, inArray: number, depth: number, each = false): Kind {
   const go = (a: Ast) => kindOf(a, walk, scope, inArray, depth)
   const most = (kinds: Kind[]) => kinds.reduce<Kind>((m, k) => (k > m ? k : m), ONE)
   /** a place for one value */
@@ -278,7 +290,11 @@ function kindOf(ast: Ast, walk: Walk, scope: ReadonlyMap<string, Kind>, inArray:
       // (IF and the like do not hand down the work on arrays of what they are in: SUMPRODUCT(IF(…)) needs the mark)
       const choosing = def.kind === 'lazy'
       const here = choosing ? PLAIN : inArray
-      const kinds = args.map((a, i) => kindOf(a, walk, scope, SUMS_OF_ARRAYS.has(name) ? SUMMED : arrayParam(name, i, args) ? Math.max(here, ARRAY) : here, depth))
+      const kinds = args.map((a, i) => kindOf(a, walk, scope, SUMS_OF_ARRAYS.has(name) ? SUMMED : arrayParam(name, i, args) ? Math.max(here, ARRAY) : here, depth, OF_EACH.has(name) && RANGE_ARGS[name](i)))
+      if (name === 'INDIRECT' && each && kinds[0] !== ONE) {
+        if (taken(kinds[0]) === CONSTANT) walk.lists.add(args)
+        return REFS
+      }
       const ones: Kind[] = []
       kinds.forEach((k, i) => {
         if (!takesOne(name, def, i, args.length)) return
@@ -301,12 +317,24 @@ function kindOf(ast: Ast, walk: Walk, scope: ReadonlyMap<string, Kind>, inArray:
   }
 }
 
+const start = (names: NameOf | undefined): Walk => ({ names, lifted: false, known: new Map(), lists: new Set() })
+
+/**
+ * The INDIRECTs of a formula, by their arguments, that give a reference for each text of an array constant in the older
+ * language too: `SUM(SUMIF(INDIRECT({"Jan","Feb"}&"!B:B"),">0"))` adds up both sheets without being an array formula.
+ */
+export function constantLists(ast: Ast, names?: NameOf): ReadonlySet<Ast[]> {
+  const walk = start(names)
+  kindOf(ast, walk, new Map(), PLAIN, 0)
+  return walk.lists
+}
+
 /**
  * Whether a formula is a dynamic array formula: it may give several values, or it works on a range or an array where
  * one value goes. `names`: the defined names of the workbook (without it any name may stand for a range).
  */
 export function spills(ast: Ast, names?: NameOf): boolean {
-  const walk: Walk = { names, lifted: false, known: new Map() }
+  const walk = start(names)
   const kind = kindOf(ast, walk, new Map(), PLAIN, 0)
   return kind !== ONE || walk.lifted
 }

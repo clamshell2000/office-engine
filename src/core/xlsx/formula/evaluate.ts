@@ -7,7 +7,7 @@ import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token }
 import { binop } from './ops'
 import { INTERSECT, parseFormula, type Ast } from './parser'
 import { sameSheet, type RefAddr } from './refs'
-import { takesArrays } from './spill'
+import { constantLists, takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
 import { ERR, EvalSignal, FormulaError, MAX_COL, MAX_ROW, UnsupportedFormula, wholeColumns, type CellProvider, type EvalContext, type Value } from './types'
@@ -73,6 +73,8 @@ export class Evaluator implements Ev {
   private extent: { rows: number; cols: number } | undefined
   /** the names in reach of what is being evaluated (LET, LAMBDA) */
   private scope: Scope | undefined
+  /** the INDIRECTs that take a constant list whole in the older language: looked for when one is given an array */
+  private lists: ReadonlySet<Ast[]> | undefined
   private calls = 0
   private steps = 0
 
@@ -491,9 +493,22 @@ export class Evaluator implements Ev {
         this.arrays -= arrays
       }
     })
-    const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    const list = name === 'INDIRECT' && vals[0] instanceof ArrayV && this.intersects() && this.constantList(args) ? 1 : 0
+    this.arrays += list
+    let out: Val
+    try {
+      out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    } finally {
+      this.arrays -= list
+    }
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
     return out
+  }
+
+  /** whether these arguments of an INDIRECT are a constant list that gives a reference for each (see `constantLists`) */
+  private constantList(args: Ast[]): boolean {
+    this.lists ??= this.root ? constantLists(this.root, (name, sheet) => this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)) : new Set()
+    return this.lists.has(args)
   }
 
   hasSheet(name: string): boolean {
