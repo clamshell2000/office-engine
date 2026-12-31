@@ -1322,16 +1322,24 @@ function label(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: number, y:
   if (l) drawLabel(labelLayers.get(svg) ?? svg, m, l, { x, y, anchor }, chartSizes.get(svg)!)
 }
 
-/** draws the label of a point at `x`, `y` (with a marker or bubble of radius `r`): where the file says, else above it */
-function pointLabelAt(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: number, y: number, r = 0) {
+/**
+ * Draws the label of a point at `x`, `y` (with a marker or bubble of radius `r`): where the file says, else at `auto`. For
+ * line, scatter, bubble and stock charts that is the right ([MS-OI29500] 21.2.2.48, of all of Office), and a label that
+ * would run out of the chart there is moved in.
+ */
+function pointLabelAt(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: number, y: number, r = 0, auto: 'r' | 't' = 'r') {
   const l = labelShown(s, k) ? labelsAt(s, k) : undefined
   if (!l) return
   const off = r + lineHeight((l.text?.size ?? m.fontSize) * PX) * 0.8
-  if (l.pos === 'ctr') label(svg, m, s, k, x, y)
-  else if (l.pos === 'b') label(svg, m, s, k, x, y + off)
-  else if (l.pos === 'l') label(svg, m, s, k, x - r - 6, y, 'end')
-  else if (l.pos === 'r') label(svg, m, s, k, x + r + 6, y, 'start')
-  else label(svg, m, s, k, x, y - off)
+  const pos = l.pos ?? auto
+  if (pos === 'ctr') label(svg, m, s, k, x, y)
+  else if (pos === 'b') label(svg, m, s, k, x, y + off)
+  else if (pos === 'l') label(svg, m, s, k, x - r - 6, y, 'end')
+  else if (pos === 'r') {
+    const drawn = l.pos ? undefined : pointLabel(m, s, k)
+    const most = drawn ? chartSizes.get(svg)!.w - labelSize(drawn).w - 2 : Infinity
+    label(svg, m, s, k, Math.max(Math.min(x + r + 6, most), 0), y, 'start')
+  } else label(svg, m, s, k, x, y - off)
 }
 
 /** where bars and areas start: zero, or the axis bound nearest to it when the axis does not reach zero (a log axis: its minimum) */
@@ -1839,7 +1847,7 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
     else if (s.line) svg.poly(poly, { fill: 'none', ...linePaint(s.line) })
     for (const p of pts) {
       if (s.marker && !filled && markerShown(p.k)) marker(svg, p.x, p.y, s.marker)
-      if (s.labels) pointLabelAt(svg, m, s, p.k, p.x, p.y)
+      if (s.labels) pointLabelAt(svg, m, s, p.k, p.x, p.y, 0, 't')
     }
   }
   void size

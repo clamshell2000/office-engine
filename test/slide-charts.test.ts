@@ -96,3 +96,31 @@ describe('names of categories', () => {
     }
   })
 })
+
+describe('data labels without a position', () => {
+  const labels = (pos = '') => `<c:dLbls>${pos && `<c:dLblPos val="${pos}"/>`}<c:showVal val="1"/></c:dLbls>`
+  const draw = async (tag: string, inside: string, slides = true) => renderChart(await read(chart(group(tag, inside) + axes()), slides), 480, 320)
+  const line = (pos = '') => ser(0, Q, [21, 33, 27], '').replace('<c:cat>', `${labels(pos)}<c:cat>`)
+  const scatter = (pos = '') => `<c:ser><c:idx val="0"/><c:order val="0"/>${labels(pos)}<c:xVal>${nums([1, 2, 3])}</c:xVal><c:yVal>${nums([21, 33, 27])}</c:yVal></c:ser>`
+
+  test('are at the right of the points of a line or scatter chart, in every kind of file (#1757)', async () => {
+    for (const slides of [true, false])
+      for (const [tag, one] of [['lineChart', line], ['scatterChart', scatter]] as const) {
+        const [none, right, above] = [await draw(tag, one(), slides), await draw(tag, one('r'), slides), await draw(tag, one('t'), slides)]
+        expect(at(none, '33')).toEqual(at(right, '33'))
+        expect(at(none, '33').x).toBeGreaterThan(at(above, '33').x + 5)
+        expect(at(none, '33').y).toBeGreaterThan(at(above, '33').y + 5)
+      }
+  })
+
+  test('the last one stays in the chart', async () => {
+    const xy = scatter().replace(nums([21, 33, 27]), nums([1234567890, 2234567890, 3234567890]))
+    const last = at(await draw('scatterChart', xy), '3234567890')
+    expect(last.x + textWidth('3234567890', last.size) / 2).toBeLessThan(481)
+  })
+
+  test('of a radar are still above its points', async () => {
+    const [none, right] = [await draw('radarChart', line()), await draw('radarChart', line('r'))]
+    expect(at(none, '33').x).toBeLessThan(at(right, '33').x)
+  })
+})

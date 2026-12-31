@@ -499,7 +499,7 @@ describe('data labels', () => {
 
   test('a line chart puts labels where the file says: below, right, left', async () => {
     const place = async (pos: string) => at(await draw(chart(line(north({ after: dl(pos) })) + AXES)), '33')
-    const [above, below, right, left] = [await place(''), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]
+    const [above, below, right, left] = [await place('<c:dLblPos val="t"/>'), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]
     expect(below.y).toBeGreaterThan(above.y + 20)
     expect(right.x).toBeGreaterThan(above.x)
     expect(left.x).toBeLessThan(above.x)
