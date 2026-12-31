@@ -892,6 +892,64 @@ function entryBack(now: RNode, left: Slot[], to: { frame: string; slots: Slot[] 
   return out
 }
 
+/** the entries of the extension list: what holds them is gone through one by one */
+const LEAVES = new Set(['sparkline', 'conditionalFormatting', 'dataValidation'])
+
+/** which of `b` each of `a` is: the same, else one on the same cells, else (one that moved) the next one that says the same */
+function pairsOf(a: RNode[], b: RNode[]): Map<RNode, RNode> {
+  const out = new Map<RNode, RNode>()
+  const free = new Set(b)
+  const cells = (n: RNode) => (LEAVES.has(local(n.q)) ? slotsOf(n).slots.flatMap((s) => (s.areas ? [s.text] : [])).join() : '')
+  for (const says of [(n: RNode) => serialize([n]), (n: RNode) => cells(n) && n.q + cells(n), (n: RNode) => slotsOf(n).frame, (n: RNode) => (LEAVES.has(local(n.q)) ? '' : `${n.q} ${getAttr(n, 'uri') ?? ''}`)]) {
+    const at = new Map<string, RNode[]>()
+    for (const n of free) {
+      const k = says(n)
+      const had = at.get(k)
+      if (had) had.push(n)
+      else at.set(k, [n])
+    }
+    for (const n of a) {
+      if (out.has(n)) continue
+      const k = says(n)
+      const found = k ? at.get(k)?.shift() : undefined
+      if (!found) continue
+      out.set(n, found)
+      free.delete(found)
+    }
+  }
+  return out
+}
+
+/**
+ * `now`, an extension list or a part of it, with what a change did to it (from `left` to `to`) done entry by entry: a
+ * sparkline whose cell was written over comes back though somebody else's change has rewritten the others since.
+ */
+function listBack(now: RNode, left: RNode, to: RNode): RNode {
+  if (LEAVES.has(local(now.q))) return entryBack(now, slotsOf(left).slots, slotsOf(to)) ?? now
+  const bare = (n: RNode): RNode => ({ ...n, c: n.c.map((k) => (isNode(k) && local(k.q) === 'sparklines' ? { ...k, c: [] } : k)) })
+  let out = now
+  if (local(now.q) === 'sparklineGroup') {
+    // (the cells of its dates are its own)
+    const own = slotsOf(bare(left)).frame === slotsOf(bare(now)).frame ? entryBack(bare(now), slotsOf(bare(left)).slots, slotsOf(bare(to))) : undefined
+    const sparklines = kidOf(now, 'sparklines')
+    if (own && sparklines) out = { ...own, c: own.c.map((k) => (isNode(k) && local(k.q) === 'sparklines' ? sparklines : k)) }
+  }
+  const [n, l, t] = [out, left, to].map((x) => x.c.filter(isNode))
+  const [became, was] = [pairsOf(l, n), pairsOf(l, t)]
+  const from = new Map<RNode, RNode>()
+  for (const [a, b] of was) from.set(b, a)
+  const kids = new Map<RNode, RNode[]>(n.map((k) => [k, [k]]))
+  const first: RNode[] = []
+  for (const [a, k] of became) kids.set(k, was.has(a) ? [listBack(k, a, was.get(a)!)] : [])
+  let after = first
+  for (const k of t) {
+    const a = from.get(k)
+    if (!a) after.push(k)
+    else if (became.has(a)) after = kids.get(became.get(a)!)!
+  }
+  return { ...out, c: [...first, ...out.c.flatMap((k): RChild[] => (isNode(k) ? kids.get(k)! : [k]))] }
+}
+
 /** the sections whose entries hold several references: one of them rewritten since, the others still go back */
 const MANY = new Set(['conditionalFormatting', 'extLst'])
 
@@ -934,14 +992,12 @@ class Rewritten<K> {
       const n = left.slots.reduce((n, s, i) => n + (s.text === x.slots[i].text ? 0 : s.areas ? left.slots.length : 1), 0)
       if (!best || n < best.n) best = { at: x.at, n }
     }
-    if (!best) return undefined
-    const became: RNode[] = []
-    for (const xml of next) {
-      const back = entryBack(node(best.at), left.slots, slotsOf(nodeOf(xml)))
-      if (!back) return undefined
-      became.push(back)
-    }
-    return { at: best.at, became }
+    const became = best && next.map((xml) => entryBack(node(best.at), left.slots, slotsOf(nodeOf(xml))))
+    if (became?.every((x) => x !== undefined)) return { at: best!.at, became }
+    // (the extension list is one entry: another one where either change took a part of it away, or gave it one)
+    const whole = nodeOf(prev)
+    const [only, more] = local(whole.q) === 'extLst' && next.length === 1 ? [...this.entries()].filter(([at]) => free(at)) : []
+    return only && !more ? { at: only[0], became: [listBack(only[1], whole, nodeOf(next[0]))] } : undefined
   }
 }
 

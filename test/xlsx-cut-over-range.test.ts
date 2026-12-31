@@ -370,6 +370,35 @@ describe('in a room', () => {
       }
     })
 
+  test('a sparkline whose cell was pasted over comes back with Undo, also when somebody else has changed the others since', async () => {
+    const line = (f: string, cell: string) => `<x14:sparkline><xm:f>S!${f}</xm:f><xm:sqref>${cell}</xm:sqref></x14:sparkline>`
+    const group = (...lines: string[]) => `<x14:sparklineGroup dateAxis="1"><xm:f>S!C1:C6</xm:f><x14:sparklines>${lines.join('')}</x14:sparklines></x14:sparklineGroup>`
+    const ext = (...groups: string[]) => `<extLst><ext xmlns:x14="${X14}" uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"><x14:sparklineGroups xmlns:xm="${XM}">${groups.join('')}</x14:sparklineGroups></ext></extLst>`
+    const file = await book(three({}, ext(group(line('B1:B6', 'K1'), line('D1:D6', 'K2'), line('C1:C6', 'K3')), group(line('B1:B6', 'L2')))))
+    const r = await room(file, 2)
+    const [a, b] = r.copies.map((c) => c.client)
+    const said = async () => {
+      await r.settle()
+      const all = await Promise.all(r.copies.map(async ({ client }) => [...(await (await unzip(await client.call('save'))).text('xl/worksheets/sheet1.xml')).matchAll(/<xm:(?:f|sqref)>([^<]*)|<\/x14:sparklineGroup>/g)].map((m) => m[1]?.replace('S!', '') ?? '/').join(' ')))
+      expect(all[1]).toBe(all[0])
+      return all[0]
+    }
+    // (K2, and L2 with its whole group)
+    await cutIn(a, 'E1:F1', 'K2')
+    expect(await said()).toBe('C1:C6 B1:B6 K1 C1:C6 K3 /')
+    await cutIn(b, 'D1:D2', 'C1')
+    const both = 'C3:C6 B1:B6 K1 C3:C6 K3 /'
+    expect(await said()).toBe(both)
+    await a.call('xlsx.undo')
+    // (the group that was gone is as it was before the first cut: it was not there to follow the other one)
+    expect(await said()).toBe('C3:C6 B1:B6 K1 D1:D6 K2 C3:C6 K3 / C1:C6 B1:B6 L2 /')
+    await a.call('xlsx.redo')
+    expect(await said()).toBe(both)
+    const digests = await Promise.all(r.copies.map((c) => c.client.direct('collab.digest')))
+    expect(digests[1]).toEqual(digests[0])
+    r.close()
+  })
+
   test("a table's column that is worked out: the rows added by the other person after the cut, and Undo", async () => {
     const r = await room(await tableOf('A2*2'), 2)
     const [a, b] = r.copies.map((c) => c.client)
