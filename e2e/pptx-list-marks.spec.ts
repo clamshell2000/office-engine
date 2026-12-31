@@ -39,7 +39,7 @@ async function look(v: Viewer, id: number) {
       const r = document.createRange()
       r.selectNodeContents([...p.children].find((c) => !c.matches('.de-bul'))!)
       const q = r.getBoundingClientRect()
-      return { left: (q.left - b.left) / k, right: (q.right - b.left) / k, top: (q.top - b.top) / k, height: q.height / k }
+      return { left: (q.left - b.left) / k, right: (q.right - b.left) / k, top: (q.top - b.top) / k, height: q.height / k, rtl: getComputedStyle(p).direction === 'rtl' }
     })
     return { x: b.left, y: b.top, w: b.width, h: b.height, k, lines }
   }, id)
@@ -49,8 +49,12 @@ async function look(v: Viewer, id: number) {
   const marks = got.lines.map((l) => {
     let [from, to] = [Infinity, -Infinity]
     const row = (y: number) => Math.round((y * got.k + up) * s)
+    // (not over the text: on Linux red is read there too in the line being edited, most likely the colored edges of its
+    // letters. A mark that reaches into the text is seen at the start of it)
+    const [skip, on] = (l.rtl ? [l.left - 3, l.right - 3] : [l.left + 3, l.right + 3]).map((x) => x * got.k * s)
     for (let y = row(l.top); y < row(l.top + l.height); y++)
       for (let x = 0; x < shot.w; x++) {
+        if (x > skip && x < on) continue
         const i = (y * shot.w + x) * shot.channels
         if (shot.color[i] > 150 && shot.color[i + 1] < 90 && shot.color[i + 2] < 90) (from = Math.min(from, x)), (to = Math.max(to, x + 1))
       }
