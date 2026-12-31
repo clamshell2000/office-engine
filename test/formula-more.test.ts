@@ -481,6 +481,20 @@ describe('lookup and information', () => {
     expect(ev('GETPIVOTDATA("Salary",A1)', 9, 0, p)).toEqual(E('#REF!'))
   })
 
+  test('ISURL, ISEMAIL and ISDATE of common addresses and dates (#1687)', () => {
+    // the report, and the schemes Google's help page of ISURL names
+    const urls = ['http://localhost', 'mailto:a@b.co', 'https://a.b/c?d=e#f', 'http://localhost:3000/x', 'https://a-b', 'http://127.0.0.1:8080', 'ftp://files/x.zip', 'gopher://a.org', 'telnet://a.org:23', 'news:comp.lang', 'aim:goim', 'MAILTO:a@b.co?subject=Hi']
+    for (const u of [...urls, 'www.google.com', 'google.com', 'www.abc.xyz', 'a.co:80?x#y']) expect([u, ev(`ISURL("${u}")`)]).toEqual([u, true])
+    for (const u of ['localhost', 'a.b', 'a.b/c', 'http://', 'http:// a.b', 'http://a b', 'http://-a', 'http://a..b', 'http://a.b:x', 'http:/a.b', 'file:///c', 'javascript:1', 'mailto:', 'mailto:a', 'a@b.co', '1.5', '']) expect([u, ev(`ISURL("${u}")`)]).toEqual([u, false])
+    for (const m of ['a.b@c.com', 'a@b.co', 'ann+x@mail.example.org', "o'neil@c.com"]) expect([m, ev(`ISEMAIL("${m}")`)]).toEqual([m, true])
+    for (const m of ['a..b@c.com', '..@c.com', 'a@b..com', 'a@b@c.com', 'a b@c.com']) expect([m, ev(`ISEMAIL("${m}")`)]).toEqual([m, false])
+    for (const d of ['Jan 5', 'July 20', '5-Jan', 'July 20 1969']) expect([d, ev(`ISDATE("${d}")`)]).toEqual([d, true])
+    for (const d of ['July', 'Feb 30', '5']) expect([d, ev(`ISDATE("${d}")`)]).toEqual([d, false])
+    // a long text is told at once
+    const t = performance.now()
+    for (const x of ['REPT("a",32000)', '"http://"&REPT("a-",16000)', '"http://"&REPT("a.",16000)&"!"', 'REPT("-",32000)', 'REPT("a",32000)&"@"&REPT("b-",300)', 'REPT("a.",15000)&"@"']) ev(`ISURL(${x})&ISEMAIL(${x})`)
+    expect(performance.now() - t).toBeLessThan(1500)
+  })
   test('ISDATE, ISEMAIL, ISURL, FILTERXML', () => {
     expect(ev('ISDATE("7/20/1969")')).toBe(true)
     expect(ev('ISDATE("hello")')).toBe(false)
