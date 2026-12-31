@@ -3,7 +3,7 @@
  * https://mermaid.js.org/intro/syntax-reference.html
  */
 import type { GanttTask, TreeNode } from './charts'
-import { GraphBuilder, type Dir, type GEdge, type GNode, type Graph, type Head, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
+import { GraphBuilder, memberSection, type Dir, type GEdge, type GNode, type Graph, type Head, type Member, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind, type SeqEvent } from './sequence'
 import { color, DiagramError, labelText, replaceBetween, unMarkdown } from './svg'
@@ -682,8 +682,8 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
 interface ClassInfo {
   label?: string
   stereo?: string
-  attrs: string[]
-  methods: string[]
+  attrs: Member[]
+  methods: Member[]
 }
 
 /** `List~int~` → `List<int>`, `Map~String, List~int~~` → `Map<String, List<int>>`; a `~` with no pair stays */
@@ -737,8 +737,15 @@ function classDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     if (!t) return
     const st = /^<<(.+)>>$/.exec(t)
     if (st) c.stereo = st[1]
-    else if (t.includes('(')) c.methods.push(t.replace(/[$*]$/, ''))
-    else c.attrs.push(t.replace(/[$*]$/, ''))
+    else {
+      // `$` says static, `*` abstract: at the end of the line, of a method also right after its brackets (others are
+      // of a type or a name)
+      const method = t.includes('(')
+      const after = method ? t.lastIndexOf(')') + 1 : 0
+      const at = after && /[$*]/.test(t[after] ?? '') ? after : /[$*]$/.test(t) ? t.length - 1 : -1
+      const text = at < 0 ? t : (t.slice(0, at) + t.slice(at + 1)).trim()
+      ;(method ? c.methods : c.attrs).push({ text, italic: t[at] === '*', underline: t[at] === '$' })
+    }
   }
   let inBody: ClassInfo | null = null
   let notes = 0
@@ -823,7 +830,7 @@ function classDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     if (c.stereo) header.push([`«${c.stereo}»`])
     header.push([c.label ?? n.id])
     const sections: Section[] = [{ rows: header, bold: true, center: true }]
-    if (c.attrs.length || c.methods.length) sections.push({ rows: c.attrs.map((a) => [a]) }, { rows: c.methods.map((a) => [a]) })
+    if (c.attrs.length || c.methods.length) sections.push(memberSection(c.attrs), memberSection(c.methods))
     n.sections = sections
   }
   b.g.title = title

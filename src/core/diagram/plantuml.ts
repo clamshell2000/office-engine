@@ -5,7 +5,7 @@
  */
 import type { TreeNode } from './charts'
 import { parseDot } from './dot'
-import { GraphBuilder, type GEdge, type Head, type Rendered, type Section, type Shape } from './graph'
+import { GraphBuilder, memberSection, type GEdge, type Head, type Member, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
 import { color, DiagramError, guillemets, labelText, withoutTags } from './svg'
@@ -877,7 +877,13 @@ const OTHER_LINK = new RegExp(String.raw`^(${END})\s+([-.=~<>*o#x+^{}|()0@:_\\\/
 interface ClassInfo {
   kind: string
   stereo?: string
-  sections: { title?: string; rows: string[] }[]
+  sections: { title?: string; rows: Member[] }[]
+}
+
+/** a member of a class, with what `{static}` and `{abstract}` say of it */
+function member(l: string): Member {
+  const text = l.replace(/\{(?:static|abstract|classifier|field|method)\}\s*/gi, '')
+  return { text: pText(text), italic: /\{abstract\}/i.test(l), underline: /\{(?:static|classifier)\}/i.test(l) }
 }
 
 /** the stereotypes of a container that only say how it is drawn, `package A <<Cloud>> {` */
@@ -971,7 +977,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
         // (a title before the first member stands on the line under the name)
         if (title && !more.length && !first.rows.length && !first.title) first.title = title
         else body.c.sections.push({ title, rows: [] })
-      } else body.c.sections[body.c.sections.length - 1].rows.push(pText(l.replace(/\{(static|abstract|classifier|field|method)\}\s*/g, '')))
+      } else body.c.sections[body.c.sections.length - 1].rows.push(member(l))
       continue
     }
     let m: RegExpExecArray | null
@@ -1183,8 +1189,8 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
       if (!b.has(m[1]) && !b.isCluster(m[1])) b.node(m[1], { label: pText(m[1]) }, cur())
       const c = info.get(m[1]) ?? { kind: 'class', sections: [{ rows: [] }, { rows: [] }] }
       info.set(m[1], c)
-      const mem = pText(m[2])
-      if (mem.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
+      const mem = member(m[2])
+      if (mem.text.includes('(') && c.sections.length > 1) c.sections[1].rows.push(mem)
       else c.sections[0].rows.push(mem)
       continue
     }
@@ -1213,7 +1219,7 @@ function description({ lines, nums, left }: Read, dir?: 'LR' | 'TB', members = t
     if (stereo) header.push([`«${stereo}»`])
     header.push([n.label])
     const sections: Section[] = [{ rows: header, bold: true, center: true, italic: c.kind.startsWith('abstract') }]
-    for (const s of c.sections) sections.push({ title: s.title, rows: s.rows.map((x) => [x]) })
+    for (const s of c.sections) sections.push(memberSection(s.rows, s.title))
     n.sections = sections
   }
   return b.g
