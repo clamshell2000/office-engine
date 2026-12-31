@@ -1,7 +1,7 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
 import { A, INF, L, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, valueEq, whole, type Val } from './values'
+import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, whole, type Val } from './values'
 
 /** cells an array made from nothing may have (SEQUENCE, MAKEARRAY, EXPAND…): past it #NUM!, not a tab out of memory */
 const MAX_CELLS = 10_000_000
@@ -45,8 +45,6 @@ function sized(h: number, w: number) {
 }
 
 const transpose = (d: Grid): Grid => d[0].map((_, j) => d.map((row) => row[j]))
-
-const blank = (v: Value) => v === null || v === ''
 
 // ---------------------------------------------------------------- order
 
@@ -121,9 +119,16 @@ function sortBy(a: Val[], ev: Ev): Val {
   return out(sortRows(d, keys))
 }
 
-/** rows that are equal, value for value (text without regard to case) */
-const sameRow = (x: Value[], y: Value[]) => x.every((v, i) => same(v, y[i]))
-const same = (a: Value, b: Value) => (a instanceof FormulaError || b instanceof FormulaError ? a instanceof FormulaError && b instanceof FormulaError && a.code === b.code : blank(a) && blank(b) ? true : valueEq(a, b))
+/** for each of `by` a name that equal values share: text without regard to case, an empty cell as "", an error by its code */
+function classes(by: Value[]): (number | string)[] {
+  const names: (number | string)[] = []
+  const idx = by.map((_, i) => i).sort((x, y) => order(by[x], by[y]))
+  idx.forEach((x, i) => {
+    const v = by[x]
+    names[x] = v === null || v === '' ? '' : v instanceof FormulaError ? v.code : i && order(by[idx[i - 1]], v) === 0 ? names[idx[i - 1]] : i
+  })
+  return names
+}
 
 const rowKey = (row: Value[], empty = '') =>
   row.map((v) => (v === null ? empty : v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v.toLowerCase()}` : typeof v === 'number' ? `n${v}` : `b${v}`)).join('\u0001')
@@ -709,7 +714,8 @@ export const ARRAY: Record<string, FnDef> = {
       if (by.length !== d.length || by.some((v) => v === undefined)) throw ERR.VALUE
       keys.push({ by, dir: flag(a, i + 1, ev, true) ? 1 : -1 })
     }
-    if (!keys.length) keys.push({ by: d.map((row) => row[0]), dir: 1 })
+    // no column named: the first one, and the others in turn where rows tie
+    if (!keys.length) keys.push(...d[0].map((_, c) => ({ by: d.map((row) => row[c]), dir: 1 })))
     const idx = d.map((_, i) => i)
     const cmp = (x: number, y: number) => {
       for (const k of keys) {
@@ -721,13 +727,14 @@ export const ARRAY: Record<string, FnDef> = {
     idx.sort((x, y) => cmp(x, y) || x - y)
     let pick: number[]
     if (ties === 0) pick = idx.slice(0, n)
-    // 1: and the rows that tie with the last one; 2: the first n of the distinct rows; 3: the first n distinct rows, with their duplicates
+    // 1: and the rows that tie with the last one; 2: the first row of each of the first n values of the sort columns; 3: all rows of them
     else if (ties === 1) pick = idx.filter((x, i) => i < n || (n > 0 && cmp(x, idx[n - 1]) === 0))
     else {
-      const firsts: number[] = []
-      for (const x of idx) if (!firsts.some((y) => sameRow(d[x], d[y]))) firsts.push(x)
-      const kept = firsts.slice(0, n)
-      pick = ties === 2 ? kept : idx.filter((x) => kept.some((y) => sameRow(d[x], d[y])))
+      const parts = keys.map((k) => classes(k.by))
+      const key = idx.map((x) => parts.map((p) => p[x]).join())
+      const kept = new Set([...new Set(key)].slice(0, n))
+      // (a value is taken out of the set with its first row)
+      pick = idx.filter((_, i) => (ties === 2 ? kept.delete(key[i]) : kept.has(key[i])))
     }
     if (!pick.length) throw ERR.NA
     return out(pick.map((i) => d[i]))
