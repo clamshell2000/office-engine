@@ -73,6 +73,26 @@ describe('the last + or - of a formula (#1676)', () => {
       ['0.1+0.2', 0.30000000000000004],
     ])
   })
+  // a file can hold a number of 16 digits, and Excel's formulas find it by those they read of it
+  test('a longer number in a cell equals the same one in a formula', () => {
+    const long = [1111222233334444, 1.111222233334444, -1111222233334444]
+    table([
+      ['A1=1111222233334444', true],
+      ['A1<=1111222233334444', true],
+      ['A1>1111222233334444', false],
+      ['VALUE("1111222233334444")=A1', true],
+      ['COUNTIF(A1:A3,1111222233334444)', 1],
+      ['SUMIF(A1:A3,1111222233334444)', 1111222233334444],
+      ['SWITCH(A1,1111222233334444,"yes","no")', 'yes'],
+      ['A2=1.111222233334444', true],
+      ['COUNTIF(A1:A3,-1111222233334444)', 1],
+      ['A1=1111222233334450', false],
+      ['A1=1111222233334430', false],
+      ['A2=1.11122223333445', false],
+    ], long)
+    // (the 16th digit rounds the one before it up, and what is typed is cut: not equal in Excel either)
+    expect(calc('A1=1111222233334456', [1111222233334456])).toBe(false)
+  })
 })
 
 describe('sums of numbers that balance (#1523)', () => {

@@ -247,8 +247,19 @@ export function settled(x: number, r: number): number {
 
 // ---------------------------------------------------------------- comparison
 
+/** a number to its 15th digit, which is all that Excel shows, and reads, of one */
+export function digits15(x: number): number {
+  // (a whole number, or one with up to 4 decimals, has no more of them: that is quick to see)
+  return Math.abs(x) < 1e11 && Math.round(x * 1e4) / 1e4 === x ? x : Number(x.toPrecision(15))
+}
+
+/** two numbers next to each other: the rest of a calculation is between them */
+export const near = (a: number, b: number) => a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+
+/** equal numbers: next to each other, or the same to the 15th digit (1111222233334444 in a cell, and typed in a formula) */
 export function numEq(a: number, b: number): boolean {
-  return a === b || Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-15
+  if (near(a, b)) return true
+  return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
 
 /**

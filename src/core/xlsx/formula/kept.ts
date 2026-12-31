@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, fold, numEq, plain, valueEq, type Equality } from './values'
+import { compare, compareText, digits15, fold, near, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -159,6 +159,8 @@ export class Cells {
   /** by value, up to `indexed` of the list */
   private indexed = 0
   private numbers!: Map<number, Where>
+  /** the numbers with more than 15 digits, by what they are to the 15th */
+  private longer!: Map<number, Set<number>>
   private texts!: Map<string, Where>
   private others!: Map<boolean | string | null, Where>
   private errors!: Map<string, Where>
@@ -200,13 +202,15 @@ export class Cells {
 
   private index() {
     // (made when first asked: most running ranges are only added up)
-    if (!this.numbers) [this.numbers, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map()]
+    if (!this.numbers) [this.numbers, this.longer, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map(), new Map()]
     work.walked += this.list.length - this.indexed
     for (let i = this.indexed; i < this.list.length; i++) {
       const v = this.list[i]
       if (typeof v === 'number') {
         if (!Number.isFinite(v)) this.wild = true
         put(this.numbers, v, i)
+        const short = digits15(v)
+        if (short !== v) this.longer.set(short, (this.longer.get(short) ?? new Set()).add(v))
       } else if (typeof v === 'string') {
         if (!plain(v)) this.odd = true
         put(this.texts, fold(v), i)
@@ -216,15 +220,16 @@ export class Cells {
     this.indexed = this.list.length
   }
 
-  /** the cells holding a number equal to `x` as `numEq` has it: the number itself and the doubles within reach of it */
+  /** the cells holding a number equal to `x` as `numEq` has it: the number, the doubles next to it, those with its 15 digits */
   private equalNumbers(x: number): number[] {
-    const found = [this.numbers.get(x)]
+    const short = digits15(x)
+    const found = new Set([x, short, ...(this.longer.get(short) ?? [])])
     if (x !== 0) {
       for (const away of [true, false]) {
-        for (let y = beside(x, away); y !== x && numEq(y, x); y = beside(y, away)) found.push(this.numbers.get(y))
+        for (let y = beside(x, away); y !== x && near(y, x); y = beside(y, away)) found.add(y)
       }
     }
-    return found.reduce<number[]>((at, w) => (w === undefined ? at : merge(at, all(w))), [])
+    return [...found].reduce<number[]>((at, y) => merge(at, all(this.numbers.get(y))), [])
   }
 
   /** the first cell equal to `x` as a lookup has it (`valueEq`), or the last one; -1 if none; undefined: read them */
