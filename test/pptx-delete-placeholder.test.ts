@@ -8,6 +8,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import type { ShapeClip, ShapeOp, SlideModel } from '../src/core/pptx/types'
 import { DocumentClient } from '../src/core/worker/client'
 import { Engine } from '../src/core/worker/engine'
+import { after, bld, click, cxn, effect, mainSeq, para as line, root } from './pptx-delete-deck'
 import { assertPresentationValid } from './pptx-valid'
 
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
@@ -24,12 +25,13 @@ const pic = (id: number, ph: string) =>
 const table = (id: number, ph: string) =>
   `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="T${id}"/><p:cNvGraphicFramePr/><p:nvPr><p:ph${ph}/></p:nvPr></p:nvGraphicFramePr>${xfrm(300, 300).replaceAll('a:xfrm', 'p:xfrm')}<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="1905000"/></a:tblGrid><a:tr h="952500"><a:tc><a:txBody><a:bodyPr/><a:lstStyle/>${p('cell')}</a:txBody><a:tcPr/></a:tc></a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
 
-function deck(tree: string, layout = CONTENT) {
+function deck(tree: string, layout = CONTENT, timing = '', more: (z: Record<string, Uint8Array>) => void = () => {}) {
   const z = { ...SAMPLE }
   const xml = strFromU8(z[SLIDE])
-  z[SLIDE] = strToU8(`${xml.slice(0, xml.indexOf('<p:grpSpPr'))}<p:grpSpPr/>${tree}${xml.slice(xml.indexOf('</p:spTree>'))}`)
+  z[SLIDE] = strToU8(`${xml.slice(0, xml.indexOf('<p:grpSpPr'))}<p:grpSpPr/>${tree}${xml.slice(xml.indexOf('</p:spTree>'))}`.replace(/<p:timing>[\s\S]*<\/p:timing>/, '').replace('</p:sld>', `${timing && `<p:timing>${timing}</p:timing>`}</p:sld>`))
   const rels = 'ppt/slides/_rels/slide1.xml.rels'
   z[rels] = strToU8(strFromU8(z[rels]).replace(/slideLayout\d+\.xml/, `slideLayout${layout}.xml`))
+  more(z)
   return new Blob([zipSync(z) as BlobPart])
 }
 
@@ -37,8 +39,8 @@ function deck(tree: string, layout = CONTENT) {
 const seen = (m: SlideModel) =>
   m.els.filter((e) => e.top !== undefined).map((e) => (e.t === 'shape' ? (e.text?.empty ? (e.text.ph ? `…${e.text.ph}` : '-') : (e.text?.paras.map((q) => q.runs.map((r) => r.text).join('')).join('|') ?? '')) : e.t))
 
-async function open(tree: string, layout?: number) {
-  const file = deck(tree, layout)
+async function open(tree: string | Blob, layout?: number) {
+  const file = typeof tree === 'string' ? deck(tree, layout) : tree
   const engine = new Engine(() => {})
   await engine.open(file, { name: 'a.pptx' })
   const model = async () => (await engine.call('pptx.slide', [0])) as SlideModel
@@ -128,6 +130,41 @@ describe('Delete on a placeholder', () => {
     const m = await d.del(4, 5)
     expect(seen(m)).toEqual(['t1', '…text', '…text', 't4'])
     expect(m.els.map((e) => e.box)).toEqual(was)
+  })
+
+  test('a connector, animations and a comment on it: nothing in the saved file names what was deleted, Undo has it all again', async () => {
+    const PART = 'ppt/comments/modernComment_1_1.xml'
+    const ns = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"'
+    const timing = root(mainSeq(click(after(0, effect(3, 'clickEffect', line(0)))), click(after(0, effect(2, 'clickEffect'))))) + bld([3, 'p'], [2])
+    const d = await open(deck(TITLE + BODY + cxn(4, 2, 3), CONTENT, timing, (z) => {
+      const put = (at: string, f: (x: string) => string) => (z[at] = strToU8(f(strFromU8(z[at]))))
+      put('ppt/slides/_rels/slide1.xml.rels', (x) => x.replace('</Relationships>', '<Relationship Id="rIdCm" Type="http://schemas.microsoft.com/office/2018/10/relationships/comments" Target="../comments/modernComment_1_1.xml"/></Relationships>'))
+      put('[Content_Types].xml', (x) => x.replace('</Types>', `<Override PartName="/${PART}" ContentType="application/vnd.ms-powerpoint.comments+xml"/><Override PartName="/ppt/authors.xml" ContentType="application/vnd.ms-powerpoint.authors+xml"/></Types>`))
+      put('ppt/_rels/presentation.xml.rels', (x) => x.replace('</Relationships>', '<Relationship Id="rIdAuthors" Type="http://schemas.microsoft.com/office/2018/10/relationships/authors" Target="authors.xml"/></Relationships>'))
+      z['ppt/authors.xml'] = strToU8(`<p188:authorLst ${ns}><p188:author id="{AAAAAAAA-0000-4000-8000-000000000001}" name="Ann" initials="A" userId="Ann" providerId="None"/></p188:authorLst>`)
+      z[PART] = strToU8(`<p188:cmLst ${ns}><p188:cm id="{CCCCCCCC-0000-4000-8000-000000000003}" authorId="{AAAAAAAA-0000-4000-8000-000000000001}" created="2026-01-02T03:04:05.000"><ac:deMkLst xmlns:ac="http://schemas.microsoft.com/office/drawing/2013/main/command" xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"><pc:docMk/><pc:sldMk cId="1" sldId="256"/><ac:spMk id="3" creationId="{DDDDDDDD-0000-4000-8000-000000000001}"/></ac:deMkLst><p188:pos x="95250" y="190500"/><p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US"/><a:t>On it</a:t></a:r></a:p></p188:txBody></p188:cm></p188:cmLst>`)
+    }))
+    const parts = async () => {
+      const z = unzipSync(new Uint8Array(await ((await d.engine.call('save', [])) as Blob).arrayBuffer()))
+      return { slide: strFromU8(z[SLIDE]), comment: strFromU8(z[PART]) }
+    }
+    const NAMES = /<a:(?:st|end)Cxn id="3"|spid="3"|<p:cNvPr id="3"/g
+    const comments = async () => ((await d.engine.call('comments.list', [])) as { at: { x: number; y: number } }[]).map((c) => [Math.round(c.at.x), Math.round(c.at.y)])
+    const [before, at] = [await parts(), await comments()]
+    expect(before.slide.match(NAMES)!.length).toBeGreaterThan(3)
+    await d.del(3)
+    const after1 = await parts()
+    expect(after1.slide.match(NAMES)).toBeNull()
+    // (what is of the title stays)
+    expect(after1.slide).toContain('<a:stCxn id="2"')
+    expect(after1.slide).toContain('spid="2"')
+    expect(after1.comment).toContain('On it')
+    expect(after1.comment).not.toContain('spMk')
+    expect(await comments()).toEqual(at)
+    await d.undo()
+    const back = await parts()
+    expect(back.slide).toBe(before.slide)
+    expect(back.comment).toBe(before.comment)
   })
 
   test('cut and pasted back, it is where it was and the empty one is gone; an empty one pasted takes no other’s place', async () => {
