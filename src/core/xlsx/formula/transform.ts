@@ -232,6 +232,46 @@ export function shiftFormulaBy(text: string, ops: readonly ShiftOp[], fixed: (k:
   })
 }
 
+/** the last row of a table's data is another one: the table took rows in at its end (`to` > `from`), or gave them back */
+export interface GrowOp {
+  sheet: string
+  /** the row of its header cells (without one, as `first`), its first row of data, its columns */
+  r0: number
+  first: number
+  c0: number
+  c1: number
+  /** the last row of its data before and after */
+  from: number
+  to: number
+}
+
+/**
+ * Rewrite the ranges that take in whole columns of a table (its data, with or without the header) after the table took
+ * rows in at its end: they end where it ends, as in Excel. A single cell, a range over part of the rows or past the
+ * columns stays. `home`: the sheet the formula is on; `at`: the cell it is in (none: a name, a chart).
+ * A range that only happens to reach the last row stays too: one with one end fixed and the other not, made to be filled
+ * down wherever it stands (a running total `SUM(B$2:B5)`, what is left `SUM(B2:B$5)`); one of a single row, read from
+ * that row; in the table, one that ends in the row of its own cell; and one that would come to hold its own cell (the
+ * total typed right below). `fixed`: of a rule, whose relative ends are another row for each cell.
+ */
+export function growRanges(text: string, op: GrowOp, home: string, at?: { r: number; c: number }, fixed?: boolean): string {
+  // (most formulas name no such row: they are not read)
+  if (!text.includes(String(op.from + 1))) return text
+  return rewrite(text, (t) => {
+    if (t.t !== 'ref' || t.ref.kind !== 'area') return undefined
+    const a = t.ref
+    if (a.r1 !== op.from || (a.r0 !== op.r0 && a.r0 !== op.first) || a.c0 < op.c0 || a.c1 > op.c1 || !sameSheet(a.sheet ?? home, op.sheet)) return undefined
+    if (a.ar0 !== a.ar1 || (fixed && !a.ar0)) return undefined
+    if (at && !a.ar0 && a.r0 === a.r1 && at.r === a.r0) return undefined
+    if (at && sameSheet(home, op.sheet)) {
+      const inTable = at.c >= op.c0 && at.c <= op.c1
+      if (!a.ar1 && at.r === a.r1 && inTable) return undefined
+      if (at.r > op.from && at.r <= op.to && ((at.c >= a.c0 && at.c <= a.c1) || (inTable && !a.ar1))) return undefined
+    }
+    return fmtRef({ ...a, r1: op.to }, t.sheetText)
+  })
+}
+
 /** cells moved from one place to another (cut and pasted): the block, as it was, and how far it went */
 export interface MoveOp {
   from: string

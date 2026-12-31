@@ -443,8 +443,11 @@
  *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
  *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
  *   before (each copy converts the upload itself)
+ * - 161: a table that takes the rows typed or pasted under it takes them into the ranges over its columns, too: those of
+ *   formulas, names, charts, rules and lists. A formula that would read itself then is a total, and no row of the table.
+ *   A copy of before leaves the ranges, and takes the total for a row
  */
-export const OPS_REV = 160
+export const OPS_REV = 161
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

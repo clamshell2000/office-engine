@@ -1,5 +1,5 @@
 import type { DocComment } from '../comments'
-import type { ColumnRename } from './formula/transform'
+import type { ColumnRename, GrowOp } from './formula/transform'
 import type { Fill, ShownSigns } from './numfmt'
 
 export interface SheetInfo {
@@ -616,6 +616,8 @@ export interface XlsxEditResult {
   addedRow?: number
   /** rows were deleted that took all the data rows of a table: the first of them stayed, empty, and one less went */
   keptRow?: boolean
+  /** rows were inserted at the end of a table's data, above its totals row: the ranges over its columns took them in (`growRanges`) */
+  grows?: GrowOp[]
   /** header cells of tables were written: the columns renamed with them */
   renamed?: HeaderRename[]
   /** for the view: how this edit changed where cells are (a cut waiting to be pasted follows it, see `cutAfter`) */
