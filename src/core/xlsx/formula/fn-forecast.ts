@@ -235,14 +235,34 @@ function model(values: Val, timeline: Val, ev: Ev, seasonality: number, completi
   return { s, m, f: fit(s.y, m) }
 }
 
+/** the farthest step Excel forecasts; one more is #NUM! */
+const MAX_STEPS = 2 ** 31 - 1
+
 /** how many steps after the last value a date is */
 function horizon(mod: Model, target: number): number {
   const { s } = mod
   // (on a timeline that steps by months, a day past the timeline's own is that part of a month further)
   const t = s.monthly ? months(target) + (serialToYmd(target).d - s.day) / 30 : target
   const h = (t - (s.t0 + (s.y.length - 1) * s.step)) / s.step
-  if (h < 0) throw ERR.NUM
+  if (h < 0 || h > MAX_STEPS) throw ERR.NUM
   return h
+}
+
+/**
+ * The variance of the forecast `h` steps ahead, in one-step errors: 1 + Σ c², j = 1..h-1, with c = α (1 + jβ), and
+ * γ (1 - α) more at each full season. Summed as powers of j: the date is an argument, and may be billions of steps away.
+ */
+function spread(f: Fit, m: number, h: number): number {
+  const { alpha, beta } = f
+  const n = h - 1
+  const s = (n * (n + 1)) / 2
+  let v = 1 + alpha * alpha * (n + 2 * beta * s + beta * beta * s * ((2 * n + 1) / 3))
+  if (m > 1) {
+    const k = Math.floor(n / m)
+    const g = f.gamma * (1 - alpha)
+    v += 2 * alpha * g * (k + (beta * m * k * (k + 1)) / 2) + g * g * k
+  }
+  return v
 }
 
 function forecast(mod: Model, h: number): number {
@@ -287,14 +307,7 @@ export const FORECAST: Record<string, FnDef> = {
     if (!(level > 0 && level < 1)) throw ERR.NUM
     const mod = model(a[1], a[2], ev, arg(a, 4, ev, 1), arg(a, 5, ev, 1), arg(a, 6, ev, 1))
     const h = Math.max(1, Math.ceil(horizon(mod, num(scalar(a[0], ev)))))
-    // the variance of the forecast h steps ahead, from the one-step error and what each step adds to it
-    const { alpha, beta, gamma } = mod.f
-    let v = 1
-    for (let j = 1; j < h; j++) {
-      const c = alpha * (1 + j * beta) + (mod.m > 1 && j % mod.m === 0 ? gamma * (1 - alpha) : 0)
-      v += c * c
-    }
-    return finite(normInv(1 - (1 - level) / 2) * rmse(mod) * Math.sqrt(v))
+    return finite(normInv(1 - (1 - level) / 2) * rmse(mod) * Math.sqrt(spread(mod.f, mod.m, h)))
   }),
   'FORECAST.ETS.SEASONALITY': A(2, 4, (a, ev) => {
     const s = series(a[0], a[1], ev, arg(a, 2, ev, 1), arg(a, 3, ev, 1))

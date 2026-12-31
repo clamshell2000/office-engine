@@ -642,6 +642,30 @@ describe('FORECAST.ETS', () => {
     expect(f('FORECAST.ETS(25,B1:B24,A1:A20)')).toEqual(E('#N/A'))
     expect(f('FORECAST.ETS.CONFINT(25,B1:B24,A1:A24,1.5)')).toEqual(E('#NUM!'))
   })
+
+  test('the confidence interval grows with every step, each one counted', () => {
+    // values that no line and no season meets
+    const noisy: Record<string, Value> = {}
+    for (let i = 0; i < 24; i++) {
+      noisy[`A${i + 1}`] = i + 1
+      noisy[`B${i + 1}`] = 100 + 3 * i + ((i * 7919) % 13) * 4
+    }
+    const p = makeProvider({ Sheet1: noisy })
+    const g = (text: string) => evaluateFormula(text, { provider: p, sheet: 'Sheet1', r: 0, c: 9 }) as number
+    for (const m of [0, 4]) {
+      const [alpha, beta, gamma] = [1, 2, 3].map((k) => g(`FORECAST.ETS.STAT(B1:B24,A1:A24,${k},${m})`))
+      const one = g(`FORECAST.ETS.CONFINT(25,B1:B24,A1:A24,0.95,${m})`)
+      expect(one).toBeGreaterThan(0)
+      let v = 1
+      for (let h = 2; h <= 400; h++) {
+        const j = h - 1
+        const c = alpha * (1 + j * beta) + (m > 1 && j % m === 0 ? gamma * (1 - alpha) : 0)
+        v += c * c
+        if (h > 12 && h % 97) continue
+        expect(g(`FORECAST.ETS.CONFINT(${24 + h},B1:B24,A1:A24,0.95,${m})`) / one).toBeCloseTo(Math.sqrt(v), 8)
+      }
+    }
+  })
 })
 
 // (`5/12/2026` is a day in either order; a text that is one with the day first only says how its formula is written)

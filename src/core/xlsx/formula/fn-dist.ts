@@ -205,6 +205,9 @@ function gammaLn(x: number): number {
 
 // ---------------------------------------------------------------- discrete
 
+/** the largest count (trials, population) Excel takes; from 2^31 - 1 on it is #NUM!, and past 2^53 a loop over counts would not move on */
+const MAX_COUNT = 2 ** 31 - 2
+
 function binomPmf(k: number, n: number, p: number): number {
   if (p === 0) return k === 0 ? 1 : 0
   if (p === 1) return k === n ? 1 : 0
@@ -223,13 +226,13 @@ function binomCdf(k: number, n: number, p: number): number {
 }
 
 function binomDist(k: number, n: number, p: number, cum: boolean): number {
-  if (n < 0 || k < 0 || k > n) throw ERR.NUM
+  if (n < 0 || n > MAX_COUNT || k < 0 || k > n) throw ERR.NUM
   if (p < 0 || p > 1) throw ERR.NUM
   return cum ? binomCdf(k, n, p) : binomPmf(k, n, p)
 }
 
 function binomRange(n: number, p: number, s: number, s2: number | undefined): number {
-  if (n < 0 || p < 0 || p > 1 || s < 0 || s > n) throw ERR.NUM
+  if (n < 0 || n > MAX_COUNT || p < 0 || p > 1 || s < 0 || s > n) throw ERR.NUM
   if (s2 === undefined) return binomPmf(s, n, p)
   if (s2 < s || s2 > n) throw ERR.NUM
   if (s2 - s > 1e6) return binomCdf(s2, n, p) - (s > 0 ? binomCdf(s - 1, n, p) : 0)
@@ -240,7 +243,7 @@ function binomRange(n: number, p: number, s: number, s2: number | undefined): nu
 
 /** smallest k whose cumulative binomial probability reaches alpha */
 function binomInv(n: number, p: number, alpha: number): number {
-  if (n < 0 || p <= 0 || p >= 1 || alpha <= 0 || alpha >= 1) throw ERR.NUM
+  if (n < 0 || n > MAX_COUNT || p <= 0 || p >= 1 || alpha <= 0 || alpha >= 1) throw ERR.NUM
   // a hair of slack: an alpha that is exactly a cdf value (rounded by the series) still hits that k
   const target = alpha * (1 - 1e-14)
   let lo = 0
@@ -266,7 +269,7 @@ function hypgeomDist(x: number, n: number, K: number, M: number, cum: boolean): 
   if (x < 0 || x > Math.min(n, K)) throw ERR.NUM
   if (x < Math.max(0, n - M + K)) throw ERR.NUM
   if (n <= 0 || n > M) throw ERR.NUM
-  if (K <= 0 || K > M || M <= 0) throw ERR.NUM
+  if (K <= 0 || K > M || M <= 0 || M > MAX_COUNT) throw ERR.NUM
   if (!cum) return hypgeomPmf(x, n, K, M)
   const from = Math.max(0, n - M + K)
   // (a term for each count of successes up to x: a count taken from an argument)
