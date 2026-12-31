@@ -183,6 +183,13 @@ export interface Bullet {
   color?: string
   font?: string
   sz: number
+  /** `sz` is said in points: it stays as the text shrinks to fit */
+  pts?: true
+  /** what it takes from the first text of its paragraph (see `markLook`) */
+  b?: boolean
+  i?: boolean
+  strike?: boolean
+  spc?: number
   /** a picture bullet: the picture's part. It is drawn in the text's place, which shows where it cannot be */
   img?: string
 }

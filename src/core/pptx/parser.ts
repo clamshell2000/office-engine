@@ -33,6 +33,7 @@ import {
   clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, setOrdered, takenBranch, walkOoxml,
   type RChild, type RNode,
 } from '../raw'
+import { markLook } from './textframe'
 import { movedTo, paragraphText, paragraphsOf, retime, type Line } from './timing'
 import { dict, own } from '../dict'
 import { safeHref } from '../url'
@@ -2046,8 +2047,14 @@ class SlideRenderer {
         case 'buAutoNum':
           out.bu = { kind: 'auto', autoType: c.a.type ?? 'arabicPeriod', startAt: num(c.a.startAt, 1) }
           break
+        case 'buClrTx':
+          out.buClr = undefined
+          break
         case 'buClr':
           out.buClr = colorOf(c, this.cc())
+          break
+        case 'buFontTx':
+          out.buFont = undefined
           break
         case 'buFont':
           out.buFont = c.a.typeface
@@ -2153,8 +2160,9 @@ class SlideRenderer {
       const L = this.readLvl(pPr, lv[lvl])
       const runs: TRun[] = []
       let j = 0
-      // (the bullet follows the text's color where the first run is a link that states or inherits one)
-      let lead: string | undefined
+      // the look the bullet follows: that of the first text, or of a line break before it, not of a run without any
+      // characters. (A link's is the text's, not the color and the line it has as a link)
+      let lead: RunProps | undefined
       for (const c of readItems(p)) {
         const src: [number, number] | undefined = gm ? gm[pi]?.runs[j++] : [pi, j++]
         if (c.n === 'r' || c.n === 'fld') {
@@ -2166,7 +2174,7 @@ class SlideRenderer {
           const link = !!(click?.a['r:id'] && rels.get(click.a['r:id'])) || jump !== undefined || !!show
           // (a link may say to keep the text's color: `hlinkClr val="tx"`, in any of its extensions)
           const asText = kids(kid(click, 'extLst'), 'ext').some((e) => kid(e, 'hlinkClr')?.a.val === 'tx')
-          if (link && !runs.length) lead = rp.color
+          if (text || c.n === 'fld') lead ??= { ...rp }
           // (a link's own look is what its run says: an inherited gradient or lack of fill does not take its color)
           if (link && !asText && !this.readRun(kid(c, 'rPr')).color) rp.grad = rp.hollow = undefined
           runs.push({
@@ -2185,10 +2193,12 @@ class SlideRenderer {
           })
         } else if (c.n === 'br') {
           const rp = this.readRun(kid(c, 'rPr'), { ...L.r })
+          lead ??= rp
           runs.push({ text: '', br: true, sz: (rp.sz ?? 18) * fontScale, src, ...sigOfProps(kid(c, 'rPr')) })
         } else {
           // an equation is one thing in the text, as a field is: it looks as the first run of its math says
           const rp = this.readRun(drawingRPr(c), { ...L.r })
+          lead ??= rp
           const math = ommlMathml(c)
           runs.push({ text: itemText(c, this.now), sz: (rp.sz ?? 18) * fontScale, ...looks(rp), color: rp.color, src, fld: true, ...(math ? { math } : {}) })
         }
@@ -2200,11 +2210,15 @@ class SlideRenderer {
       const numbered = count({ lvl, auto, plain: !L.bu || L.bu.kind === 'none', text: hasText })
       let marker: TPara['bullet']
       if (L.bu && L.bu.kind !== 'none') {
-        const sz = L.buSz?.pts !== undefined ? L.buSz.pts * fontScale : firstSz * (L.buSz?.pct ?? 1)
-        const color = L.buClr ?? lead ?? runs[0]?.color ?? L.r.color
+        // (with no text yet: as the text typed there will look)
+        const first = lead ?? endR
+        // (a size in points is not made smaller with the text that shrinks to fit)
+        const size = L.buSz?.pts !== undefined ? { sz: L.buSz.pts, pts: true as const } : { sz: (first.sz ?? 18) * (L.buSz?.pct ?? 1) * fontScale }
+        const look = { ...size, color: L.buClr ?? first.color, ...markLook(first, numbered !== undefined) }
         const char = L.bu.char ?? '•'
         const img = L.bu.kind === 'blip' ? this.bulletPicture(L.bu.blip, part) : undefined
-        marker = numbered !== undefined ? { text: numbered, sz, color } : img ? { text: char, sz, color, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, sz, color, font: L.buFont ? this.font(L.buFont) : undefined }
+        // (a number is in the text's font, whatever `buFont` says)
+        marker = numbered !== undefined ? { text: numbered, ...look, font: first.font } : img ? { text: char, ...look, img } : { text: isSymbolFont(L.buFont) ? symbolShown(symbolTyped(char, L.buFont!), L.buFont!) : char, ...look, font: L.buFont ? this.font(L.buFont) : first.font }
       }
       const spc = (v: LvlProps['bef']) => (!v ? 0 : v.pts !== undefined ? (v.pts * 4) / 3 : (v.pct ?? 0) * firstSz * 1.2 * (4 / 3))
       return {
