@@ -6,16 +6,13 @@
  * change: ###.
  *
  * Whether it fits is asked in the unit of the file: a column says how many digits of the workbook's font it holds, a
- * digit being a whole number of pixels, 7. Drawn, a digit of Calibri 11 has 7.43 of them, and more in the font that
- * stands in for one that is missing. A number that fits the column its author gave it is shown, a little narrower
+ * digit being a whole number of pixels (`digits.ts`), 7 in Calibri 11. Drawn, such a digit has 7.43 of them, and more in
+ * the font that stands in for one that is missing. A number that fits the column its author gave it is shown, a little narrower
  * (`squeeze`) where the font in use needs more room than there is.
  */
+import { columnPad, DIGIT_PX } from './digits'
 import { formatGeneral } from './numfmt'
 
-/** px a digit of the workbook's font counts for in the width of a column */
-export const DIGIT_PX = 7
-/** px of a column's width that hold no character: two at each side and the gridline */
-const COL_PAD = 5
 /** px at the sides of a cell that a number leaves free on the page: it may use one of the three of each side */
 export const NUMBER_PAD = 4
 /** px a side of a cell keeps free by itself */
@@ -43,15 +40,15 @@ export function isGeneral(format: string | undefined): boolean {
 
 /**
  * The room along the text of a number in a cell of `w` × `h` px, turned by `rot` degrees (255: stacked), `line` px high.
- * `out`: it is not held by the cell's width (see `tiltsOut`).
+ * `out`: it is not held by the cell's width (see `tiltsOut`). `digit`: px of a digit of the workbook's font.
  */
-export function numberRoom(w: number, h: number, rot: number, line: number, out = false): number {
-  if (!rot) return w - COL_PAD
+export function numberRoom(w: number, h: number, rot: number, line: number, out = false, digit = DIGIT_PX): number {
+  if (!rot) return w - columnPad(digit)
   if (rot === 255) return h - 1
   const a = (Math.min(90, Math.abs(rot)) * Math.PI) / 180
   const [sin, cos] = [Math.sin(a), Math.cos(a)]
   const up = (h - 1 - line * cos) / sin
-  return out || Math.abs(rot) >= 90 ? up : Math.min(up, (w - COL_PAD - line * sin) / cos)
+  return out || Math.abs(rot) >= 90 ? up : Math.min(up, (w - columnPad(digit) - line * sin) / cos)
 }
 
 /** whether a cell's tilted number goes out over the cells beside it, as its text does: one that starts at the left, on one line. The others are cut at the cell's edges. */
@@ -72,10 +69,10 @@ export interface Fitted {
 /**
  * `room`: see `numberRoom`; `box`: px the text may take on the page. `size`: the width of a text as drawn. `digit`: that
  * of a digit in the workbook's font, where `room` is a column's (a turned number has the height of its row, which is
- * in px of the page).
+ * in px of the page). `counts`: px such a digit counts for in the width of a column.
  */
-export function fitNumber(text: string, room: number, box: number, size: (s: string) => number, general: boolean, digit = DIGIT_PX, decimal = '.'): Fitted {
-  const unit = Math.min(1, DIGIT_PX / digit)
+export function fitNumber(text: string, room: number, box: number, size: (s: string) => number, general: boolean, digit = DIGIT_PX, decimal = '.', counts = DIGIT_PX): Fitted {
+  const unit = Math.min(1, counts / digit)
   const fits = (s: string) => size(s) * unit <= room + 1e-6
   const shown = (s: string): Fitted => {
     const w = size(s)

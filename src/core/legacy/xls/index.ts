@@ -12,6 +12,7 @@ import { addDocProps, type DocProps } from '../props'
 import { escAttr } from '../../raw'
 import { colName, XlsxWorkbook } from '../../xlsx/workbook'
 import { OpcPackage } from '../../opc'
+import { digitPx } from '../../xlsx/digits'
 import { BUILTIN_FORMATS } from '../../xlsx/numfmt'
 import { fontOfSet } from '../rtf/codepage'
 import { codepageDecoder, Parts, R, str8At } from './biff'
@@ -393,6 +394,8 @@ class XlsBook {
       }
     }
     /** the sheets with charts: their drawing part and chart parts */
+    // (the widths count digits of the first font, which is the one the styles are written with first)
+    const digit = digitPx(this.fonts[0]?.name || 'Arial', (this.fonts[0]?.height ?? 0) / 20 || 10)
     const drawings = new Map<number, { xml: string; charts: string[] }>()
     const outs: SheetOut[] = this.sheets.map((s, k) => {
       const at = starts[k]
@@ -409,7 +412,7 @@ class XlsBook {
         charts.push(chartOrBox(c.pos, k))
         anchors.push(c.anchor)
       }
-      if (charts.length) drawings.set(k, { xml: drawingXml(model, anchors), charts })
+      if (charts.length) drawings.set(k, { xml: drawingXml(model, anchors, digit), charts })
       return sheetXml(env, model, k, { autoFilter: model.autoFilter ? filters.get(k) : undefined, texts: this.texts?.get(this.sheetNames[k]) })
     })
 

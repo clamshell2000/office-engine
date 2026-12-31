@@ -1503,14 +1503,14 @@ export class SheetDrawer {
     const rot = Number(css.textRotate ?? 0)
     const style = this.runStyle(css, color)
     const line = style.size * LINE
-    const room = numberRoom(w - indentOf(css), h, rot, line, tiltsOut(css))
+    const room = numberRoom(w - indentOf(css), h, rot, line, tiltsOut(css), this.wb.styles.digit)
     const general = isGeneral(this.formats[si])
     const decimal = this.opts.signs?.decimal
     if (rot === 255) return fitNumber(raw, room, room, (s) => s.length * line, general, undefined, decimal)
     const size = await this.numberWidth(raw, style)
     if (rot) return fitNumber(raw, room, room, size, general, undefined, decimal)
     const base = this.runStyle({}, undefined)
-    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'), decimal)
+    return fitNumber(raw, room, w - indentOf(css) - NUMBER_PAD, size, general, (await this.numberWidth('0', base))('0'), decimal, this.wb.styles.digit)
   }
 
   /**

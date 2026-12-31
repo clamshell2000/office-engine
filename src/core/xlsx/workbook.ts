@@ -41,7 +41,8 @@ import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
 import { watchDataTables } from './datatable'
 import { joinCols } from './layout'
-import { DEFAULT_COL_W, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
+import { columnPx, defaultColumnPx, DIGIT_PX } from './digits'
+import { MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, MAX_COL_WIDTH, MAX_ROW_HEIGHT_PT, ooxmlCapped, ooxmlInt, ooxmlNumber } from './limits'
 import { fontRowHeight, rowKeepsHeight } from './rowfit'
 import { addLooks, mayHaveRules } from './condfmt'
 import { addTableLooks } from './table-look'
@@ -318,6 +319,10 @@ export function withZeros(shown: string[], text: string[], zeros: Set<string>, b
 export const rowSays = (a: RowAttrs): boolean => a.ht !== undefined || !!a.hidden || !!a.kept || !!a.shown || !!a.x
 
 export class SheetData implements MarkHolder {
+  /** `digit`: px of a digit of the workbook's font, the unit of its widths (`digits.ts`) */
+  constructor(readonly digit = DIGIT_PX) {
+    this.defaultColW = defaultColumnPx(digit)
+  }
   /** the sheet's numbers came from a text file (opened or imported): an export writes them with every digit, as the file had them. A formula's result has 15 */
   fromText?: boolean
   /** of a workbook computed with "precision as displayed": the number a cell of style `style` holds for `v` */
@@ -469,7 +474,8 @@ export class SheetData implements MarkHolder {
     this.marks.set(F.dirtyValidations, v)
   }
   colInfo: ColInfo[] = []
-  defaultColW = DEFAULT_COL_W
+  /** px of a column that has no width of its own */
+  defaultColW: number
   defaultRowH = 20
   /** the default row height was set by hand (`<sheetFormatPr customHeight>`): rows are not fitted to wrapped text */
   customRowH = false
@@ -783,8 +789,8 @@ class SheetHandler implements SaxHandler {
         this.d.zeroHeight = a.zeroHeight === '1' || a.zeroHeight === 'true'
         const w = ooxmlNumber(a.defaultColWidth, 0, MAX_COL_WIDTH)
         const base = ooxmlInt(a.baseColWidth, 0, MAX_COL_WIDTH)
-        if (w) this.d.defaultColW = Math.max(1, Math.round(w * 7))
-        else if (base !== undefined) this.d.defaultColW = Math.round(base * 7 + 8)
+        if (w) this.d.defaultColW = Math.max(1, columnPx(w, this.d.digit))
+        else if (base !== undefined) this.d.defaultColW = defaultColumnPx(this.d.digit, base)
         return
       }
       case 'col': {
@@ -797,12 +803,12 @@ class SheetHandler implements SaxHandler {
         const hidden = a.hidden === '1' || a.hidden === 'true'
         const width = ooxmlCapped(a.width, 0, MAX_COL_WIDTH)
         if (a.width !== undefined && width === undefined) return
-        const w = hidden ? 0 : width !== undefined ? Math.round(width * 7) : this.d.defaultColW
+        const w = hidden ? 0 : width !== undefined ? columnPx(width, this.d.digit) : this.d.defaultColW
         const ci: ColInfo = { min, max, w }
         const x = keep(a, COL_KEEP)
         if (x) ci.x = x
         // the width a hidden column comes back with when shown
-        if (hidden && width !== undefined) ci.prevW = Math.round(width * 7)
+        if (hidden && width !== undefined) ci.prevW = columnPx(width, this.d.digit)
         this.d.colInfo.push(ci)
         return
       }
@@ -1816,6 +1822,7 @@ export class XlsxWorkbook {
       formats: this.styles.xfs.map((x) => x.numFmt),
       local: Object.fromEntries(this.styles.xfs.flatMap((x, i) => (x.local ? [[i, x.local]] : []))),
       baseFont: this.styles.baseFont,
+      digit: this.styles.digit,
       date1904: this.date1904,
       ...(this.active ? { active: this.active } : {}),
       ...(this.chartSheets.length ? { chartSheets: this.chartSheets } : {}),
@@ -1899,7 +1906,7 @@ export class XlsxWorkbook {
       emit(this.snapshot(index, existing, rowSizesOf(existing), true))
       return existing.loading ?? Promise.resolve()
     }
-    const d = new SheetData()
+    const d = new SheetData(this.styles.digit)
     // (the table of styles as it is then: it grows with what is edited)
     if (this.precisionAsShown) d.asShown = (v, style) => roundAsShown(v, this.styles.xfs[style]?.numFmt)
     this.sheetsData.set(index, d)

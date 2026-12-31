@@ -31,6 +31,7 @@ import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
+import { columnWidth } from './digits'
 import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from './format-limit'
 import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
@@ -9230,13 +9231,13 @@ class RowPatcher {
     const P = this.P
     const cols = [...this.d.colInfo].sort((a, b) => a.min - b.min)
     if (!cols.length) return ''
-    const width = (c: ColInfo) => +((c.w || c.prevW || this.d.defaultColW) / 7).toFixed(4)
+    const width = (c: ColInfo) => columnWidth(c.w || c.prevW || this.d.defaultColW, this.d.digit)
     // Neighbours written alike are one `<col>`: the file says what the columns are, not how the list was cut by the edits
     // that made it (two replicas that reach the same columns by edits applied in another order, or rolled back and
     // applied again, write the same bytes).
     const runs: { min: number; max: number; body: string }[] = []
     for (const c of cols) {
-      if (saysNothing(c)) continue
+      if (saysNothing(c, this.d.defaultColW)) continue
       const body = ` width="${width(c)}" customWidth="1"${c.w ? '' : ' hidden="1"'}${attrsXml(c.x)}`
       const last = runs[runs.length - 1]
       if (last && last.max + 1 === c.min && last.body === body) last.max = c.max

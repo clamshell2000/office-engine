@@ -424,7 +424,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const rot = Number(textRotate ?? 0)
       const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
-      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), digit: meta.digit, free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
       const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
       // (a place without a cell draws no box, as in the grid)
       const box = !cell || look?.hide || look?.text !== undefined ? undefined : boxState(own, kind, value, held)

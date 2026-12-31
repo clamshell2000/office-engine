@@ -447,8 +447,11 @@
  *   phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in columns of a
  *   .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a copy of
  *   before (each copy converts the upload itself)
+ * - 163: the widths of the columns of a workbook count digits of its own font, 7 px in Calibri 11 and 9 in Times New
+ *   Roman 14, where they were 7 in every font: a copy of before has narrower columns, and writes a width set by hand
+ *   as another number
  */
-export const OPS_REV = 160
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

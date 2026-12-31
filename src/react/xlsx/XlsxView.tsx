@@ -2968,7 +2968,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   function fittedNumber(raw: string, w: number, h: number, css: Record<string, string | number>, format: string | undefined) {
     const base = meta.baseFont as Record<string, string>
-    return fitCell(raw, { w: w - indentOf(css), h, format, px: fontPx(css.fontSize, basePx), font: fontOf(css, base, basePx), baseFont: fontOf({}, base, basePx), rot: Number(css.textRotate ?? 0), out: tiltsOut(css), decimal: store.signs?.decimal })
+    return fitCell(raw, { w: w - indentOf(css), h, format, px: fontPx(css.fontSize, basePx), font: fontOf(css, base, basePx), baseFont: fontOf({}, base, basePx), digit: meta.digit, rot: Number(css.textRotate ?? 0), out: tiltsOut(css), decimal: store.signs?.decimal })
   }
 
   function cellLayers(rr0: number, rr1: number, cc0: number, cc1: number, ox: number, oy: number, h: number, painted: Map<number, number[]>): ReactNode[] {

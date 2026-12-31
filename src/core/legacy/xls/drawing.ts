@@ -1,4 +1,5 @@
 /** Where a sheet's charts are (their MSODRAWING records, [MS-ODRAW]) → the XLSX drawing part that places them. */
+import { columnPx, defaultColumnPx } from '../../xlsx/digits'
 import type { SheetModel } from './sheet'
 
 /** a cell corner: 0-based column and row, the offset into them in 1/1024 of the column's width and 1/256 of the row's height */
@@ -115,16 +116,16 @@ const wsDr = (body: string) =>
 export const chartSheetDrawingXml = ({ w, h }: { w: number; h: number }) =>
   wsDr(`<xdr:absoluteAnchor><xdr:pos x="0" y="0"/><xdr:ext cx="${w * EMU_PER_PX}" cy="${h * EMU_PER_PX}"/>${graphicFrame(0)}</xdr:absoluteAnchor>`)
 
-/** the drawing part placing charts; chart k is relationship rId(k + 1) */
-export function drawingXml(m: SheetModel, anchors: Anchor[]): string {
+/** the drawing part placing charts; chart k is relationship rId(k + 1). `digit`: px of a digit of the workbook's font */
+export function drawingXml(m: SheetModel, anchors: Anchor[], digit: number): string {
   // by column once: a file can hold very many COLINFO records (a sheet has 256 columns)
   const byCol: (SheetModel['cols'][number] | undefined)[] = []
   for (const x of m.cols) for (let c = x.first; c <= Math.min(x.last, 255); c++) byCol[c] ??= x
   /** a column's width as the XLSX reader takes it, px */
   const colPx = (c: number) => {
     const info = byCol[c]
-    if (info) return info.hidden ? 0 : Math.round(info.width * 7)
-    return m.stdWidth ? Math.round(m.stdWidth * 7) : (m.defColWidth ?? 8) * 7 + 8
+    if (info) return info.hidden ? 0 : columnPx(info.width, digit)
+    return m.stdWidth ? columnPx(m.stdWidth, digit) : defaultColumnPx(digit, m.defColWidth)
   }
   const rowPt = (r: number) => {
     const info = m.rows.get(r)

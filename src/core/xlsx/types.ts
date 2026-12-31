@@ -46,6 +46,8 @@ export interface WorkbookMeta {
   local?: Record<number, 14 | 22>
   /** CSS for font 0 (grid default) */
   baseFont: CellCss
+  /** px of a digit of the workbook's font, the unit of the widths of its columns (7 when left out: Calibri 11) */
+  digit?: number
   date1904: boolean
   /** the sheet the file was saved on (`activeTab`), when it is one that is shown: the view opens there */
   active?: number

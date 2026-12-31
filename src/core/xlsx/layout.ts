@@ -8,7 +8,6 @@
  * stayed apart). A delta puts back what the change changed and nothing else.
  */
 import { samePanes } from './panes'
-import { DEFAULT_COL_W } from './limits'
 import type { ColInfo, FrozenPanes, Merge, RowAttrs } from './types'
 import type { FilterCol, SheetData } from './workbook'
 
@@ -361,11 +360,11 @@ function resolved(list: ColInfo[]): ColInfo[] {
 }
 
 /** the `<col>`s of a sheet in their one canonical form (see `joinCols`), for a digest */
-export function canonCols(list: ColInfo[]): { min: number; max: number; p: ColProps }[] {
+export function canonCols(list: ColInfo[], usual: number): { min: number; max: number; p: ColProps }[] {
   // (a text to measure is for the view: copies whose columns were read in other pieces may hold another one)
-  const said = list.filter((c) => !saysNothing(c)).map(({ fit: _, ...c }) => c)
+  const said = list.filter((c) => !saysNothing(c, usual)).map(({ fit: _, ...c }) => c)
   return joinCols(said).map((c) => ({ min: c.min, max: c.max, p: props(c) }))
 }
 
-/** an element that is there for the text a view measures only (the default width, nothing else): not the sheet's */
-export const saysNothing = (c: ColInfo) => c.fit !== undefined && c.w === DEFAULT_COL_W && !c.x
+/** an element that is there for the text a view measures only (`usual`, the width of a column without one, and nothing else): not the sheet's */
+export const saysNothing = (c: ColInfo, usual: number) => c.fit !== undefined && c.w === usual && !c.x
