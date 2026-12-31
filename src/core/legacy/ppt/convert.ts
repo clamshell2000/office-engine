@@ -154,13 +154,26 @@ export class PptConverter {
     return this.ownScheme(m.rec) ?? (m.main ? DEFAULT_SCHEME : this.schemeOf(this.masterRecs.get(m.mainId ?? -1), depth + 1))
   }
 
+  private places = new Map<Rec, Map<number, Anchor>>()
+
+  /** where the placeholders of a master stand, the first of each kind (read once: a slide may ask for very many) */
+  private placesOf(rec: Rec): Map<number, Anchor> {
+    let at = this.places.get(rec)
+    if (!at) {
+      this.places.set(rec, (at = new Map()))
+      for (const sp of allShapes(drawingOf(rec))) {
+        const { ph, anchor } = shapeInfo(sp)
+        if (ph && anchor && placed(anchor) && !at.has(placeOf(ph.type))) at.set(placeOf(ph.type), anchor)
+      }
+    }
+    return at
+  }
+
   /** where the placeholder of a type stands on a master: the first of these that has one of its kind */
   private placeOn(type: number, ...masters: (Rec | undefined)[]): Anchor | undefined {
     for (const rec of masters) {
-      for (const sp of allShapes(drawingOf(rec))) {
-        const { ph, anchor } = shapeInfo(sp)
-        if (ph && anchor && placeOf(ph.type) === placeOf(type) && placed(anchor)) return anchor
-      }
+      const at = rec && this.placesOf(rec).get(placeOf(type))
+      if (at) return at
     }
     return undefined
   }

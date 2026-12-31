@@ -471,6 +471,28 @@ describe('PowerPoint 97-2003', () => {
     for (const f of await frames(b)) for (const v of f) expect(Math.abs(v)).toBeLessThanOrEqual(MAX)
   })
 
+  test('very many placeholders with no position, over a master of very many shapes, cost what placed ones do', async () => {
+    const n = 4000
+    const deck = (nowhere: boolean) => {
+      const b = new PptBuilder()
+      b.master({ ...defaultMaster(), shapes: Array.from({ length: n }, () => shape({ spt: 1, at: [1, 1, 5, 5] })) })
+      b.slide({ shapes: Array.from({ length: n }, () => shape({ spt: 1, at: [0, 0, 5, 5], nowhere, ph: [0x0e, 1] })) })
+      return b.build()
+    }
+    const time = async (bytes: Uint8Array) => {
+      let best = Infinity
+      for (let i = 0; i < 3; i++) {
+        const t = performance.now()
+        await pptx(bytes)
+        best = Math.min(best, performance.now() - t)
+      }
+      return best
+    }
+    const placed = await time(deck(false))
+    // (15 to 20 times as long when the master is read for each)
+    expect(await time(deck(true))).toBeLessThan(placed * 5)
+  }, 60_000)
+
   test('a shape with one flip is turned the other way: the file turns it first (#833)', async () => {
     const [H, V] = [0x40, 0x80]
     const pib = (b: PptBuilder) => b.picture(png(1, 1, [255, 0, 0]))
