@@ -67,7 +67,7 @@ export class Evaluator implements Ev {
   private legacy: boolean
   /** arguments that take arrays being evaluated (SUMPRODUCT): the older formula language works on arrays there */
   private arrays = 0
-  /** the formula being evaluated: its last operation is the one that rounds noise to zero */
+  /** the formula being evaluated */
   private root: Ast | undefined
   /** the larger extent of the sheets the whole columns / rows of the formula are on (see `clip`) */
   private extent: { rows: number; cols: number } | undefined
@@ -169,8 +169,7 @@ export class Evaluator implements Ev {
         const l = this.value(this.evaluate(ast.left, top), top)
         const r = this.value(this.evaluate(ast.right, top), top)
         const op = ast.op
-        const last = ast === this.root
-        return map2(l, r, (a, b) => binop(op, a, b, last))
+        return map2(l, r, (a, b) => binop(op, a, b, ast.last))
       }
       case 'call':
         return this.call(ast.name, ast.args, top)
