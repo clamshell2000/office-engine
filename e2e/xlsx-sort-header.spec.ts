@@ -87,3 +87,18 @@ test('all words: asked whether the first row is a header', async () => {
   expect(await dialog(v).count()).toBe(0)
   expect(v.errors).toEqual([])
 })
+
+test('a formula that gives an empty text is sorted among the texts, a cell with nothing in it last (#1714)', async () => {
+  const body = Buffer.from(await (await book({ sheets: [{ name: 'S', rows: rows([['Value', 'What'], ['b', 'text'], [{ f: '""', v: '' }, 'formula'], [null, 'nothing'], [3, 'number'], ['a', 'text']]), tail: '<autoFilter ref="A1:B6"/>' }] })).arrayBuffer())
+  const v = await open('empty.xlsx', body)
+  const order = async (list: string[]) => {
+    for (const [i, text] of list.entries()) await v.waitShown(`B${i + 2}`, text)
+  }
+  await sort(v, 'A2', /A → Z/)
+  await order(['number', 'formula', 'text', 'text', 'nothing'])
+  await v.waitShown('A4', 'a')
+  await sort(v, 'A2', /Z → A/)
+  await order(['text', 'text', 'formula', 'number', 'nothing'])
+  await v.waitShown('A2', 'b')
+  expect(v.errors).toEqual([])
+})

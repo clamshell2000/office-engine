@@ -7537,8 +7537,8 @@ export class XlsxEditor {
 
   /**
    * Sorts the rows of `range` by column `col`, in Excel's order: numbers, then text (as it compares in formulas: by
-   * letters, not by character codes; "item10" before "item2"), then FALSE and TRUE, then errors; cells without
-   * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
+   * letters, not by character codes; "item10" before "item2"; an empty text, as of `=""`, before any other), then FALSE
+   * and TRUE, then errors; cells without anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
    * with them, comments, links, validations and conditional formats with their cells. Hidden rows (by the filter, or by hand) stay where they are.
    */
   private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
@@ -7575,12 +7575,12 @@ export class XlsxEditor {
       const e = d.dynamic.size && this.wb.calc.spilledAt(sheet, (range.r0 + i) * MAX_COL + col) ? undefined : getEntry(d, range.r0 + i, col)
       const t = e ? e[0] : T_EMPTY
       const v = e ? e[1] : ''
-      if (t === T_EMPTY || v === '' || v === undefined) rank[i] = 4
+      // (a formula never leaves its cell empty: what shows nothing is an empty text, the first of the texts)
+      if (t === T_EMPTY) [rank[i], vals[i]] = d.formulas.has((range.r0 + i) * MAX_COL + col) ? [1, ''] : [4, '']
       else if (t === T_NUM) [rank[i], vals[i]] = [0, v as number]
       else if (t === T_BOOL) [rank[i], vals[i]] = [2, !!v]
       else if (t === T_ERR) rank[i] = 3
       else [rank[i], vals[i]] = [1, t === T_SST ? (this.wb.sst[v as number] ?? '') : String(v)]
-      if (rank[i] === 1 && vals[i] === '') rank[i] = 4
     }
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
     if (!fixed) {
