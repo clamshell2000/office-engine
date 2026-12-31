@@ -261,7 +261,7 @@ export function drawingColor(el: XEl, ctx: ColorCtx): string | undefined {
  * The changes a color element holds (`a:tint`, `a:hueMod`, `a:redOff`…), made one after the other in the order of the
  * file. Hue, saturation and luminance are those of HSL; the red, green and blue of a color are in linear light, as
  * its tint, its shade and its inverse are. What a change makes of the color is cut to what can be shown before the
- * next one.
+ * next one, and nothing else is: a saturation of 200 % is worked with as such.
  */
 function applyMods(rgb: RGB, alpha: number, el: XEl): string {
   const CHANNELS: Record<string, number> = dict({ red: 0, green: 1, blue: 2 })
@@ -270,10 +270,17 @@ function applyMods(rgb: RGB, alpha: number, el: XEl): string {
     // (an angle: sixty-thousandths of a degree, as parts of a turn)
     const turn = (num(m.a.val) ?? 0) / 21600000
     const hsl = (change: (x: [number, number, number]) => void) => {
-      const x = rgbToHsl(cut(rgb))
+      const from = cut(rgb)
+      const x = rgbToHsl(from)
+      // (white made darker is a gray, not the color that comes of the last digits of its numbers)
+      const gray = Math.max(...from) - Math.min(...from) < 1e-3
+      if (gray) x[1] = 0
       change(x)
-      // (a hue goes round, the other two stop at their ends)
-      rgb = hslToRgb([x[0] - Math.floor(x[0]), clamp01(x[1]), clamp01(x[2])])
+      // Two ways of Office, measured in PowerPoint: a gray has no hue, which is -1 there, and given a saturation it
+      // takes the color that comes of that (808080 with 30 % more is A65A00: SmartArt turns a gray accent this way);
+      // and red, once it was changed, is at 360°, not at 0°, so that a part of its hue is another color.
+      const hue = gray ? -1 : x[0] - Math.floor(x[0]) || 1 - 1e-9
+      rgb = hslToRgb([hue, x[1], x[2]])
     }
     switch (m.n) {
       case 'alpha':

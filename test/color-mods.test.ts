@@ -155,6 +155,44 @@ describe('colors in linear light (#1751)', () => {
   })
 })
 
+describe('a saturation past 100 % (#1655)', () => {
+  test('is worked with as such, and the color cut before the next change', () => {
+    expect(wrong([
+      ['9D360E', 'satMod 200', '#e51600'], ['9D360E', 'satMod 200 lumMod 69', '#9e1000'], ['4472C4', 'satMod 200', '#0460ff'], ['4472C4', 'satOff 80', '#0056ff'], ['70AD47', 'satMod 400', '#52ff00'],
+      ['FFC000', 'lumMod 50 satMod 300', '#ffa100'], ['4472C4', 'satMod 300 shade 50', '#0037bc'], ['4472C4', 'satMod 300 inv', '#fff600'], ['4472C4', 'satMod 300 satMod 200 satMod 40', '#4d58b3'],
+      // the fills of the themes of Office 2007 and 2010
+      ['4F81BD', 'tint 50 satMod 300', '#a3c4ff'], ['4F81BD', 'tint 50 shade 100 satMod 350', '#9bc1ff'],
+      // one that stays below is the same as before
+      ['4472C4', 'satMod 50', '#647ba4'], ['4472C4', 'lumMod 50', '#203864'],
+    ])).toEqual([])
+    expect(element('<a:scrgbClr r="10000" g="40000" b="70000"><a:satMod val="200000"/></a:scrgbClr>')).toBe('#19baff')
+  })
+
+  test('one below 0 gives the opposite color', () => {
+    expect(wrong([['4472C4', 'satMod -50', '#a48d64'], ['E0C080', 'satOff -90', '#99a8c7']])).toEqual([])
+  })
+
+  test('a luminance past 100 %, too', () => {
+    expect(element('<a:hslClr hue="3000000" sat="200000" lum="120000"/>')).toBe('#cceeff')
+    expect(element('<a:hslClr hue="3000000" sat="200000" lum="120000"><a:shade val="50000"/></a:hslClr>')).toBe('#95afbc')
+  })
+
+  test('a gray that is given a saturation', () => {
+    expect(wrong([['808080', 'satOff 30', '#a65a00'], ['808080', 'satOff -30', '#5aa6ff'], ['808080', 'sat 50', '#bf4000'], ['808080', 'satOff 20 lumOff 40 satMod 150', '#ffd943'],
+      // as SmartArt turns a gray accent
+      ['A5A5A5', 'hueOff 9.0353 satOff 20 lumOff -2.941', '#ae8b45'], ['A5A5A5', 'hueOff 18.0706 satOff 40 lumOff -5.882', '#ab6e00'],
+      // one that a change made gray (white, then darker)
+      ['4472C4', 'satMod 90 lumMod 200 lumMod 40 satOff -30', '#4785ff'], ['7030A0', 'lumOff 70 lumMod 40', '#666666'], ['4472C4', 'satOff 0 lum 100 lumMod 80', '#cccccc'], ['FFFFFF', 'satOff 40 lumMod 80 gamma', '#e7e7e7'],
+      // a factor makes nothing of none
+      ['A5A5A5', 'satMod 350', '#a5a5a5'],
+    ])).toEqual([])
+  })
+
+  test('the hue of a red that was changed is 360°, that of one that was not is 0°', () => {
+    expect(wrong([['FF0000', 'hueMod 69', '#ff0000'], ['FF0000', 'lumMod 75 hueMod 69', '#1b00bf'], ['C00000', 'satMod 80 hueMod 69', '#2913ad'], ['C00000', 'lumMod 75 hueMod 150', '#009090']])).toEqual([])
+  })
+})
+
 /** documents and workbooks read their DrawingML (shapes, charts) with the same rules; a cell's `tint` is another */
 describe('the same in documents and workbooks', () => {
   const theme = { colors: { accent1: '#ff0000' }, major: '', minor: '', fillStyles: [], bgFillStyles: [], lineStyles: [] } as never
@@ -165,6 +203,15 @@ describe('the same in documents and workbooks', () => {
     const sheet = sheetElements(new Map(), theme).read(parseXml(`<sp><nvSpPr><cNvPr id="1"/></nvSpPr><spPr xmlns:a="a">${spPr}</spPr></sp>`))
     const word = wordElements(parseXml(`<wsp><cNvPr id="1"/><spPr xmlns:a="a">${spPr}</spPr></wsp>`), new Map(), theme, (b) => b).els
     expect([sheet[0], word[0]].map((e) => e?.t === 'shape' && e.fill)).toEqual([green, green])
+  })
+
+  // (Word and Excel draw 138 of the colors measured in PowerPoint, and draw them the same)
+  test('a preset name, linear light and a saturation past 100 % there', () => {
+    const fills = ['<a:prstClr val="mediumOrchid"/>', '<a:scrgbClr r="10000" g="40000" b="70000"/>', '<a:srgbClr val="4472C4"><a:inv/></a:srgbClr>', '<a:schemeClr val="accent1"><a:lumMod val="50000"/><a:satMod val="200000"/></a:schemeClr>', '<a:srgbClr val="70AD47"><a:satMod val="400000"/></a:srgbClr>']
+    const own = (c: string) => spPr.replace(/<a:solidFill>.*<\/a:solidFill>/, `<a:solidFill>${c}</a:solidFill>`)
+    const sheet = fills.map((c) => sheetElements(new Map(), theme).read(parseXml(`<sp><nvSpPr><cNvPr id="1"/></nvSpPr><spPr xmlns:a="a">${own(c)}</spPr></sp>`))[0])
+    const word = fills.map((c) => wordElements(parseXml(`<wsp><cNvPr id="1"/><spPr xmlns:a="a">${own(c)}</spPr></wsp>`), new Map(), theme, (b) => b).els[0])
+    for (const els of [sheet, word]) expect(els.map((e) => (e?.t === 'shape' && e.fill?.t === 'solid' ? e.fill.c : ''))).toEqual(['#ba55d3', '#59aada', '#f8ebb3', '#bf0000', '#52ff00'])
   })
 
   test('a color of a cell is not a DrawingML color', () => {
