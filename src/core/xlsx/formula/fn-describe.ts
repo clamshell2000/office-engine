@@ -325,9 +325,40 @@ interface Fit {
   ssresid: number
 }
 
+/** the least part of a column's length that must be left beside the others for it to stay, from results of Excel (0.672 to 0.676 millionths) */
+const LEAST = 2 ** -20.5
+
+/**
+ * The columns a fit is made of, in their order. As in Excel the longest is taken first, then each time the one of which
+ * the most is left beside those taken, of equal ones the left one. One of which nothing is left is a combination of others.
+ */
+function free(X: number[][], mx: number[]): number[] {
+  const left = mx.map((m, j) => {
+    const v = X.map((r) => r[j] - m)
+    return { j, v, length: Math.hypot(...v), whole: Math.hypot(...v) }
+  })
+  const kept: number[] = []
+  while (left.length) {
+    const at = left.reduce((best, c, i) => (c.length > left[best].length * (1 + 1e-12) ? i : best), 0)
+    const [{ j, v, length }] = left.splice(at, 1)
+    if (!(length > 0)) break
+    kept.push(j)
+    for (let i = left.length - 1; i >= 0; i--) {
+      const c = left[i]
+      for (let pass = 0; pass < 2; pass++) {
+        const d = c.v.reduce((s, e, r) => s + e * v[r], 0) / length / length
+        c.v = c.v.map((e, r) => e - d * v[r])
+      }
+      c.length = Math.hypot(...c.v)
+      if (!(c.length > LEAST * c.whole)) left.splice(i, 1)
+    }
+  }
+  return kept.sort((a, b) => a - b)
+}
+
 /**
  * Least squares by modified Gram-Schmidt on centred columns (run twice, for stability). A column that is a
- * combination of the earlier ones is dropped with coefficient 0, as Excel does.
+ * combination of others is dropped with coefficient 0 (`free`).
  */
 function fit(y: number[], X: number[][], k: number, constant: boolean): Fit {
   const n = y.length
@@ -340,10 +371,9 @@ function fit(y: number[], X: number[][], k: number, constant: boolean): Fit {
   const yc = y.map((v) => v - my)
   const Q: number[][] = []
   const Rcols: number[][] = []
-  const kept: number[] = []
-  for (let j = 0; j < k; j++) {
+  const kept = free(X, mx)
+  for (const j of kept) {
     const v = X.map((r) => r[j] - mx[j])
-    const orig = Math.hypot(...v)
     const r = new Array<number>(Q.length + 1).fill(0)
     for (let pass = 0; pass < 2; pass++)
       for (let q = 0; q < Q.length; q++) {
@@ -353,11 +383,9 @@ function fit(y: number[], X: number[][], k: number, constant: boolean): Fit {
         for (let i = 0; i < n; i++) v[i] -= d * Q[q][i]
       }
     const nrm = Math.hypot(...v)
-    if (!(nrm > 1e-10 * orig)) continue
     r[Q.length] = nrm
     Q.push(v.map((e) => e / nrm))
     Rcols.push(r)
-    kept.push(j)
   }
   const m = kept.length
   // R beta = Q'y by back substitution (R[row][col] = Rcols[col][row])
