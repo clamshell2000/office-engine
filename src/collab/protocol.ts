@@ -480,8 +480,13 @@
  *   the first the first (a copy of before goes by their numbers, and has them in other places). A shape that grows with
  *   its text grows from its other side where it is turned over and its text stays upright, and keeps its size where it
  *   lies on its side
+ * - 164: the widths of the columns of a workbook count digits of its own font, 7 px in Calibri 11 and 9 in Times New
+ *   Roman 14, where they were 7 in every font: a copy of before has narrower columns, and writes a width set by hand
+ *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
+ *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
+ *   frozen rows or columns are deleted, one stays frozen, where none did
  */
-export const OPS_REV = 163
+export const OPS_REV = 164
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

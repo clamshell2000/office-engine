@@ -774,7 +774,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
     h.tag('M')
     for (const m of d.merges.map((x) => [x.r0, x.c0, x.r1, x.c1]).sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3])) h.json(m)
     h.tag('C')
-    for (const c of canonCols(d.colInfo)) h.json([c.min, c.max, c.p])
+    for (const c of canonCols(d.colInfo, d.defaultColW)) h.json([c.min, c.max, c.p])
     h.tag('R')
     for (const r of [...d.rowAttrs.keys()].sort((a, b) => a - b)) {
       const a = d.rowAttrs.get(r)!

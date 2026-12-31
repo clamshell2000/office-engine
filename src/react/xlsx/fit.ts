@@ -1,4 +1,5 @@
-import { DIGIT_PX, fitNumber, isGeneral, NUMBER_PAD, numberRoom, type Fitted } from '../../core/xlsx/fit'
+import { DIGIT_PX } from '../../core/xlsx/digits'
+import { fitNumber, isGeneral, NUMBER_PAD, numberRoom, type Fitted } from '../../core/xlsx/fit'
 
 /** px size of a CSS font size ('11pt', px number), `base` when unset */
 export const fontPx = (v: string | number | undefined, base: number) =>
@@ -51,6 +52,8 @@ export interface NumberCell {
   px: number
   font: string
   baseFont: string
+  /** px of a digit of the workbook's font in the widths of its columns (`WorkbookMeta.digit`) */
+  digit?: number
   /** degrees its text is turned by (255: stacked) */
   rot?: number
   /** its tilted text goes out over the cells beside it (`tiltsOut`) */
@@ -65,10 +68,10 @@ export interface NumberCell {
  * A number as its cell shows it (`fitNumber`). The text is measured: the font a browser has for a sheet's is not always
  * as narrow. Where nothing measures (a server), a digit counts for the width Calibri gives it.
  */
-export function fitCell(text: string, { w, h, format, px, font, baseFont, rot = 0, out, free = NUMBER_PAD, whole, decimal }: NumberCell): Fitted {
+export function fitCell(text: string, { w, h, format, px, font, baseFont, digit = DIGIT_PX, rot = 0, out, free = NUMBER_PAD, whole, decimal }: NumberCell): Fitted {
   const size = (s: string) => measured(s, font) ?? s.length * px * DIGIT
   if (whole && !rot) return size(text) > w - free ? { text, squeeze: Math.max(0.2, (w - free) / size(text)) } : { text }
-  const room = numberRoom(w, h, rot, px * 1.2, out)
-  if (rot) return fitNumber(text, room, room, rot === 255 ? (s) => s.length * px * 1.2 : size, isGeneral(format), DIGIT_PX, decimal)
-  return fitNumber(text, room, w - free, size, isGeneral(format), measured('0', baseFont) ?? DIGIT_PX, decimal)
+  const room = numberRoom(w, h, rot, px * 1.2, out, digit)
+  if (rot) return fitNumber(text, room, room, rot === 255 ? (s) => s.length * px * 1.2 : size, isGeneral(format), undefined, decimal)
+  return fitNumber(text, room, w - free, size, isGeneral(format), measured('0', baseFont) ?? digit, decimal, digit)
 }

@@ -7,6 +7,7 @@
  */
 import { packXlsx, SML_NS_R as NS, smlSharedStringsXml, smlSheetName as sheetName, StyleSheetBuilder, XML_HEAD } from '../ooxml'
 import { escAttr } from '../raw'
+import { digitPx } from '../xlsx/digits'
 import { colName } from '../xlsx/workbook'
 import { dateText, excelFormat, FMT, lowerAmPm, toSerial } from './format'
 import type { IworkPackage } from './iwa'
@@ -87,6 +88,9 @@ function textHeight(text: string, width: number, sz: number): number {
   return lines * sz * 1.2 + 8
 }
 
+/** the workbook's font: the widths of its columns count digits of it */
+const BASE_FONT = { font: 'Helvetica Neue', sz: 10 }
+
 export class NumbersConverter {
   private st: IworkStyles
   private styles: StyleTable
@@ -95,7 +99,7 @@ export class NumbersConverter {
 
   constructor(private pkg: IworkPackage) {
     this.st = new IworkStyles(pkg)
-    this.styles = new StyleTable({ font: 'Helvetica Neue', sz: 10 })
+    this.styles = new StyleTable(BASE_FONT)
     this.lower = lowerAmPm(pkg.locale())
   }
 
@@ -244,7 +248,7 @@ export class NumbersConverter {
       const hidden = t.hiddenRows.has(r)
       rows += `<row r="${r + 1}" ht="${+Math.max(t.rowHeights[r], need).toFixed(2)}" customHeight="1"${hidden ? ' hidden="1"' : ''}>${cells}</row>`
     }
-    const cols = t.colWidths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${+((w * 4) / 3 / 7).toFixed(2)}" customWidth="1"${t.hiddenCols.has(c) ? ' hidden="1"' : ''}/>`).join('')
+    const cols = t.colWidths.map((w, c) => `<col min="${c + 1}" max="${c + 1}" width="${+((w * 4) / 3 / digitPx(BASE_FONT.font, BASE_FONT.sz)).toFixed(2)}" customWidth="1"${t.hiddenCols.has(c) ? ' hidden="1"' : ''}/>`).join('')
     const merges: string[] = []
     t.cells.forEach((row, r) =>
       row.forEach((cell, c) => {

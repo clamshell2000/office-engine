@@ -3,6 +3,7 @@ import { customIndexed, sheetColor } from '../color'
 import { cssFont } from '../fonts'
 import type { Theme } from '../theme'
 import { kid, kids, num, onOff, type XEl } from '../xml'
+import { digitPx } from './digits'
 import { BUILTIN_FORMATS } from './numfmt'
 import type { CellCss } from './types'
 import { dict } from '../dict'
@@ -64,6 +65,8 @@ export interface XfInfo {
 export interface SheetStyles {
   xfs: XfInfo[]
   baseFont: CellCss
+  /** px of a digit of the font of the Normal style, the unit of the widths of the columns */
+  digit: number
 }
 
 type ColorOf = (el: XEl | undefined) => string | undefined
@@ -153,6 +156,12 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes
     color: f0.color ?? AUTOMATIC,
   }
 
+  // (the font of the style Excel calls Normal in every language; most files have it first)
+  const usual = kids(kid(root, 'cellStyles'), 'cellStyle').find((s) => s.a.builtinId === '0')
+  const normalXf = usual && kids(kid(root, 'cellStyleXfs'), 'xf')[num(usual.a.xfId, 0)!]
+  const { name, sz } = fonts[num(normalXf?.a.fontId, 0)!] ?? f0
+  const digit = digitPx(name, sz)
+
   const xfs: XfInfo[] = kids(kid(root, 'cellXfs'), 'xf').map((xf) => {
     const css: CellCss = {}
     const id = num(xf.a.numFmtId, 0)!
@@ -210,5 +219,5 @@ export function parseSheetStyles(root: XEl | undefined, theme: Theme, checkboxes
     return { numFmt: numFmts.get(id) ?? BUILTIN_FORMATS[id] ?? 'General', fontPt: font?.sz ?? f0.sz ?? 11, css, ...(font?.ink ? { ink: font.ink } : {}), hAlign, wrap, locked: lock !== '0' && lock !== 'false', ...(hidden === '1' || hidden === 'true' ? { hidden: true } : {}), ...(xf.a.quotePrefix === '1' || xf.a.quotePrefix === 'true' ? { quote: true } : {}), ...((id === 14 || id === 22) && !numFmts.has(id) ? { local: id } : {}) }
   })
   if (!xfs.length) xfs.push({ numFmt: 'General', fontPt: f0.sz ?? 11, css: {}, wrap: false, locked: true })
-  return { xfs, baseFont }
+  return { xfs, baseFont, digit }
 }

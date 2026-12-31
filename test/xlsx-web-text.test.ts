@@ -42,14 +42,15 @@ test('the printed page stops a text where the grid stops it', async () => {
   const { pages } = await workbookPages(wb, [0], { fonts: new FontBook([{ family: 'Arial', src: EM }]), part: async () => null, date: new Date(0), file: 'book.xlsx', onWarning: () => {} })
   const got = [...clips(pages[0].items)].sort((a, b) => a[0] - b[0]).map((x) => x[1])
   expect(got.length).toBe(TABLE.length)
-  // (columns A … F are 70 px, G is hidden; the page's cells are placed from its margin)
+  // (columns A … F are 10 digits of Arial 11, 8 px each, G is hidden; the page's cells are placed from its margin)
+  const COL = 80
   const margin = 0
-  const colAt = (x: number) => 'ABCDEFH'[Math.round((x - margin) / 70)]
+  const colAt = (x: number) => 'ABCDEFH'[Math.round((x - margin) / COL)]
   const off = TABLE.flatMap(({ over }, i) => {
     const [from, to] = over.split(':')
     const [x0, x1] = got[i]
     // (`to` none: at least to the last column printed)
-    const ok = (from === 'A' ? Math.round(x0 - margin) <= 0 : colAt(x0) === from) && (to ? colAt(x1 - 70) === to : x1 - margin >= 7 * 70)
+    const ok = (from === 'A' ? Math.round(x0 - margin) <= 0 : colAt(x0) === from) && (to ? colAt(x1 - COL) === to : x1 - margin >= 7 * COL)
     return ok ? [] : [{ row: i + 1, over, clip: [x0 - margin, x1 - margin] }]
   })
   expect(off).toEqual([])

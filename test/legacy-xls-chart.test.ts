@@ -496,6 +496,9 @@ describe('xls: charts', () => {
     expect(a).toStartWith('editAs="oneCell"><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff>')
     expect(b).toStartWith('editAs="absolute">')
     expect(b).toContain('<xdr:to><xdr:col>1</xdr:col><xdr:colOff>609600</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>161925</xdr:rowOff></xdr:to>')
+    // (a column is as wide as eight digits of the workbook's font ask: 80 px in Times New Roman 14, #1540)
+    const times = await parts(book([placed(simple(), [0, 0, 0, 0, 1, 1024, 1, 256])], { fonts: [{ name: 'Times New Roman', size: 14 }, {}, {}, {}] }))
+    expect(await times.text('xl/drawings/drawing1.xml')).toContain('<xdr:to><xdr:col>1</xdr:col><xdr:colOff>762000</xdr:colOff>')
   })
 
   test('a damaged chart does not keep the workbook from opening', async () => {
