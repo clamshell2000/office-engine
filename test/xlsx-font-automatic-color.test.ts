@@ -94,19 +94,19 @@ describe('a font without a color', () => {
   })
 
   test('it is the weakest color: a rule, a number format and the blue of an address go over it', async () => {
-    const rule = '<conditionalFormatting sqref="A2:B2"><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule></conditionalFormatting>'
+    const rule = '<conditionalFormatting sqref="A2:B2"><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule></conditionalFormatting><conditionalFormatting sqref="B3"><cfRule type="expression" dxfId="1" priority="2"><formula>TRUE</formula></cfRule></conditionalFormatting>'
     const site = 'https://example.com'
     const o = await openBook(
       await book({
-        styles: styles(GRAY).replace('</styleSheet>', '<dxfs count="1"><dxf><font><color rgb="FF00AA00"/></font></dxf></dxfs></styleSheet>').replace('<xf numFmtId="0" fontId="1"', '<xf numFmtId="38" fontId="1"'),
-        sheets: [{ name: 'S', rows: rows([[{ s: 1, v: site }, { s: 0, v: site }, { s: 3, v: site }], [{ s: 1, v: 5 }, { s: 1, v: site }], [{ s: 1, v: -7 }]]), tail: rule }],
+        styles: styles(GRAY).replace('</styleSheet>', '<dxfs count="2"><dxf><font><color rgb="FF00AA00"/></font></dxf><dxf><font><color rgb="FF000000"/></font></dxf></dxfs></styleSheet>').replace('<xf numFmtId="0" fontId="1"', '<xf numFmtId="38" fontId="1"'),
+        sheets: [{ name: 'S', rows: rows([[{ s: 1, v: site }, { s: 0, v: site }, { s: 3, v: site }], [{ s: 1, v: 5 }, { s: 1, v: site }], [{ s: 1, v: -7 }, { s: 1, v: site }]]), tail: rule }],
       }),
     )
     const drawn = Object.entries(await inks(o))
     expect(['5', '7'].map((n) => drawn.find(([t]) => t.includes(n))?.[1])).toEqual(['0,170,0', '255,0,0'])
-    // an address is in the blue of links where the cell gives no color of its own, as in a workbook with a black Normal style
+    // an address is in the blue of links where the cell gives no color of its own, nor a rule one (black, too), as in a workbook with a black Normal style
     const html = await printed(o, 3, 3)
-    expect([...html.matchAll(/<a [^>]*class="([^"]*)"/g)].map((m) => m[1])).toEqual(['de-xlink', 'de-xlink', 'de-xlink de-xlink-own', 'de-xlink de-xlink-own'])
+    expect([...html.matchAll(/<a [^>]*class="([^"]*)"/g)].map((m) => m[1])).toEqual(['de-xlink', 'de-xlink', 'de-xlink de-xlink-own', 'de-xlink de-xlink-own', 'de-xlink de-xlink-own'])
     expect(html).not.toMatch(/auto-?color/i)
   })
 
