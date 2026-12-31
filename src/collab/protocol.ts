@@ -375,7 +375,11 @@
  *   more formulas that Excel does not read are the text typed where they come by a paste or without being asked
  *   about (COUNTIF over what IFERROR gives, an argument of cells left empty, IFS with half a pair, 1E-310), and COUNTIF
  *   over what REDUCE gives is a formula: a copy of before holds a formula where this one holds a text, and the other
- *   way round
+ *   way round;
+ *   in a group of a binary presentation (.ppt) that counts in EMU the frames are written as they are, a group of one
+ *   level or upright line has it in its place, and WordArt in a group has the size it is shown at;
+ *   a placeholder of a .ppt that has no position of its own stands where its master has it: other documents than those of a
+ *   copy of before (each copy converts the upload itself)
  */
 export const OPS_REV = 145
 
