@@ -1,5 +1,10 @@
 /** A font that names no color is black, whatever color the Normal style of the workbook has (#1599) */
 import { describe, expect, test } from 'bun:test'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { DocumentClient } from '../src/core/worker/client'
+import { Axis } from '../src/react/xlsx/axis'
+import { sheetPrintable } from '../src/react/xlsx/print'
+import { en } from '../src/react/strings/en'
 import { FontBook } from '../src/core/font/book'
 import { workbookPages } from '../src/core/xlsx/draw'
 import type { BlockOut, CellFormat, FmtPatch, WorkbookMeta } from '../src/core/xlsx/types'
@@ -41,6 +46,15 @@ async function inks(o: Opened) {
   return out
 }
 
+/** the first `nrows` × `ncols` cells as the printed page and the web page have them */
+async function printed(o: Opened, nrows: number, ncols: number) {
+  const client = { call: (method: string, ...args: unknown[]) => o.engine.call(method as never, args as never) } as unknown as DocumentClient
+  const meta = (await o.engine.call('xlsx.load' as never, [0] as never)) as WorkbookMeta
+  const { xfs, baseFont } = wbOf(o).styles
+  const out = await sheetPrintable(client, () => 0, { rows: nrows, cols: ncols, rowAxis: new Axis(20), colAxis: new Axis(64), merges: [], colStyles: [], gridLines: true, done: true }, { ...meta, sheets: [], styles: xfs.map((x) => x.css), formats: xfs.map((x) => x.numFmt), baseFont }, en)
+  return renderToStaticMarkup(out.node as never)
+}
+
 describe('a font without a color', () => {
   test('is black beside a gray Normal style, in the grid and on the page; the others keep theirs', async () => {
     const o = await open(GRAY)
@@ -77,5 +91,32 @@ describe('a font without a color', () => {
     expect(((await o.engine.call('xlsx.formatOf', [0, D1] as never)) as CellFormat).color ?? null).toBeNull()
     await o.engine.call('xlsx.undo', [])
     expect((await colors(o)).red).toBe('#ff0000')
+  })
+
+  test('it is the weakest color: a rule, a number format and the blue of an address go over it', async () => {
+    const rule = '<conditionalFormatting sqref="A2:B2"><cfRule type="expression" dxfId="0" priority="1"><formula>TRUE</formula></cfRule></conditionalFormatting>'
+    const site = 'https://example.com'
+    const o = await openBook(
+      await book({
+        styles: styles(GRAY).replace('</styleSheet>', '<dxfs count="1"><dxf><font><color rgb="FF00AA00"/></font></dxf></dxfs></styleSheet>').replace('<xf numFmtId="0" fontId="1"', '<xf numFmtId="38" fontId="1"'),
+        sheets: [{ name: 'S', rows: rows([[{ s: 1, v: site }, { s: 0, v: site }, { s: 3, v: site }], [{ s: 1, v: 5 }, { s: 1, v: site }], [{ s: 1, v: -7 }]]), tail: rule }],
+      }),
+    )
+    const drawn = Object.entries(await inks(o))
+    expect(['5', '7'].map((n) => drawn.find(([t]) => t.includes(n))?.[1])).toEqual(['0,170,0', '255,0,0'])
+    // an address is in the blue of links where the cell gives no color of its own, as in a workbook with a black Normal style
+    const html = await printed(o, 3, 3)
+    expect([...html.matchAll(/<a [^>]*class="([^"]*)"/g)].map((m) => m[1])).toEqual(['de-xlink', 'de-xlink', 'de-xlink de-xlink-own', 'de-xlink de-xlink-own'])
+    expect(html).not.toMatch(/auto-?color/i)
+  })
+
+  test('a color chosen in the editor and taken off again, saved and opened', async () => {
+    const o = await open(GRAY)
+    const B1 = { r0: 0, c0: 1, r1: 0, c1: 1 }
+    const again = async () => (await colors(await openBook((await o.save()).blob))).none
+    await o.engine.call('xlsx.format', [0, B1, { color: '#0070c0' } as FmtPatch] as never)
+    expect([(await colors(o)).none, await again()]).toEqual(['#0070c0', '#0070c0'])
+    await o.engine.call('xlsx.format', [0, B1, { color: null } as FmtPatch] as never)
+    expect([(await colors(o)).none, await again()]).toEqual(['#000000', '#000000'])
   })
 })
