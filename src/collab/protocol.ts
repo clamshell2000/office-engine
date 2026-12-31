@@ -369,8 +369,11 @@
  * - 144: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
+ * - 145: a paragraph pasted from a page keeps which way its text runs (`ParaDirty.bidi`), and one of an HTML file, of a
+ *   block of HTML in a Markdown file and of HTML a document holds whole runs as the page says: a copy of before holds the
+ *   document without that
  */
-export const OPS_REV = 144
+export const OPS_REV = 145
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

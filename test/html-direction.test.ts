@@ -13,10 +13,15 @@ import { fileTable, pictureData } from '../src/react/file/text'
 import { Rng } from './collab-fuzz-lib'
 import { bareDocx, para } from './docx-builder'
 import { caret, load, textOf } from './docx-table-harness'
+import { odtFile } from './odt-builder'
+import { closeAll, open as openOdt } from './odt-check'
 
 type D = Awaited<ReturnType<typeof load>>
 const docs: D[] = []
-afterAll(() => docs.forEach((d) => d.close()))
+afterAll(() => {
+  docs.forEach((d) => d.close())
+  closeAll()
+})
 
 async function opened(file: Blob | string, name = 'a.html'): Promise<D> {
   const d = await load(typeof file === 'string' ? new File([file], name) : file)
@@ -182,6 +187,17 @@ describe('pasted into a Word document', () => {
     const of = (html: string) => htmlToParas(html, false, { tables: true, layout: true }).filter((p) => !p.table).map((p) => !!p.bidi)
     expect(of(`<table dir="rtl"><tr><td>א${inner}</td></tr><tr><td dir="ltr">b</td></tr></table><p>c</p>`)).toEqual([true, false, false])
   })
+})
+
+test('pasted into an OpenDocument text: the file has the direction and the side', async () => {
+  const d = await openOdt(await odtFile({ body: '<text:p>one</text:p><text:p>two</text:p>' }))
+  d.ed.input.sel = () => d.ed.input.lastSel
+  d.ed.input.readSel = () => null
+  d.ed.pasteRich(caret('1', 0), { files: [], getData: (t: string) => (t === 'text/html' ? '<p dir="ltr">a</p><p dir="rtl">א</p><p dir="rtl" style="text-align:left">ב</p>' : '') } as unknown as DataTransfer)
+  await Bun.sleep(2)
+  const { blob } = await d.save()
+  expect(shows(d.st.blocks)).toEqual(['>one', '>a', '<א', '<left בtwo'])
+  expect(shows((await openOdt(blob)).st.blocks)).toEqual(shows(d.st.blocks))
 })
 
 test('random pages, pastes and edits: a page saved opens as it was shown, or the save says what it could not write', async () => {
