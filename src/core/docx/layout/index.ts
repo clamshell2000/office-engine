@@ -93,6 +93,7 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
     breakShort: input.meta.breakShort,
     ulTrail: input.meta.ulTrail,
     modern: input.meta.modern,
+    oldTables: input.meta.oldTables,
     behind: input.meta.back,
     tall: Math.min(...[input.meta.page, ...input.blocks.flatMap((b) => (b.t === 'sect' ? [b.page] : []))].map((s) => (s.h - s.mt - s.mb) * PX)),
     missing: (font, chars) => {

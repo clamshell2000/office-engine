@@ -7,7 +7,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { insertCol, mergeCells } from '../src/react/docx/tables'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, mode, para } from './docx-builder'
 
 const cell = (w = '', more = '', inside = para('x')) => `<w:tc><w:tcPr>${w && `<w:tcW ${w}/>`}${more}</w:tcPr>${inside}</w:tc>`
 const dxa = (w: number | string) => `w:w="${w}" w:type="dxa"`
@@ -107,7 +107,7 @@ test('damaged widths are not taken', async () => {
 })
 
 describe('a change of such a table', () => {
-  const src = () => bareDocx(tbl([100, 100], [[cell(pct(1250)), cell(pct(3750))], [cell(pct(1250)), cell(pct(3750))]], pct(5000)) + para('end'))
+  const src = () => bareDocx(tbl([100, 100], [[cell(pct(1250)), cell(pct(3750))], [cell(pct(1250)), cell(pct(3750))]], pct(5000)) + para('end'), { settings: mode(15) })
   const saved = async (change: (t: Table) => Table) => {
     const { engine, table } = await open(await src())
     // (as the editor starts a change: see `tableAt`)
@@ -134,7 +134,7 @@ describe('a change of such a table', () => {
     const skip = (k: string) => `<w:grid${k} w:val="1"/><w:w${k} w:w="1000" w:type="pct"/>`
     const half = cell(pct(2000))
     const body = tbl([100, 100, 100], [], pct(5000)).replace('</w:tbl>', `<w:tr><w:trPr>${skip('After')}</w:trPr>${half}${half}</w:tr><w:tr><w:trPr>${skip('Before').replace('1000', '500')}</w:trPr>${half}</w:tr></w:tbl>`)
-    const { engine, table } = await open(await bareDocx(body + para('end')))
+    const { engine, table } = await open(await bareDocx(body + para('end'), { settings: mode(15) }))
     const now = columnWidths(table, 468)
     expect([now.length, now.reduce((a, b) => a + b, 0)]).toEqual([3, expect.closeTo(468, 0)])
     const t = { ...table, cols: now, fit: undefined, tid: 9_100_001 }

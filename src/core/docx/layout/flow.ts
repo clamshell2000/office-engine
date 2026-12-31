@@ -9,7 +9,7 @@ import { rectPath } from '../../draw/path'
 import type { DrawItem, Page, Seg } from '../../draw/types'
 import { gone, shownBlocks } from '../hidden'
 import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage } from '../keep-rows'
-import { withoutHidden } from '../table-look'
+import { withoutHidden, floatReach, tableReach } from '../table-look'
 import { FootRoom, separatorH, type FootPage } from '../notes-room'
 import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-numbers'
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
@@ -1242,7 +1242,7 @@ class Flow {
         // (one the page was made with is on it already: it is drawn there)
         const was = this.early.at.get(key)
         const there = was?.page === page.index ? was.box : undefined
-        const box = there ?? { ...placeTableFloat(fl, tb.w, h, frame.x, frame.w, paraTop, s, !!s.mirror && page.number % 2 === 0, page.floats), w: tb.w, h, fl }
+        const box = there ?? { ...placeTableFloat(fl, tb.w, h, frame.x, frame.w, paraTop, s, !!s.mirror && page.number % 2 === 0, page.floats, this.env.oldTables ? floatReach(t, tableReach(t)) : undefined), w: tb.w, h, fl }
         return {
           ...(there ? {} : { box }),
           low: BY_PARAGRAPH.has(fl.vRel) ? box.y + h : 0,

@@ -7,7 +7,7 @@ import { columnWidths } from '../../core/docx/table-fit'
 import { encodeStrips } from './beside'
 import { breakRows, keepBreak, keptRows, repeatsHead, rowKeepsNext, startsPage } from '../../core/docx/keep-rows'
 import { FootRoom, type FootPage, type NoteBody, type NotePart } from '../../core/docx/notes-room'
-import { tableLeft, withoutHidden } from '../../core/docx/table-look'
+import { floatReach, tableLeft, tableReach, withoutHidden } from '../../core/docx/table-look'
 import { cutRow, type RowBreak, type RowUnits } from './rowcut'
 import { columnsIn, countLine, countsLines, HF_OF, numberPage, pageLeftOut, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section, LEAST_TEXT, type HFPageKind, endsEmpty, flatEnd } from '../../core/docx/sections'
 import { DEFAULT_PAGE, type Float, type Inline, type Block, type DocxMeta, type HFKind, type PageSetup, type Paragraph, type Table } from '../../core/docx/types'
@@ -294,6 +294,7 @@ export interface Uneven {
  * `beside.tsx`): until it is, it is noted by `want` and taken as it is with nothing beside it.
  */
 export interface PageWraps {
+  oldTables?: boolean
   /** a block as measured with nothing beside it */
   plain(b: Block): Sized | undefined
   sized(b: Block, sig: string): Sized | undefined
@@ -580,8 +581,9 @@ function cutPages(
         tableAt.set(p.i, was.box)
         continue
       }
-      const w = columnWidths(t, width / PX).reduce((a, v) => a + v, 0) * PX || width
-      const at = { ...placeTableFloat(fl, w, p.h, left, width, paraTop, box, even, floats), w, h: p.h, fl }
+      const reach = wraps?.oldTables ? tableReach(t) : undefined
+      const w = columnWidths(t, width / PX, reach).reduce((a, v) => a + v, 0) * PX || width
+      const at = { ...placeTableFloat(fl, w, p.h, left, width, paraTop, box, even, floats, reach && floatReach(t, reach)), w, h: p.h, fl }
       floats.push(at)
       tableAt.set(p.i, at)
     }
@@ -626,9 +628,10 @@ function cutPages(
     down = 0
     if (b.t !== 'tbl' || !setup || !floats.length) return
     const { left, width, pageTop } = column()
-    const total = columnWidths(b, width / PX).reduce((a, v) => a + v, 0) * PX || width
+    const reach = wraps?.oldTables ? tableReach(b) : undefined
+    const total = columnWidths(b, width / PX, reach).reduce((a, v) => a + v, 0) * PX || width
     const top = pageTop + y
-    down = belowSolid(floats, left + tableLeft(b, total, width), total, top, heights.get(b) ?? 0) - top
+    down = belowSolid(floats, left + tableLeft(b, total, width, reach), total, top, heights.get(b) ?? 0) - top
     y += down
   }
   /**

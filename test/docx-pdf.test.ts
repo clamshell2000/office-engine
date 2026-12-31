@@ -19,7 +19,7 @@ import { OpcPackage } from '../src/core/opc'
 import { ZipArchive } from '../src/core/zip'
 import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
-import { bareDocx, item, listParts, para, table, wordPart, type DocxParts } from './docx-builder'
+import { bareDocx, item, listParts, mode, para, table, wordPart, type DocxParts } from './docx-builder'
 import { testFont } from './font-builder'
 import { buildFont, layoutTable, multipleSubst } from './font-tables'
 
@@ -1433,7 +1433,7 @@ describe('balanced columns', () => {
 
 describe('tables', () => {
   test('cells are laid out in their columns, with their padding and borders', async () => {
-    const [page] = await layout(table([['a', 'b'], ['c', 'd']], { widths: [2880, 2880] }))
+    const [page] = await layout(table([['a', 'b'], ['c', 'd']], { widths: [2880, 2880] }), { settings: mode(15) })
     const b = texts(page.items).find((t) => t.text === 'b')!
     // the second column from 192 px, the cell's left padding 5.4 pt
     expect(b.x).toBeCloseTo(96 + 192 + 7.2)
@@ -1444,7 +1444,7 @@ describe('tables', () => {
   test('a table whose grid holds placeholders is as wide as it says, in the text or in a cell (#317)', async () => {
     const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="pct"/></w:tcPr>${text}</w:tc>`
     const t = (a: string, b: string) => `<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell(a, 3750)}${cell(b, 1250)}</w:tr></w:tbl>`
-    const page = (await layout(t(t(para('in'), para('out')) + para(''), para('last'))))[0]
+    const page = (await layout(t(t(para('in'), para('out')) + para(''), para('last')), { settings: mode(15) }))[0]
     // the text is 624 px wide, a cell's margin 7.2 px: the table inside is as wide as the first cell less its margins
     const x = (s: string) => texts(page.items).find((c) => c.text === s)!.x
     expect(x('in')).toBeCloseTo(96 + 14.4, 1)
@@ -1553,7 +1553,7 @@ describe('tables that do not fit', () => {
   test('a cell merged down the whole table is drawn once, and goes on empty on the next page', async () => {
     const rows = Array.from({ length: 70 }, (_, i) => `<w:tr><w:tc><w:tcPr><w:vMerge${i ? '' : ' w:val="restart"'}/></w:tcPr><w:p><w:r><w:t>${i ? '' : 'M'}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>r${i}</w:t></w:r></w:p></w:tc></w:tr>`).join('')
     const tbl = `<w:tbl><w:tblPr><w:tblBorders><w:left w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>${rows}</w:tbl>`
-    const pages = await layout(tbl)
+    const pages = await layout(tbl, { settings: mode(15) })
     expect(pages.length).toBe(2)
     expect(pages.flatMap((p) => texts(p.items)).filter((t) => t.text === 'M').length).toBe(1)
     // its left border on both pages

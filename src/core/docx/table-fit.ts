@@ -1,4 +1,5 @@
 import type { XEl } from '../xml'
+import { shareOf } from './table-look'
 import type { Block, Table, TableCell, TableFit } from './types'
 
 /** a column too narrow for any text in it (pt): the narrowest the editor lets a column be dragged to */
@@ -135,14 +136,18 @@ export function saidFit(grid: number[], cells: { g: number; span: number; w: Sai
   return apart(total.pt!, sum, room) && (total.pt! > sum || total.pt! >= least) ? { ...total, cols: as } : undefined
 }
 
-/** the widths a table goes by instead of its grid where the text is `width` pt wide */
-export function fitIn(t: Pick<Table, 'cols' | 'fit'>, width: number): TableFit | undefined {
+/**
+ * The widths a table goes by instead of its grid where the text is `width` pt wide; `reach`: how far it goes out past that
+ * (see `tableReach`). There the width it says is known to the point, and Word goes by it where the grid has another.
+ */
+export function fitIn(t: Pick<Table, 'cols' | 'fit'>, width: number, reach?: readonly number[]): TableFit | undefined {
   const { fit } = t
-  const said = (fit?.pct ?? 1) * width
-  if (fit?.wide) return apart(said, fit.wide, fit.room) ? { pct: fit.pct, cols: fit.cols } : { pt: fit.wide, cols: fit.cols }
+  const said = (fit?.pct ?? 1) * shareOf(width, reach)
+  const other = (grid: number) => (reach ? Math.abs(said - grid) > 4 : apart(said, grid, fit?.room))
+  if (fit?.wide) return other(fit.wide) ? { pct: fit.pct, cols: fit.cols } : { pt: fit.wide, cols: fit.cols }
   if (!fit?.grid) return fit
   const has = t.cols.reduce((a, b) => a + b, 0)
-  return apart(said, has, fit.room) && (said > has || said >= fit.grid.least) ? { pct: fit.pct, cols: fit.cols } : undefined
+  return other(has) && (said > has || said >= fit.grid.least) ? { pct: fit.pct, cols: fit.cols } : undefined
 }
 
 /** about how wide the longest word of a cell is, with what stands in the line (pt): what its column is at least, without a fixed layout */
@@ -170,11 +175,11 @@ export function leastWidth(blocks: Block[], usual: number): number {
   return most
 }
 
-/** the widths (pt) of a table's columns where the text is `width` pt wide */
-export function columnWidths(t: Pick<Table, 'cols' | 'fit'>, width: number): number[] {
-  const fit = fitIn(t, width)
+/** the widths (pt) of a table's columns where the text is `width` pt wide; `reach`: see `fitIn` */
+export function columnWidths(t: Pick<Table, 'cols' | 'fit'>, width: number, reach?: readonly number[]): number[] {
+  const fit = fitIn(t, width, reach)
   if (!fit) return t.cols
-  const total = fit.pt ?? (fit.pct ?? 1) * width
+  const total = fit.pt ?? (fit.pct ?? 1) * shareOf(width, reach)
   return fit.cols.map((c) => +(c * total).toFixed(2))
 }
 

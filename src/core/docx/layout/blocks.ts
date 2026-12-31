@@ -12,7 +12,7 @@ import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../spec'
 import { columnWidths } from '../table-fit'
-import { shownCell, tableFrame, tableLeft, withoutHidden } from '../table-look'
+import { shownCell, tableFrame, tableLeft, tableReach, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
@@ -624,9 +624,10 @@ function rowLines(t: Table, share: boolean): { lines: number[]; unders: number[]
 
 /** Lays a table out in a column `width` px wide. `prior`: the style of the paragraph before it (see `Edges`). */
 export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1, prior?: string): Promise<TBox> {
+  const reach = env.oldTables && depth <= 1 ? tableReach(t) : undefined
   t = withoutHidden(t)
   const apart = (t.look?.gap ?? 0) * PX
-  const grid = columnWidths(t, width / PX)
+  const grid = columnWidths(t, width / PX, reach)
   let nCols = grid.length
   for (const r of t.rows) nCols = Math.max(nCols, r.cells.reduce((a, c) => a + Math.max(1, c.colSpan), r.before ?? 0))
   // (a crafted span does not make the grid larger than Word's 63 columns allow by much)
@@ -642,7 +643,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   const edges = [0]
   for (const c of cols) edges.push(edges[edges.length - 1] + c)
   const total = edges[edges.length - 1]
-  const x = tableLeft(t, total, width)
+  const x = tableLeft(t, total, width, reach)
   // the grid: which columns each row's cells start at (cells merged from rows above take theirs)
   // (per grid column, the row after the last that a merge from above covers: not a grid of rows × columns)
   const covered = new Int32Array(nCols)

@@ -39,7 +39,7 @@ import type {
 import { BLOCK_WRAPS, DEFAULT_PAGE, noteKey, RUN_OBJECTS, RUN_TEXT, runText } from './types'
 import { overStyles } from './toggle'
 import { headerRows, spoken } from './structure'
-import { dressTable, partsAt } from './table-look'
+import { dressTable, partsAt, tableReach } from './table-look'
 import { dict } from '../dict'
 import { leastWidth, noGrid, saidFit, saidWidth, TEXT_WIDTH, tableFit, type SaidWidth } from './table-fit'
 import { columnsBefore, fileTable, goesWith, markId, PAGE_FIELD, placeOfTable, tableId, tableOf } from './spec'
@@ -218,7 +218,7 @@ export interface ConvHooks {
   /** registers a table of the body (not one in a cell or a text box); returns what names it */
   table?(el: XEl): number
   /** the widths such a table goes by instead of its grid */
-  fit?(table: number, fit: TableFit): void
+  fit?(table: number, t: Table): void
   /** comment ranges in the body: the thread root of a w:id (undefined: not a known comment) */
   comment?(num: string | undefined): string | undefined
   /** a thread's range or reference is met in the body for the first time */
@@ -1813,7 +1813,7 @@ export class Converter {
     try {
       const t = this.tableInner(el)
       if (id !== undefined) t.item = id
-      if (id !== undefined && t.fit) this.hooks.fit?.(id, t.fit)
+      if (id !== undefined && t.fit) this.hooks.fit?.(id, t)
       return t
     } finally {
       this.tableDepth--
@@ -2159,8 +2159,8 @@ export class DocxDocument {
   cmSeen = new Map<string, number>()
   /** the tables of each body item, in order: what names each (`tableId`), and its paragraphs (their ords: `from` up to `to`) */
   tables = new Map<number, { id: number; from: number; to: number }[]>()
-  /** the widths tables of the body go by instead of their grids, by what names the table */
-  tableFits = new Map<number, TableFit>()
+  /** the widths tables of the body go by instead of their grids, by what names the table, and how far it reaches past the text (see `tableReach`) */
+  tableFits = new Map<number, { fit: TableFit; reach?: readonly number[] }>()
   /** tables of the file replaced by the editor, by what names them (regenerated; '' = deleted): each in its place in its item */
   itemXml = new Map<number, string>()
   /**
@@ -2299,6 +2299,7 @@ export class DocxDocument {
       // (Word 2013 and later do not go by these)
       doc.unbalanced = !doc.modern && on(path(settings, 'compat', 'noColumnBalance'))
       doc.splitMark = !doc.modern && on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
+      doc.oldTables = !doc.modern
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2358,6 +2359,8 @@ export class DocxDocument {
   unbalanced = false
   /** the file is laid out as Word lays it out from 2013 on: the spaces of justified lines give way (w:compatSetting compatibilityMode) */
   modern = false
+  /** its tables stand as in Word 2010 and earlier, which wrote a lower compatibilityMode or none (see `DocxMeta`) */
+  oldTables = true
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2575,7 +2578,7 @@ export class DocxDocument {
         list.push({ id, from, to: from + paras.length })
         return id
       },
-      fit: (id, fit) => this.tableFits.set(id, fit),
+      fit: (id, t) => this.tableFits.set(id, { fit: t.fit!, ...(this.oldTables ? { reach: tableReach(t) } : {}) }),
       section: (sectPr, pid) => {
         if (pid !== undefined) this.sectPids.add(pid)
         if (pid !== undefined) sectHf.push({ from: pid, hf: sectExtra(sectPr).hf })
@@ -2642,6 +2645,7 @@ export class DocxDocument {
       ...(this.breakShort ? { breakShort: true } : {}),
       ...(this.unbalanced ? { unbalanced: true } : {}),
       ...(this.modern ? { modern: true } : {}),
+      ...(this.oldTables ? { oldTables: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []

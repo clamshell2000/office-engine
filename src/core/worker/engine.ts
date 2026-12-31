@@ -893,6 +893,7 @@ export class Engine {
     const pkg = doc.dirty ? new OpcPackage(await ZipArchive.open(new BlobSource(await saveDocx(doc)))) : this.need(this.pkg)
     const copy = await DocxDocument.open(pkg, doc.mainPath)
     copy.markdown = doc.markdown
+    copy.oldTables = doc.oldTables
     const all = await docxPages(await readDocx(copy), {
       fonts,
       part: async (name) => (pkg.has(name) ? new Uint8Array(await (await pkg.blob(name)).arrayBuffer()) : null),

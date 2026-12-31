@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Table } from '../src/core/docx/types'
-import { bareDocx, para } from '../test/docx-builder'
+import { bareDocx, mode, para } from '../test/docx-builder'
 import { docxBlocks, useBrowser, viewer, type Viewer } from './harness'
 
 useBrowser()
@@ -9,7 +9,7 @@ for (const part of [0.5, 1.5])
   test(`a table of ${part * 100} % of the text is that wide in the editor too, with a column dragged and in the file (#317)`, async () => {
     const body = (align: string) => `${para('before')}<w:tbl><w:tblPr>${align}<w:tblW w:w="${part * 5000}" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell('Description of item', 2500)}${cell('Amount 1234.5', 2500)}</w:tr></w:tbl>${para('after')}`
     const open = async (editable: boolean, align = '') => {
-      const b64 = Buffer.from(await (await bareDocx(body(align))).arrayBuffer()).toString('base64')
+      const b64 = Buffer.from(await (await bareDocx(body(align), { settings: mode(15) })).arrayBuffer()).toString('base64')
       const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${b64}`, name: 'case.docx', editable, onSave: true })
       await v.page.locator('.de-page td').first().waitFor()
       return v
@@ -52,6 +52,7 @@ const cell = (text: string, w: number) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:typ
 const doc = () =>
   bareDocx(
     `${para('before')}<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="100"/><w:gridCol w:w="100"/></w:tblGrid><w:tr>${cell('Description of item', 3750)}${cell('Amount 1234.5', 1250)}</w:tr></w:tbl>${para('after')}`,
+    { settings: mode(15) },
   )
 
 /** the widths of the first row's cells, as shares of the text's width */
@@ -121,7 +122,7 @@ test('a table with a grid of other widths than it and its cells say goes by what
       return [...letters].map((c) => Math.round([...document.querySelectorAll('.de-page td')].find((td) => td.textContent!.trim() === c)!.getBoundingClientRect().width * k))
     }, letters)
   const near = (got: number[], want: number[]) => got.forEach((w, i) => expect(Math.abs(w - want[i]), `${got} for ${want}`).toBeLessThan(2))
-  const v = await open(await (await bareDocx(body)).arrayBuffer())
+  const v = await open(await (await bareDocx(body, { settings: mode(15) })).arrayBuffer())
   near(await widths(v, 'ABCDEFG'), [117, 117, 78, 312, 78, 239, 239])
   near(await widths(v, 'IJ'), [114, 114])
 

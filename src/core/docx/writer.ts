@@ -27,7 +27,7 @@ import { APART, TCPR_ORDER, textFor, vMergeOf, withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
 import { columnsIn, sidesOf } from './sections'
 import { apart, columnWidths, noGrid, saidAs } from './table-fit'
-import { columnsOf, partsAt, placeCells } from './table-look'
+import { columnsOf, partsAt, placeCells, shareOf } from './table-look'
 import { columnsBefore, fileTable, goneWith, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { farFields, partFieldList, partLines, type FarField, type PartLine } from './hf-fields'
 import { FIELD_TOKEN, likeness, lineEdits, pairLines } from './hf-lines'
@@ -4020,7 +4020,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const said = { ...whole.mar, ...cond.wholeTable?.region.mar }
     const sides = (['left', 'right'] as const).filter((b) => said[b] === undefined)
     const space = sides.length ? `<${W}tblCellMar>${sides.map((b) => `<${W}${b} ${W}w="108" ${W}type="dxa"/>`).join('')}</${W}tblCellMar>` : ''
-    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${borders}${space}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
+    // (shown with the text of its cells in line with that around it, which Word 2010 and earlier do for an indent that is said)
+    const indent = doc.oldTables && !doc.styles.table(style ? 'TableGrid' : undefined).ind ? `<${W}tblInd ${W}w="0" ${W}type="dxa"/>` : ''
+    tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${indent}${borders}${space}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
     tbl.c.unshift(tblPr)
   }
   const oldGrid = kidOf(tbl, 'tblGrid')
@@ -4029,11 +4031,12 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
   const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
   // (the widths it was shown with: the grid's, or those the table and its cells say)
-  const fit = spec.item === undefined ? undefined : doc.tableFits.get(spec.item)
+  const { fit, reach } = (spec.item === undefined ? undefined : doc.tableFits.get(spec.item)) ?? {}
   const tblW = kidOf(tblPr, 'tblW')
   const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
-  const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
-  const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
+  const text = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
+  const room = text && shareOf(text, reach)
+  const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, text, reach).map((w) => w * 20)
   const now = widthOf(cols, 0, cols.length)
   const sameCols = cols.length === shown.length && cols.every((w, i) => Math.abs(w - shown[i]) <= 1)
   const sameRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && !r.made && r.cells.length === cellsOf[i].filter((tc) => !source.get(tc)?.under).length && r.cells.every((c) => c.src && !c.made))

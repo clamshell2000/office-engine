@@ -36,12 +36,12 @@ import { holdsParas, linkFrom, lookBeside, lookOver, lookTyped, markWhole, opDel
 import { takesNoRoom } from '../../core/docx/layout/place'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
-import { dressTable, isHidden, withoutHidden } from '../../core/docx/table-look'
+import { dressTable, isHidden, tableReach, withoutHidden } from '../../core/docx/table-look'
 import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks, typedList } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
-import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
+import { blankPara, CELL_PAD, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { mergeTable, tableShape } from './table-merge'
 import { added, changeSpans, deletion, goesOn, hasChanges, joinedLooks, moveVerdict, resolveBreaks, resolveMarks, resolveRanges, resolveRuns, reviewed, settledLooks, startsAs, startsPage, trackEdit, verdictOf, type Verdict } from './track'
 import { hasScopeChanges, kindVerdict, type ChangeKind, type ReviewMark, type ReviewPara, type ReviewRange, type ReviewScope, type ReviewTableMark } from '../../collab/docx-scope'
@@ -4208,6 +4208,14 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** told of pictures that could not be put in, by their formats; set by the view */
   refusedPictures: (formats: string[]) => void = () => {}
 
+  /** its tables stand as in Word 2010 and earlier (`DocxMeta.oldTables`); set by the view */
+  oldTables = false
+
+  /** the width (pt) of a table made at block `bi`: with the margins of its cells outside of the text where they stand there */
+  private tableWidth(bi: number): number {
+    return this.widthAt(bi) + (this.oldTables ? 2 * CELL_PAD : 0)
+  }
+
   /** the width (pt) for what stands in the paragraph at `pa`: the text's, in a cell what the cell gives (see `cellRoom`) */
   private roomAt(pa: string): number {
     const [bi, ri, ci] = path(pa)
@@ -4215,7 +4223,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const t = this.st.blocks[bi]
     if (ri === undefined || ci === undefined || t?.t !== 'tbl') return width
     const at = gridOf(t).cells.find((c) => c.ri === ri && c.ci === ci)
-    return at ? cellRoom(columnWidths(t, width), at.g, at.cell.colSpan, at.cell.pad) : width
+    return at ? cellRoom(this.gridded(t, bi).cols, at.g, at.cell.colSpan, at.cell.pad) : width
   }
   /** document default font (CSS) / size, shown when a run inherits them */
   defaultFont?: string
@@ -4507,7 +4515,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     while (bi >= 0 && this.st.blocks[bi]?.t === 'p' && (this.st.blocks[bi + 1] as Paragraph | undefined)?.t === 'p' && (this.st.blocks[bi + 1] as Paragraph).pid === (this.st.blocks[bi] as Paragraph).pid) bi++
     const p = this.st.blocks[bi]
     if (!sel || sel.f.pa.includes('.') || p?.t !== 'p' || p.pid === undefined) return
-    const t: Table = { ...this.puts(newTable(rowsN, colsN, this.widthAt(bi), () => this.emptyPara(p))), tid: this.nextPid++ }
+    const t: Table = { ...this.puts(newTable(rowsN, colsN, this.tableWidth(bi), () => this.emptyPara(p))), tid: this.nextPid++ }
     // (an empty paragraph gives the table its place and goes below it, as in Word. Not after another table: the two
     // would be one)
     const prev = this.st.blocks[bi - 1]
@@ -4549,7 +4557,7 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /** `t`, which stands at `bi`, with a grid, where the file's holds only placeholders */
   gridded(t: Table, bi: number): Table {
-    return t.fit ? { ...t, cols: columnWidths(t, this.widthAt(bi)), fit: undefined } : t
+    return t.fit ? { ...t, cols: columnWidths(t, this.widthAt(bi), this.oldTables ? tableReach(t) : undefined), fit: undefined } : t
   }
 
   /**
@@ -5724,7 +5732,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (lists && q.list) inList(pd, lists.of.get(q))
           return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align, q.bidi)
         })
-    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
+    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.tableWidth(bi), mk, cols)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)

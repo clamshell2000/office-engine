@@ -18,6 +18,8 @@ export interface Env {
   ulTrail?: boolean
   /** the document is laid out as from Word 2013 on (`DocxMeta.modern`): the spaces of a justified line may be made narrower for one more word */
   modern?: boolean
+  /** tables stand with the text of their first cell in line with the text around them (`DocxMeta.oldTables`) */
+  oldTables?: boolean
   /** told of text no font file serves (set in Helvetica); `lost`: characters of it that Helvetica has not either */
   missing(font: string, lost?: string[]): void
   warn(text: string): void

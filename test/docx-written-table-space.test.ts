@@ -51,7 +51,9 @@ test('a table put into a document: where its styles give a cell no space', async
     await d.settle()
     const pr = (await d.xml()).match(/<w:tblPr>.*?<\/w:tblPr>/)![0]
     expect([name, pr.match(/<w:tblCellMar>.*<\/w:tblCellMar>/)?.[0] ?? '']).toEqual([name, said])
-    expect(pr).toMatch(/<w:tblW [^>]*\/>(<w:tblBorders>.*<\/w:tblBorders>)?(<w:tblCellMar>.*<\/w:tblCellMar>)?<w:tblLook /)
+    // (in a document of Word 2010 or earlier it is in line with the text only where an indent is said: see `tableShift`)
+    expect([name, pr.includes('<w:tblInd w:w="0" w:type="dxa"/>')]).toEqual([name, !styles.includes('Normal Table')])
+    expect(pr).toMatch(/<w:tblW [^>]*\/>(<w:tblInd [^>]*\/>)?(<w:tblBorders>.*<\/w:tblBorders>)?(<w:tblCellMar>.*<\/w:tblCellMar>)?<w:tblLook /)
     d.close()
   }
 })

@@ -323,9 +323,40 @@ function settledLines(t: Table): Map<TableCell, TableCell['borders']> | undefine
 /** the side of the text a table is at; its indent (`indL`, of one with no `align`) is from that side */
 export const tableSide = (t: Table): 'left' | 'center' | 'right' => (t.align === 'center' ? 'center' : (t.align === 'right') !== !!t.bidi ? 'right' : 'left')
 
-/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px) */
-export function tableLeft(t: Table, total: number, width: number): number {
+/**
+ * How far a table reaches past the text around it in a document of Word 2010 or earlier (`DocxMeta.oldTables`), pt: at the
+ * side its rows begin by the margin of its first cell, so that the text in it is in line with that around it, and at the
+ * other, where its width is a share of the text's, by that of the last cell of the row. A table in a cell does not.
+ */
+export function tableReach(t: Table): [begin: number, end: number] {
+  const cells = t.rows[0]?.cells ?? []
+  const gap = t.look?.gap ?? 0
+  return [(cells[0]?.pad[3] ?? 0) + gap, (cells[cells.length - 1]?.pad[1] ?? 0) + gap]
+}
+
+/** the width (pt) that a table's own is a share of, where the text is `width` wide; `reach`: see `tableReach` */
+export const shareOf = (width: number, reach: readonly number[] | undefined): number => width + (reach ? reach[0] + reach[1] : 0)
+
+/**
+ * What a floating table of such a document has outside of the place it is given, left and right (pt): the margin of its
+ * first cell, and that of the table, whatever its cells say. Its indent counts there, which Word 2013 leaves alone; a
+ * right-to-left one keeps its left edge.
+ */
+export function floatReach(t: Table, reach: readonly number[]): [left: number, right: number] {
+  const right = t.look?.own.mar?.right ?? t.look?.style.wholeTable?.mar?.right ?? 5.4
+  return [t.bidi ? 0 : reach[0] - (t.indL ?? 0), right]
+}
+
+/**
+ * How far out of the text a table of such a document begins (pt). One at the side its rows begin goes out only where an
+ * indent is said, by it or by its style, if only 0: Word counts that one to the text of the first cell. With none (a file
+ * without Word's own table style) it begins at the text itself, though a share of the width still has the margins in it.
+ */
+export const tableShift = (t: Table, reach: readonly number[] | undefined): number => (!reach || (t.look?.noIndent && t.align !== 'right') ? 0 : reach[0])
+
+/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px); `reach`: see `tableReach` */
+export function tableLeft(t: Table, total: number, width: number, reach?: readonly number[]): number {
   const side = tableSide(t)
-  const indent = t.align ? 0 : (t.indL ?? 0) * (4 / 3)
+  const indent = ((t.align ? 0 : (t.indL ?? 0)) - tableShift(t, reach)) * (4 / 3)
   return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
 }

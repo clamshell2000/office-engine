@@ -6,6 +6,7 @@
  * psobot/keynote-parser); attribute-table semantics follow LibreOffice's libetonyek.
  */
 import { FIT_LEAST, OoxmlPack, Part, WML_CT, WML_NS as NS, XML_HEAD } from '../ooxml'
+import { settingsXml } from '../legacy/word'
 import { escAttr, escText } from '../raw'
 import type { IworkPackage } from './iwa'
 import { imageData, Media } from './ooxml'
@@ -739,8 +740,10 @@ export class PagesConverter {
       '<w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
       `${styles}</w:styles>`
     docPart.rel('styles', 'styles.xml')
+    docPart.rel('settings', 'settings.xml')
     const pack = new OoxmlPack('word/document.xml', `${WML_CT}.document`)
     pack.add('word/styles.xml', stylesXml, `${WML_CT}.styles+xml`)
+    pack.add('word/settings.xml', settingsXml(NS, { defaultTab: 720 }), `${WML_CT}.settings+xml`)
     if (this.numXml.length) {
       docPart.rel('numbering', 'numbering.xml')
       pack.add('word/numbering.xml', `${XML_HEAD}<w:numbering ${NS}>${this.abstractNums.join('')}${this.numXml.join('')}</w:numbering>`, `${WML_CT}.numbering+xml`)

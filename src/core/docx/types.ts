@@ -943,6 +943,8 @@ export interface TableLook {
   own: Pick<TableRegion, 'borders' | 'mar'>
   /** the room between two cells, and between a cell and the table's edge (w:tblCellSpacing), in pt: cells do not share their lines then */
   gap?: number
+  /** neither it nor its style says an indent, not even one of 0: see `tableShift` */
+  noIndent?: boolean
   /** the marks (see marks.ts) its style says something of, on or off, for the text of some part of it, when it does */
   marks?: string
   /** the document's default paragraph style, which its rows end with (see `Edges` of spacing.ts) */
@@ -1167,6 +1169,11 @@ export interface DocxMeta {
    * for one more word, and what stands at the top of a page follows its rules (`dropsSpace`, `flatEnd`)
    */
   modern?: boolean
+  /**
+   * its tables stand as in Word 2010 and earlier (compatibilityMode below 15, or none said): the text of the first cell in
+   * line with the text around the table, its margin and line outside (see `tableReach`); absent: the line is in line
+   */
+  oldTables?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */

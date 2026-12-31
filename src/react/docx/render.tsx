@@ -16,7 +16,7 @@ import { spacingTrim } from './paginate'
 import { beside, cellEdges, edgeStyle, spaceOf, type Edges } from '../../core/docx/spacing'
 import { columnWidths, fitIn } from '../../core/docx/table-fit'
 import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
-import { isHidden, shownCell, shownRows, tableFrame, tableSide } from '../../core/docx/table-look'
+import { isHidden, shownCell, shownRows, shareOf, tableFrame, tableReach, tableShift, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
 import { lineRatio } from './line-height'
@@ -57,6 +57,8 @@ export interface RenderCtx {
   editable: boolean
   /** the spaces of two paragraphs are added up (see `DocxMeta`) */
   addSpace?: boolean
+  /** tables stand with the text of their first cell in line with the text around them (see `DocxMeta`) */
+  oldTables?: boolean
   /** for paper and the web page: headings are heading elements, bookmarks are ids, links to them are followed */
   web?: boolean
   /** for the web page: the text is not on pages, and reflows (see `flow.tsx`) */
@@ -741,6 +743,8 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   const live = !!grows && !ctx.flow
   const watched = live && !!x.drawing
   const measuring = ctx.measuring ? ctx : undefined
+  // (what it holds is in the box, not in the cell the box stands in: as in the PDF)
+  const inner = useMemo(() => (ctx.cell ? { ...ctx, cell: false } : ctx), [ctx])
   useIsoLayoutEffect(() => {
     const el = host.current?.querySelector<HTMLElement>(':scope > .de-tframe')
     if (!el || !live) return
@@ -802,7 +806,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
         return (
           <span key={k} className="de-tframe" style={style}>
             {x.blocks.slice(from, at).map((b, i, all) => (
-              <BlockView key={from + i} block={b} ctx={b.t === 'tbl' && width !== undefined ? ctxIn(ctx, (f.vert ? area.height - it - ib : width - il - ir) / PX) : ctx} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
+              <BlockView key={from + i} block={b} ctx={b.t === 'tbl' && width !== undefined ? ctxIn(inner, (f.vert ? area.height - it - ib : width - il - ir) / PX) : inner} {...spaceAround(b, beside(all, i, -1), beside(all, i, 1), ctx.addSpace)} frame={frameOf(all, i)} />
             ))}
           </span>
         )
@@ -1589,12 +1593,14 @@ export function ctxIn(ctx: RenderCtx, width: number): RenderCtx {
   return own
 }
 
+/** how far `t` reaches past the text around it, where its document has that (in a page that reflows a table stays within the text) */
+const reachOf = (t: Table, ctx: RenderCtx) => (ctx.oldTables && !ctx.cell && !ctx.flow ? tableReach(t) : undefined)
 /** how wide the text is where `ctx` draws (px), where that is known */
 const widthIn = (ctx: RenderCtx) => ctx.textWidth ?? ctx.cellWidth ?? ctx.flow?.width
 /** the widths a table goes by instead of its grid, where it stands (not known how wide that is: its grid) */
 const fitHere = (t: Table, ctx: RenderCtx) => {
   const width = widthIn(ctx)
-  return width === undefined && t.fit?.grid ? undefined : fitIn(t, (width ?? 0) / PX)
+  return width === undefined && t.fit?.grid ? undefined : fitIn(t, (width ?? 0) / PX, reachOf(t, ctx))
 }
 
 /**
@@ -1606,10 +1612,11 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   // (all of it was taken out by accepting or rejecting changes: see `Editor.settle`)
   if (!t.rows.length) return null
   const fit = fitHere(t, ctx)
+  const reach = reachOf(t, ctx)
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
   const gap = t.look?.gap ?? 0
   // (shares hold no room between the cells: in points, where it is known how wide the text is)
-  const sizes = gap && fit && !ctx.flow && (fit.pt || widthIn(ctx)) ? columnWidths({ cols: t.cols, fit }, (widthIn(ctx) ?? 0) / PX) : undefined
+  const sizes = gap && fit && !ctx.flow && (fit.pt || widthIn(ctx)) ? columnWidths({ cols: t.cols, fit }, (widthIn(ctx) ?? 0) / PX, reach) : undefined
   /** a width of the columns in CSS: those of `fit` are shares of the table's */
   const css = (w: number) => (fit && !sizes ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
   const shown = sizes ?? fit?.cols ?? t.cols
@@ -1620,15 +1627,27 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     return ctx.flow && !fit && total ? `${+((own / total) * 100).toFixed(3)}%` : css(own)
   }
   const frame = tableFrame(t)
+  const share = fit?.pct && `${+(fit.pct * 100).toFixed(3)}%`
   const style: CSSProperties = {
     ...(gap ? { borderCollapse: 'separate', borderSpacing: `${gap}pt`, borderTop: frame?.t, borderRight: frame?.r, borderBottom: frame?.b, borderLeft: frame?.l } : {}),
-     width: fit?.pt ? `${fit.pt}pt` : fit?.pct ? `${+(fit.pct * 100).toFixed(3)}%` : total ? `${total}pt` : '100%' }
+     width: fit?.pt ? `${fit.pt}pt` : share ? (reach ? `calc(${share} + ${+(fit!.pct! * shareOf(0, reach)).toFixed(2)}pt)` : share) : total ? `${total}pt` : '100%' }
   const side = tableSide(t)
-  if (side === 'center') style.margin = '0 auto'
+  const first = reach && t.rows[0].cells[0]
+  const start = t.bidi ? 'r' : 'l'
+  // (half of its line is outside too. CSS has the line all inside of the table's edge; from the right the table is put by
+  // a width that has no lines in it, and the lines of cells that stand apart are all inside in Word too)
+  const line = first ? lineW(shownCell(t, first).borders[start]) : 0
+  const shift = tableShift(t, reach)
+  // (one of such cells that begins at the text has its lines inside of it)
+  const outside = first ? shift + (gap ? (shift ? line + lineW(frame?.[start]) : 0) : line / 2) * (side === 'right' ? -1 : 1) : 0
+  const begins = +((t.align ? 0 : (t.indL ?? 0)) - outside).toFixed(2)
+  // (one as wide as its margins and the text goes out on both sides: `auto` would leave its left edge at that of the text)
+  if (side === 'center' && reach) style.marginLeft = `calc((100% - ${style.width}) / 2)`
+  else if (side === 'center') style.margin = '0 auto'
   // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
-  else if (t.bidi && side === 'right') style.marginLeft = `calc(100% - ${style.width} - ${t.align ? 0 : (t.indL ?? 0)}pt)`
+  else if (side === 'right' && (t.bidi || outside)) style.marginLeft = `calc(100% - ${style.width} - ${begins}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
-  else if (t.indL && !t.align) style.marginLeft = `${t.indL}pt`
+  else if (begins) style.marginLeft = `${begins}pt`
   if (ctx.flow) {
     const indent = side !== 'center' && side !== 'right' && t.indL && !t.align ? t.indL : 0
     // (one to the left of the text is moved there with its box, see `FlowTable`: the box would cut it)
@@ -1657,7 +1676,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   const textWidthOf = (c: TableCell) => {
     if (!c.blocks.some((b) => (b.t === 'p' ? b.runs.some(wrapsText) : b.t === 'tbl' && (b.fit?.grid || b.fit?.wide)))) return undefined
     const g = gridCached(t).cells.find((x) => x.cell === c)?.g
-    return g === undefined ? undefined : (columnWidths({ cols: t.cols, fit: widthIn(ctx) === undefined && !fit?.pt ? undefined : fit }, (widthIn(ctx) ?? 0) / PX).slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
+    return g === undefined ? undefined : (columnWidths({ cols: t.cols, fit: widthIn(ctx) === undefined && !fit?.pt ? undefined : fit }, (widthIn(ctx) ?? 0) / PX, reach).slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
   }
   const cellBlocks = (c: TableCell, ri: number, ci: number, start: Cur | undefined, stop: Cur | undefined, copy: boolean) => {
     const blocks = shownIn(t.rows, ri, c)
@@ -1865,7 +1884,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   if (!handles) return table
   const off = style.marginLeft && style.marginLeft !== 'auto' ? style.marginLeft : undefined
   return (
-    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side === 'center' || (side === 'right' && !t.bidi) ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
+    <div className="de-tbl-wrap" style={{ marginLeft: off, width: style.width, direction: t.bidi ? 'rtl' : undefined, marginRight: side === 'center' ? 'auto' : undefined, ...(side !== 'left' && !off ? { marginLeft: 'auto' } : {}), ...(floated ? { margin: 0 } : {}) }}>
       {table}
       {handles}
     </div>

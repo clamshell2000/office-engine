@@ -12,7 +12,7 @@ import { BlobSource } from '../src/core/source'
 import { Engine } from '../src/core/worker/engine'
 import { ZipArchive } from '../src/core/zip'
 import { insertCol } from '../src/react/docx/tables'
-import { bareDocx, para } from './docx-builder'
+import { bareDocx, mode, para } from './docx-builder'
 import { testFont } from './font-builder'
 
 const dxa = (w: number | string) => `w:w="${w}" w:type="dxa"`
@@ -96,7 +96,7 @@ test('the pages of a PDF have these widths, in a cell and in a section of column
   const two = (a: string, b: string, more = '') => tbl([4680, 4680], [[cell('', para(a) + more), cell('', para(b))]], pct(2500))
   const body = two('A', 'B') + tbl([3000, 3000, 3000], [[cell(dxa(1500), para('C')), cell(dxa(6000), para('D')), cell(dxa(1500), para('E'))]], dxa(9000), FIXED) +
     tbl([9360], [[cell('', two('F', 'G') + para(''))]], dxa(9360)) + '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:pPr></w:p>' + two('H', 'I') + para('end')
-  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Test Em" w:hAnsi="Test Em"/><w:sz w:val="20"/>', sectPr: '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/>' }))))
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { settings: mode(15), rPrDefault: '<w:rFonts w:ascii="Test Em" w:hAnsi="Test Em"/><w:sz w:val="20"/>', sectPr: '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/>' }))))
   const pages = await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Test Em', src: testFont({ family: 'Test Em', advance: 1000, space: 500 }) }]), part: async () => null, onWarning: () => {} })
   const at = new Map<string, number>()
   const walk = (items: DrawItem[]) => items.forEach((x) => (x.t === 'group' ? walk(x.items) : x.t === 'text' && at.set(x.text, x.x * 0.75)))
@@ -106,15 +106,15 @@ test('the pages of a PDF have these widths, in a cell and in a section of column
 })
 
 describe('a change of such a table', () => {
-  async function saved(xml: string, change: (t: Table) => Table, width = 468) {
-    const { engine, table } = await open(await bareDocx(xml + para('end')))
+  async function saved(xml: string, change: (t: Table) => Table, width = 468, settings = mode(15), reach?: number[]) {
+    const { engine, table } = await open(await bareDocx(xml + para('end'), { settings }))
     // (as the editor starts a change: see `tableAt`)
-    const t = change({ ...table, cols: columnWidths(table, width), fit: undefined, tid: 9_100_001 })
+    const t = change({ ...table, cols: columnWidths(table, width, reach), fit: undefined, tid: 9_100_001 })
     await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
     const blob = (await engine.call('save', [])) as Blob
     const out = await (await ZipArchive.open(new BlobSource(blob))).text('word/document.xml')
     const all = (tag: string) => [...out.matchAll(new RegExp(`<w:${tag} w:w="([^"]*)"(?: w:type="(\\w+)")?`, 'g'))].map((m) => (m[2] ? `${m[1]} ${m[2]}` : m[1]))
-    return { tblW: all('tblW'), grid: all('gridCol'), tcW: all('tcW'), shown: columnWidths((await open(blob)).table, width) }
+    return { tblW: all('tblW'), grid: all('gridCol'), tcW: all('tcW'), shown: columnWidths((await open(blob)).table, width, reach) }
   }
   const shade = (t: Table): Table => ({ ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, shd: '#ff0000', set: { ...c.set, shd: true } })) })) as Table['rows'] })
 
@@ -132,6 +132,12 @@ describe('a change of such a table', () => {
     expect(await saved(tbl([3000, 3000], [[cell(dxa(1500)), cell(dxa(4500))]], dxa(6000), FIXED), drag(75, 100))).toMatchObject({ tblW: ['3500 dxa'], tcW: ['1500 dxa', '2000 dxa'], shown: [75, 100] })
     // (one that leaves it to Word goes on leaving it)
     expect(await saved(tbl([4680, 4680], half, 'w:w="0" w:type="auto"'), drag(100, 200))).toMatchObject({ tblW: ['0 auto'], shown: [100, 200] })
+  })
+
+  test('in a document of Word 2010 or earlier: a share is one of the text with the margins of the cells', async () => {
+    const old = (xml: string, change: (t: Table) => Table) => saved(xml, change, 468, mode(14), [5.4, 5.4])
+    expect(await old(tbl([4680, 4680], half, pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], grid: ['4680', '4680'], tcW: [], shown: [119.7, 119.7] })
+    expect(await old(tbl([4680, 4680], half, pct(2500)), (t) => ({ ...t, cols: [100, 259.1] }))).toMatchObject({ tblW: ['3750 pct'], shown: [100, 259.1] })
   })
 
   test('of one column says the widths of the others too, where the cells had another measure', async () => {

@@ -528,8 +528,10 @@
  *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
  *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
  *   the upload itself)
+ * - 166: a Pages, text, Markdown, HTML or mail file opened as a document says the compatibility mode of Word 2013 in its
+ *   settings, which are in the fingerprint (each copy converts the upload itself)
  */
-export const OPS_REV = 165
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

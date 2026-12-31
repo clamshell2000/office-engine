@@ -287,6 +287,12 @@ export interface ResolvedParaStyle {
   numPr?: NumPr
 }
 
+/** whether the properties of a table say how far it is indented, 0 too (`auto` is none, whatever the style says); undefined: nothing of it */
+const indentSaid = (tblPr: XEl | undefined): boolean | undefined => {
+  const ind = kid(tblPr, 'tblInd')
+  return ind && (ind.a.type ?? 'dxa') === 'dxa'
+}
+
 /** what a table style says of one part of a table (w:tblStylePr): of its text and its cells */
 export interface CondFormat {
   ps: ParaStyle
@@ -301,6 +307,8 @@ export interface ResolvedTableStyle {
   whole: TableRegion
   /** see `TableLook.gap` */
   gap?: number
+  /** an indent is said (w:tblInd in points; one of 0 too) */
+  ind?: boolean
   /** rows and columns in a band */
   band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
@@ -634,6 +642,8 @@ export class StyleSheet {
     if (r) return r
     // `cond` is keyed by a type the file names
     r = { ps: {}, rs: {}, whole: {}, band: [undefined, undefined], cond: dict({}) }
+    // (a name no style has stands for the default one)
+    if (id && id !== this.defaultTable && !this.defs.has(id)) r.ind = this.table(undefined).ind
     for (const d of this.chain(key)) {
       r.ps = mergePs(r.ps, readPPr(kid(d.el, 'pPr')).ps)
       r.rs = merge(r.rs, readRPr(kid(d.el, 'rPr'), this.theme))
@@ -642,6 +652,8 @@ export class StyleSheet {
       const borders = lines(kid(tblPr, 'tblBorders'))
       const mar = kid(tblPr, 'tblCellMar')
       r.gap = cellGap(tblPr) ?? r.gap
+      // (Word has a style of its own by this name, whatever the file says of it, and that one says 0)
+      r.ind = d.name.toLowerCase() === 'normal table' || (indentSaid(tblPr) ?? r.ind)
       r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
       r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
@@ -671,6 +683,7 @@ export class StyleSheet {
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
     const gap = cellGap(tblPr) ?? ts.gap
+    const ind = indentSaid(tblPr) ?? ts.ind
     const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksSaid(rs).split(' ')))].filter(Boolean)
     return {
       style,
@@ -678,6 +691,7 @@ export class StyleSheet {
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
+      ...(ind ? {} : { noIndent: true }),
       ...(marks.length ? { marks: marks.join(' ') } : {}),
       ...(this.defaultPara ? { plain: this.defaultPara } : {}),
     }
