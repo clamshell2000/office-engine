@@ -533,6 +533,10 @@ function inPre(el: LElement | undefined): boolean {
   return false
 }
 
+/** an element of nothing but white space, as in `one <b> </b>two`: it would show were the space before it taken out */
+const onlySpace = (el: LElement): boolean =>
+  FORMATS.has(el.tagName) && el.childNodes.length > 0 && el.childNodes.every((k) => (k.nodeType === 3 ? /^[ \t\r\n\f]+$/.test(k.textContent ?? '') : onlySpace(k as LElement)))
+
 /** the leaves of a paragraph of the file */
 function leavesOf(file: File, f: FilePara): Leaf[] {
   const { src, from } = file
@@ -637,7 +641,7 @@ function leavesOf(file: File, f: FilePara): Leaf[] {
         run = undefined
       }
       if (run) out.push({ t: run.t === 'ref' || run.t === 'img' ? '\uFFFC' : '\n', s: child.from, e: child.to, chain })
-      else if (!shown.has(child)) zero(child.from, child.to, chain)
+      else if (!shown.has(child) && !onlySpace(child)) zero(child.from, child.to, chain)
       else {
         const inner = [...chain, child]
         walk(child, inner, child.inner, child.innerEnd)
