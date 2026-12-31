@@ -743,16 +743,20 @@ function followed(runs: Run[], addresses: Addresses, table: Constructs): Run[] {
     // (a link the user made is as made, whatever the file has at the same address)
     const had = g.mark ? addresses.get(g.mark.split('~', 1)[0]) : undefined
     if (!had || had.href !== g.href) continue
-    // (what stood against it in the file still does: what is typed beyond that is not against the address)
-    if (had.text === g.text && (had.left ? g.left.endsWith(had.left) : !g.left) && (had.right ? g.right.startsWith(had.right) : !g.right)) {
+    // what stands against it now that did not in the file
+    const before = had.left ? !g.left.endsWith(had.left) : !!g.left
+    const after = had.right ? !g.right.startsWith(had.right) : !!g.right
+    // (what goes on as an address does, `/docs`, `?a=b`, `.html`, makes a longer one of it; any other text is text)
+    if (had.text === g.text && !(after && /^[/?#&=_~%+*@$.:-]/.test(g.right))) {
       if (had.angle) for (let k = g.from; k < g.to; k++) to.set(k, { href: g.href, angle: true })
       continue
     }
     if (!ofAddress(g.text, had.text)) continue
     for (let k = g.from; k < g.to; k++) to.set(k, {})
-    if (!had.angle) continue
+    // (bare, right behind a word, it would be read as text)
+    if (!had.angle && !before) continue
     // (punctuation around it is the sentence's)
-    let a = g.from - g.left.length
+    let a = before ? g.from : g.from - g.left.length
     let b = g.to + g.right.length
     for (let k = a; k < b; k++) to.set(k, {})
     while (a < b && /[("'[{]/.test(text[a])) a++
@@ -1370,8 +1374,16 @@ const picturesOf = ({ units }: SourceUnits): Map<number, Picture> => {
 
 const runsOfUnit = (u: Unit): Run[] => (u.k === 'text' ? u.runs : u.k === 'table' ? u.rows.flat(2) : [])
 
-/** the addresses a unit links to, an address written bare too */
-const links = (u: Unit): string[] => runsOfUnit(u).flatMap((r) => (r.href ? [r.href] : []))
+/** the addresses a unit links to, an address written bare too, and how many links each has (runs side by side are one) */
+function links(u: Unit): Map<string, number> {
+  const out = new Map<string, number>()
+  let last: string | undefined
+  for (const { href } of runsOfUnit(u)) {
+    if (href && href !== last) out.set(href, (out.get(href) ?? 0) + 1)
+    last = href
+  }
+  return out
+}
 
 const KINDS = ['l', 'p'] as const
 
@@ -1410,8 +1422,8 @@ const size = (r: Run) => (r.math || r.pic !== undefined ? 1 : r.t.length)
  */
 function reads(want: Unit, have: Unit, written: Constructs, table: Constructs): boolean {
   if (!same(want, have)) return false
-  const there = new Set(links(have))
-  if (!links(want).every((l) => there.has(l)) || !titled(want, table, have, written)) return false
+  const there = links(have)
+  if ([...links(want)].some(([href, n]) => (there.get(href) ?? 0) < n) || !titled(want, table, have, written)) return false
   // (a tag, a picture, a footnote stands where it stood, not only among the same words)
   const places = new Set(placesOf(resolve(have, written).unit))
   return placesOf(resolve(want, table).unit).every((p) => places.has(p))
