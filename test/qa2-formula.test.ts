@@ -238,7 +238,7 @@ describe('P1-016: COUNTIF / SUMIF with numbers stored as text', () => {
 
 describe('P1-017: GCD / LCM with text and empty cells', () => {
   const p = provider({ S: { A1: 5, A2: 'abc', A3: '6', A4: 12 } })
-  test('text is #VALUE!, an empty cell is 0', () => {
+  test('text is #VALUE!, an empty cell is left out', () => {
     expect(err(run('GCD(A1,A2)', p))).toBe('#VALUE!')
     expect(err(run('LCM(A1,A2)', p))).toBe('#VALUE!')
     expect(err(run('GCD(A1:A4)', p))).toBe('#VALUE!')

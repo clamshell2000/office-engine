@@ -131,6 +131,17 @@ describe('looking up', () => {
     await o.set(0, 'A4', '5')
     expect(await o.shown(0, 0, 3)).toBe('10')
   })
+
+  test('LOOKUP of a list written in the formula follows the cell it reads past its results; many in each other are no work (#1707)', async () => {
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1, 10], [2, 20], [3, 30], [4, 40]]) }] }))
+    await o.set(0, 'D1', '=LOOKUP(3,{1;2;3},B1:B2)')
+    let nested = 'B1:B2'
+    for (let i = 0; i < 40; i++) nested = `LOOKUP(3,A1:A4,${nested})`
+    await o.set(0, 'D2', `=${nested}`)
+    expect(await o.shown(0, 0, 3)).toBe('30')
+    await o.set(0, 'B3', '31')
+    expect(await o.shown(0, 0, 3)).toBe('31')
+  })
 })
 
 test('SUMIF and AVERAGEIF with a short range of sums follow the cells they add up past it', async () => {
@@ -153,7 +164,7 @@ test('capital and small letters are as many as there were (#1706)', () => {
 
 test('texts and first cells (#1707)', () => {
   all('goods', [
-    ['SUBSTITUTE("aaaa","aa","b",2)', 'aba'], ['SUBSTITUTE("aaaa","aa","b")', 'bb'], ['SUBSTITUTE("abab","ab","x",2)', 'abx'], ['SEARCH("","")', '#VALUE!'], ['SEARCH("","a")', '1'], ['LEN(REPT("a",32767)&"b")', '32767'],
-    ['BAHTTEXT(1000001)', 'หนึ่งล้านเอ็ดบาทถ้วน'], ['BAHTTEXT(1)', 'หนึ่งบาทถ้วน'], ['BAHTTEXT(11)', 'สิบเอ็ดบาทถ้วน'], ['T(A1:A3)', 'Pen'], ['N(B1:B3)', '1'], ['N(A1:A3)', '0'],
+    ['SUBSTITUTE("aaaa","aa","b",2)', 'aba'], ['SUBSTITUTE("aaaa","aa","b")', 'bb'], ['SUBSTITUTE("abab","ab","x",2)', 'abx'], ['SUBSTITUTE("aaaa","aa","b",{3,1,4,2})', 'aab baa aaaa aba'], ['SEARCH("","")', '#VALUE!'], ['SEARCH("","a")', '1'], ['LEN(REPT("a",32767)&"b")', '32767'],
+    ['BAHTTEXT(1000001)', 'หนึ่งล้านเอ็ดบาทถ้วน'], ['BAHTTEXT(1)', 'หนึ่งบาทถ้วน'], ['BAHTTEXT(11)', 'สิบเอ็ดบาทถ้วน'], ['T(A1:A3)', 'Pen'], ['DECIMAL(1/0,"a")', '#DIV/0!'], ['N(B1:B3)', '1'], ['N(A1:A3)', '0'],
   ])
 })

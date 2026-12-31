@@ -54,6 +54,21 @@ function cased(s: string, change: (s: string) => string): string {
 const upper = (s: string) => cased(s, (x) => x.toUpperCase())
 const lower = (s: string) => cased(s, (x) => x.toLowerCase())
 
+/** where a text was looked for last, and the places found so far: an array of numbers (`SUBSTITUTE(A1,"a","b",SEQUENCE(99))`) asks for one after the other */
+let places = { s: '', from: '', at: [] as number[] }
+
+/** where the `nth` place of `from` in `s` begins, -1 if there is none. They may overlap: the second "aa" of "aaaa" begins at the second letter (#1707) */
+function nthPlace(s: string, from: string, nth: number): number {
+  if (places.s !== s || places.from !== from) places = { s, from, at: [] }
+  const { at } = places
+  while (at.length < nth) {
+    const i = s.indexOf(from, at.length ? at[at.length - 1] + 1 : 0)
+    if (i < 0) return -1
+    at.push(i)
+  }
+  return at[nth - 1]
+}
+
 export const TEXT: Record<string, FnDef> = {
   CONCATENATE: S(1, INF, (a) => a.map(str).join('')),
   CONCAT: A(1, INF, (a, ev) => {
@@ -106,12 +121,8 @@ export const TEXT: Record<string, FnDef> = {
     if (a.length < 4) return s.split(from).join(to)
     const nth = whole(a[3])
     if (nth < 1) throw ERR.VALUE
-    let idx = -1
-    for (let k = 0; k < nth; k++) {
-      // (they may overlap: the second "aa" of "aaaa" begins at the second letter, #1707)
-      idx = s.indexOf(from, idx + 1)
-      if (idx < 0) return s
-    }
+    const idx = nthPlace(s, from, nth)
+    if (idx < 0) return s
     return s.slice(0, idx) + to + s.slice(idx + from.length)
   }),
   REPLACE: S(4, 4, ([t, st, n, nw]) => {

@@ -597,11 +597,12 @@ export class Calc {
    * Every cell and range the formula at (sheet, key) reads: those it names, and those the defined names, tables and
    * structured references it uses stand for. `volatile` is set when one of them is computed at every change.
    */
-  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; ordered: boolean } = { refs: [], volatile: false, ordered: false }, depth = 0) {
+  private refs(a: Ast, sheet: number, key: number, acc: { refs: (CellRef | RangeRef)[]; volatile: boolean; ordered: boolean } = { refs: [], volatile: false, ordered: false }, depth = 0, past = true) {
     if (isVolatile(a)) acc.volatile = true
     if (readsSheetOrder(a)) acc.ordered = true
     for (const ref of references(a)) acc.refs.push(ref)
-    for (const call of readsOn(a)) {
+    // (`past`: with the cells read past a range of results; not where only the size of what is named is asked for)
+    for (const call of past ? readsOn(a) : []) {
       const more = this.readOn(call, sheet, key, depth)
       if (more) acc.refs.push(more)
     }
@@ -618,7 +619,7 @@ export class Calc {
       }
       if (ofAnotherBook(n.sheet)) continue
       const def = this.defined(n.name, n.sheet !== undefined ? this.sheetIndex(n.sheet, sheet) : sheet, key)
-      if (def) this.refs(def, sheet, key, acc, depth + 1)
+      if (def) this.refs(def, sheet, key, acc, depth + 1, past)
       else if (!n.call) {
         const tb = this.table(n.name, sheet, r, c)
         if (tb) acc.refs.push({ sheet: tb.sheet, r0: tb.r0 + tb.headers, c0: tb.c0, r1: Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), c1: tb.c1 })
@@ -630,13 +631,12 @@ export class Calc {
   /** the cells a function reads whose range of results is shorter than the one it searches (see `readsOn`); none: it is not */
   private readOn({ name, searched, results }: ReturnType<typeof readsOn>[number], sheet: number, key: number, depth: number): RangeRef | undefined {
     if (depth > 8) return undefined
-    const span = (x: Ast) => this.refs(x, sheet, key, undefined, depth + 1).refs.map((r) => ('r' in r ? { sheet: r.sheet, r0: r.r, c0: r.c, r1: r.r, c1: r.c } : r))
+    const span = (x: Ast) => this.refs(x, sheet, key, undefined, depth + 1, false).refs.map((r) => ('r' in r ? { sheet: r.sheet, r0: r.r, c0: r.c, r1: r.r, c1: r.c } : r))
     const to = span(results)
     if (to.length !== 1) return undefined
     const [{ r0, c0, r1, c1 }] = to
     // (a list made of a range, 1/(A1:A9="x"), is as long as that)
-    let h = 1
-    let w = 1
+    let [h, w] = searched.type === 'array' ? [searched.rows.length, searched.rows[0].length] : [1, 1]
     for (const r of span(searched)) [h, w] = [Math.max(h, r.r1 - r.r0 + 1), Math.max(w, r.c1 - r.c0 + 1)]
     if (name === 'LOOKUP') {
       const down = r1 > r0 || (c1 === c0 && h > 1)

@@ -291,8 +291,8 @@ export const MATH: Record<string, FnDef> = {
     return n.toString(radix).toUpperCase().padStart(len, '0')
   }),
   DECIMAL: S(2, 2, ([t, r]) => {
-    const radix = Math.trunc(num(r))
     let text = str(t).trim().toUpperCase()
+    const radix = Math.trunc(num(r))
     // (`0x1F`, `x1F` and `1Fh`, as programs write such a number, #1682; an H is no digit of it)
     if (radix === 16) text = text.replace(/^0?X/, '').replace(/H$/, '')
     if (radix < 2 || radix > 36 || text.length > 255) throw ERR.NUM

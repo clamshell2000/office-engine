@@ -859,7 +859,6 @@ describe('discrete distributions', () => {
       ['WEIBULL(1,0,2,TRUE)', '#NUM!'],
       ['WEIBULL.DIST(1,2,0,FALSE)', '#NUM!'],
       ['WEIBULL.DIST(0,0.5,2,FALSE)', '#NUM!'],
-
       ['PERMUT(-1,2)', '#NUM!'],
       ['PERMUT(3,-1)', '#NUM!'],
       ['PERMUT(3,4)', '#NUM!'],

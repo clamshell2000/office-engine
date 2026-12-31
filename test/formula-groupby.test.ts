@@ -102,6 +102,11 @@ describe('PIVOTBY', () => {
     expect(seen('PIVOTBY(A1:A8,,C1:C8,HSTACK(COUNT,SUM),,0)')).toEqual(['- COUNT SUM', 'Region Sales Sales', 'North 3 80', 'South 2 70', 'West 2 130'])
   })
 
+  test('thousands of fields: a group keeps what it has more than the one it is in', () => {
+    expect(one('SUM(TAKE(GROUPBY(SEQUENCE(40,4000),SEQUENCE(40),SUM),,-1))')).toBe('1640')
+    expect(one('SUM(TAKE(PIVOTBY(SEQUENCE(40),SEQUENCE(40,2000),SEQUENCE(40),SUM),-1,-1))')).toBe('820')
+  })
+
   test('texts are joined in the order of the data, in a total over columns too', () => {
     expect(seen('PIVOTBY(A2:A8,B2:B8,C2:C8,LAMBDA(x,TEXTJOIN(",",TRUE,x)))')).toEqual(['- 2024 2025 Total', 'North 10,30 40 10,30,40', 'South 50 20 20,50', 'West 70 60 60,70', 'Total 10,30,50,70 20,40,60 10,20,30,40,50,60,70'])
   })

@@ -1,5 +1,5 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
-import { A, INF, L, ofRanges, type Ev, type FnDef } from './fn'
+import { A, guard, INF, L, nums, ofRanges, total as sum, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, whole, type Val } from './values'
 
@@ -479,7 +479,10 @@ const aggregate = (f: LambdaV, ev: Ev, vals: ArrayV, all: () => ArrayV): Value =
 
 /** a row or a column of the result: the rows of the data with the fields `key` in common, all of them at first (no key) */
 interface Group {
-  key: Value[]
+  /** how many of the fields its rows have in common: the first ones */
+  at: number
+  /** what they have in the last of those (the ones before it are those of the groups it is in: one key each would grow with their square) */
+  last: Value
   rows: number[]
   /** the group it is a part of */
   of?: Group
@@ -487,20 +490,36 @@ interface Group {
   parts?: Group[]
 }
 
-/** the groups of `rows` by the fields, each in those of the fields before it */
-function tree(fields: Grid, n: number, rows: number[], key: Value[] = [], of?: Group): Group {
-  const g: Group = { key, rows, of }
-  if (key.length === n) return g
-  const seen = new Map<string, number[]>()
-  for (const i of rows) {
-    // (an empty cell and an empty text are one group)
-    const k = rowKey([fields[i][key.length]], 's')
-    const same = seen.get(k)
-    if (same) same.push(i)
-    else seen.set(k, [i])
+/** the first fields of the rows of a group */
+function keyOf(g: Group): Value[] {
+  const key: Value[] = new Array<Value>(g.at)
+  for (let x: Group | undefined = g; x?.at; x = x.of) key[x.at - 1] = x.last
+  return key
+}
+
+/** the groups of `rows` by the fields, each in those of the fields before it (one level at a time: there may be thousands) */
+function tree(fields: Grid, n: number, rows: number[]): Group {
+  const all: Group = { at: 0, last: null, rows }
+  for (let level = [all], at = 0; at < n; at++) {
+    const next: Group[] = []
+    for (const g of level) {
+      if (g.rows.length === 1) g.parts = [{ at: at + 1, last: fields[g.rows[0]][at], rows: g.rows, of: g }]
+      else {
+        const seen = new Map<string, number[]>()
+        for (const i of g.rows) {
+          // (an empty cell and an empty text are one group)
+          const k = rowKey([fields[i][at]], 's')
+          const same = seen.get(k)
+          if (same) same.push(i)
+          else seen.set(k, [i])
+        }
+        g.parts = [...seen.values()].map((part) => ({ at: at + 1, last: fields[part[0]][at], rows: part.length === g.rows.length ? g.rows : part, of: g }))
+      }
+      for (const p of g.parts) next.push(p)
+    }
+    level = next
   }
-  g.parts = [...seen.values()].map((part) => tree(fields, n, part, [...key, fields[part[0]][key.length]], g))
-  return g
+  return all
 }
 
 /**
@@ -508,24 +527,35 @@ function tree(fields: Grid, n: number, rows: number[], key: Value[] = [], of?: G
  * one of a group: its total), negative for descending; what they leave open goes by the field. So the groups of the first
  * field stay together, in the order of their totals, and the ones inside each are ordered in it (#1583).
  */
-function arrange(g: Group, spec: number[], n: number, value: (g: Group, k: number) => Value) {
+function arrange(all: Group, spec: number[], n: number, value: (g: Group, k: number) => Value) {
+  for (let level = [all]; level.length; level = level.flatMap((g) => g.parts ?? [])) for (const g of level) if (g.parts && g.parts.length > 1) arrangeParts(g, spec, n, value)
+}
+
+function arrangeParts(g: Group, spec: number[], n: number, value: (g: Group, k: number) => Value) {
   if (!g.parts) return
-  const at = g.key.length
+  const { at } = g
   const keys = spec.filter((s) => Math.abs(s) === at + 1 || Math.abs(s) > n)
   const found = new Map<Group, Value[]>()
-  if (keys.length) for (const p of g.parts) found.set(p, keys.map((s) => (Math.abs(s) > n ? value(p, Math.abs(s) - n - 1) : p.key[at])))
+  if (keys.length) for (const p of g.parts) found.set(p, keys.map((s) => (Math.abs(s) > n ? value(p, Math.abs(s) - n - 1) : p.last)))
   g.parts.sort((x, y) => {
     for (let i = 0; i < keys.length; i++) {
       const c = order(found.get(x)![i], found.get(y)![i], Math.sign(keys[i]))
       if (c) return c
     }
-    return order(x.key[at], y.key[at])
+    return order(x.last, y.last)
   })
-  for (const p of g.parts) arrange(p, spec, n, value)
 }
 
 /** the last groups of a tree, for all of the fields */
-const leaves = (g: Group): Group[] => (g.parts ? g.parts.flatMap(leaves) : [g])
+function leaves(of: Group): Group[] {
+  const out: Group[] = []
+  const left = [of]
+  for (let g = left.pop(); g; g = left.pop()) {
+    if (!g.parts) out.push(g)
+    else for (let i = g.parts.length - 1; i >= 0; i--) left.push(g.parts[i])
+  }
+  return out
+}
 
 /** numbers of `sort_order`; one past the fields and the values is #VALUE! */
 function sortSpec(a: Val[], i: number, ev: Ev, most: number): number[] {
@@ -547,11 +577,13 @@ function shown(all: Group, depth: number, n: number): Group[] {
   if (levels > Math.max(1, n)) throw ERR.VALUE
   const out: Group[] = []
   const walk = (g: Group) => {
-    const total = !!g.parts && g.key.length < levels
-    if (total && depth < 0) out.push(g)
-    if (!g.parts) out.push(g)
-    else for (const p of g.parts) walk(p)
-    if (total && depth > 0) out.push(g)
+    if (g.at >= levels || !g.parts) {
+      for (const p of leaves(g)) out.push(p)
+      return
+    }
+    if (depth < 0) out.push(g)
+    for (const p of g.parts) walk(p)
+    if (depth > 0) out.push(g)
   }
   walk(all)
   return out
@@ -559,7 +591,7 @@ function shown(all: Group, depth: number, n: number): Group[] {
 
 /** what stands in the `n` cells for the fields of a line: its fields, and the word for the total of all */
 const named = (g: Group, depth: number, n: number): Value[] =>
-  g.key.length || !n ? [...g.key, ...new Array<Value>(n - g.key.length).fill('')] : [Math.abs(depth) > 1 ? 'Grand Total' : 'Total', ...new Array<Value>(n - 1).fill('')]
+  g.at || !n ? [...keyOf(g), ...new Array<Value>(n - g.at).fill('')] : [Math.abs(depth) > 1 ? 'Grand Total' : 'Total', ...new Array<Value>(n - 1).fill('')]
 
 /** the fields or the values of an argument: their names (made up where the data have none), and the rows */
 interface Part {
@@ -643,7 +675,16 @@ function pivot(a: Val[], ev: Ev, ask: Asked): Val {
     if (!got) read.set(of, (got = []))
     return (got[v] ??= new ArrayV(of.map((i) => [vs.body[i][v]]), true))
   }
-  const total = (g: Group, k: number) => aggregate(fs[beside[k].f].f, ev, column(beside[k].v, g.rows), () => column(beside[k].v, kept))
+  // (a share is of a sum: that is added up once, not for each cell)
+  const sums = new WeakMap<ArrayV, ArrayV>()
+  const compareWith = (f: LambdaV, v: number, of: number[]): ArrayV => {
+    const all = column(v, of)
+    if (f.name !== 'PERCENTOF') return all
+    let one = sums.get(all)
+    if (!one) sums.set(all, (one = new ArrayV([[guard(() => sum(nums([all], ev)))]], true)))
+    return one
+  }
+  const total = (g: Group, k: number) => aggregate(fs[beside[k].f].f, ev, column(beside[k].v, g.rows), () => compareWith(fs[beside[k].f].f, beside[k].v, kept))
 
   const rows = tree(rf.body, rf.n, kept)
   const cols = tree(cf.body, cf.n, kept)
@@ -651,14 +692,15 @@ function pivot(a: Val[], ev: Ev, ask: Asked): Val {
   if (ask.table) {
     if (Math.abs(rowDepth) > 1) throw ERR.VALUE
     const flat = leaves(rows)
-    const by = new Map(flat.map((g) => [g, rowSort.map((s) => (Math.abs(s) > rf.n ? total(g, Math.abs(s) - rf.n - 1) : g.key[Math.abs(s) - 1]))]))
+    const keys = new Map(flat.map((g) => [g, keyOf(g)]))
+    const by = new Map(flat.map((g) => [g, rowSort.map((s) => (Math.abs(s) > rf.n ? total(g, Math.abs(s) - rf.n - 1) : keys.get(g)![Math.abs(s) - 1]))]))
     flat.sort((x, y) => {
       for (let i = 0; i < rowSort.length; i++) {
         const c = order(by.get(x)![i], by.get(y)![i], Math.sign(rowSort[i]))
         if (c) return c
       }
       for (let i = 0; i < rf.n; i++) {
-        const c = order(x.key[i], y.key[i])
+        const c = order(keys.get(x)![i], keys.get(y)![i])
         if (c) return c
       }
       return 0
@@ -679,7 +721,8 @@ function pivot(a: Val[], ev: Ev, ask: Asked): Val {
       const w = colLines.length * beside.length
       res.push([...blanks(left), ...cf.names.slice(0, w), ...blanks(Math.max(0, w - cf.n))])
     }
-    for (let k = 0; k < cf.n; k++) res.push([...blanks(left), ...across((g) => named(g, colDepth, cf.n)[k] ?? '')])
+    const names = new Map(colLines.map((g) => [g, named(g, colDepth, cf.n)]))
+    for (let k = 0; k < cf.n; k++) res.push([...blanks(left), ...across((g) => names.get(g)![k] ?? '')])
   }
   if (along === 'row') res.push([...blanks(left), ...across((_, k) => fs[beside[k].f].label)])
   if (show) res.push([...rf.names, ...blanks(left - rf.n), ...across((_, k) => vs.names[beside[k].v])])
@@ -736,7 +779,8 @@ function pivot(a: Val[], ev: Ev, ask: Asked): Val {
           const of = hit(g)
           if (!of.length) return ''
           const { f, v } = beside[k]
-          return aggregate(fs[along === 'column' ? b : f].f, ev, column(v, of), () => column(v, compared(g)))
+          const work = fs[along === 'column' ? b : f].f
+          return aggregate(work, ev, column(v, of), () => compareWith(work, v, compared(g)))
         }),
       ])
   }
