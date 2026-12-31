@@ -502,13 +502,13 @@ function probFn(a: Val[], ev: Ev): number {
   return r
 }
 
-/** Google Sheets: z · s / √n for the confidence level, s the sample standard deviation */
+/** Google Sheets: t · s / √n for the confidence level, s the sample standard deviation, t with n - 1 degrees of freedom */
 function marginOfError(a: Val[], ev: Ev): number {
   const xs = nums([a[0]], ev)
   const conf = num(ev.scalar(a[1]))
   if (conf <= 0 || conf >= 1) throw ERR.NUM
   if (xs.length < 2) throw ERR.DIV0
-  return (-normInv((1 - conf) / 2) * Math.sqrt(svar(xs, mean(xs)))) / Math.sqrt(xs.length)
+  return (tInv2(1 - conf, xs.length - 1) * Math.sqrt(svar(xs, mean(xs)))) / Math.sqrt(xs.length)
 }
 
 /** the bounds A and B of the beta functions: 0 and 1 when omitted */

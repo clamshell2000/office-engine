@@ -973,12 +973,17 @@ describe('very large parameters', () => {
 // ---------------------------------------------------------------- Google Sheets
 
 describe('MARGINOFERROR', () => {
-  test('z · s / √n', () => {
+  test('t · s / √n (#1571)', () => {
+    // the list of the report, and what Google Sheets gives for it
+    rel('MARGINOFERROR({100;250.5;300;-40;0;175;410},0.95)', 150.5070685, 1e-9)
     // R1:R4 = 4, 8, 6, 9: mean 6.75, sample sd √(14.75/3)
     const sd = Math.sqrt(14.75 / 3)
-    rel('MARGINOFERROR(R1:R4,0.95)', (ev('NORM.S.INV(0.975)') as number) * sd / 2, 1e-12)
-    // it is CONFIDENCE.NORM for the sample sd
-    rel('MARGINOFERROR(R1:R4,0.9)', ev(`CONFIDENCE.NORM(0.1,${sd},4)`) as number, 1e-12)
+    rel('MARGINOFERROR(R1:R4,0.95)', (ev('T.INV.2T(0.05,3)') as number) * sd / 2, 1e-12)
+    // "is equal to CONFIDENCE.T(1 - confidence, STDEV(range), COUNT(range))" (Google's help)
+    rel('MARGINOFERROR(R1:R4,0.9)', ev(`CONFIDENCE.T(0.1,${sd},4)`) as number, 1e-12)
+    // two values, and values that are all the same
+    rel('MARGINOFERROR({1,3},0.5)', 1, 1e-12)
+    expect(ev('MARGINOFERROR({5,5,5},0.95)')).toBe(0)
     // text and blanks are skipped
     expect(ev('MARGINOFERROR(Q1:Q4,0.95)')).toBe(ev('MARGINOFERROR({1,2,3},0.95)'))
   })
