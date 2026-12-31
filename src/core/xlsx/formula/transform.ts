@@ -32,7 +32,12 @@ function rewrite(text: string, map: (t: Token) => string | undefined): string {
 
 const refError = (t: Token & { t: 'ref' }) => (t.ref.sheet === undefined ? '' : `${t.sheetText ?? quoteSheet(t.ref.sheet)}!`) + '#REF!'
 
-function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number): string {
+/** row / column `at` of a sheet, one past an end of it counted on from the other end */
+const roundRow = (at: number) => (at + MAX_ROW + 1) % (MAX_ROW + 1)
+const roundCol = (at: number) => (at + MAX_COL + 1) % (MAX_COL + 1)
+
+/** `round`: what would leave the sheet goes round to its other end */
+function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number, round = false): string {
   const a: RefAddr = { ...t.ref }
   if (a.kind !== 'cols') {
     if (!a.ar0) a.r0 += dr
@@ -42,6 +47,7 @@ function translateRef(t: Token & { t: 'ref' }, dr: number, dc: number): string {
     if (!a.ac0) a.c0 += dc
     if (!a.ac1) a.c1 += dc
   }
+  if (round && t.ref.r1 <= MAX_ROW) [a.r0, a.c0, a.r1, a.c1] = [roundRow(a.r0), roundCol(a.c0), roundRow(a.r1), roundCol(a.c1)]
   // (a reference past Excel's last row, to a row of a large text file, may move on past it)
   if (!refInBounds(a, t.ref.r1 > MAX_ROW ? MAX_REF_ROW : MAX_ROW)) return refError(t)
   return fmtRef(normalizeRef(a), t.sheetText)
@@ -54,12 +60,22 @@ export function translateFormula(text: string, dr: number, dc: number): string {
 }
 
 /**
+ * The formula of a rule (conditional format, validation) as the cell (dr, dc) on from the one it is written for reads
+ * it. What would leave the sheet goes round to its other end, as in Excel: "greater than the cell above" of `A1:A10`
+ * is `A1>A1048576`, which `A2` reads as `A2>A1`.
+ */
+export function translateRule(text: string, dr: number, dc: number): string {
+  if (!dr && !dc) return text
+  return rewrite(text, (t) => (t.t === 'ref' ? translateRef(t, dr, dc, true) : undefined))
+}
+
+/**
  * A formula written for the cell at row `r`, column `c` as a defined name says it, for cell A1: what is above it or
  * left of it goes round the edge of the sheet (see `movedBy`).
  */
 export function nameFrom(text: string, r: number, c: number): string {
-  const row = (at: number, fixed: boolean) => (fixed ? at : (at - r + MAX_ROW + 1) % (MAX_ROW + 1))
-  const col = (at: number, fixed: boolean) => (fixed ? at : (at - c + MAX_COL + 1) % (MAX_COL + 1))
+  const row = (at: number, fixed: boolean) => (fixed ? at : roundRow(at - r))
+  const col = (at: number, fixed: boolean) => (fixed ? at : roundCol(at - c))
   return rewrite(text, (t) => {
     if (t.t !== 'ref') return undefined
     const a = t.ref
@@ -69,9 +85,9 @@ export function nameFrom(text: string, r: number, c: number): string {
 
 /**
  * `translateFormula` of one text by many offsets (the cells of a shared formula): the text is read once.
- * Unlexable text is returned unchanged, as there.
+ * Unlexable text is returned unchanged, as there. `round`: `translateRule`, for the cells of a rule.
  */
-export function translator(text: string): (dr: number, dc: number) => string {
+export function translator(text: string, round = false): (dr: number, dc: number) => string {
   const lead = text.startsWith('=') ? '=' : ''
   const src = text.slice(lead.length)
   let refs: (Token & { t: 'ref' })[]
@@ -91,7 +107,7 @@ export function translator(text: string): (dr: number, dc: number) => string {
   return (dr, dc) => {
     if (!dr && !dc) return text
     let out = lead
-    for (let i = 0; i < refs.length; i++) out += between[i] + translateRef(refs[i], dr, dc)
+    for (let i = 0; i < refs.length; i++) out += between[i] + translateRef(refs[i], dr, dc, round)
     return out + tail
   }
 }
@@ -287,6 +303,10 @@ export interface Sweep {
 
 const NO_SWEEP: Sweep = { r0: 0, c0: 0, r1: 0, c1: 0 }
 
+/** the rows (columns) `lo` to `hi` the cells of a rule read: of those that go on from the other end past `last`, the longer part */
+const moreOf = (sweep: Sweep | undefined, last: number, [lo, hi]: [number, number]): [number, number] =>
+  !sweep || hi <= last ? [lo, hi] : hi - last > last - lo + 1 ? [0, hi - last - 1] : [lo, last]
+
 /** the references a formula names */
 export function refsIn(text: string): RefAddr[] {
   const out: RefAddr[] = []
@@ -306,6 +326,7 @@ export function refsIn(text: string): RefAddr[] {
  * `sweep`: for the formula of a rule (conditional format, validation), which is written for one cell and read by
  * others: how far those are from it. A reference stands for every cell it reads for one of them (a `$` part does not
  * sweep), and follows only when all of those are in the block.
+ * What some of them read past the end of the sheet is at its other end (`translateRule`): the side more of them read counts.
  * A range whose whole first or last row (column) is in the block takes that end along (see `stretched`).
  */
 export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = home, keep = false, sweep?: Sweep, only?: (a: RefAddr) => boolean): string {
@@ -315,8 +336,8 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
     const sheet = a.sheet ?? was
     const s = sweep ?? NO_SWEEP
     // the first and last row (column) read, by any of the cells the formula is read for
-    const rows = [Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)), Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1))]
-    const cols = [Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)), Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1))]
+    const rows = moreOf(sweep, MAX_ROW, [Math.min(a.r0 + (a.ar0 ? 0 : s.r0), a.r1 + (a.ar1 ? 0 : s.r0)), Math.max(a.r0 + (a.ar0 ? 0 : s.r1), a.r1 + (a.ar1 ? 0 : s.r1))])
+    const cols = moreOf(sweep, MAX_COL, [Math.min(a.c0 + (a.ac0 ? 0 : s.c0), a.c1 + (a.ac1 ? 0 : s.c0)), Math.max(a.c0 + (a.ac0 ? 0 : s.c1), a.c1 + (a.ac1 ? 0 : s.c1))])
     const here = sameSheet(sheet, op.from)
     // (whole columns / rows are in a block that reaches from the first row / column to the last)
     const inside =
@@ -337,6 +358,7 @@ export function moveRefsInFormula(text: string, op: MoveOp, home: string, was = 
       c0: a.c0 + (by.c0 ? goes(a.ac0, op.dc) : 0),
       c1: a.c1 + (by.c1 ? goes(a.ac1, op.dc) : 0),
     }
+    if (sweep && a.r1 <= MAX_ROW) [b.r0, b.c0, b.r1, b.c1] = [roundRow(b.r0), roundCol(b.c0), roundRow(b.r1), roundCol(b.c1)]
     // (whole columns have no row to move, whole rows no column)
     if (a.kind === 'cols') [b.r0, b.r1] = [a.r0, a.r1]
     if (a.kind === 'rows') [b.c0, b.c1] = [a.c0, a.c1]

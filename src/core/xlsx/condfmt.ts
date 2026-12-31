@@ -64,10 +64,7 @@ export function readDxf(el: XEl, col: ColorOf): Dxf {
   return out
 }
 
-/**
- * A formula of a rule: written for the first cell of the rule's origin (`originOf`), and read relative to it by the others.
- * (A reference that would leave the sheet is #REF! here; Excel goes round to the other end of it.)
- */
+/** A formula of a rule: written for the corner of the rule's cells (`originOf`), and read relative to it by each of them (`translateRule`). */
 class Formula {
   private shift: (dr: number, dc: number) => string
   private asts = new Map<string, Ast | null>()
@@ -76,7 +73,7 @@ class Formula {
 
   constructor(private text: string) {
     this.ast = parseFormula(text, undefined, ANY_NAME)
-    this.shift = translator(text)
+    this.shift = translator(text, true)
   }
 
   /** gives the same for every column of a row: what it gives for one empty cell is what it gives for those beside it */
