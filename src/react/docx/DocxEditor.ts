@@ -1338,13 +1338,19 @@ export class DocxEditor implements RichHost<Paragraph> {
         const [a, b] = [inIt.indexOf(true), inIt.lastIndexOf(true)]
         return (a > 0 || !from) && (b < list.length - 1 || toEnd)
       }
-      const goes = list.slice(0, -1).map((_, i) => lone || chains[i] === chains[i + 1] || apartOf(chains[i].split(' '), chains[i + 1].split(' ')).flat().every((id) => !id || whole(id)))
-      this.together(() => list.forEach((pa, i) => this.strikeText(pa, mark, i ? 0 : from, i === list.length - 1 ? to : Infinity, i < list.length - 1 && goes[i])))
+      const pids = list.map((pa) => this.para(pa)!.pid)
+      // (the parts of a paragraph that a page break cuts have one mark, behind the last of them)
+      const goes = list.slice(0, -1).map((_, i) => pids[i] !== pids[i + 1] && (lone || chains[i] === chains[i + 1] || apartOf(chains[i].split(' '), chains[i + 1].split(' ')).flat().every((id) => !id || whole(id))))
+      this.together(() => list.forEach((pa, i) => this.strikeText(pa, mark, i ? 0 : from, i === list.length - 1 ? to : Infinity, i < list.length - 1 && goes[i], i > 0)))
     } else {
       const all = list.flatMap((pa) => this.para(pa)!.runs as RRun[])
-      const kept = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
+      const stays = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
+      // (the marks of a field that is cut stay in its paragraph, where the rest of it is: one with its marks in two
+      // paragraphs is read as text that cannot be edited)
+      const own = new Set(toEnd ? [] : (last.runs as RRun[]))
+      const [kept, below] = [stays.filter((r) => !own.has(r)), stays.filter((r) => own.has(r))]
       let head: Paragraph | undefined = this.withRuns(first, normalize([...splitRuns(first.runs as RRun[], from)[0], ...kept]))
-      let tail: Paragraph | undefined = this.withRuns(last, splitRuns(last.runs as RRun[], to)[1])
+      let tail: Paragraph | undefined = this.withRuns(last, normalize([...below, ...splitRuns(last.runs as RRun[], to)[1]]))
       if (!from && !kept.length && !first.br) head = undefined
       if (toEnd) tail = undefined
       // (all of it: one empty line is left, outside the controls where it can be)
@@ -1732,17 +1738,16 @@ export class DocxEditor implements RichHost<Paragraph> {
     const list = c.list
     const pids: number[] = []
     next.forEach((p) => p.pid !== undefined && !pids.includes(p.pid) && pids.push(p.pid))
-    const specs = pids.map((pid) => {
-      const idx = c.at + next.findIndex((p) => p.pid === pid)
-      return this.specOf(list, this.partsOf(list, pid, idx), idx)
-    })
+    const places = pids.map((pid) => c.at + next.findIndex((p) => p.pid === pid))
     const remove: number[] = []
     for (const b of before) {
       if (b.pid === undefined || pids.includes(b.pid) || remove.includes(b.pid)) continue
       const still = list.findIndex((x) => x.t === 'p' && (x as Paragraph).pid === b.pid)
-      if (still >= 0) specs.push(this.specOf(list, this.partsOf(list, b.pid, still), still))
-      else remove.push(b.pid)
+      if (still < 0) remove.push(b.pid)
+      else if (!places.includes(still)) places.push(still)
     }
+    // (in the order they stand in, which is the one they are written in)
+    const specs = places.sort((a, b) => a - b).map((k) => this.specOf(list, this.partsOf(list, (list[k] as Paragraph).pid!, k), k))
     const anchor = before[0].pid!
     // (a comment range whose text left these paragraphs is marked anew where its text is when the document is saved)
     this.sendParas(anchor, specs, remove, structural)
@@ -5413,9 +5418,17 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the one a pasted heading gets, if the document has it */
   private headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
 
-  /** the paragraph with the alignment the pasted text has in its page (a Markdown file has none to give) */
-  private aligned(p: Paragraph, align: PastedPara['align']): Paragraph {
-    if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left')) || this.client.info?.imported === 'markdown') return p
+  /** the paragraph running the way the pasted text does in its page, and aligned as that is (a Markdown file has none of it to give) */
+  private aligned(p: Paragraph, align: PastedPara['align'], bidi?: boolean): Paragraph {
+    if (this.client.info?.imported === 'markdown') return p
+    if (bidi !== undefined && bidi !== !!p.ps.bidi) {
+      p = { ...p, pd: { ...p.pd, bidi }, ps: { ...p.ps, bidi } }
+      // (at a side of the page, text that runs the other way begins at the other one. A side is said again also where it is
+      // the one it was: a file says it as the start or the end of the line, which change sides)
+      if (p.ps.align === 'left' || p.ps.align === 'right') align ??= bidi ? 'right' : 'left'
+      if (align) return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
+    }
+    if (!align || align === (p.ps.align ?? (p.ps.bidi ? 'right' : 'left'))) return p
     return { ...p, pd: { ...p.pd, align }, ps: { ...p.ps, align } }
   }
 
@@ -5461,15 +5474,16 @@ export class DocxEditor implements RichHost<Paragraph> {
       // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
       // (what our own copy says of it is said below)
+      const bidi = same(i) || p.bidi === !!((!i && at) || base).ps.bidi ? undefined : p.bidi
       const align = own || same(i) ? undefined : p.align
       const says = !!style || !!p.list || !!own || under !== undefined
-      if (!i && !says && !align && !(listed && listOf(at))) return undefined
+      if (!i && !says && !align && bidi === undefined && !(listed && listOf(at))) return undefined
       // (an empty line that ends what is pasted over paragraphs selected whole is the paragraph after them: nothing is
       // made of it, or it would stand there as one more)
       if (i === last && !p.runs.length && !p.list && !this.headingOf(p) && under === undefined && typedOver(this, sel).next !== undefined) return undefined
       return (q: Paragraph) => {
         if (i) q = { ...onGround(q, base, listed), caret: q.runs.length || style ? undefined : lookOnly(near) }
-        q = this.aligned(q, align)
+        q = this.aligned(q, align, bidi)
         const pd: ParaDirty = style ? restyled(q, style) : { ...q.pd }
         // (a heading after a heading is not the second half of it: its style says whether it starts a page)
         if (style && i > 0) pd.pageBreak = null
@@ -5480,7 +5494,7 @@ export class DocxEditor implements RichHost<Paragraph> {
         } else if (under !== undefined || (listed && listOf(q))) pd.list = 'none'
         if (lists && pd.list) inList(pd, p.list === 'number' ? (lists.of.get(p) ?? lists.was) : undefined)
         // (an indent is at the start of its paragraph: in one of the other direction it would change sides)
-        const indL = under ?? (own?.indL !== undefined && !p.list && !!own.rtl === !!base.ps.bidi ? own.indL : undefined)
+        const indL = under ?? (own?.indL !== undefined && !p.list && !!own.rtl === !!(bidi ?? base.ps.bidi) ? own.indL : undefined)
         if (indL !== undefined) pd.indL = indL
         if (own) pd.align = own.align ?? null
         // (the mark at the end of the last one is that of the paragraph pasted into; that of a heading and an item, whose
@@ -5552,13 +5566,14 @@ export class DocxEditor implements RichHost<Paragraph> {
         .filter((q) => !q.table)
         .map((q) => {
           const e = mk()
-          if (!kept) return { ...e, runs: q.runs, edited: true }
+          // (which way the text of a cell runs an HTML file says)
+          if (!kept) return this.aligned({ ...e, runs: q.runs, edited: true }, undefined, q.bidi)
           const h = this.headingOf(q)
           const pd: ParaDirty = h ? { ...e.pd, style: h, list: undefined, mark: { bare: true } } : { ...e.pd }
           if (q.list) Object.assign(pd, { list: q.list, ...(q.level ? { ilvl: Math.min(8, q.level) } : {}) })
           if (!h) markedLike(pd, ground.near)
           if (lists && q.list) inList(pd, lists.of.get(q))
-          return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align)
+          return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align, q.bidi)
         })
     const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
@@ -6907,7 +6922,13 @@ export class DocxEditor implements RichHost<Paragraph> {
       const list = this.allParas()
       const [from, to] = [list.findIndex((x) => x.pa === s.pa), list.findIndex((x) => x.pa === e.pa)]
       if (from < 0 || to < from) return 0
-      return this.reviewMany(accept, list.slice(from, to + 1), (pa) => [pa === s.pa ? s.o : 0, pa === e.pa ? e.o : Infinity], (pa) => pa !== e.pa, verdict, ctx)
+      // (with every part of the paragraphs at the two ends, as below)
+      let [first, last] = [from, to]
+      while (list[first - 1]?.p.pid === list[from].p.pid) first--
+      while (list[last + 1]?.p.pid === list[to].p.pid) last++
+      const inside = new Set(list.slice(from, to + 1).map((x) => x.pa))
+      const range = (pa: string): [number, number] | undefined => (inside.has(pa) ? [pa === s.pa ? s.o : 0, pa === e.pa ? e.o : Infinity] : undefined)
+      return this.reviewMany(accept, list.slice(first, last + 1), range, (pa) => pa !== e.pa, verdict, ctx, (pa) => pa !== s.pa || this.onBreak(s, e))
     }
     // the caret at the start of a part stands on the page break before it, when that is a change: on that alone
     if (s.pa === e.pa && s.o === 0 && e.o === 0 && this.breakAt(s.pa)) {
@@ -6933,7 +6954,8 @@ export class DocxEditor implements RichHost<Paragraph> {
       return i >= 0 && !!this.para(pa)!.end && (onMark ? i === 0 : i < pas.length - 1)
     })
     const gone = whole.map((pa) => this.goesWhole(pa))
-    const breaks = new Set(pas.slice(1).map((pa) => this.para(pa)!.br))
+    const cut = this.onBreak(s, e) ? pas : pas.slice(1)
+    const breaks = new Set(cut.map((pa) => this.para(pa)!.br))
     const resolved = whole.map((pa) => {
       const p = this.para(pa)!
       const i = pas.indexOf(pa)
@@ -6958,23 +6980,33 @@ export class DocxEditor implements RichHost<Paragraph> {
     })
     // (the page breaks inside the selection)
     const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(whole), verdict), accept, (p) => breaks.has(p.br), verdict)
-    done += marks.filter((m, i) => m && verdict(this.para(whole[i])!.end!) !== this.para(whole[i])!.end).length + pas.slice(1).filter((pa) => reviewed(this.para(pa)!, verdict).br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
+    done += marks.filter((m, i) => m && verdict(this.para(whole[i])!.end!) !== this.para(whole[i])!.end).length + cut.filter((pa) => reviewed(this.para(pa)!, verdict).br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
     if (!done) return 0
     this.putReviewed(whole, next, s, label)
     return done
   }
 
   /**
-   * Accepts or rejects in `chosen` (in document order): the changes of the text in `range` of each paragraph, the change
-   * of its mark where `marked`. One undo step.
+   * Whether what is selected begins with a page break that is a change: with the line that holds nothing but the break
+   * and the paragraph mark after it, as *Insert page break* makes them. The two are decided together.
+   */
+  private onBreak(s: Pos, e: Pos): boolean {
+    return s.pa !== e.pa && !this.para(s.pa)!.runs.length && this.breakAt(s.pa)
+  }
+
+  /**
+   * Accepts or rejects in `chosen` (in document order, with every part of each paragraph a page break cuts): the changes
+   * of the text in `range` of each paragraph (undefined: it stays what it was), the change of its mark where `marked`,
+   * that of the page break before it where `cut`. One undo step.
    */
   private reviewMany(
     accept: boolean,
     chosen: { pa: string; p: Paragraph }[],
-    range: (pa: string) => [number, number],
+    range: (pa: string) => [number, number] | undefined,
     marked: (pa: string) => boolean,
     verdict: Verdict,
     ctx?: ReturnType<DocxEditor['makeScopeCtx']>,
+    cut: (pa: string) => boolean = () => true,
   ): number {
     const label = accept ? 'accept' : 'reject'
     const inOrder = (ranges: readonly ReviewRange[]) => [...ranges].sort((x, y) => x.a - y.a)
@@ -7057,10 +7089,12 @@ export class DocxEditor implements RichHost<Paragraph> {
             }
             return { ...p, runs: nextRuns, edited: true }
           }
-          const [a, b] = range(pa)
+          const at = range(pa)
+          if (!at) return p
+          const [a, b] = at
           const end = Math.min(b, plen(p.runs as RRun[]))
           const o = reviewed(p, verdict)
-          found += changeSpans(reviewed({ ...p, runs: sliceRunsOf(p, a, end) }, verdict)).filter((x) => !x.brk && !x.mark).length + (o.end && marked(pa) ? 1 : 0) + (o.br?.tc ? 1 : 0)
+          found += changeSpans(reviewed({ ...p, runs: sliceRunsOf(p, a, end) }, verdict)).filter((x) => !x.brk && !x.mark).length + (o.end && marked(pa) ? 1 : 0) + (o.br?.tc && cut(pa) ? 1 : 0)
           return { ...p, runs: resolveRuns(p.runs, a, end, accept, verdict), edited: true }
         })
         if (!found) continue
@@ -7078,10 +7112,11 @@ export class DocxEditor implements RichHost<Paragraph> {
               return m ? ctx.scopedV(verdict, m.k)(tc) : tc
             }
           : verdict
+        const breaks = new Set(g.filter(({ pa }) => range(pa) && cut(pa)).map((x) => x.p.br))
         const next = resolveBreaks(
           resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), (i) => gone[i], this.mayGo(pas, verdict, ctx), endV),
           accept,
-          undefined,
+          (p) => breaks.has(p.br),
           brV,
         )
         this.putReviewed(pas, next, { pa: pas[0], o: 0 }, label)

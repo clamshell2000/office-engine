@@ -50,7 +50,7 @@ import { HeaderFooterDialog } from './HeaderFooterDialog'
 import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
-import { docxBodyHtml, docxToHtml, docxToMarkdown, docxToText, pictureData } from '../file/text'
+import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
 import { BlockView, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
@@ -1706,7 +1706,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           read.blocks.catch(() => openedAs.current === read && (openedAs.current = null))
         }
         const opened = await openedAs.current!.blocks.catch(() => undefined)
-        const { text, lost } = await saveMarkdownFile(base, blocks, (t) => docxBodyHtml([t], images, 'file'), images, opened, reopen)
+        const { text, lost } = await saveMarkdownFile(base, blocks, fileTable(images), images, opened, reopen)
         if (lost.length) {
           // (the first few by name, so the toast stays readable)
           const said = lost.slice(0, 3).map((l) => str.docx.markdownLossAt(str.docx.markdownLoss[l.what], l.at))
@@ -1718,7 +1718,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
       if (format === 'html' && base !== undefined) {
         // (the file written is opened again: nothing the document holds is left out of it without a word)
         const reopen = (text: string) => client.call('text.reread', text, 'a.html') as Promise<Block[]>
-        const { text, lost } = await saveHtml(base, blocks, (t) => docxBodyHtml([t], images, 'file'), images, reopen)
+        const { text, lost } = await saveHtml(base, blocks, fileTable(images), images, reopen)
         if (lost.length) setToast(str.docx.htmlLost(lost.slice(0, 3).join('; ') + (lost.length > 3 ? '; +' + (lost.length - 3) : '')))
         return text
       }

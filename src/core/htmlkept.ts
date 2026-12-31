@@ -16,7 +16,7 @@ const CONTROLS = new Set(['FORM', 'FIELDSET', 'SELECT', 'INPUT', 'TEXTAREA', 'BU
 /** elements that are how text looks, when their attributes say only that */
 const LOOKS = new Set(['B', 'STRONG', 'I', 'EM', 'U', 'INS', 'S', 'STRIKE', 'DEL', 'SUP', 'SUB', 'SPAN', 'FONT', 'CODE', 'KBD'])
 /** what an edit changes */
-const EDITED = new Set(['style', 'align', 'colspan', 'rowspan', 'start', 'value', 'href', 'color', 'face'])
+const EDITED = new Set(['style', 'align', 'dir', 'colspan', 'rowspan', 'start', 'value', 'href', 'color', 'face'])
 
 const ATTR = /([^\s"'<>/=]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/g
 

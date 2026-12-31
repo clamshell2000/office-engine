@@ -6175,7 +6175,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
   }, [])
 
-  useEffect(() => {
+  // (with the page: the button may be let go before an effect that waits for the paint has seen what a collaborator changed)
+  useLayoutEffect(() => {
     if (!resizing) return
     const axis = resizing.axis === 'col' ? colAxis : rowAxis
     // The sizes were read anew, a collaborator put in a column say: it stays as wide as it was dragged, unless it was

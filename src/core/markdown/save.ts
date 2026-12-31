@@ -13,11 +13,11 @@
  */
 import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
-import type { Block, Inline, Table } from '../docx/types'
+import type { Block, Inline } from '../docx/types'
 import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, ownLine, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
 import { htmlBlockLines } from './blocks'
 import { rulesApart, saysNothing, type RuleNumbers } from './rules'
-import { mergeSource } from '../plainmerge'
+import { mergeSource, type MadeTable } from '../plainmerge'
 import { paragraphOrder, type ImportPara } from '../convert'
 import { htmlBlock } from './htmlblock'
 import { grantedBits } from './inlinehtml'
@@ -1711,7 +1711,7 @@ const alike = (blocks: Block[]): string =>
  * were edited as an HTML file is (see plainmerge.ts). One none of whose paragraphs is left is gone. `opened`: the blocks
  * each opened as, by the number of its first paragraph; one that is still that is its source.
  */
-function htmlUnits(blocks_: Block[], units: SourceUnit[], images: Map<string, string>, table: (t: Table) => string, found: Set<number>, opened?: Map<number, Block[]>): (Block | { html: DocUnit })[] {
+function htmlUnits(blocks_: Block[], units: SourceUnit[], images: Map<string, string>, table: MadeTable, found: Set<number>, opened?: Map<number, Block[]>): (Block | { html: DocUnit })[] {
   const of = new Map<number, SourceUnit>()
   for (const u of units) if (u.k === 'html') for (let k = 0; k < u.paras; k++) of.set(u.pid + k, u)
   if (!of.size) return blocks_
@@ -1732,12 +1732,12 @@ function htmlUnits(blocks_: Block[], units: SourceUnit[], images: Map<string, st
     const o = owner[i]
     if (o?.k === 'html' && b.t === 'p' && b.from !== undefined && of.get(b.from) !== o && !b.ps.bBottom && rules.has(b.pid!)) owner[i] = undefined
   })
-  // (a paragraph made inside one: Enter between its paragraphs, at the end of an aligned one, or on a rule)
+  // (a paragraph made inside one: Enter between its paragraphs, at the end of an aligned one or one that runs right to left, or on a rule)
   blocks.forEach((b, i) => {
     if (owner[i] || b.t !== 'p' || b.pid === undefined || b.from === undefined || byPid.has(b.pid)) return
     const o = of.get(b.from)
     const before = blocks[i - 1]
-    if (o && owner[i - 1] === o && (owner[i + 1] === o || (b.ps.align && b.ps.align !== 'left') || (before.t === 'p' && !before.runs.length) || (b.ps.bBottom && rules.has(b.from)))) owner[i] = o
+    if (o && owner[i - 1] === o && (owner[i + 1] === o || (b.ps.align && b.ps.align !== 'left') || b.ps.bidi || (before.t === 'p' && !before.runs.length) || (b.ps.bBottom && rules.has(b.from)))) owner[i] = o
   })
   const out: (Block | { html: DocUnit })[] = []
   const done = new Set<SourceUnit>()
@@ -1824,13 +1824,13 @@ function asInFile(u: DocUnit, o: SourceUnit): DocUnit {
  * without it, that is told by reading the file's text and the document's as the same or not, and where the two readings
  * differ by a detail the paragraph is written anew though nobody edited it.
  */
-export function saveMarkdown(source: string, blocks: Block[], images: Map<string, string> = new Map(), table: (t: Table) => string = () => '', opened?: Block[]): Saved {
+export function saveMarkdown(source: string, blocks: Block[], images: Map<string, string> = new Map(), table: MadeTable = () => '', opened?: Block[]): Saved {
   const held = heldText(source)
   const saved = savedText(held.text, blocks, images, table, opened)
   return { ...saved, text: held.file(saved.text) }
 }
 
-function savedText(source: string, blocks: Block[], images: Map<string, string>, table_: (t: Table) => string, opened?: Block[]): Saved {
+function savedText(source: string, blocks: Block[], images: Map<string, string>, table_: MadeTable, opened?: Block[]): Saved {
   const read = unitsOfSource(source)
   const parts = source.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? []
   const eols = parts.map((l) => /(\r\n|\r|\n)$/.exec(l)?.[0] ?? '')

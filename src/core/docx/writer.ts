@@ -1041,6 +1041,7 @@ async function applyParaDirty(doc: DocxDocument, pPr: RNode, pd: ParaDirty, W: s
   const val = W + 'val'
   const put = (l: string, node: RNode | undefined) => setOrdered(pPr, node, l, PPR_ORDER)
   if (pd.style !== undefined) put('pStyle', pd.style && pd.style !== doc.styles.defaultPara ? el(W + 'pStyle', { [val]: pd.style }) : undefined)
+  if (typeof pd.bidi === 'boolean') put('bidi', el(W + 'bidi', pd.bidi ? {} : { [val]: '0' }))
   // (the side of the page that was asked for)
   if (pd.align !== undefined) put('jc', pd.align ? jcEl(W, mirrored(pd.align, rightToLeft(doc, pPr))) : undefined)
   putSpacing(doc, pPr, W, pd, readStyle(pPr) ?? doc.styles.defaultPara, pd.lineRule === 'exact' || pd.lineRule === 'atLeast' ? pd.lineRule : 'auto')
