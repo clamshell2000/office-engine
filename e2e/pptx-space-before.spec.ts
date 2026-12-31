@@ -194,3 +194,21 @@ test('the space after the last paragraph is left out, and both ends count where 
   expect(xml.match(/<a:spcAft><a:spcPts val="3000"\/>/g)).toHaveLength(6)
   expect(v.errors).toEqual([])
 })
+
+test('columns: space after a paragraph takes no room at the end of a column', async () => {
+  // (three lines of 24 px and two spaces of 20 are higher than the box: the columns are as high as they have to be)
+  const v = await open(box(10, 40, 100, 0, ['a1', 'a2', 'a3', 'a4', 'a5'], '', ' numCol="2"', 15) + box(11, 400, 100, 0, ['a1', 'a2', 'a3', 'a4', 'a5'], '', ' numCol="2" anchor="b"', 15))
+  for (const edit of [false, true]) {
+    if (edit) {
+      await v.page.locator('.de-slide-frame [data-top="10"]').getByText('a1').click()
+      await v.page.locator('.de-txt-edit, .de-txt [contenteditable]').first().waitFor()
+    }
+    for (const id of [10, 11]) {
+      const at = await words(v, id)
+      expect(Object.keys(at).filter((w) => at[w].x > at.a1.x + 50)).toEqual(['a4', 'a5'])
+      expect(Math.abs(at.a4.y - at.a1.y)).toBeLessThan(2)
+      expect(Math.abs(at.a3.y - at.a1.y - 88)).toBeLessThan(2)
+    }
+  }
+  expect(v.errors).toEqual([])
+})

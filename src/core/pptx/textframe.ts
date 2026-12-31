@@ -94,6 +94,15 @@ export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number, t: Pick<TextBody
 /** the same below paragraph `i` of `t`, the last one */
 export const spaceBelow = (p: Pick<TPara, 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>): number => (i < t.paras.length - 1 || t.edgeSpace ? p.spcAft : 0)
 
+/**
+ * Both, as a browser is told them. In columns (`cols`) all the space between two paragraphs is above the second, as a
+ * margin, which is left out at the top of a column: what is below the last paragraph of a column would have to fit in it.
+ */
+export function paraSpace(p: Pick<TPara, 'spcBef' | 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>, cols: boolean): [above: number, below: number] {
+  const [above, below] = [spaceAbove(p, i, t), spaceBelow(p, i, t)]
+  return cols ? [above + (i ? t.paras[i - 1].spcAft : 0), i < t.paras.length - 1 ? 0 : below] : [above, below]
+}
+
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p
