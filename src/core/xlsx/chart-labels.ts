@@ -185,7 +185,13 @@ export function oneColor(m: ChartModel, labels: readonly { label: PointLabel; pl
  * Draws a point's label at its place, moved where the file moved it (a chart of `size` px), with a line back to the
  * place it left where the chart shows such lines.
  */
-export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: LabelPlace, size: { w: number; h: number }) {
+export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: LabelPlace, size: { w: number; h: number; whole?: boolean }) {
+  // (`whole`: moved back into the chart where it would reach over its left or right edge)
+  if (size.whole && !label.settings.move) {
+    const half = labelSize(label).w / 2
+    const mid = place.x + (place.anchor === 'start' ? half : place.anchor === 'end' ? -half : 0)
+    place = { ...place, x: place.x + Math.min(Math.max(mid, half + 2), size.w - half - 2) - mid }
+  }
   const { move, leader } = label.settings
   let { x, y } = place
   if (move) {

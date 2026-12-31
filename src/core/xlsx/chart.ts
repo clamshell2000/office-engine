@@ -295,6 +295,9 @@ export interface ChartAxis {
   crossAx: string
   crosses: 'autoZero' | 'min' | 'max'
   crossesAt?: number
+  /** a value axis that crosses the categories at their middle, not between two (*On tick marks*): the first and the last
+   *  one stand at the ends of the plot */
+  onTicks?: boolean
 }
 
 /** fractions of the chart's size */
@@ -1311,6 +1314,7 @@ function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {
     crossAx: val(kid(el, 'crossAx'), '')!,
     crosses: crosses === 'min' || crosses === 'max' ? crosses : 'autoZero',
     crossesAt: num(val(kid(el, 'crossesAt'))),
+    ...(val(kid(el, 'crossBetween')) === 'midCat' ? { onTicks: true } : {}),
   }
 }
 

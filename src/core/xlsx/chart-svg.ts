@@ -823,6 +823,13 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // serials (forecasting in base units), one on a text axis over the categories counted 1, 2, 3
   const period = byDate ? { days: 1, months: 365.25 / 12, years: 365.25 }[unit] : 1
   const position = (k: number) => (byDate ? (dates![k] ?? null) : bandOf(k) - before + 1)
+  // where the middle of band `i` is, in parts of the axis from its start: on tick marks the first and the last one are at
+  // its ends. A group of a value axis of its own stands as that one says. The values under the plot have columns of one
+  // width each, with the point over its middle.
+  const onTicks = (g: ChartGroup | undefined) => units > 1 && (!m.table || horizontal || groups.some(xValued)) && !!g && !!axis(g.axIds[1])?.onTicks
+  const share = (i: number, ticks: boolean) => (ticks ? i / (units - 1) : (i + 0.5) / units)
+  // (the labels go with the group whose category axis is drawn)
+  const labelTicks = onTicks(catGroups.find((g) => g.axIds[0] === catAxis?.id) ?? catGroups[0])
   // the band (and the part of one) at which such an x is drawn: a date at its unit's, as the points are
   const bandAt = (x: number) => before + (byDate ? unitsAt(x, known[0], unit, m.date1904) - u0 : x - 1)
   const derived = new Map<ChartGroup, Derived>()
@@ -1036,6 +1043,16 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
   }
   for (const p of [pp, sp]) if (p && shows(p)) ends(p, horizontal)
+  // on tick marks so do those of the first and the last category
+  if (showCats && labelTicks && !angle) {
+    // (a name beside the plot has as many lines as are drawn below, where they fit its bar)
+    const lines = (c: string) => wrap([c.slice(0, 1000)], catW - 6, catT.size, catT.bold).length
+    const half = (c: string | undefined) => (horizontal ? (Math.max(1, Math.min(lines(c ?? ''), Math.floor(area.h / (units - 1) / catLh))) * catLh) / 2 : (wrapped ? Math.min(catTextW, room) : textWidth((c ?? '').slice(0, 1000), catT.size, catT.bold)) / 2)
+    for (const [e, c] of flipEnds(horizontal, catReverse, cats)) {
+      const need = half(c) - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
+      if (need > 0) hang[e].push({ t: need, d: 0 })
+    }
+  }
   if (xPlan && shows(xPlan)) ends(xPlan, true)
 
   if (fixed && measure) {
@@ -1044,7 +1061,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       cats.forEach((c, k) => {
         const i = bandOf(k)
         const t = Math.min(turnedMax, textWidth(c.slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
-        hang[angle < 0 ? 'left' : 'right'].push({ t, d: ((catReverse === angle < 0 ? units - 1 - i : i) + 0.5) / units })
+        hang[angle < 0 ? 'left' : 'right'].push({ t, d: share(catReverse === angle < 0 ? units - 1 - i : i, labelTicks) })
       })
     for (const { text: t, edge: e } of titles)
       for (const side of e === 'top' || e === 'bottom' ? (['left', 'right'] as const) : (['top', 'bottom'] as const)) hang[side].push({ t: textWidth(t.text.slice(0, 1000), t.size * PX, t.bold) / 2, d: 0.5 })
@@ -1070,8 +1087,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // horizontal bars run from the bottom up, as Excel draws them
   const flip = horizontal !== catReverse
   // the middle of band `i`
-  const unitMid = (i: number) => (horizontal ? inner.y : inner.x) + ((flip ? units - 1 - i : i) + 0.5) * ((horizontal ? inner.h : inner.w) / units)
-  const catMid = (k: number) => unitMid(bandOf(k))
+  const unitMid = (i: number, ticks = labelTicks) => (horizontal ? inner.y : inner.x) + share(flip ? units - 1 - i : i, ticks) * (horizontal ? inner.h : inner.w)
   // points are joined in the order of their dates, not of their rows
   const seq = byDate ? Array.from({ length: n }, (_, k) => k).sort((a, b) => bandOf(a) - bandOf(b) || a - b) : undefined
 
@@ -1082,7 +1098,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     for (let k = 0; k < cats.length; k++) {
       // how far from that side the label's end is, in parts of the axis
       const i = bandOf(k)
-      const j = ((flip === angle < 0 ? units - 1 - i : i) + 0.5) / units
+      const j = share(flip === angle < 0 ? units - 1 - i : i, labelTicks)
       if (j > 0.6) continue
       const run = Math.min(turnedMax, textWidth(cats[k].slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
       more = Math.max(more, (run - have - j * inner.w) / (1 - j))
@@ -1091,7 +1107,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (more > 0) inner = { ...inner, x: angle < 0 ? inner.x + more : inner.x, w: inner.w - more }
   }
   plotArea(svg, m, inner)
-  const band = (horizontal ? inner.h : inner.w) / units
+  // from the middle of one band to that of the next
+  const bandOn = (ticks: boolean) => (horizontal ? inner.h : inner.w) / (ticks ? units - 1 : units)
+  const band = bandOn(labelTicks)
   const xPosOf = (pl: AxisPlan) => (v: number) => inner.x + (pl.axis.reverse ? 1 - frac(pl.scale, v) : frac(pl.scale, v)) * inner.w
   const xPos = xPlan ? xPosOf(xPlan) : () => inner.x
   // a place across the plot, `u` of the way from its left (or bottom) edge
@@ -1192,7 +1210,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
         const at = (Math.min(a, b) + Math.max(a, b)) / 2
         if (band >= 2) {
           const start = Math.min(a, b) - band / 2
-          for (const p of [start, start + length])
+          // (on tick marks half a band at either end is past the plot)
+          const [o0, o1] = horizontal ? [inner.y, inner.y + inner.h] : [inner.x, inner.x + inner.w]
+          for (const p of [start, start + length].map((p) => (labelTicks ? Math.min(o1, Math.max(o0, p)) : p)))
             if (horizontal) svg.line(axisX, p, axisX + catSide.dir * (off + thick), p, rule)
             else svg.line(p, axisY, p, axisY - catSide.dir * (off + thick), rule)
         }
@@ -1240,7 +1260,16 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   for (const g of [...groups].sort((a, b) => order(a) - order(b))) {
     const p = plans.get(g.axIds[1]) ?? plans.get(primary)
     if (!p) continue
-    if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks })
+    const ticks = onTicks(g)
+    const catMid = (k: number) => unitMid(bandOf(k), ticks)
+    const band = bandOn(ticks)
+    // (the labels of points on the plot's edges stay in the chart: see `drawLabel`)
+    const bounds = { ...chartSize, whole: ticks }
+    chartSizes.set(svg, bounds)
+    // (half of the first and of the last bar is past the plot there: it is not drawn)
+    const halves = ticks && (g.type === 'bar' || g.upDown)
+    if (halves) svg.raw(`<defs><clipPath id="de-ticks-${groups.indexOf(g)}"><rect x="${Math.round(inner.x)}" y="${Math.round(inner.y)}" width="${Math.round(inner.w)}" height="${Math.round(inner.h)}"/></clipPath></defs><g clip-path="url(#de-ticks-${groups.indexOf(g)})">`)
+    if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks, cut: ticks ? inner : undefined })
     else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq, plot: inner })
     else if (g.type === 'line' || g.type === 'stock') drawStock(svg, m, g, p, { valPos, catMid, band, size, seq, base: crossOf(p) })
     else if (xValued(g) && xPlans.has(g.axIds[0])) {
@@ -1248,7 +1277,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       if (g.type === 'scatter') drawScatter(svg, m, g, p, { valPos, xPos: xPosOf(xp), xLog: !!xp.scale.log, size })
       else drawBubbles(svg, m, g, p, { valPos, xPos: xPosOf(xp), xLog: !!xp.scale.log, size, plot: inner })
     }
+    if (halves) svg.raw('</g>')
   }
+  chartSizes.set(svg, chartSize)
   // error bars and trend lines over every series
   const written: Box[] = []
   for (const [g, d] of derived) {
@@ -1257,7 +1288,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const xp = xValued(g) ? xPlans.get(g.axIds[0]) : undefined
     // where a value `v` at `x` (the X value, the date, or the category counted from 1) is drawn
     const at = (x: number, v: number): Pt => {
-      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x))
+      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x), onTicks(g))
       return horizontal ? { x: valPos(p, v), y: along } : { x: along, y: valPos(p, v) }
     }
     drawDerived(svg, m, g, d, { at, p, xp, horizontal, marks, plot: inner, position, written })
@@ -1267,6 +1298,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   if (table) drawTable(words, m, table, { inner, area, cats, unitMid: (k) => unitMid(bandOf(k)), band })
   svg.raw(`<g>${words.body()}</g>`)
   svg.raw(labels.body())
+}
+
+/** the two edges of the plot that the first and the last category stand at, with their names */
+function flipEnds(horizontal: boolean, reverse: boolean, cats: string[]): [Edge, string | undefined][] {
+  const [first, last]: [Edge, Edge] = horizontal ? ['bottom', 'top'] : ['left', 'right']
+  return reverse ? [[last, cats[0]], [first, cats.at(-1)]] : [[first, cats[0]], [last, cats.at(-1)]]
 }
 
 const CLIP_MARGIN = 6
@@ -1363,7 +1400,13 @@ function baseline(s: Scale): number {
 /** where each bar of a series ends: its middle across the categories and its value */
 type BarMarks = Map<ChartSeries, ({ mid: number; v: number } | undefined)[]>
 
-function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { band: number; horizontal: boolean; flip: boolean; size: number; base: number; marks: BarMarks }) {
+/** the part of a bar from `c0`, `w` wide, that is in the plot from `from`, `size` wide */
+function shared(c0: number, w: number, [from, size]: [number, number]) {
+  const start = Math.max(c0, from)
+  return { c0: start, w: Math.min(c0 + w, from + size) - start }
+}
+
+function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { band: number; horizontal: boolean; flip: boolean; size: number; base: number; marks: BarMarks; cut?: Box }) {
   const { valPos, catMid, band, horizontal } = geo
   const stacked = isStacked(g)
   const n = stacked ? 1 : g.series.length
@@ -1409,8 +1452,11 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
-      const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
+      // (on tick marks the first and the last bars are cut at the plot's edge: a label stands at what is seen of its bar)
+      const part = geo.cut ? shared(c0, w, horizontal ? [geo.cut.y, geo.cut.h] : [geo.cut.x, geo.cut.w]) : { c0, w }
+      const l = labelShown(s, k) && part.w > 0.5 ? pointLabel(m, s, k) : undefined
       if (l) {
+        const { c0, w } = part
         // a clustered bar's label sits past its end unless the file places it; a stacked one's in its middle
         const pos = l.settings.pos ?? (stacked ? 'ctr' : 'outEnd')
         // along the bar: a and b are its base and end; dir points from the base to the end

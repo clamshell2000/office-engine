@@ -413,6 +413,9 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
   }
   const catReverse = catAxis?.reverse ?? false
   const catAt = (k: number) => (catReverse ? n - 1 - k : k) * band
+  // the middle of category `k`; on tick marks ribbons, areas and surfaces go from one end of the box to the other
+  const onTicks = !!valAxis?.onTicks && n > 1 && g.type !== 'bar'
+  const catMid = (k: number) => (onTicks ? ((catReverse ? n - 1 - k : k) * catLen) / (n - 1) : catAt(k) + band / 2)
   const P = (c: number, v: number, z: number): V3 => (horizontal ? [v, c, z] : [c, v, z])
   const rowDepth = D / rows
   // where columns stand: zero, or the bound nearest it
@@ -454,7 +457,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
     const every = Math.max(1, Math.ceil(room / Math.max(1e-6, band))) || 1
     cats.forEach((c, k) => {
       if (k % every || k >= n) return
-      const p = view.at(P(catAt(k) + band / 2, 0, 0))
+      const p = view.at(P(catMid(k), 0, 0))
       if (horizontal) svg.text(p.x - 6, p.y, c, { ...o(catT), anchor: 'end' })
       else svg.text(p.x, p.y + 4 + lineHeight(catT.size) / 2, c, { ...o(catT), anchor: 'middle' })
     })
@@ -485,8 +488,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
         const a = s.values[k]
         const b = s.values[k + 1]
         if (a === null || b === null) continue
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
+        const c0 = catMid(k)
+        const c1 = catMid(k + 1)
         const ya = along(a)
         const yb = along(b)
         const front = [P(c0, ya - th, z0), P(c1, yb - th, z0), P(c1, yb, z0), P(c0, ya, z0)]
@@ -504,8 +507,8 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       const below = isStacked(g) && i > 0 ? cumulative(g, g.series[i - 1]).map((v) => along(v ?? 0)) : tops.map(() => base)
       const face = s.look ? fillPaint(svg, s.fill, s.look) : undefined
       for (let k = 0; k + 1 < tops.length; k++) {
-        const c0 = catAt(k) + band / 2
-        const c1 = catAt(k + 1) + band / 2
+        const c0 = catMid(k)
+        const c1 = catMid(k + 1)
         const front = [P(c0, below[k], z0), P(c1, below[k + 1], z0), P(c1, tops[k + 1], z0), P(c0, tops[k], z0)]
         const back = front.map((p) => [p[0], p[1], z1] as V3)
         const center = mean([...front, ...back])
@@ -528,7 +531,7 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
       for (let k = 0; k + 1 < n; k++) {
         const vs = [ra.values[k], ra.values[k + 1], rb.values[k + 1], rb.values[k]].map((v) => clampV(v ?? 0))
         const zs = [z(r), z(r), z(Math.min(rows - 1, r + 1)), z(Math.min(rows - 1, r + 1))]
-        const cs = [catAt(k), catAt(k + 1), catAt(k + 1), catAt(k)].map((c) => c + band / 2)
+        const cs = [catMid(k), catMid(k + 1), catMid(k + 1), catMid(k)]
         const corners = vs.map((v, j) => ({ p: P(cs[j], along(v), zs[j]), v }))
         const center = mean(corners.map((c) => c.p))
         if (g.wireframe) {
