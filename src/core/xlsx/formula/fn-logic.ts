@@ -24,7 +24,12 @@ function logicals(args: Val[], ev: Ev): boolean[] {
         else if (typeof v === 'number') out.push(v !== 0)
         else if (v instanceof FormulaError) throw v
       },
-      (v) => out.push(bool(v)),
+      // (a text that is not TRUE or FALSE is left out, "5" too, as one in a range is)
+      (v) => {
+        const b = toBool(v)
+        if (!(b instanceof FormulaError)) out.push(b)
+        else if (typeof v !== 'string') throw b
+      },
     )
   if (!out.length) throw ERR.VALUE
   return out
