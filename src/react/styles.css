@@ -101,8 +101,9 @@
   --de-ph-a: #f6f7f9;
   --de-ph-b: #eff1f4;
   --de-ph-ink: #6a737d;
-  --de-ph-outline: rgba(60, 64, 67, 0.4);
-  --de-ph-hint: #80868b;
+  /* the frame and the prompt of an empty placeholder: in the color of its text, weaker where colors can be mixed (below) */
+  --de-ph-outline: currentColor;
+  --de-ph-hint: currentColor;
   /* source editor (Markdown, HTML, diagrams) */
   --de-src-bg: #ffffff;
   --de-src-gutter: #f6f7f8;
@@ -234,6 +235,11 @@
 @supports (background: color-mix(in srgb, red, transparent)) {
   .de-root { --de-src-sel: color-mix(in srgb, var(--de-accent) 25%, transparent); }
   .de-root.de-dark { --de-src-sel: color-mix(in srgb, var(--de-accent) 35%, transparent); }
+  .de-root {
+    --de-ph-outline: color-mix(in srgb, currentColor 55%, transparent);
+    /* (with a gray, not with what is behind it: a text that is gray itself has a prompt that can be read) */
+    --de-ph-hint: color-mix(in srgb, currentColor 60%, #80868b);
+  }
 }
 
 /* ---------------------------------------------------------------- chrome */

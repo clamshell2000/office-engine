@@ -374,7 +374,8 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
     : undefined
   // (a placeholder says what goes in it; a shape drawn by hand says nothing, and is framed where it could not be seen)
   // (an empty cell is as high as the line that would be typed in it)
-  if (text.empty && !edit && !cell) return <div className="de-txt" lang={prompt && langOf(str)} style={style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
+  // (its prompt and frame are in the color of what would be typed, to be seen on a dark background too)
+  if (text.empty && !edit && !cell) return <div className="de-txt" lang={prompt && langOf(str)} style={text.ph ? { ...style, color: (text.paras[0]?.end ?? text.paras[0]?.plain)?.color } : style} data-placeholder={prompt} data-frame={text.ph || bare ? '' : undefined} />
   const box = text.wrap ? 'de-txt' : 'de-txt de-nowrap'
   const body = (
     <div
