@@ -15,7 +15,7 @@ import { noteNumbers, numbered, numberedNotes, type NoteNumbers } from '../note-
 import { markStyled, pageValue, styledOn, styledPages, stylesShown, type Styled, type StyledPages } from '../page-values'
 import { columnsIn, borderBox, countLine, countsLines, dropOf, HF_OF, lineNumberGap, markOnly, numberPage, numFormat, pageNumber, parityOf, samePaper, sectionsOf, sidesOf, type LineCount, type PageNumbering, type Section as DocSection, LEAST_TEXT, textArea } from '../sections'
 import { beside, spaceOf } from '../spacing'
-import { BY_PARAGRAPH, floatsTable, holdOnPage, placeObject, placeTableFloat, takenDown } from './place'
+import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTableFloat, stacked, takenDown, underText } from './place'
 import { anchorComes, belowSolid, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
@@ -99,6 +99,8 @@ interface PageState extends PageNumbering {
   body: DrawItem[]
   back: DrawItem[]
   front: DrawItem[]
+  /** what of these two is over what (see `levelOf`) */
+  level: Map<DrawItem, number>
   anchors: { name: string; y: number }[]
   outline: { title: string; level: number; y: number }[]
   /** something is on the page: a page break before a paragraph is not one more page */
@@ -450,7 +452,7 @@ class Flow {
     const setup = sidesOf(section.page, no.number)
     const page: PageState = {
       ...no, setup, began: setup, index: this.pages.length, top: 0, bottom: 0, frames: [], col: 0, y: 0, used: [], floats: [], feet: [], done: [],
-      body: [], back: [], front: [], anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
+      body: [], back: [], front: [], level: new Map(), anchors: [], outline: [], content: blank, units: [], region: 0, secs: new Set([sec]), hfH: [0, 0], hfKeys: ['', ''],
     }
     // the body starts below the header and ends above the footer when they reach past the margins
     const ids = this.hfIds(no)
@@ -734,7 +736,11 @@ class Flow {
     const out: DrawItem[] = []
     fo.draw(box.x, box.y, out)
     if (tags) Tagger.float(tags, out, fo.inl.t === 'box' ? undefined : { alt: fo.inl.alt }, [box.x, box.y, box.w, box.h])
-    for (const it of out) (box.fl.behind ? page.back : page.front).push(it)
+    for (const it of out) {
+      const layer = box.fl.behind ? page.back : page.front
+      layer.push(it)
+      page.level.set(it, levelOf(box.fl))
+    }
     if (wraps && box.fl.wrap !== 'none') page.floats.push(box)
     return box
   }
@@ -754,11 +760,8 @@ class Flow {
     return paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
   }
 
-  /** the smallest first part of a block the keep rules allow (whole when it cannot be cut) */
-  private async firstPart(blocks: Block[], i: number): Promise<number> {
-    const b = blocks[i]
-    if (b.t !== 'p') return 0
-    const pb = await this.box(b, blocks, i, this.frame, null)
+  /** the height of the smallest first part of a paragraph the keep rules allow (whole when it cannot be cut) */
+  private firstPart(b: Paragraph, pb: PBox): number {
     const n = pb.lines.length
     if (b.ps.keepLines) return fitH(pb, 0, n)
     const k = b.ps.widowControl !== false ? Math.min(n, n <= 3 ? n : 2) : 1
@@ -808,14 +811,16 @@ class Flow {
       /** nothing after this block is kept with it */
       let last = false
       if (b.t === 'tbl') ({ h, last } = await this.tableChain(b, limit))
-      else if (!(b.t === 'p' && b.ps.keepNext)) {
-        h = await this.firstPart(blocks, end)
+      else if (b.t !== 'p') {
+        h = 0
         last = true
       } else {
-        const bb = end === from && own ? own : await this.box(b, blocks, end, frame, null)
-        h = partH(bb, 0, bb.lines.length)
+        const mine = end === from && own
+        last = !b.ps.keepNext
+        const bb = mine && !last ? mine : await this.box(b, blocks, end, frame, null)
+        h = last ? this.firstPart(b, bb) : partH(bb, 0, bb.lines.length)
+        if (!mine) h += takenDown(b, LINE, frame.x, frame.w, page.setup, (x) => bb.m.floats.find((fo) => fo.inl === x)?.h)
       }
-      if (b.t === 'p' && !(end === from && own)) h += takenDown(b, LINE, frame.x, frame.w, page.setup)
       h = Math.max(h, low)
       low = 0
       need += h
@@ -1458,18 +1463,33 @@ class Flow {
     // header and footer, with the page's fields; their floats (watermarks, logos) by the page
     const ids = this.hfIds(p)
     const hfBack: DrawItem[] = []
+    const hfGround: DrawItem[] = []
+    const hfUnder: DrawItem[] = []
     const hfItems: DrawItem[] = []
-    const hfSink: Sink = {
-      items: hfItems,
-      back: hfBack,
-      anchor: () => {},
-      heading: () => {},
-      float: (fo, x, y, _tags, at) => {
-        const box = at ? { ...at, w: fo.w, h: fo.h, fl: fo.inl.fl! } : this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
-        const out: DrawItem[] = []
-        fo.draw(box.x, box.y, out)
-        for (const it of out) (box.fl.behind || box.fl.wrap === 'none' ? hfBack : hfItems).push(it)
-      },
+    const hfFront: DrawItem[] = []
+    const hfLevel = new Map<DrawItem, number>()
+    const drawHf = (part: Stack, y: number) => {
+      const floats: (Placed & { out: DrawItem[] })[] = []
+      part.draw(s.ml * PX, y, {
+        items: hfItems,
+        back: hfBack,
+        ground: hfGround,
+        anchor: () => {},
+        heading: () => {},
+        float: (fo, x, y, _tags, at) => {
+          const box = at ? { ...at, w: fo.w, h: fo.h, fl: fo.inl.fl! } : this.floatBox(fo, x, (s.w - s.ml - s.mr) * PX, y, s, p.number)
+          const out: DrawItem[] = []
+          fo.draw(box.x, box.y, out)
+          floats.push({ ...box, out })
+        },
+      })
+      const under = underText(floats)
+      floats.forEach(({ fl, out }, i) => {
+        for (const it of out) {
+          ;(fl.behind ? hfBack : under[i] ? hfUnder : hfFront).push(it)
+          hfLevel.set(it, levelOf(fl))
+        }
+      })
     }
     const hb = await this.hfBox(ids.header, s, p)
     const fb = await this.hfBox(ids.footer, s, p)
@@ -1479,8 +1499,8 @@ class Flow {
     for (const k of p.hfKeys) this.releaseHf(k)
     // (a header or footer of other height than the text was placed by, with the page count known: another pass)
     if (Math.abs((head?.h ?? 0) - p.hfH[0]) > 0.01 || Math.abs((foot?.h ?? 0) - p.hfH[1]) > 0.01) this.hfMoved = true
-    head?.draw(s.ml * PX, s.header * PX, hfSink)
-    foot?.draw(s.ml * PX, H - s.footer * PX - foot.h, hfSink)
+    if (head) drawHf(head, s.header * PX)
+    if (foot) drawHf(foot, H - s.footer * PX - foot.h)
     // footnotes at the foot of the text, below a separator
     const notes: DrawItem[] = []
     for (const foot of [...p.done, ...p.feet]) {
@@ -1490,7 +1510,7 @@ class Flow {
       const sy = y + this.sepH / 2
       notes.push({ t: 'path', d: [{ k: 'M', x, y: sy }, { k: 'L', x: x + Math.min(144 * PX, w / 3), y: sy }], stroke: { paint: { t: 'color', color: { r: 0, g: 0, b: 0, a: 1 } }, width: 0.75 } })
       y += this.sepH
-      const sink: Sink = { items: notes, back: hfBack, anchor: () => {}, heading: () => {}, float: () => {} }
+      const sink: Sink = { items: notes, back: notes, anchor: () => {}, heading: () => {}, float: () => {} }
       for (const n of foot.notes) {
         n.part.draw(n.x, y, this.tagger ? { ...sink, tag: { tagger: this.tagger, in: this.tagger.note(n.key) } } : sink)
         y += n.part.h
@@ -1507,13 +1527,13 @@ class Flow {
     }
     // (the rest of the page, header and footer, notes and borders)
     this.hold(items)
-    this.hold(hfBack)
-    this.hold(hfItems)
+    for (const of of [hfBack, hfGround, hfUnder, hfItems, hfFront]) this.hold(of)
     this.hold(notes)
     return {
       w: W,
       h: H,
-      items: items.concat(hfBack, p.back, hfItems, body, notes, p.front),
+      // (the header and footer, their text too, are under all of the body, what is behind its text included)
+      items: items.concat(stacked(hfBack, hfLevel), hfGround, stacked(hfUnder, hfLevel), hfItems, stacked(hfFront, hfLevel), stacked(p.back, p.level), body, notes, stacked(p.front, p.level)),
       ...(p.outline.length ? { outline: p.outline } : {}),
     }
   }

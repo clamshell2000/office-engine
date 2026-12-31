@@ -7,6 +7,7 @@ import { BOOL, col, ERR, FORMULA, MAX_COL, NUM, RICH, SST, STR, type FormulaCell
 
 
 export interface SheetOut {
+  /** the part in pieces, the last of them the closing tag alone: the workbook writer puts the drawings in its place */
   xml: string[]
   links: Link[]
   notes: Note[]

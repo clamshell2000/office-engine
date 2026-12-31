@@ -3,6 +3,7 @@
  * lines and groups, in the line or anchored; and a text watermark the way Word writes it. The Word binary and RTF
  * converters fill the description from their files, and everything a shape looks like is written here.
  */
+import { FIT_LEAST } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { geomXml, isLineType } from './geometry'
 import { artLines, artSize, warpXml } from './wordart'
@@ -134,7 +135,8 @@ export function shapeGraphic(s: ArtShape, f: Frame, content: Content = {}, group
   const attrs = warp ? ' wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="ctr" fromWordArt="1"' : anchorAttrs(s.props, art)
   const name = art ? 'WordArt' : body ? 'Text Box' : 'Shape'
   // "fit shape to text", as the file says; where it says nothing the box grows rather than cut text that was shown whole
-  const fit = body && !art && s.props.flag(P.textBooleans, 1, true) ? '<a:spAutoFit/>' : '<a:noAutofit/>'
+  const fits = (unsaid: boolean) => !!body && !art && s.props.flag(P.textBooleans, 1, unsaid)
+  const fit = fits(false) ? '<a:spAutoFit/>' : fits(true) ? FIT_LEAST : '<a:noAutofit/>'
   return {
     name,
     uri: 'wordprocessingShape',

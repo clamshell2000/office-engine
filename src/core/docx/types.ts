@@ -399,6 +399,8 @@ export interface Float {
   outOfCell?: boolean
   /** behind the text (wrap 'none') */
   behind?: boolean
+  /** which floats are over which, of those behind the text and of the others (see `stacked`); absent: under all that say one */
+  z?: number
   /** room kept free around it: top, right, bottom, left (pt) */
   dist: [number, number, number, number]
   /** a table or drop cap: what is not text beside it (a table) begins below it, it is not laid over */
@@ -421,8 +423,10 @@ export interface TextFrame {
   anchor: 't' | 'ctr' | 'b'
   /** text that does not run across: the `vert` of its `bodyPr` */
   vert?: string
-  /** the box grows with its text; without it, what does not fit is cut */
+  /** the box is as high as its text; without it, what does not fit is cut */
   grow?: boolean
+  /** of a box that grows: its own height is the least it has */
+  least?: boolean
   /** the color behind the text: what its automatic color goes by */
   fill?: string
   /** the color of text that says none, where the shape's style gives one */

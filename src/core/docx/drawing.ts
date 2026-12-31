@@ -10,7 +10,7 @@ import { bodyPlace, wordElements, type HeldText } from '../pptx/parser'
 import { frameOfText } from '../pptx/textframe'
 import type { Box, Fill, SlideEl } from '../pptx/types'
 import type { Theme } from '../theme'
-import { kid, num, path, type XEl } from '../xml'
+import { kid, kids, num, path, type XEl } from '../xml'
 import type { ChartModel } from '../xlsx/chart'
 import type { DiagramModel, TextFrame } from './types'
 
@@ -102,9 +102,11 @@ export function readDrawing(node: XEl, rels: Rels, theme: Theme, w: number, h: n
 function textFrame({ shape, body, color }: HeldText, el: number, alone: boolean): Omit<TextFrame, 'n'> {
   const { ins, anchor, vert } = bodyPlace(body?.a ?? {})
   const fill = behind(shape.fill)
-  // only `a:spAutoFit` lets a box grow with its text: with `a:noAutofit`, and with nothing said, what does not fit is
-  // cut. (A box in a group, and one whose text runs down, keep their size.)
+  // only `a:spAutoFit` gives a box the height of its text: with `a:noAutofit`, and with nothing said, what does not fit
+  // is cut. (A box in a group, and one whose text runs down, keep their size.)
   const grow = alone && !vert && !!kid(body, 'spAutoFit')
-  return { el, box: shape.box, margins: frameOfText(shape) ?? [0, 0, 0, 0], ins, anchor, ...(vert ? { vert } : {}), ...(grow ? { grow } : {}), ...(fill ? { fill } : {}), ...(color ? { color } : {}) }
+  // (a box of another program, which its own height is the least of: see `FIT_LEAST`)
+  const least = grow && kids(kid(body, 'extLst'), 'ext').some((e) => kid(e, 'least'))
+  return { el, box: shape.box, margins: frameOfText(shape) ?? [0, 0, 0, 0], ins, anchor, ...(vert ? { vert } : {}), ...(grow ? { grow } : {}), ...(least ? { least } : {}), ...(fill ? { fill } : {}), ...(color ? { color } : {}) }
 }
 
