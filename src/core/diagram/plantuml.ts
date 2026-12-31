@@ -1659,6 +1659,9 @@ function activity({ lines: raw, nums, left }: Read) {
 
 // ---------------------------------------------------------------- mind map / WBS
 
+/** the sign of a side, before or after the `_` of a text without a box (`**<b>Bold</b>` and `** <&flag> Goal` have none) */
+const WBS_SIDE = /^([*+\-#]+)(?:(_)?[<>]|[<>](_))(?=[\s:]|\[#|\(\w+\)|$)/
+
 function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
   unread.what = wbs ? 'PlantUML work breakdown' : 'PlantUML mind map'
   const stack: { depth: number; n: TreeNode }[] = []
@@ -1667,7 +1670,9 @@ function tree({ lines, nums, left: unread }: Read, wbs: boolean): TreeNode {
   let left = false
   for (let k = 0; k < lines.length; k++) {
     const l = lines[k]
-    const m = /^([*+\-#]+)(_)?\s*(?:\[#[\w]+\])?\s*(.*)$/.exec(l)
+    // (in a work breakdown a `<` or `>` right after the stars says on which side a box hangs under the one above it. Here
+    // the boxes stand beside the one above them, not under it: the sign is read, and changes nothing)
+    const m = /^([*+\-#]+)(_)?\s*(?:\[#[\w]+\])?\s*(.*)$/.exec(wbs ? l.replace(WBS_SIDE, '$1$2$3') : l)
     if (!m) {
       const side = /^(left|right)\s+side$/i.exec(l)
       if (side) left = side[1].toLowerCase() === 'left'
