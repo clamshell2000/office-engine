@@ -75,7 +75,7 @@ function percentile(xs: number[], k: number, exc: boolean): number {
 
 function quartile(xs: number[], q: number, exc: boolean): number {
   const k = Math.trunc(q)
-  if (exc ? k < 1 || k > 3 : k < 0 || k > 4) throw ERR.NUM
+  if (exc ? k < 1 || k > 3 : q < 0 || k > 4) throw ERR.NUM
   return percentile(xs, k / 4, exc)
 }
 

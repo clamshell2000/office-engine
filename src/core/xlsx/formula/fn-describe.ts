@@ -35,10 +35,12 @@ function numsA(args: Val[], ev: Ev): number[] {
 }
 
 /** Pairs of numbers from two data arrays: same number of points, a pair with a non-number is dropped. */
-function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
+export function pairs(a: Val, b: Val, ev: Ev): [number[], number[]] {
   const p = flat(grid(a, ev))
   const q = flat(grid(b, ev))
   if (p.length !== q.length) throw ERR.NA
+  // (one cell against one, and one of them empty)
+  if (p.length === 1 && (p[0] === null || q[0] === null)) throw ERR.VALUE
   const xs: number[] = []
   const ys: number[] = []
   for (let i = 0; i < p.length; i++) {
@@ -80,10 +82,10 @@ function moments(xs: number[], ys: number[]): Moments {
   return { n, mx, my, sxx, syy, sxy }
 }
 
-/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no data points at all is #N/A. */
+/** Moments of (known_x's, known_y's) from the (known_y's, known_x's) arguments; no pair of numbers at all is #DIV/0!. */
 function paired(a: Val[], ev: Ev): Moments {
   const [ys, xs] = pairs(a[0], a[1], ev)
-  if (!ys.length) throw ERR.NA
+  if (!ys.length) throw ERR.DIV0
   return moments(xs, ys)
 }
 
@@ -110,8 +112,9 @@ const kArg = (a: Val[], ev: Ev) => num(ev.scalar(a[1]))
 
 function quartile(a: Val[], ev: Ev, exclusive: boolean): number {
   const xs = sortedNums(a[0], ev)
-  const q = Math.trunc(num(ev.scalar(a[1])))
-  if (q < 0 || q > 4) throw ERR.NUM
+  const k = num(ev.scalar(a[1]))
+  const q = Math.trunc(k)
+  if (k < 0 || q > 4) throw ERR.NUM
   return exclusive ? percentExc(xs, q / 4) : percentInc(xs, q / 4)
 }
 

@@ -167,7 +167,9 @@ describe('paired data', () => {
     near(ev('CORREL(A1:A4,B1:B4)', [1, 2, 'x', 3], [2, 4, 100, 6]), 1)
     expect(ev('CORREL(A1:A3,B1:B2)', [1, 2, 3], [1, 2])).toEqual(E('#N/A'))
     expect(ev('CORREL(A1:A3,B1:B3)', [1, 1, 1], [1, 2, 3])).toEqual(E('#DIV/0!'))
-    expect(ev('PEARSON(A1:A2,B1:B2)', ['a', 'b'], [1, 2])).toEqual(E('#N/A'))
+    // no pair at all
+    expect(ev('PEARSON(A1:A2,B1:B2)', ['a', 'b'], [1, 2])).toEqual(E('#DIV/0!'))
+    expect(ev('CORREL(A1:A2,B1:B2)', [1, null], [null, 2])).toEqual(E('#DIV/0!'))
     expect(ev('CORREL(A1:A2,B1:B2)', [1, E('#NUM!')], [1, 2])).toEqual(E('#NUM!'))
   })
 
@@ -190,7 +192,7 @@ describe('paired data', () => {
     near(ev('STEYX(A1:A7,B1:B7)', YX_Y, YX_X), 3.305719)
     near(ev('INTERCEPT(A1:A5,B1:B5)', [2, 3, 9, 1, 8], [6, 5, 11, 7, 5]), 0.0483871, 7)
     expect(ev('SLOPE(A1:A3,B1:B2)', [1, 2, 3], [1, 2])).toEqual(E('#N/A'))
-    expect(ev('SLOPE(A1:A2,B1:B2)', ['a', 'b'], ['c', 'd'])).toEqual(E('#N/A'))
+    expect(ev('SLOPE(A1:A2,B1:B2)', ['a', 'b'], ['c', 'd'])).toEqual(E('#DIV/0!'))
     expect(ev('SLOPE(A1:A3,B1:B3)', [1, 2, 3], [4, 4, 4])).toEqual(E('#DIV/0!'))
     expect(ev('INTERCEPT(A1:A3,B1:B3)', [1, 2, 3], [4, 4, 4])).toEqual(E('#DIV/0!'))
     expect(ev('RSQ(A1:A1,B1:B1)', [1], [2])).toEqual(E('#DIV/0!'))
@@ -248,10 +250,37 @@ describe('ranking and percentiles', () => {
     near(ev('QUARTILE.INC(A1:A11,2.9)', d), 40)
     expect(ev('QUARTILE.INC(A1:A11,5)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.INC(A1:A11,-1)', d)).toEqual(E('#NUM!'))
+    // (not cut to 0 first)
+    expect(ev('QUARTILE(A1:A11,-0.5)', d)).toEqual(E('#NUM!'))
+    expect(ev('AGGREGATE(17,6,A1:A11,-0.5)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.EXC(A1:A11,0)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE.EXC(A1:A11,4)', d)).toEqual(E('#NUM!'))
     expect(ev('QUARTILE(A1:A2,1)', ['a', 'b'])).toEqual(E('#NUM!'))
     expect(ev('QUARTILE(A1:A3,"q")', [1, 2, 3])).toEqual(E('#VALUE!'))
+  })
+
+  test('SMALL and LARGE with a k that is not whole', () => {
+    const d = [5, 3, 9, 1, 7, 2, 8, 6, 4]
+    for (const [k, small, large] of [
+      ['1', 1, 9],
+      ['1.5', 1, 8],
+      ['2.5', 2, 7],
+      ['COUNT(A1:A9)/2', 4, 5],
+      ['8.999', 8, 1],
+      ['9', 9, 1],
+      // whole but for the rounding: 3.0000000000000004
+      ['0.1*3/0.1', 3, 7],
+      ['B1', 2, 7],
+      ['0.5', E('#NUM!'), E('#NUM!')],
+      ['0.999999', E('#NUM!'), E('#NUM!')],
+      ['0', E('#NUM!'), E('#NUM!')],
+      ['9.1', E('#NUM!'), E('#NUM!')],
+    ] as [string, Value, Value][]) {
+      const got = ['SMALL(A1:A9', 'AGGREGATE(15,6,A1:A9', 'LARGE(A1:A9', 'AGGREGATE(14,6,A1:A9'].map((f) => ev(`${f},${k})`, d, [2.5]))
+      expect([k, ...got]).toEqual([k, small, small, large, large])
+    }
+    expect(ev('SUM(SMALL(A1:A9,{1.5,2.5,3.5}))', d)).toBe(6)
+    expect(ev('SUM(LARGE(A1:A9,{1,2.5}))', d)).toBe(16)
   })
 
   test('PERCENTRANK.EXC', () => {

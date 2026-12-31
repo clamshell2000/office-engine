@@ -383,11 +383,17 @@ function pairs(a: Val[], ev: Ev, f: (x: number, y: number) => number): number {
   if (x.length * x[0].length !== y.length * y[0].length) throw ERR.NA
   const xs = x.length === 1 ? x[0] : x.flat()
   const ys = y.length === 1 ? y[0] : y.flat()
+  // (one cell against one, and one of them empty)
+  if (xs.length === 1 && (xs[0] === null || ys[0] === null)) throw ERR.VALUE
+  // (of errors in both, that of the first)
+  const wrong = xs.find((v) => v instanceof FormulaError)
+  if (wrong) throw wrong
+  // (no number in one of them; numbers in both that never meet are a sum of nothing)
+  if (![xs, ys].every((d) => d.some((v) => typeof v === 'number'))) throw ys.find((v) => v instanceof FormulaError) ?? ERR.DIV0
   let s = 0
   for (let i = 0; i < xs.length; i++) {
     const p = xs[i]
     const q = ys[i]
-    if (p instanceof FormulaError) throw p
     if (q instanceof FormulaError) throw q
     if (typeof p === 'number' && typeof q === 'number') s += f(p, q)
   }
