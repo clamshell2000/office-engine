@@ -68,6 +68,10 @@ export class Area {
   private readonly cols: Span[]
   private seg = -1
   private spans: Span[] = []
+  /** the spans of the same rows, those of each range, where two ranges have a cell in common */
+  private over: Span[] | undefined
+  /** the cells of all the ranges, one that is in two of them twice */
+  readonly size: number
 
   constructor(ranges: Range[]) {
     const list = (this.list = [...ranges].sort(byTop))
@@ -82,6 +86,7 @@ export class Area {
     this.lastRow = build(1, 0, list.length)
     this.rows = merged(list.map((g): Span => [g.r0, g.r1]))
     this.cols = merged(list.map((g): Span => [g.c0, g.c1]))
+    this.size = list.reduce((n, g) => n + (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1), 0)
     this.edges = Int32Array.from(list.flatMap((g) => [g.r0, g.r1 + 1])).sort()
   }
 
@@ -103,7 +108,17 @@ export class Area {
     }
     walk(1, 0, this.list.length)
     this.seg = seg
-    return (this.spans = merged(found))
+    const width = (spans: Span[]) => spans.reduce((n, [a, b]) => n + b - a + 1, 0)
+    const each = found.length > 1 ? found.map(([a, b]): Span => [a, b]) : found
+    this.spans = merged(found)
+    this.over = found.length > 1 && width(each) > width(this.spans) ? each : undefined
+    return this.spans
+  }
+
+  /** how many of the ranges a cell the rule is on is in: Excel counts it as often */
+  times(r: number, c: number): number {
+    this.row(r)
+    return this.over ? this.over.filter(([a, b]) => c >= a && c <= b).length : 1
   }
 
   has(r: number, c: number): boolean {
