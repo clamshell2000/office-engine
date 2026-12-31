@@ -398,7 +398,7 @@
  *   `\U` in a replacement), REGEXEXTRACT works on each cell of a range, XLOOKUP and XMATCH have the match mode 3; and
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
- *   a copy of before computes other values
+ *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
  */
 export const OPS_REV = 149
 
