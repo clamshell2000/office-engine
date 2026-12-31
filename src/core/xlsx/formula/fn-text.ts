@@ -164,7 +164,11 @@ export const TEXT: Record<string, FnDef> = {
     const t = '$' + grouped(Math.abs(n), d, true)
     return n < 0 ? `(${t})` : t
   }),
-  NUMBERVALUE: S(1, 3, (a) => numberValue(str(a[0]), a.length > 1 ? str(a[1]) : '.', a.length > 2 ? str(a[2]) : ',')),
+  NUMBERVALUE: S(1, 3, (a) => {
+    const dec = a.length > 1 ? str(a[1]) : '.'
+    const grp = a.length > 2 ? str(a[2]) : dec[0] === ',' ? '.' : ','
+    return numberValue(str(a[0]), dec, grp)
+  }),
   VALUETOTEXT: S(1, 2, (a) => valueText(a[0], strict(opt(a, 1, 0)))),
   ARRAYTOTEXT: A(1, 2, (a, ev) => {
     const quoted = strict(a.length > 1 ? num(ev.scalar(a[1])) : 0)
@@ -307,20 +311,32 @@ function numberValue(text: string, dec: string, grp: string): number {
   if (d === g) throw ERR.VALUE
   let t = text.replace(/\s+/g, '')
   if (t === '') return 0
+  let neg = false
+  if (t.startsWith('(') && t.endsWith(')')) {
+    neg = true
+    t = t.slice(1, -1)
+    if (t === '' || /^[+-]/.test(t)) throw ERR.VALUE
+  }
   let pct = 0
   while (t.endsWith('%')) {
     pct++
     t = t.slice(0, -1)
   }
+  let sign = ''
+  if (!neg && (t[0] === '+' || t[0] === '-')) {
+    sign = t[0]
+    t = t.slice(1)
+  }
+  if (t.startsWith('$') && d !== '$' && g !== '$') t = t.slice(1)
   const at = t.indexOf(d)
   // a group separator after the decimal one, or a second decimal one, is not a number
   if (at >= 0 && (t.indexOf(d, at + 1) >= 0 || t.indexOf(g, at) >= 0)) throw ERR.VALUE
   t = t.split(g).join('')
   if (at >= 0) t = t.replace(d, '.')
-  if (!/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) throw ERR.VALUE
-  const n = Number(t) / Math.pow(100, pct)
+  if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) throw ERR.VALUE
+  const n = ((neg || sign === '-' ? -1 : 1) * Number(t)) / Math.pow(100, pct)
   if (!Number.isFinite(n)) throw ERR.VALUE
-  return n
+  return n === 0 ? 0 : n
 }
 
 /**
