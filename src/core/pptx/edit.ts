@@ -1620,8 +1620,8 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   if (moved.length) {
     for (const s of moved) {
       const to = await pres.heldAt(index, idOf(s.top)!)
-      // (what was moved by hand stays there, where the layouts have the same place)
-      if (!to || (s.held && samePlace(s.held, to))) continue
+      // (what was moved by hand stays there, where the layouts have the same place; nothing goes into a place without a size)
+      if (!to || !(to.w > 0 && to.h > 0) || (s.held && samePlace(s.held, to))) continue
       for (const b of s.all) {
         const own = emuBox(b)
         const chart = kidsOf(kidOf(b, 'graphic')).some((d) => kidOf(d, 'chart'))

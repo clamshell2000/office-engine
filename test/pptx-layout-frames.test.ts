@@ -16,8 +16,8 @@ const frame = (at: number[], uri: string, held: string) =>
 const table = (at: number[]) => frame(at, 'table', `<a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="6000000"/><a:gridCol w="3000000"/></a:tblGrid>${'<a:tr h="400000"><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc><a:tc><a:txBody><a:bodyPr/><a:p/></a:txBody><a:tcPr/></a:tc></a:tr>'.repeat(2)}</a:tbl>`)
 const chart = (at: number[]) => frame(at, 'chart', '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId98"/>')
 
-/** the slide of the sample, with the layout *Title and Content* and `shapes`; `same`: *Two Content* has its first place where that has it */
-async function open(shapes: string, same = false) {
+/** the slide of the sample, with the layout *Title and Content* and `shapes`; `same`: *Two Content* has its first place where that has it, `size`: its first place is that large, EMU */
+async function open(shapes: string, same = false, size?: string) {
   const z = unzipSync(new Uint8Array(sample))
   const f = 'ppt/slides/slide1.xml'
   const rels = 'ppt/slides/_rels/slide1.xml.rels'
@@ -26,6 +26,7 @@ async function open(shapes: string, same = false) {
   z[rels] = strToU8(strFromU8(z[rels]).replace(/slideLayout\d+\.xml/, 'slideLayout2.xml').replace('</Relationships>', '<Relationship Id="rId99" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/one.png"/></Relationships>'))
   const two = 'ppt/slideLayouts/slideLayout4.xml'
   if (same) z[two] = strToU8(strFromU8(z[two]).replace(/<a:xfrm>\s*<a:off x="457200".*?<\/a:xfrm>/s, ''))
+  if (size) z[two] = strToU8(strFromU8(z[two]).replace(/(<a:off x="457200"[^>]*>\s*)<a:ext [^>]*>/, `$1<a:ext ${size}/>`))
   z['ppt/media/one.png'] = new Uint8Array(Buffer.from(PNG, 'base64'))
   const engine = new Engine(() => {})
   await engine.open(new Blob([zipSync(z)]), { name: 'a.pptx' })
@@ -114,4 +115,16 @@ test('a table gets the width of the place, its columns shared as before, and kee
   const c = await open(chart([200, 250, 600, 300]))
   await c.layout('twoObj')
   expect(/<p:xfrm><a:off x="(\d+)" y="(\d+)"\/><a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(await c.xml())!.slice(1)).toEqual(['457200', '1600200', '4038600', '4525963'])
+})
+
+test('a place without a size takes nothing: picture, table and chart stay where they are (#1643)', async () => {
+  for (const size of ['cx="0" cy="0"', 'cx="4038600" cy="0"', 'cx="0" cy="4525963"'])
+    for (const [i, held] of [pic, table, chart].entries()) {
+      const at = [200, 250, 400, 84]
+      const d = await open(held(at), false, size)
+      const was = await d.xml()
+      await d.layout('twoObj')
+      const frame = (xml: string) => [/<(?:a|p):xfrm><a:off [^>]*><a:ext [^>]*>/.exec(xml)![0], /<a:gridCol w="\d+"/.exec(xml)?.[0]]
+      expect(frame(await d.xml()), `${size} ${i}`).toEqual(frame(was))
+    }
 })
