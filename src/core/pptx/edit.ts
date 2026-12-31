@@ -454,6 +454,13 @@ function noteAnimated(pres: PptxPresentation, path: string, timing: RNode, now: 
 
 const SHAPE_ELEMENT = /^(sp|cxnSp|pic|grpSp|graphicFrame|AlternateContent)$/
 
+/** puts `shapes` over all the slide has (its extension list stays the last) */
+function onTop(tree: RNode, shapes: RChild[]) {
+  const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
+  tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
+  tree.self = false
+}
+
 /** puts the shapes of `clip` on the slide, on top: with parts of their own, ids of their own, and nothing they may not bring */
 async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[], tree: RNode, op: ShapeOp & { op: 'paste' }, want: unknown, taken: number[], made?: string[]): Promise<boolean> {
   const clip: unknown = op.clip
@@ -527,9 +534,7 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
       tree.c.splice(tree.c.indexOf(c), 1)
     }
   }
-  const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
-  tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
-  tree.self = false
+  onTop(tree, shapes)
   return whole
 }
 
@@ -1114,7 +1119,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         const media = op.rid ? (await pres.pkg.rels(path)).get(op.rid)?.target : undefined
         const svg = media ? pres.svgOf.get(media) : undefined
         const xml = shapeXml(op.kind, id, op.box, A, P, await textLang(pres, relOfType(rels, 'slideLayout')?.target), op.text, op.rid, svg ? await slideImageRel(pres, path, svg) : undefined)
-        tree.c.push(parseRaw(xml)[0])
+        onTop(tree, [parseRaw(xml)[0]])
         continue
       }
       if (op.op === 'group') {
@@ -1210,7 +1215,9 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
             if (box) setXfrm(b, { ...box, x: box.x + dx, y: box.y + dy }, A, P)
           }
           await ownParts(pres, path, nodes, copy, made)
-          tree.c.splice(i + 1, 0, copy)
+          // (over all shapes, as in PowerPoint: what covers the one copied would cover its copy. The copies of several
+          // stand to each other as those do, in whose order they are made)
+          onTop(tree, [copy])
           break
         }
         case 'fill':
