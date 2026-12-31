@@ -10,6 +10,7 @@ import { decimalAt } from '../decimal'
 import type { FontBook } from '../font/book'
 import type { Font } from '../font/font'
 import { isHidden } from '../font/text'
+import { otherFonts } from './otherfont'
 import { stdAdvance, stdCode, stdFont } from './stdfont'
 import { rectPath } from './path'
 import type { DrawItem, Paint, PlatformFont, Rgba, Seg, StdFont, ImageData } from './types'
@@ -165,7 +166,7 @@ interface Measured {
 async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions, rtl: boolean): Promise<Measured[]> {
   const out: Measured[] = []
   if (!rtl && !runs.some((r) => RTL.test(r.text))) {
-    for (const [k, r] of runs.entries()) out.push(await measureRun(book, r, opts, { run: k, at: 0 }))
+    for (const [k, r] of runs.entries()) out.push(...(await measureRun(book, r, opts, { run: k, at: 0 })))
     return out
   }
   const texts = runs.map((r) => (r.style.caps ? r.text.toUpperCase() : r.text))
@@ -181,7 +182,7 @@ async function measureRuns(book: FontBook, runs: ParaRun[], opts: LayoutOptions,
       let b = a + 1
       while (b < text.length && levels[at + b] === levels[at + a]) b++
       // (a letter joins with its neighbour whatever run that one is in)
-      out.push(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, { run: k, at: a }, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b)))
+      out.push(...(await measureRun(book, { ...r, text: text.slice(a, b) }, opts, { run: k, at: a }, levels[at + a] ?? (rtl ? 1 : 0), around(whole, from + a, from + b))))
       a = b
     } while (a < text.length)
     at += text.length
@@ -196,7 +197,8 @@ const STD_DESCENT = 0.212
 
 const DEFAULT_TAB = 96
 
-async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of: Pos, lvl?: number, outer?: Around): Promise<Measured> {
+/** `height`: the ascent and descent the run's lines go by, where those are not of its own font */
+async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of: Pos, lvl?: number, outer?: Around, height?: { ascent: number; descent: number }): Promise<Measured[]> {
   const odd = !!((lvl ?? 0) & 1)
   const st = run.style
   const text = st.caps ? run.text.toUpperCase() : run.text
@@ -204,11 +206,20 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of:
   const rise = st.baseline ? (st.baseline / 100) * st.size : 0
   const weight = st.bold ? 700 : 400
   const m = await book.measure({ text, font: st.font, size, weight, italic: !!st.italic, ...(odd ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  // characters its fonts have not, in the font of another file that has them (a platform finds one by itself): the line
+  // stays as high as the text's own font makes it
+  const others = book.platform ? undefined : await otherFonts(book, m, text, st.font, st)
+  if (others) {
+    const own = height ?? (m.ascent || m.descent ? { ascent: m.ascent, descent: m.descent } : { ascent: STD_ASCENT * size, descent: STD_DESCENT * size })
+    const out: Measured[] = []
+    for (const p of others) out.push(...(await measureRun(book, { text: text.slice(p.from, p.to), style: { ...st, font: p.font } }, opts, { run: of.run, at: of.at + p.from }, lvl, around(text, p.from, p.to, outer), own)))
+    return out
+  }
   const adv = new Float64Array(text.length)
   const starts = new Uint8Array(text.length)
   const pieces: Piece[] = []
-  let ascent = m.ascent
-  let descent = m.descent
+  let ascent = height?.ascent ?? m.ascent
+  let descent = height?.descent ?? m.descent
   for (const p of m.pieces) {
     if (p.font && p.run) {
       const k = size / p.font.unitsPerEm
@@ -277,7 +288,7 @@ async function measureRun(book: FontBook, run: ParaRun, opts: LayoutOptions, of:
       })
     }
   }
-  return { text, style: st, size, rise, pieces, adv, starts, ascent, descent, of, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }
+  return [{ text, style: st, size, rise, pieces, adv, starts, ascent, descent, of, br: run.br, ...(standing?.size ? { standing } : {}), ...(lvl !== undefined ? { lvl } : {}) }]
 }
 
 /** letters that lie on their side in vertical East Asian text though they are of it: brackets, dashes, halfwidth forms */

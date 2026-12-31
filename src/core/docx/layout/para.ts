@@ -11,6 +11,7 @@ import { mirrored, orderLine, resolveBidi, RTL } from '../../bidi'
 import { around, type Around } from '../../font/joining'
 import { composedAt, isHidden } from '../../font/text'
 import { plainBullet, stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { otherFonts, undrawn } from '../../draw/otherfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
@@ -408,6 +409,13 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
   // (Word sets text without kerning or ligatures unless the document asks for them)
   const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, lineSize / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
+  // characters its fonts have not, in the font of another file that has them
+  const others = await otherFonts(env.fonts, m, shown, look.font, { bold: !!s.b, italic: !!s.i })
+  if (others) {
+    const out: TextSeg[] = []
+    for (const p of others) add(out, await measureOne(env, shown.slice(p.from, p.to), { ...s, font: p.font }, extra, lvl, around(shown, p.from, p.to, outer)))
+    return out
+  }
   const adv = new Float64Array(shown.length)
   const starts = new Uint8Array(shown.length)
   const pieces: Piece[] = []
@@ -462,7 +470,10 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
         starts[i] = 1
         i = next
       }
-      if (/\S/.test(shown.slice(p.from, p.to))) env.missing(look.font)
+      const own = shown.slice(p.from, p.to)
+      const lost = undrawn(own)
+      if (lost.length) env.missing(look.font, lost)
+      if (/\S/.test(own) && lost.length < [...own].length) env.missing(look.font)
       pieces.push({ font, glyphs, advances, clusters, from: p.from, to: p.to, order: 'asc' })
     }
   }
