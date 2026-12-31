@@ -14,7 +14,7 @@ import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
 import { desc, kid, kids, num, textOf, type XEl } from '../xml'
-import { formatText, formatValue } from './numfmt'
+import { formatText, formatValue, isDateFormat } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
 export type Grouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard'
@@ -157,6 +157,8 @@ export interface ChartSeries {
   catLevels?: string[][]
   /** the number format of the categories that are numbers or dates */
   catFormat?: string
+  /** its categories are all dates: an automatic axis (`ChartAxis.auto`) places them by date */
+  dated?: true
   /** x values (scatter, bubble) */
   xs?: (number | null)[]
   /** the x values' number format, for an x axis linked to its source */
@@ -258,6 +260,8 @@ export interface ChartAxis {
   id: string
   /** 'ser': a surface chart's series axis */
   kind: 'cat' | 'val' | 'date' | 'ser'
+  /** a category axis that is a date axis where its categories are dates (`c:auto`) */
+  auto?: true
   /** where it is drawn: l, r, t, b */
   pos: string
   deleted: boolean
@@ -982,6 +986,16 @@ const toNum = (v: number | string | null | undefined): number | null => {
   return Number.isFinite(n) ? n : null
 }
 
+/** whether these are dates, blanks aside: numbers in a format with a day, month or year (one of hours alone names no date) */
+function datesOnly(r: Read | null): boolean {
+  if (!r?.format || !isDateFormat(r.format)) return false
+  const bare = r.format.replace(/"[^"]*"|[\\_*].|\[[^\]]*\]/g, '')
+  if (!/[yd]/i.test(bare) && /[hs]/i.test(bare)) return false
+  // (values saved with the chart are texts all; a cell with a text is no date, whatever it says)
+  const given = r.values.filter((v) => v !== null && v !== '')
+  return given.length > 0 && given.every((v) => { const n = typeof v === 'number' || !r.formats ? toNum(v) : null; return n !== null && n >= 0 && n < 2_958_466 })
+}
+
 interface SeriesCtx {
   /** the `c:ofPieChart` the series is of */
   ofPie?: XEl
@@ -1156,6 +1170,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     cats,
     ...(catLevels?.length ? { catLevels } : {}),
     ...(!scatter && catSrc?.format ? { catFormat: catSrc.format } : {}),
+    ...(!scatter && !pivot && !catLevels?.length && datesOnly(catSrc) ? { dated: true } : {}),
     xs,
     ...(scatter && catSrc?.format ? { xFormat: catSrc.format } : {}),
     ...(catValues?.some((v) => v !== null) ? { catValues } : {}),
@@ -1296,6 +1311,7 @@ function axisOf(el: XEl, ctx: ColorCtx, defSize: number): ChartAxis {
     ...(axLine !== undefined ? { line: axLine } : {}),
     ...(text ? { text } : {}),
     id: val(kid(el, 'axId'), '')!,
+    ...(el.n === 'catAx' && on(kid(el, 'auto')) ? { auto: true } : {}),
     kind: el.n === 'catAx' ? 'cat' : el.n === 'dateAx' ? 'date' : el.n === 'serAx' ? 'ser' : 'val',
     pos: val(kid(el, 'axPos'), 'b')!,
     deleted: on(kid(el, 'delete')),
@@ -1325,6 +1341,9 @@ function layoutOf(el: XEl | undefined): ChartLayout | undefined {
   if (x === undefined || y === undefined || w === undefined || h === undefined || val(kid(m, 'xMode')) === 'factor' || val(kid(m, 'yMode')) === 'factor') return undefined
   return { x, y, w, h, target: val(kid(m, 'layoutTarget')) === 'inner' ? 'inner' : 'outer' }
 }
+
+/** the charts drawn over dates */
+const TIMED = new Set<ChartType>(['bar', 'line', 'area', 'stock'])
 
 /** what the place that shows a chart decides about it */
 export interface ChartOptions {
@@ -1445,6 +1464,13 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!groups.length || !groups.some((g) => g.series.length)) return null
   const axes: ChartAxis[] = []
   for (const a of plot.c) if (a.n === 'catAx' || a.n === 'valAx' || a.n === 'dateAx' || a.n === 'serAx') axes.push(await axisTexts(axisOf(a, ctx, fontSize), a, ctx, src, fontSize))
+  // An automatic axis is one of dates where the categories of its first series are dates. (A table of values under the
+  // plot has a column for each category, not for each day; a label on every n-th category says nothing of days.)
+  if (!kid(plot, 'dTable'))
+    for (const a of axes) if (a.auto && groups.find((g) => g.axIds[0] === a.id && TIMED.has(g.type))?.series[0].dated) {
+      a.kind = 'date'
+      delete a.skip
+    }
   for (const g of groups) {
     const units = axes.find((a) => a.id === g.axIds[1])?.units
     if (units) for (const s of g.series) s.units = units

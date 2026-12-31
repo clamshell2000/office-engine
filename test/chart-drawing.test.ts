@@ -379,6 +379,73 @@ describe('series and legend order', () => {
   })
 })
 
+describe('an automatic axis of categories (#1611)', () => {
+  // 5 Jan, 2 Feb, 2 Mar, 6 Apr 2026, 4 Jan, 1 Feb 2027, as in the report
+  const STOCK = [46027, 46055, 46083, 46118, 46391, 46419]
+  const ranged = (xs: (string | number | null)[], format: string, kind = 'num') => `<c:${kind}Ref><c:f>S!$A$2:$A$7</c:f><c:${kind}Cache>${format ? `<c:formatCode>${format}</c:formatCode>` : ''}${pts(xs)}</c:${kind}Cache></c:${kind}Ref>`
+  const AUTO = '<c:auto val="1"/>'
+  const value = axis('valAx', 2, 1, 'l')
+  const S = (cats: string, n = 6) => ser(0, 'Stock', [120, 95, 80, 140, 60, 45].slice(0, n), { cats })
+  const PLOTS: [string, (s: string) => string][] = [
+    ['line', line],
+    ['bar', bar],
+    ['area', (s) => `<c:areaChart><c:grouping val="standard"/>${s}${IDS}</c:areaChart>`],
+  ]
+  const pair = async (group: (s: string) => string, cats: string, extra = AUTO) => [await draw(chart(group(S(cats)) + axis('catAx', 1, 2, 'b', extra) + value)), await draw(chart(group(S(cats)) + axis('catAx', 1, 2, 'b') + value)), await draw(chart(group(S(cats)) + axis('dateAx', 1, 2, 'b') + value))]
+
+  test('dates stand where they are in time, as on an axis of dates', async () => {
+    for (const [name, group] of PLOTS) {
+      const [auto, text, date] = await pair(group, ranged(STOCK, 'mmm yy'))
+      expect([name, auto === date, auto === text]).toEqual([name, true, false])
+    }
+    const xs = bars((await pair(bar, ranged(STOCK, 'mmm yy')))[0]).map((b) => b.x)
+    // nine months between April and January, one between January and February
+    expect((xs[4] - xs[3]) / (xs[5] - xs[4])).toBeCloseTo(9, 2)
+    // a label on every category is not one on every day
+    expect((await pair(line, ranged(STOCK, 'mmm yy'), AUTO + '<c:tickLblSkip val="1"/>'))[0]).toBe((await pair(line, ranged(STOCK, 'mmm yy')))[2])
+  })
+
+  test('a column has the room of a month where all dates are a month or more apart, of a year where they are years apart', async () => {
+    const width = async (xs: number[]) => bars(await draw(chart(bar(ser(0, 'S', xs.map(() => 5), { cats: ranged(xs, 'd-mmm-yy') })) + axis('catAx', 1, 2, 'b', AUTO) + value)))[0].w
+    const one = await width([46023])
+    const part = async (xs: number[]) => Math.round(one / (await width(xs)))
+    // as in the report; the last days of January to April; not in order, one twice; a week apart
+    expect(await part(STOCK)).toBe(14)
+    expect(await part([46053, 46081, 46112, 46142])).toBe(4)
+    expect(await part([46112, 46053, 46142, 46053])).toBe(4)
+    expect(await part([46027, 46034, 46041])).toBe(15)
+    // 1 Jan 2024, 1 Jan 2025, 1 Jan 2027
+    expect(await part([45292, 45658, 46388])).toBe(4)
+  })
+
+  test('other categories, and an axis of text, are one step apart', async () => {
+    const same = async (cats: string, extra = AUTO) => {
+      const [auto, text] = await pair(line, cats, extra)
+      return auto === text
+    }
+    expect(await same(ranged(STOCK, 'General'))).toBe(true)
+    expect(await same(ranged([1, 2, 3, 5, 8, 13], '0.0'))).toBe(true)
+    // hours alone, a text among the dates, one below zero, saved as text, none at all
+    expect(await same(ranged([0.25, 0.3, 0.5, 0.6, 0.7, 0.9], 'h:mm'))).toBe(true)
+    expect(await same(ranged([46027, 'later', 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(true)
+    expect(await same(ranged([-5, 46055, 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(true)
+    expect(await same(ranged(['Jan 26', 'Feb 26', 'Mar 26', 'Apr 26', 'Jan 27', 'Feb 27'], '', 'str'))).toBe(true)
+    expect(await same(ranged([null, null, null, null, null, null], 'mmm yy'))).toBe(true)
+    expect(await same(ranged(STOCK, 'mmm yy'), '<c:auto val="0"/>')).toBe(true)
+    // (a blank among dates is no other category)
+    expect(await same(ranged([46027, null, 46083, 46118, 46391, 46419], 'mmm yy'))).toBe(false)
+  })
+
+  test('it follows the cells', async () => {
+    const xml = chart(line(S(ranged(STOCK, 'General'))) + axis('catAx', 1, 2, 'b', AUTO) + value)
+    const kind = async (values: (number | string | null)[], format?: string) => (await model(xml, async (f) => (f.includes('$A') ? { values, formats: values.map(() => format), hidden: values.map(() => false), cols: 1 } : null))).axes[0].kind
+    expect(await kind(STOCK, 'mmm yy')).toBe('date')
+    expect(await kind([...STOCK.slice(1), 'n/a'], 'mmm yy')).toBe('cat')
+    expect(await kind([...STOCK.slice(1), '46500'], 'mmm yy')).toBe('cat')
+    expect(await kind(STOCK)).toBe('cat')
+  })
+})
+
 describe('date axes', () => {
   const dates = (xs: number[]) => `<c:numRef><c:numCache><c:formatCode>d\\-mmm</c:formatCode>${pts(xs)}</c:numCache></c:numRef>`
   const JAN1 = 46023

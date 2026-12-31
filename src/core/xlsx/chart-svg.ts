@@ -18,7 +18,7 @@ import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
 import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang } from './chart-axes'
-import { formatValue, serialToDate } from './numfmt'
+import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
 
 export const PX = 96 / 72
@@ -804,7 +804,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // apart are seven bands apart, the firsts of months a band
   const dates = catAxis?.kind === 'date' ? groups.find((g) => !xValued(g))?.series[0]?.catValues : undefined
   const known = dates?.filter((v): v is number => v !== null) ?? []
-  const unit = catAxis?.baseUnit ?? (known.length ? baseUnitOf(known, m.date1904) : 'days')
+  const unit = catAxis?.baseUnit ?? (known.length ? baseUnitOf(known) : 'days')
   const d0 = catAxis?.min ?? (known.length ? lowest(known) : 0)
   const d1 = catAxis?.max ?? (known.length ? highest(known) : 0)
   const byDate = known.length > 0 && d1 >= d0 && Number.isFinite(d0) && Number.isFinite(d1)
@@ -1287,14 +1287,14 @@ function within(s: Scale, from: number, to: number): [number, number] | undefine
   return a === b ? undefined : [a, b]
 }
 
-/** the base unit Excel picks for dates left to it: years where they all fall on one day of the year, months where they
- *  all fall on one day of the month, else days */
-function baseUnitOf(dates: number[], date1904: boolean): 'days' | 'months' | 'years' {
-  const ds = dates.slice(0, 1000).map((d) => serialToDate(d, date1904))
-  if (ds.some((d) => !Number.isFinite(d.getTime()))) return 'days'
-  const day = ds[0].getUTCDate()
-  if (ds.length < 2 || ds.some((d) => d.getUTCDate() !== day)) return 'days'
-  return ds.every((d) => d.getUTCMonth() === ds[0].getUTCMonth()) ? 'years' : 'months'
+/**
+ * The base unit Excel picks for dates left to it, by the smallest distance between two of them: days, or months where
+ * they are all a month or more apart (the shortest one has 28 days, whatever days of the month they are), or years.
+ */
+function baseUnitOf(dates: number[]): 'days' | 'months' | 'years' {
+  const ds = [...new Set(dates.map(Math.floor))].sort((a, b) => a - b)
+  const least = lowest(ds.slice(1).map((d, k) => d - ds[k]))
+  return ds.length < 2 || least < 28 ? 'days' : least < 365 ? 'months' : 'years'
 }
 
 /** the size of the chart a picture is of, for labels moved by fractions of it */
