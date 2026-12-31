@@ -743,16 +743,20 @@ function followed(runs: Run[], addresses: Addresses, table: Constructs): Run[] {
     // (a link the user made is as made, whatever the file has at the same address)
     const had = g.mark ? addresses.get(g.mark.split('~', 1)[0]) : undefined
     if (!had || had.href !== g.href) continue
-    // (what stood against it in the file still does: what is typed beyond that is not against the address)
-    if (had.text === g.text && (had.left ? g.left.endsWith(had.left) : !g.left) && (had.right ? g.right.startsWith(had.right) : !g.right)) {
+    // what stands against it now that did not in the file
+    const before = had.left ? !g.left.endsWith(had.left) : !!g.left
+    const after = had.right ? !g.right.startsWith(had.right) : !!g.right
+    // (what goes on as an address does, `/docs`, `?a=b`, `.html`, makes a longer one of it; any other text is text, and so is the star of a note)
+    if (had.text === g.text && !(after && /^(?:[/?#&=_~%+@$.:-]|\*+[\w/])/.test(g.right))) {
       if (had.angle) for (let k = g.from; k < g.to; k++) to.set(k, { href: g.href, angle: true })
       continue
     }
     if (!ofAddress(g.text, had.text)) continue
     for (let k = g.from; k < g.to; k++) to.set(k, {})
-    if (!had.angle) continue
+    // (bare, right behind a word, it would be read as text)
+    if (!had.angle && !before) continue
     // (punctuation around it is the sentence's)
-    let a = g.from - g.left.length
+    let a = before ? g.from : g.from - g.left.length
     let b = g.to + g.right.length
     for (let k = a; k < b; k++) to.set(k, {})
     while (a < b && /[("'[{]/.test(text[a])) a++
@@ -812,7 +816,7 @@ const TEX = '\u2029'
 const texLines = (s: string) => s.split(TEX).join('\n')
 
 /** a word as it is compared between the file and the document: without what Markdown writes into it */
-const bared = (word: string) => word.replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+const bared = (word: string) => word.replace(/<((?:[a-z][a-z\d+.-]*:|[^\s<>@]+@)[^\s<>]*)>/gi, '$1').replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 /** a picture as a line of the source has it */
 const PICTURE = /!\[(?:[^[\]\\]|\\.)*\](?:\((?:[^()\\]|\\.|\([^()]*\))*\)|\[[^\]]*\])/g
@@ -1280,7 +1284,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       // nothing: it is on the line the item above would have had
     } else if (k !== undefined && levels[i] < 3 && (k === 0 ? !prev : prevK === k - 1)) {
       const a = k ? file.units[k - 1].to + 1 : file.front
-      const had = out.length
+      // (-1: a `# heading` is above it, which is one line and takes no other)
+      const had = prev?.k === 'text' && prev.h && /^[> \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*#/.test(out[out.length - 1]?.text ?? '') ? -1 : out.length
       copy(a, o!.from)
       passed = Math.max(passed, k + 1)
       // (written anew, it may run into the one above where nothing stood between)
@@ -1370,8 +1375,16 @@ const picturesOf = ({ units }: SourceUnits): Map<number, Picture> => {
 
 const runsOfUnit = (u: Unit): Run[] => (u.k === 'text' ? u.runs : u.k === 'table' ? u.rows.flat(2) : [])
 
-/** the addresses a unit links to, an address written bare too */
-const links = (u: Unit): string[] => runsOfUnit(u).flatMap((r) => (r.href ? [r.href] : []))
+/** the addresses a unit links to, an address written bare too, and how many links each has (runs side by side are one) */
+function links(u: Unit): Map<string, number> {
+  const out = new Map<string, number>()
+  let last: string | undefined
+  for (const { href } of runsOfUnit(u)) {
+    if (href && href !== last) out.set(href, (out.get(href) ?? 0) + 1)
+    last = href
+  }
+  return out
+}
 
 const KINDS = ['l', 'p'] as const
 
@@ -1410,8 +1423,8 @@ const size = (r: Run) => (r.math || r.pic !== undefined ? 1 : r.t.length)
  */
 function reads(want: Unit, have: Unit, written: Constructs, table: Constructs): boolean {
   if (!same(want, have)) return false
-  const there = new Set(links(have))
-  if (!links(want).every((l) => there.has(l)) || !titled(want, table, have, written)) return false
+  const there = links(have)
+  if ([...links(want)].some(([href, n]) => (there.get(href) ?? 0) < n) || !titled(want, table, have, written)) return false
   // (a tag, a picture, a footnote stands where it stood, not only among the same words)
   const places = new Set(placesOf(resolve(have, written).unit))
   return placesOf(resolve(want, table).unit).every((p) => places.has(p))
@@ -1988,8 +2001,11 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>,
           continue
         }
         // (angle brackets left around what the text no longer gives as an address would make a link of it)
-        const angled = moved.has(doc[k]) ? new Set(runLists(want[0]).flatMap((c) => c.flatMap((r) => (r.angle ? [r.href] : [])))) : null
-        if (angled && got_.some((x) => x.made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && !angled.has(c.target)))) wrong[k] = true
+        const own = moved.has(doc[k]) ? links(want[0]) : null
+        if (own) {
+          const now = links(got_[0])
+          if (got_[0].made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && (now.get(c.target!) ?? 0) > (own.get(c.target!) ?? 0))) wrong[k] = true
+        }
         const shownAl = doc[k].shownAl
         unaligned[k] = shownAl !== undefined && got_.some((x) => alignmentOf(x) !== shownAl)
         const g = got_[0]

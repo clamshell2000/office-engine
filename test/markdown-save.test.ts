@@ -546,11 +546,53 @@ describe('a link that was its own address follows its text', () => {
     }
   })
 
-  test('typed before it with no space, it is of the address while that reads as one', async () => {
-    expect(await edit('see <http://a.com>\n', 'see ', 'x', false)).toEqual({ text: 'see xhttp://a.com\n', lost: [] })
+  test('typed before it with no space, it stays the link it is on the page; its text changed, what that says', async () => {
+    expect(await edit('see <http://a.com>\n', 'see ', 'x', false)).toEqual({ text: 'see x<http://a.com>\n', lost: [] })
     const out = await edit('see http://a.com now\n', 'htt', 'ht')
     expect(out).toEqual({ text: 'see htp://a.com now\n', lost: [] })
     expect(links(out.text)).toEqual([])
+  })
+
+  test('text against it, put there or left there, stays text and it stays the link (#1763)', async () => {
+    const A = 'https://example.com/downloads'
+    // `old` taken out, or `now` typed behind it
+    for (const [md, old, now, saved] of [
+      [`See ${A} now\n`, ' ', '', `See<${A}> now\n`],
+      [`See ${A}\n`, 'loads', 'bc', `See <${A}>bc\n`],
+      [`See <${A}>\n`, 'loads', 'bc', `See <${A}>bc\n`],
+      [`${A} (now)\n`, ' ', '', `<${A}>(now)\n`],
+      [`${A} and ${A} and ${A}\n`, ' ', '', `<${A}>and ${A} and ${A}\n`],
+      [`See ${A}, then\n`, 'loads', '2', `See <${A}>2, then\n`],
+      [`> - **See** ${A}\n`, ' ', '', `> - **See**<${A}>\n`],
+      ['| a | b |\n|---|---|\n| Mail me@a.com | x |\n', 'Mail ', 'X', '| a | b |\n|---|---|\n| Mail X<me@a.com> | x |\n'],
+      ['Mail me@a.com or call\n', 'me@a.com', 'x', 'Mail <me@a.com>x or call\n'],
+      // (the star of a note, and beside another address in brackets)
+      [`See ${A} now\n`, 'loads', '*', `See ${A}* now\n`],
+      [`See <${A}> now\n`, 'loads', '*', `See <${A}>\\* now\n`],
+      [`<${A}> ${A} now\n`, ' ', '', `<${A}><${A}> now\n`],
+      // (bare where it is still read: behind an opening bracket, before punctuation)
+      [`See ${A} now\n`, 'See ', '(', `See (${A} now\n`],
+      [`See ${A} now\n`, 'loads', '!', `See ${A}! now\n`],
+      // (what an address goes on with makes it longer)
+      [`See ${A}\n`, 'loads', '/new', `See ${A}/new\n`],
+      [`See ${A}\n`, 'loads', '.html', `See ${A}.html\n`],
+    ] as const) {
+      const out = await edit(md, old, now, !now)
+      expect(out).toEqual({ text: saved, lost: [] })
+      const to = /^[/.]/.test(now) ? A + now : md.includes('me@') ? 'mailto:me@a.com' : A
+      expect([saved, [...new Set(links(out.text))]]).toEqual([saved, [to]])
+    }
+    // (beside another address in brackets the line break of the file stays too)
+    expect(await edit(`Mail <me@a.com> or\n${A} now\n`, 'or ', 'X', false)).toEqual({ text: `Mail <me@a.com> or\nX<${A}> now\n`, lost: [] })
+    expect(await edit(`Mail <me@a.com>\n<${A}> now\n`, 'loads', 'X', false)).toEqual({ text: `Mail <me@a.com>\n<${A}>X now\n`, lost: [] })
+    // (nor does the block under a heading written anew move away from it)
+    expect(await edit(`- # Get ${A}\n- Milk\n`, 'Get ', 'X', false)).toEqual({ text: `- # Get X<${A}>\n- Milk\n`, lost: [] })
+    expect(await edit(`# ${A}\nText\n`, 'loads', 'X', false)).toEqual({ text: `# <${A}>X\nText\n`, lost: [] })
+    const d = await open(`#### Releases\n\n<${A}>\n\nThe newest one.\n`)
+    opBackspace(d.ed, at(find(d, 'https')[0], 0))
+    await d.settled()
+    expect(await save(`#### Releases\n\n<${A}>\n\nThe newest one.\n`, d)).toEqual({ text: `#### Releases<${A}>\n\nThe newest one.\n`, lost: [] })
+    d.client.destroy()
   })
 
   test('typed past the punctuation after it, it keeps its address', async () => {
