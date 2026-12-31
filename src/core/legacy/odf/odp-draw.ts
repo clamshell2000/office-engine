@@ -4,7 +4,7 @@
  */
 import { svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
-import { child, children, isEl, textContent, toHex, toPt, turned, type ONode } from './common'
+import { child, children, columnsOf, isEl, textContent, toHex, toPt, turned, type ONode } from './common'
 import { customGeom, ellipseGeom, polyGeom, rectGeom, regularGeom, svgPathBounds, svgPathGeom, RECT, type Geom } from './odp-geom'
 import { frameBox, linePoints, type Box } from './transform'
 import { angleDeg, emu, fillXml, lineXml, isDark, noProps, overlay, shadowXml, solid, type FillEnv, type Props } from './odp-style'
@@ -198,14 +198,16 @@ export class Drawer {
     let scale: [number, number] | undefined
     if (metrics) {
       const [l, t, r, b] = padding(props.g)
-      scale = fitScale(metrics, box.w - l - r, box.h - t - b)
+      // (in columns: as one that is as narrow as each, and as high as all)
+      const { n = 1, gap = 0 } = columnsOf(props.cols) ?? {}
+      scale = fitScale(metrics, (box.w - l - r - gap * (n - 1)) / n, (box.h - t - b) * n)
     }
     if (!/<a:(r|fld)[ >]/.test(paras)) {
       if (!keep) return ''
       if (!paras) paras = `<a:p>${rPrXml('endParaRPr', props.t, env)}</a:p>`
     }
     const auto = frame && !el.attrs['presentation:class']
-    return `<p:txBody>${bodyPrXml(props.g, props.p, { frame, autoGrow: auto, scale, turn })}<a:lstStyle/>${paras}</p:txBody>`
+    return `<p:txBody>${bodyPrXml(props, { frame, autoGrow: auto, scale, turn })}<a:lstStyle/>${paras}</p:txBody>`
   }
 
   /** the text environment with the automatic font color of a shape's own fill */
@@ -268,7 +270,7 @@ export class Drawer {
     const kind = ph ? 'Placeholder' : 'Text Box'
     const xml =
       `<p:sp>${this.nv('Sp', el, kind, `<p:cNvSpPr${txBox}>${locks}</p:cNvSpPr>`, ph)}` +
-      `<p:spPr>${xfrm(box)}${RECT}${fill ?? '<a:noFill/>'}${ln}${shadowXml(props.g)}</p:spPr>${body || `<p:txBody>${bodyPrXml(props.g, props.p, { frame: true, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', props.t, env)}</a:p></p:txBody>`}</p:sp>`
+      `<p:spPr>${xfrm(box)}${RECT}${fill ?? '<a:noFill/>'}${ln}${shadowXml(props.g)}</p:spPr>${body || `<p:txBody>${bodyPrXml(props, { frame: true, autoGrow: false })}<a:lstStyle/><a:p>${rPrXml('endParaRPr', props.t, env)}</a:p></p:txBody>`}</p:sp>`
     return { xml, box }
   }
 

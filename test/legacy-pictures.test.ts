@@ -37,6 +37,14 @@ describe('ODT', () => {
     expect(spPr(fills.xml).map((s) => /<\/a:prstGeom>(.*?)<a:ln/.exec(s)![1])).toEqual(['<a:noFill/>', ...['FFFF00', '00FF00'].map((c) => `<a:solidFill><a:srgbClr val="${c}"/></a:solidFill>`)])
   })
 
+  test('a text box in columns says so in the saved file', async () => {
+    const file = await odtFile({
+      auto: '<style:style style:name="g0" style:family="graphic"><style:graphic-properties fo:border="none"><style:columns fo:column-count="2" fo:column-gap="10pt"/></style:graphic-properties></style:style><style:style style:name="g1" style:family="graphic" style:parent-style-name="g0"/>',
+      body: ['g0', 'g1'].map((g) => `<text:p><draw:frame draw:style-name="${g}" text:anchor-type="as-char" svg:width="60pt" svg:height="30pt"><draw:text-box><text:p>box</text:p></draw:text-box></draw:frame></text:p>`).join(''),
+    })
+    expect((await openDoc(file, 'a.odt')).xml.match(/numCol="2" spcCol="127000"/g)?.length).toBe(2)
+  })
+
   test('mirrored, gray, brighter, paler and half transparent pictures', async () => {
     const d = await openDoc(
       await pictures(['style:mirror="horizontal"', 'style:mirror="vertical horizontal"', 'style:mirror="none"', 'draw:color-mode="greyscale"', 'draw:color-mode="mono"', 'draw:color-mode="watermark"', 'draw:luminance="20%" draw:contrast="-30%"', 'draw:image-opacity="50%"', 'style:mirror="horizontal-on-odd"']),

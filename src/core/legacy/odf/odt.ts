@@ -8,7 +8,7 @@
  */
 import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
-import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
+import { changeCase, child, children, columnsOf, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
 import { type NoteProps, noteProps, rubyRun } from '../word'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
@@ -320,6 +320,14 @@ export class OdtConverter implements DrawHost, TableHost {
     return this.sty.props('graphic', name, 'style:graphic-properties')
   }
 
+  graphicColumns(name: string | undefined): ONode | undefined {
+    for (const s of this.sty.chain('graphic', name)) {
+      const cols = child(child(s, 'style:graphic-properties'), 'style:columns')
+      if (cols) return cols
+    }
+    return undefined
+  }
+
   // ------------------------------------------------------------ blocks
 
   private blocks(nodes: (ONode | string)[], out: string[], ctx: BlockCtx) {
@@ -612,14 +620,13 @@ export class OdtConverter implements DrawHost, TableHost {
   private section(n: ONode, out: string[], ctx: BlockCtx) {
     if (n.attrs['text:display'] === 'none') return
     const style = this.sty.chain('section', n.attrs['text:style-name'])[0]
-    const cols = child(child(style, 'style:section-properties'), 'style:columns')
-    const count = Math.max(1, Math.min(45, Number(cols?.attrs['fo:column-count'] ?? 1) || 1))
-    if (!ctx.top || count < 2 || this.inColumns) {
+    const cols = columnsOf(child(child(style, 'style:section-properties'), 'style:columns'))
+    if (!ctx.top || !cols || this.inColumns) {
       this.blocks(n.kids, out, ctx)
       return
     }
     const master = this.sect.master
-    this.closeSection({ master, type: 'continuous', cols: { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } })
+    this.closeSection({ master, type: 'continuous', cols: { ...cols, gap: cols.gap ?? 18 } })
     this.inColumns = true
     try {
       this.blocks(n.kids, out, ctx)
@@ -1010,8 +1017,7 @@ export class OdtConverter implements DrawHost, TableHost {
     if (a['style:print-orientation'] === 'landscape' && pw < ph) [pw, ph] = [ph, pw]
     const mar = (s: string) => Math.max(0, toPt(a[`fo:margin-${s}`] ?? a['fo:margin']) ?? 56.7)
     const hfp = (kind: string) => child(child(pl, `style:${kind}-style`), 'style:header-footer-properties')?.attrs ?? {}
-    const cols = child(plp, 'style:columns')
-    const count = Math.max(1, Math.min(45, Number(cols?.attrs['fo:column-count'] ?? 1) || 1))
+    const cols = columnsOf(child(plp, 'style:columns'))
     return {
       m,
       pw: Math.min(Math.max(pw, 72), 1584),
@@ -1022,7 +1028,7 @@ export class OdtConverter implements DrawHost, TableHost {
       mr: mar('right'),
       header: hfp('header'),
       footer: hfp('footer'),
-      cols: count > 1 ? { n: count, gap: toPt(cols?.attrs['fo:column-gap']) ?? 18, sep: !!child(cols, 'style:column-sep') } : undefined,
+      cols: cols && { ...cols, gap: cols.gap ?? 18 },
       numFmt: pageFmt(a['style:num-format']),
       bg: toHex(a['fo:background-color']),
     }

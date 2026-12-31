@@ -6,7 +6,7 @@
 import { FIT_LEAST, svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import type { Part } from '../../ooxml'
-import { child, children, isEl, type ONode, textContent, toHex, toPt, turned } from './common'
+import { boxColumns, child, children, isEl, type ONode, textContent, toHex, toPt, turned } from './common'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
 import { pictureLook } from './picture'
@@ -80,6 +80,8 @@ export interface DrawHost {
   imageBytes(el: ONode): Uint8Array | undefined
   /** the graphic-properties of a graphic style, with what it inherits */
   graphicProps(name: string | undefined): Record<string, string>
+  /** the columns the text of a graphic style is in */
+  graphicColumns(name: string | undefined): ONode | undefined
   /** WordprocessingML blocks of a text box's content, `width` points wide */
   boxBlocks(nodes: (ONode | string)[], width: number): string
   /** width of the text column, points */
@@ -372,7 +374,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const ins = (s: 'left' | 'top' | 'right' | 'bottom') => emu(pad[s] ?? 0)
-    const graphic = this.wsp(at, 'rect', this.background(g) ?? '<a:noFill/>', this.border(g) ?? this.line(g) ?? NO_LINE, body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto, vert)
+    const graphic = this.wsp(at, 'rect', this.background(g) ?? '<a:noFill/>', this.border(g) ?? this.line(g) ?? NO_LINE, body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}"${boxColumns(this.host.graphicColumns(fr.attrs['draw:style-name']))} anchor="${anchor}"`, auto, vert)
     return this.drawing(fr, g, { at, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
   }
 
@@ -418,7 +420,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' || !va ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const at = place(el, w, h)
-    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? NO_LINE : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"`, false, vert)
+    const graphic = this.wsp(at, prst, fill ?? '<a:noFill/>', this.line(g) ?? (g['draw:stroke'] === 'none' ? NO_LINE : '<a:ln w="9525"><a:solidFill><a:srgbClr val="3465A4"/></a:solidFill></a:ln>'), hasText ? body || '<w:p/>' : undefined, `${boxColumns(this.host.graphicColumns(el.attrs['draw:style-name'])).trimStart()} anchor="${anchor}"`.trimStart(), false, vert)
     return this.drawing(el, g, { at, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
   }
 

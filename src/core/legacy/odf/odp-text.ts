@@ -4,7 +4,7 @@
  * text body properties; master text styles.
  */
 import { escAttr, escText } from '../../raw'
-import { changeCase, children, toHex, toPt, turned, type ONode, tabStops } from './common'
+import { boxColumns, changeCase, children, toHex, toPt, turned, type ONode, tabStops } from './common'
 import { attr, emu, fontName, isDark, overlay, solid, type OdpStyles, type Props } from './odp-style'
 import { dict } from '../../dict'
 import { autoNumType } from './number-kinds'
@@ -613,7 +613,7 @@ export const shrinks = (g: Record<string, string>) => g['style:shrink-to-fit'] =
 /** the padding of a text frame (pt): left, top, right, bottom */
 export const padding = (g: Record<string, string>) => ['left', 'top', 'right', 'bottom'].map((side) => Math.max(0, toPt(g[`fo:padding-${side}`]) ?? toPt(g['fo:padding']) ?? 0))
 
-export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, opts: { frame: boolean; autoGrow: boolean; scale?: [number, number]; turn?: number }): string {
+export function bodyPrXml({ g, p, cols }: Props, opts: { frame: boolean; autoGrow: boolean; scale?: [number, number]; turn?: number }): string {
   const pads = padding(g)
   const pad = (side: string) => emu(pads[['left', 'top', 'right', 'bottom'].indexOf(side)])
   const anchor = ANCHOR[g['draw:textarea-vertical-align'] ?? ''] ?? 't'
@@ -629,7 +629,7 @@ export function bodyPrXml(g: Record<string, string>, p: Record<string, string>, 
   }
   else if (grow === 'true') fit = '<a:spAutoFit/>'
   return (
-    `<a:bodyPr${rot ? attr('rot', rot) : ''}${vert ? attr('vert', vert) : ''} wrap="${wrap ? 'square' : 'none'}" lIns="${pad('left')}" tIns="${pad('top')}" rIns="${pad('right')}" bIns="${pad('bottom')}" ` +
+    `<a:bodyPr${rot ? attr('rot', rot) : ''}${vert ? attr('vert', vert) : ''} wrap="${wrap ? 'square' : 'none'}" lIns="${pad('left')}" tIns="${pad('top')}" rIns="${pad('right')}" bIns="${pad('bottom')}"${boxColumns(cols)} ` +
     `anchor="${anchor}"${center ? ' anchorCtr="1"' : ''} rtlCol="0">${fit}</a:bodyPr>`
   )
 }

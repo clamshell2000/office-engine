@@ -391,6 +391,18 @@ const TURNED: Record<string, { cell: string; vert: string }> = dict({
   'sideways-lr': { cell: 'btLr', vert: 'vert270' },
 })
 
+/** the columns a `style:columns` element sets, two or more: of a page, a section or a box (`gap`: in points, where it says one) */
+export function columnsOf(cols: ONode | undefined): { n: number; gap?: number; sep: boolean } | undefined {
+  const n = Math.max(1, Math.min(45, Math.floor(Number(cols?.attrs['fo:column-count'] ?? 1)) || 1))
+  return n > 1 ? { n, gap: toPt(cols!.attrs['fo:column-gap']), sep: !!child(cols, 'style:column-sep') } : undefined
+}
+
+/** the `a:bodyPr` attributes for the columns of a box: Office has them of one width, 16 at most, and draws no line between them */
+export function boxColumns(cols: ONode | undefined): string {
+  const c = columnsOf(cols)
+  return c ? ` numCol="${Math.min(16, c.n)}" spcCol="${Math.round(Math.max(0, Math.min(1584, c.gap ?? 0)) * 12700)}"` : ''
+}
+
 /** how the text of a cell or box is turned: the first of its property groups to say so counts (undefined: not at all) */
 export function turned(...groups: Record<string, string>[]): { cell: string; vert: string } | undefined {
   // (LibreOffice writes `page` where the format has no name for it, and the value beside it)
