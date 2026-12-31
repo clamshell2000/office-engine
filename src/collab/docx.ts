@@ -639,6 +639,8 @@ export class DocxCollab implements Adapter<DocxOp> {
   submit?: (op: DocxOp) => Promise<unknown>
   /** takes back a local op that waits to be sent (see `CollabSession.withdraw`) */
   withdraw?: (which: (op: DocxOp) => boolean) => boolean
+  /** takes back the last local ops, not sent (see `CollabSession.takeBack`) */
+  takeBack?: (which: (op: DocxOp) => boolean) => boolean
   /** while a review is applied: what it does, written on it instead of being shared */
   private made?: { ops: DocxOp[]; steps: Step[] }
   /** while one that was undone is taken back: what does that, to be sent right behind it */
@@ -648,7 +650,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   /** last re-recorded history step key (so multi-op steps group and distinct edit/undo/redo steps never collide) */
   private lastRerecordStep = ''
   /** local op → whether it came from a normal edit, undo, or redo, and its original editor step id */
-  private opTag = new WeakMap<DocxOp, { kind: 'edit' | 'undo' | 'redo'; step: number }>()
+  private opTag = new WeakMap<DocxOp, { kind: 'edit' | 'undo' | 'redo'; step: number; of?: number }>()
   readonly amends = true
 
   /** the comments as this copy has them, and has told who shows them: what a comment set here is compared with */
@@ -689,6 +691,18 @@ export class DocxCollab implements Adapter<DocxOp> {
           return this.submit!(op)
         }
         h.editor.takeReview = (sent) => this.withdraw!((op) => asked.get(op) === sent)
+        h.editor.takeStep = (step) => {
+          const is = (op: DocxOp) => {
+            const tag = this.opTag.get(op)
+            return tag?.kind === 'edit' && tag.step === step
+          }
+          // (the selection after it is the one before the step: none is kept through it)
+          const { snap, touchedModel } = this
+          const done = !!this.takeBack?.(is)
+          this.snap = snap
+          this.touchedModel = touchedModel
+          return done
+        }
         h.editor.withTheirs = withTheirs
         this.allocPids()
         resolve()
@@ -713,7 +727,7 @@ export class DocxCollab implements Adapter<DocxOp> {
   }
 
   private unbind() {
-    if (this.host) this.host.editor.onCommit = this.host.editor.shareReview = this.host.editor.takeReview = undefined
+    if (this.host) this.host.editor.onCommit = this.host.editor.shareReview = this.host.editor.takeReview = this.host.editor.takeStep = undefined
   }
 
   dispose() {
@@ -1269,9 +1283,12 @@ export class DocxCollab implements Adapter<DocxOp> {
     return remote.some((o) => this.touched(o).some((k) => mine.has(k)))
   }
 
-  /** a style made for a paragraph: the caller sets the paragraph's once it is answered */
+  /**
+   * A style made for a paragraph: the caller sets the paragraph's once it is answered. Or a review that was undone and is
+   * on its way: the next page knows nothing of the undo, and would ask for it again.
+   */
   transient(op: DocxOp): boolean {
-    return op.t === 'call' && op.method === 'docx.style'
+    return (op.t === 'call' && op.method === 'docx.style') || !!asked.get(op)?.undone
   }
 
   pessimistic(op: DocxOp): boolean {
@@ -1511,7 +1528,7 @@ export class DocxCollab implements Adapter<DocxOp> {
    * The sender's was worked out from its own copy at the time (a style or list changed since, or an answer still on
    * its way): taken as it was, one copy showed a paragraph as a list item that the other, and both files, did not.
    */
-  private run(op: DocxOp, record = false, tag?: { kind: 'edit' | 'undo' | 'redo'; step: number }): Undo {
+  private run(op: DocxOp, record = false, tag?: { kind: 'edit' | 'undo' | 'redo'; step: number; of?: number }): Undo {
     const ed = this.ed
     const recordEdit = record && (!tag || tag.kind === 'edit')
     const tagKey = tag ? `${tag.kind}:${tag.step}` : ''
@@ -1521,7 +1538,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (tag.kind === 'edit') this.lastRerecordStep = tagKey
       else if (tagKey !== this.lastRerecordStep) {
         this.lastRerecordStep = tagKey
-        ed.replaying(tag.kind, () => {})
+        ed.replaying(tag.kind, tag.of, () => {})
       }
     }
     if (op.t === 'text') {
@@ -1534,7 +1551,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       // (converted again: the look of what the op brings is this copy's, see `run`)
       if (recordEdit) {
         const at = { pa: locs[0].pa, o: op.at + plen(op.ins as RRun[]) }
-        ed.replaying(editMode, () => ed.replace([locs[0].pa], [next], { a: at, f: at }, { history: true, label: 'type', want: true, marked: true }))
+        ed.replaying(editMode, tag?.step, () => ed.replace([locs[0].pa], [next], { a: at, f: at }, { history: true, label: 'type', want: true, marked: true }))
       } else ed.replace([locs[0].pa], [next], this.sel(), { history: false, label: 'collab', want: true })
       finishTag()
       return [{ t: 'paras', before: [p], next: [next] }]
@@ -1566,7 +1583,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       if (!region?.length) return steps
       const before = region.map((pa) => ed.para(pa)!).filter(Boolean)
       if (before.length !== region.length) return steps
-      if (recordEdit) ed.replaying(editMode, () => ed.replace(region, next, this.sel(), { history: true, label: 'edit', want: true, marked: true }))
+      if (recordEdit) ed.replaying(editMode, tag?.step, () => ed.replace(region, next, this.sel(), { history: true, label: 'edit', want: true, marked: true }))
       else ed.replace(region, next, this.sel(), { history: false, label: 'collab', want: true })
       finishTag()
       steps.push({ t: 'paras', before, next })
@@ -1619,7 +1636,7 @@ export class DocxCollab implements Adapter<DocxOp> {
       // nor is a block put in twice: one this op brings back may still be there, elsewhere (its removal found another
       // table between its blocks, the collaborator's undo of it then did nothing, their redo does the same)
       next = notElsewhere(this.st.blocks, bi, count, next)
-      if (recordEdit) ed.replaying(editMode, () => ed.replaceBlocks(bi, count, next, null, true, true))
+      if (recordEdit) ed.replaying(editMode, tag?.step, () => ed.replaceBlocks(bi, count, next, null, true, true))
       else ed.replaceBlocks(bi, count, next, null, false, true)
       finishTag()
       return [{ t: 'blocks', before, next, prev: bi > 0 ? bkey(this.st.blocks[bi - 1]) : null, at: bi }]

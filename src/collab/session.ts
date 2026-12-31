@@ -608,13 +608,35 @@ export class CollabSession<Op = unknown> {
    */
   withdraw(which: (op: Op) => boolean): boolean {
     const at = this.buffer.findIndex((it) => this.waits(it) && which(it.op as Op))
-    if (at < 0) return false
+    if (at < 0) {
+      // (what the record on the device is to hold of it may be another now: see `Adapter.transient`)
+      if (this.keeping) this.enqueue(async () => this.keeping?.keeper.touch())
+      return false
+    }
     const [it] = this.buffer.splice(at, 1)
     this.keeping?.keeper.touch()
     this.tell()
     it.done?.(null)
     // (what was made after it no longer waits for it)
     this.enqueue(async () => this.flush())
+    return true
+  }
+
+  /**
+   * Takes back the ops `which` tells, at once: all of them are at the end of what waits to be sent, so nobody has them
+   * and nothing was made after them. False: they are not, or there are none, and nothing is done.
+   */
+  takeBack(which: (op: Op) => boolean): boolean {
+    if (this.closed) return false
+    let from = this.buffer.length
+    while (from > 0 && this.buffer[from - 1].applied && this.buffer[from - 1].op !== null && which(this.buffer[from - 1].op as Op)) from--
+    if (from === this.buffer.length) return false
+    // (a part of them is on its way, or has something behind it: not the half of an edit)
+    if ([...(this.inflight?.items ?? []), ...this.buffer.slice(0, from)].some((it) => it.op !== null && which(it.op))) return false
+    // (what reverts an edit is done as it is called: see `revertAll`)
+    for (const it of this.buffer.splice(from).reverse()) void this.adapter.revert(it.undo)
+    this.keeping?.keeper.touch()
+    this.tell()
     return true
   }
 
