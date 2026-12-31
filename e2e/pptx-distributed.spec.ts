@@ -73,3 +73,58 @@ test('each line fills the width, beside a mark too; justified text stays', async
   expect(inked.indexOf(true) / inked.length).toBeLessThan(0.4)
   expect(v.errors).toEqual([])
 })
+
+test('the mark stands on the line, and takes no room but its own', async () => {
+  const run = (text: string, sz: number, more = '') => `<a:r><a:rPr lang="en-US" sz="${sz}"${more}><a:latin typeface="Arial"/></a:rPr><a:t>${text}</a:t></a:r>`
+  const list = (algn: string, more: string, mark: string, runs: string) => `<a:p><a:pPr algn="${algn}"${more}>${mark}</a:pPr>${runs}</a:p>`
+  const hang = ' marL="285750" indent="-285750"'
+  const number = '<a:buAutoNum type="arabicPeriod"/>'
+  const large = '<a:buSzPct val="200000"/><a:buChar char="–"/>'
+  const cases = (algn: string) => [
+    // (larger text further on, raised text first, a mark larger than its text: with a hanging indent and without one)
+    list(algn, hang, number, run('A ', 1200) + run('large word', 3200)),
+    list(algn, hang, number, run('Raised', 1800, ' baseline="30000"') + run(' and not', 1800)),
+    list(algn, hang, large, run('North and south regions of the company, first half of the year', 1800)),
+    list(algn, ' marL="457200"', large, run('North and south regions of the company, first half of the year', 1800)),
+  ]
+  const boxes = (from: number, algn: string) => cases(algn).map((c, i) => box(from + i, 10 + i * 110, c).replace(`<a:off x="${20 * E}"`, `<a:off x="${(algn === 'l' ? 440 : 20) * E}"`)).join('')
+  const v = await deck(boxes(2, 'dist') + boxes(12, 'l'), { editable: true })
+  const all = await v.page.locator(`${S} .de-txt > div`).evaluateAll((paras) =>
+    paras.map((p) => {
+      const from = p.parentElement!.getBoundingClientRect()
+      const k = from.width / 400
+      const rects = (el: Node) => { const r = document.createRange(); r.selectNodeContents(el); return Array.from(r.getClientRects(), (b) => [(b.left - from.left) / k, (b.top - from.top) / k]) }
+      const bul = p.querySelector('.de-bul')!
+      const mark = document.createTreeWalker(bul, NodeFilter.SHOW_TEXT).nextNode()!
+      const text = [...p.querySelectorAll('[data-r]')].flatMap(rects)
+      return [...rects(mark), ...text, [p.getBoundingClientRect().height / k, 0]]
+    }),
+  )
+  for (let i = 0; i < 4; i++) {
+    const [dist, left] = [all[i], all[4 + i]]
+    expect(dist.length).toBe(left.length)
+    dist.forEach(([x, y], j) => {
+      expect(Math.abs(y - left[j][1]), `${i}.${j} down`).toBeLessThan(1.5)
+      // (what stands behind other text of its line is spread)
+      if (j < 2 || y - dist[j - 1][1] > 20) expect(Math.abs(x - left[j][0]), `${i}.${j} across`).toBeLessThan(1.5)
+    })
+  }
+  // while it is edited nothing moves, nor the mark (looked at beside the handle in the middle of the frame)
+  const frame = v.page.locator(`${S} [data-top="2"]`)
+  const clip = (await frame.boundingBox())!
+  const ink = async () => {
+    const shot = await decodePng(new Uint8Array(await v.page.screenshot({ clip: { ...clip, x: clip.x + 6, y: clip.y + 4, width: 22, height: clip.height - 8 } })))
+    const rows = Array.from({ length: shot.h }, (_, y) => Array.from({ length: shot.w }, (_, x) => shot.color[(y * shot.w + x) * shot.channels] < 128).some(Boolean))
+    return [rows.indexOf(true), rows.lastIndexOf(true)]
+  }
+  const was = await ink()
+  await frame.getByText('large word').click()
+  await v.page.locator('.de-txt-edit').waitFor()
+  const now = await ink()
+  expect(was[0]).toBeGreaterThan(0)
+  was.forEach((y, i) => expect(Math.abs(y - now[i]), `${was} ${now}`).toBeLessThan(2))
+  await v.page.keyboard.press('Home')
+  await v.page.keyboard.type('x')
+  await frame.getByText('xA').waitFor()
+  expect(v.errors).toEqual([])
+})
