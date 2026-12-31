@@ -1452,9 +1452,9 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const words = (): { cmds: TextCommands; st: ReturnType<typeof formatOf> } | null => {
     const sel = targets()
     if (!sel || editor.active || !viewer.editable) return null
-    const body = sel.tops.flatMap((t) => textsIn(modelOf(sel.slide), t))[0]
-    if (!body) return null
-    const st = formatOf(body)
+    const bodies = sel.tops.flatMap((t) => textsIn(modelOf(sel.slide), t))
+    if (!bodies.length) return null
+    const st = formatOf(bodies)
     return { st, cmds: shapeText(st, onWords) }
   }
 
