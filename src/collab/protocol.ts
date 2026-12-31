@@ -396,8 +396,9 @@
  *   counts up a lone number beside a text or a date, and `2 pcs`, and repeats dates at uneven steps
  * - 149: the regular expressions of formulas are those of PCRE2 (`\w` with every letter, `[[:digit:]]`, `\K`, `${1}` and
  *   `\U` in a replacement), REGEXEXTRACT works on each cell of a range, XLOOKUP and XMATCH have the match mode 3; and
- *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula: a copy
- *   of before computes other values
+ *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
+ *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
+ *   a copy of before computes other values
  */
 export const OPS_REV = 149
 
