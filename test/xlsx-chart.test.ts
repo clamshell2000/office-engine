@@ -105,6 +105,76 @@ describe('xlsx charts: model', () => {
     expect(model!.groups[0].series[0].values).toEqual([10, 15])
   })
 
+  describe('data labels taken from cells', () => {
+    const C15 = 'xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"'
+    /** a line of the sales, each point labelled with the cell beside it (the texts saved are others) */
+    const labelled = (after = '') =>
+      `<c:lineChart><c:grouping val="standard"/>${ser(0, 'B', numRef('Data!$B$2:$B$4', [1, 1, 1]), `<c:dLbls>${[0, 1, 2]
+        .map((i) => `<c:dLbl><c:idx val="${i}"/><c:tx><c:rich><a:bodyPr/><a:p><a:fld id="{00000000-0000-4000-8000-00000000000${i}}" type="CELLRANGE"><a:rPr/><a:t>[CELLRANGE]</a:t></a:fld></a:p></c:rich></c:tx><c:showVal val="0"/><c:extLst><c:ext ${C15}><c15:showDataLabelsRange val="1"/></c:ext></c:extLst></c:dLbl>`)
+        .join('')}<c:showVal val="0"/><c:extLst><c:ext ${C15}><c15:showDataLabelsRange val="1"/></c:ext></c:extLst></c:dLbls>`).replace(
+        '</c:ser>',
+        `<c:extLst><c:ext ${C15}><c15:datalabelsRange><c15:f>Data!$C$2:$C$4</c15:f><c15:dlblRangeCache><c:ptCount val="3"/><c:pt idx="0"><c:v>old</c:v></c:pt></c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst></c:ser>`,
+      )}${after}<c:axId val="1"/><c:axId val="2"/></c:lineChart>${AXES}`
+    const range = (m: ChartModel | undefined) => m!.groups[0].series[0].labelRange
+    const partOf = async (engine: Engine) => {
+      const blob = (await engine.call('save', [])) as Blob
+      return { blob, xml: await (await ZipArchive.open(new BlobSource(blob))).text('xl/charts/chart1.xml') }
+    }
+
+    test('are what the cells say now, drawn at their points; an emptied cell has none', async () => {
+      const { model, engine } = await modelOf(await withChart(labelled()))
+      expect(range(model)).toEqual(['4', '8', '9'])
+      const svg = renderChart(model!, 480, 300)
+      expect(svg).not.toContain('CELLRANGE')
+      await engine.call('xlsx.set', [0, [{ r: 2, c: 2, input: 'busy' }, { r: 3, c: 2, input: '' }]])
+      const after = (await modelOf(new Blob(), engine)).model
+      expect(range(after)).toEqual(['4', 'busy', ''])
+      expect(renderChart(after!, 480, 300)).toContain('>busy</')
+      expect(after!.groups[0].series[0].values).toEqual([10, 20, 15])
+    })
+
+    test('a text is in the number format of its cell too, as the cell shows it', async () => {
+      const { engine } = await modelOf(await withChart(labelled()))
+      await engine.call('xlsx.set', [0, [{ r: 1, c: 2, input: 'five' }, { r: 2, c: 2, input: 'secret' }, { r: 3, c: 2, input: '' }]])
+      await engine.call('xlsx.format', [0, { r0: 1, c0: 2, r1: 3, c1: 2 }, { numFmt: '0;0;0;"n/a: "@' }])
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['n/a: five', 'n/a: secret', ''])
+      await engine.call('xlsx.format', [0, { r0: 2, c0: 2, r1: 2, c1: 2 }, { numFmt: ';;;' }])
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['n/a: five', '', ''])
+    })
+
+    test('stay with their cells: rows above, taken back and made again, the sheet renamed, saved and opened again', async () => {
+      const { engine } = await modelOf(await withChart(labelled()))
+      await engine.call('xlsx.sheetOp', [0, { op: 'insertRows', at: 0, n: 2 }])
+      expect((await partOf(engine)).xml).toContain('<c15:f>Data!$C$4:$C$6</c15:f>')
+      await engine.call('xlsx.undo', [])
+      expect((await partOf(engine)).xml).toContain('<c15:f>Data!$C$2:$C$4</c15:f>')
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['4', '8', '9'])
+      await engine.call('xlsx.redo', [])
+      await engine.call('xlsx.bookOp', [{ op: 'rename', index: 0, name: "It's new" }])
+      expect(range((await modelOf(new Blob(), engine)).model)).toEqual(['4', '8', '9'])
+      const { blob, xml } = await partOf(engine)
+      expect(xml).toContain("<c15:f>'It''s new'!$C$4:$C$6</c15:f>")
+      expect(xml.match(/type="CELLRANGE"/g)).toHaveLength(3)
+      expect(range((await modelOf(blob)).model)).toEqual(['4', '8', '9'])
+    })
+
+    test('a copy of the sheet has those of its own cells', async () => {
+      const { engine } = await modelOf(await withChart(labelled()))
+      await engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+      await engine.call('xlsx.set', [1, [{ r: 1, c: 2, input: 'copy' }]])
+      const of = async (sheet: number) => range(((await engine.call('xlsx.drawings', [sheet])) as SheetDrawing[])[0].model)
+      expect(await of(0)).toEqual(['4', '8', '9'])
+      expect(await of(1)).toEqual(['copy', '8', '9'])
+    })
+
+    test('hidden cells of the range give no text where only visible cells are shown', async () => {
+      const { model } = await modelOf(await withChart(labelled(), { hideRow: 3 }))
+      expect([range(model), model!.groups[0].series[0].values]).toEqual([['4', '9'], [10, 15]])
+      const all = await modelOf(await withChart(labelled(), { hideRow: 3, visOnly: '<c:plotVisOnly val="0"/>' }))
+      expect(range(all.model)).toEqual(['4', '8', '9'])
+    })
+  })
+
   test('an edited cell is in the chart read after the edit', async () => {
     const book = await withChart(CLUSTERED)
     const events: { event: string; data: { sheet?: number; done?: boolean } }[] = []

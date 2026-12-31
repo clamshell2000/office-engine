@@ -6,7 +6,7 @@ import { cellsOf, type Cells, type Tally } from './kept'
 import { FormulaSyntaxError, parseRefText, stripFnPrefix, tokenize, type Token } from './lexer'
 import { binop } from './ops'
 import { INTERSECT, parseFormula, type Ast } from './parser'
-import { sameSheet, type RefAddr } from './refs'
+import { ofAnotherBook, sameSheet, THIS_BOOK, type RefAddr } from './refs'
 import { takesArrays } from './spill'
 import { parseStructured, resolveStructured } from './structured'
 import { references } from './transform'
@@ -235,12 +235,14 @@ export class Evaluator implements Ev {
       if (name.includes('[')) return this.structured(name)
     }
     // (a name of another workbook: the file keeps no definition to compute it by here)
-    if (sheet?.startsWith('[')) return this.unknown(false)
+    if (ofAnotherBook(sheet)) return this.unknown(false)
     const def = this.provider.name?.(name, sheet ?? this.sheet, sheet !== undefined, this.r, this.c)
     if (def) return guard(() => this.apart(() => this.defined(def, top)))
-    if (sheet === undefined) {
+    if (sheet === undefined || sheet === THIS_BOOK) {
       const tb = this.provider.table?.(name, this.sheet, this.r, this.c)
       if (tb) return new RangeV(tb.sheet, tb.r0 + tb.headers, tb.c0, Math.max(tb.r0 + tb.headers, tb.r1 - tb.totals), tb.c1)
+    }
+    if (sheet === undefined) {
       const fn = stripFnPrefix(name)
       if (Object.hasOwn(FUNCTIONS, fn)) return this.builtin(fn)
     }
@@ -304,7 +306,7 @@ export class Evaluator implements Ev {
       case 'call':
         return a.name === INTERSECT && a.args.every((x) => this.refers(x, a1, depth))
       case 'name': {
-        if (a.sheet !== undefined && !this.hasSheet(a.sheet)) return false
+        if (a.sheet !== undefined && a.sheet !== THIS_BOOK && !this.hasSheet(a.sheet)) return false
         if (a.sheet === undefined && a.name.includes('[')) {
           const ref = parseStructured(a.name)
           return !!ref && !!this.provider.table?.(ref.table, this.sheet, this.r, this.c)
@@ -787,7 +789,7 @@ function writtenIn(ast: Ast, ctx: EvalContext, seen = new Map<Ast, Written>()): 
   seen.set(ast, all)
   for (const n of own.names) {
     // (as it is defined, not moved to the cell: the same object each time)
-    const def = n.sheet?.startsWith('[') ? undefined : ctx.provider.name(n.name, n.sheet ?? ctx.sheet, n.sheet !== undefined)
+    const def = ofAnotherBook(n.sheet) ? undefined : ctx.provider.name(n.name, n.sheet ?? ctx.sheet, n.sheet !== undefined)
     if (!def) continue
     const its = seen.get(def) ?? writtenIn(def, ctx, seen)
     if (def.type === 'str' || def.type === 'array' || def.type === 'name') {

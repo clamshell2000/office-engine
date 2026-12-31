@@ -28,6 +28,8 @@ function sharedItems(field: XEl, date1904: boolean): Value[] {
   })
 }
 
+const NO = new Set<string | undefined>(['0', 'false'])
+
 /** the rows (or columns) of values: each repeats the first `r` members of the one before, then names its own */
 function lines(list: XEl | undefined, fields: number[], member: (field: number, x: number) => Value): PivotLine[] {
   const out: PivotLine[] = []
@@ -44,9 +46,27 @@ function lines(list: XEl | undefined, fields: number[], member: (field: number, 
         items.push(field === -2 ? null : member(field, x))
       })
     }
-    out.push({ type, data: Number(it.a.i ?? 0), items })
+    out.push({ type, data: Number(it.a.i ?? 0), items, ...(repeat ? { repeat } : {}) })
     prev = items
   }
+  return out
+}
+
+/**
+ * The lines a chart of the table shows, without totals, empty lines and headings of groups: where each is (`at`), and
+ * the line that names its member of every field, outermost first (`from`). A member folded up has no line under it: its
+ * own stands for it.
+ */
+export function pivotLines(list: PivotLine[]): { at: number; from: number[] }[] {
+  const out: { at: number; from: number[] }[] = []
+  const named: number[] = []
+  list.forEach((line, at) => {
+    if (line.type !== 'data') return
+    named.length = line.items.length
+    for (let d = line.repeat ?? 0; d < named.length; d++) named[d] = at
+    const next = list[at + 1]
+    if (next?.type !== 'data' || (next.repeat ?? 0) < named.length) out.push({ at, from: [...named] })
+  })
   return out
 }
 
@@ -67,7 +87,8 @@ export async function readPivots(pkg: OpcPackage, sheets: { name: string; path: 
         const names = cacheFields.map((f) => f.a.name ?? '')
         const shared = cacheFields.map((f) => sharedItems(f, date1904))
         // the items of each field of the table, in the order the table has them: each names a value of the cache
-        const fieldItems = kids(kid(pt, 'pivotFields'), 'pivotField').map((f) => kids(kid(f, 'items'), 'item').map((it) => (it.a.x !== undefined ? Number(it.a.x) : -1)))
+        const pivotFields = kids(kid(pt, 'pivotFields'), 'pivotField')
+        const fieldItems = pivotFields.map((f) => kids(kid(f, 'items'), 'item').map((it) => (it.a.x !== undefined ? Number(it.a.x) : -1)))
         const member = (field: number, x: number): Value => {
           const at = fieldItems[field]?.[x]
           return at === undefined || at < 0 ? null : (shared[field]?.[at] ?? null)
@@ -75,6 +96,12 @@ export async function readPivots(pkg: OpcPackage, sheets: { name: string; path: 
         const axis = (name: string) => kids(kid(pt, name), 'field').map((f) => Number(f.a.x))
         const rowFields = axis('rowFields')
         const colFields = axis('colFields')
+        // (the place of the data fields is in the form the table says for it)
+        const shares = (f: number) => {
+          const [compact, outline] = f === -2 ? [pt.a.compactData, pt.a.outlineData ?? '0'] : [pivotFields[f]?.a.compact, pivotFields[f]?.a.outline]
+          return !NO.has(compact) && !NO.has(outline)
+        }
+        let col = 0
         out.push({
           sheet: sheet.name,
           ...ref,
@@ -82,6 +109,7 @@ export async function readPivots(pkg: OpcPackage, sheets: { name: string; path: 
           firstDataCol: Number(loc.a.firstDataCol ?? 1),
           rowFields: rowFields.map((f) => (f === -2 ? '' : (names[f] ?? ''))),
           colFields: colFields.map((f) => (f === -2 ? '' : (names[f] ?? ''))),
+          rowCols: rowFields.map((f) => (shares(f) ? col : col++)),
           dataFields: kids(kid(pt, 'dataFields'), 'dataField').map((f) => ({ name: f.a.name ?? '', field: names[Number(f.a.fld)] ?? '' })),
           rows: lines(kid(pt, 'rowItems'), rowFields, member),
           cols: lines(kid(pt, 'colItems'), colFields, member),

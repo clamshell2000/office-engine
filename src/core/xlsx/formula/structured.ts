@@ -27,7 +27,10 @@ const unescape = (s: string) => s.replace(/'([\s\S])/g, '$1')
 /** whether the text holds a bracket of its own: `Price '[USD']` is one name, its brackets escaped */
 export const bracketed = (s: string) => s.replace(/'[\s\S]/g, '').includes('[')
 
-/** the parts of `[a],[b]:[c]`: each bracketed text, and whether a `:` came before it */
+/**
+ * The parts of `[a],[b]:[c]`: each text, and whether a `:` came before it. XlsxWriter writes `[#This Row],Qty`: a part
+ * without brackets of its own goes to the next comma or colon.
+ */
 function parts(inner: string): { text: string; range: boolean }[] | null {
   const out: { text: string; range: boolean }[] = []
   let i = 0
@@ -43,8 +46,15 @@ function parts(inner: string): { text: string; range: boolean }[] | null {
       i++
       continue
     }
-    if (ch !== '[') return null
     let j = i + 1
+    if (ch !== '[') {
+      for (j = i; j < inner.length && !',:[]'.includes(inner[j]); j++) if (inner[j] === "'") j++
+      if (inner[j] === '[' || inner[j] === ']') return null
+      out.push({ text: inner.slice(i, j).trim(), range })
+      range = false
+      i = j
+      continue
+    }
     for (; j < inner.length && inner[j] !== ']'; j++) if (inner[j] === "'") j++
     if (j >= inner.length) return null
     out.push({ text: inner.slice(i + 1, j), range })
@@ -52,6 +62,21 @@ function parts(inner: string): { text: string; range: boolean }[] | null {
     i = j + 1
   }
   return out
+}
+
+/** a part of a list in brackets that has none of its own, after one that has them or before */
+const LOOSE = /\[\s*(?:\[(?:'[\s\S]|[^[\]'])*\]\s*[,:]\s*)+[^\s[]|\[\s*[^\s[\]'@][^[\]']*[,:]\s*\[/
+
+/** whether the text may hold a structured reference that `inBrackets` changes */
+export const isLoose = (text: string) => LOOSE.test(text)
+
+/** a structured reference as Excel writes it, each part in brackets of its own: `T[[#This Row],Qty]` is `T[[#This Row],[Qty]]` */
+export function inBrackets(text: string): string {
+  const open = text.indexOf('[')
+  if (open < 0 || !text.endsWith(']') || !LOOSE.test(text)) return text
+  const list = parts(text.slice(open + 1, -1))
+  if (!list) return text
+  return `${text.slice(0, open)}[${list.map((p, i) => `${i ? (p.range ? ':' : ',') : ''}[${p.text}]`).join('')}]`
 }
 
 /** Reads the text of a structured reference (a name token holding brackets); null when it is not one. */

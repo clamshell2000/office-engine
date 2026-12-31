@@ -467,7 +467,7 @@ describe('lookup and information', () => {
     }
     const pivot: PivotInfo = {
       sheet: 'Sheet1', r0: 0, c0: 6, r1: 4, c1: 9, firstDataRow: 2, firstDataCol: 1,
-      rowFields: ['Dept'], colFields: ['Year'], dataFields: [{ name: 'Sum of Salary', field: 'Salary' }],
+      rowFields: ['Dept'], colFields: ['Year'], rowCols: [0], dataFields: [{ name: 'Sum of Salary', field: 'Salary' }],
       rows: [{ type: 'data', data: 0, items: ['Dev'] }, { type: 'data', data: 0, items: ['Ops'] }, { type: 'grand', data: 0, items: [] }],
       cols: [{ type: 'data', data: 0, items: [2023] }, { type: 'data', data: 0, items: [2024] }, { type: 'grand', data: 0, items: [] }],
     }
