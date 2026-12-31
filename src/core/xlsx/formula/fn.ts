@@ -67,9 +67,9 @@ export type FnDef =
   /**
    * args evaluated first; `scalarArgs` => args inherit the caller's top-level (implicit intersection) context.
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
-   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value.
+   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value; `omittedAsTrue`: where it is TRUE.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[] }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAsTrue?: readonly number[] }
   /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
   | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
 
@@ -137,9 +137,9 @@ export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value, om
 }
 
 /** Function taking ranges/arrays as-is (args evaluated in array context). */
-export function A(min: number, max: number, fn: EagerFn): FnDef {
+export function A(min: number, max: number, fn: EagerFn, omittedAsTrue?: readonly number[]): FnDef {
   const single = (fn as Lifted).single
-  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single } : { kind: 'eager', min, max, scalarArgs: false, fn }
+  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single, omittedAsTrue } : { kind: 'eager', min, max, scalarArgs: false, fn, omittedAsTrue }
 }
 
 type Lifted = EagerFn & { single?: (i: number, n: number) => boolean }

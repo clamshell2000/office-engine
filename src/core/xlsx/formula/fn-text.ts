@@ -63,7 +63,8 @@ export const TEXT: Record<string, FnDef> = {
     const s = delims.length < 2 ? parts.join(delims[0] ?? '') : parts.map((p, i) => (i ? delims[(i - 1) % delims.length] : '') + p).join('')
     if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
     return s
-  }),
+    // (the empty ones are left out when it is not said whether they are, as in Excel; a reference to an empty cell is FALSE)
+  }, [1]),
   LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1)))),
   RIGHT: S(1, 2, (a) => {
     const s = str(a[0])
