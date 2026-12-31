@@ -4,8 +4,9 @@ import { startCollab } from '../src/collab'
 import { registerHost } from '../src/collab/hosts'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
+import { docxToText } from '../src/react/file/text'
 import { opBackspace, opEnter, opInsert } from '../src/react/edit/input'
-import { bareDocx, para, wordPart } from './docx-builder'
+import { bareDocx, para, table, wordPart } from './docx-builder'
 import { caret, load as open } from './docx-table-harness'
 import { Disk, type Page } from './unsent-disk'
 import { BlobSource } from '../src/core/source'
@@ -351,3 +352,36 @@ for (let seed = FROM; seed < FROM + SEEDS; seed++)
     expect(text(bob)).toBe(end[0])
     expect(await digest(bob)).toBe(await digest(ann))
   }, 30_000)
+
+test('a word typed over a selection with a table in it while Accept all waits is one step still: Undo gives all of it back', async () => {
+  const f = await bareDocx(`<w:p>${T('first')}${ins(' added')}</w:p>${para('before it')}${table([['one', 'two']])}${para('after it')}`)
+  const ann = await join(new CollabHub(), 'Ann', f)
+  await settle([ann])
+  const all = () => docxToText(ann.st.blocks)
+  const first = all()
+  ann.line.drop()
+  await Bun.sleep(5)
+  void ann.ed.reviewAll(true)
+  await Bun.sleep(30)
+  let at = { a: { pa: '1', o: 3 }, f: { pa: '3', o: 5 } }
+  for (const c of 'word') {
+    ann.ed.input.lastSel = at
+    opInsert(ann.ed, at, c)
+    const caretAt = ann.ed.pendingSel!.f
+    at = { a: caretAt, f: caretAt }
+    await Bun.sleep(5)
+  }
+  const typed = all()
+  expect(typed).toContain('word')
+  ann.line.connect()
+  await settle([ann])
+  expect(all()).toBe(typed)
+  expect(ann.ed.changeCount()).toBe(0)
+  ann.ed.undo()
+  await settle([ann])
+  expect(all()).toBe(first)
+  expect(ann.ed.changeCount()).toBe(0)
+  ann.ed.redo()
+  await settle([ann])
+  expect(all()).toBe(typed)
+})

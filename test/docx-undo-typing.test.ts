@@ -3,14 +3,16 @@ import { afterEach, expect, test } from 'bun:test'
 import { DocumentClient } from '../src/core/worker/client'
 import { DocxEditor, type DocState } from '../src/react/docx/DocxEditor'
 import { opInsert } from '../src/react/edit/input'
-import { runsText, type RRun, type Sel } from '../src/react/edit/rich'
-import { bareDocx, para } from './docx-builder'
+import { runsText, type Pos, type RRun, type Sel } from '../src/react/edit/rich'
+import { docxToText } from '../src/react/file/text'
+import { bareDocx, para, table } from './docx-builder'
 
 const open: { destroy(): void }[] = []
 afterEach(() => open.splice(0).forEach((x) => x.destroy()))
 
-async function load(...lines: string[]) {
-  const client = await DocumentClient.open(await bareDocx(lines.map((l) => para(l)).join('')), { worker: false })
+const load = (...lines: string[]) => loadBody(lines.map((l) => para(l)).join(''))
+async function loadBody(body: string) {
+  const client = await DocumentClient.open(await bareDocx(body), { worker: false })
   open.push(client)
   const st: DocState = { blocks: [], heights: new WeakMap(), dirty: new Set(), frontier: 0 }
   client.on('docx:blocks', (b) => st.blocks.push(...b))
@@ -19,7 +21,13 @@ async function load(...lines: string[]) {
   ed.input.sel = () => ed.input.lastSel
   ed.input.readSel = () => null
   const text = () => st.blocks.map((b) => (b.t === 'p' ? runsText(b.runs as RRun[]) : '')).join('|')
-  return { ed, text }
+  /** cells too */
+  const all = () => docxToText(st.blocks)
+  const settle = async () => {
+    while (ed.busy) await new Promise((r) => setTimeout(r, 1))
+    await new Promise((r) => setTimeout(r, 1))
+  }
+  return { ed, text, all, settle }
 }
 const range = (o: number, p: number): Sel => ({ a: { pa: '0', o }, f: { pa: '0', o: p } })
 /** types `s` letter by letter, the caret at `o` */
@@ -76,4 +84,41 @@ test('the same with changes tracked', async () => {
   expect(text()).toBe('Alpha11 bravo')
   ed.undo()
   expect(text()).toBe('Alpha bravo')
+})
+
+test('a word typed over a selection with cells in it is one step: Undo gives all of it back, Redo the word', async () => {
+  const cells = () => table([['one a', 'two b'], ['three c', 'four d']])
+  const body = para('before it') + cells() + para('between') + cells() + para('after it')
+  // from a cell to another of its row, of another row; to and from the text beside the table; over all of it; from table to table
+  for (const [a, f] of [
+    [['1.0.0.0', 2], ['1.0.1.0', 3]],
+    [['1.0.0.0', 2], ['1.1.1.0', 4]],
+    [['0', 3], ['1.0.1.0', 3]],
+    [['1.1.0.0', 2], ['2', 4]],
+    [['0', 3], ['2', 4]],
+    [['1.0.1.0', 1], ['3.1.0.0', 2]],
+  ] as [[string, number], [string, number]][])
+    for (const tracking of [false, true]) {
+      const { ed, all, settle } = await loadBody(body)
+      const first = all()
+      ed.tracking = tracking
+      let at: Sel = { a: { pa: a[0], o: a[1] }, f: { pa: f[0], o: f[1] } }
+      for (const c of 'word') {
+        ed.input.lastSel = at
+        opInsert(ed, at, c)
+        const caret: Pos = (ed as unknown as { pendingSel: Sel }).pendingSel.f
+        at = { a: caret, f: caret }
+        await settle()
+      }
+      const typed = all()
+      const what = `${a} to ${f}${tracking ? ', tracked' : ''}`
+      expect(typed, what).toContain('word')
+      ed.undo()
+      await settle()
+      expect(all(), what).toBe(first)
+      expect(ed.canUndo, what).toBe(false)
+      ed.redo()
+      await settle()
+      expect(all(), what).toBe(typed)
+    }
 })

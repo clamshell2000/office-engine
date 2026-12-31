@@ -121,6 +121,8 @@ interface Entry {
   at?: number
   /** when it was made, by the same count */
   made?: number
+  /** what its commits were told as, where that is not when it was made (see `DocxEditor.commitTag`) */
+  step?: number
   /** the text a change of top-level blocks moved from one paragraph to another */
   moved?: Moved
   /** see `ReplaceOpts.keep` (typing gone on with: of all of it) */
@@ -1041,14 +1043,14 @@ export class DocxEditor implements RichHost<Paragraph> {
   together(fn: () => void) {
     const from = this.history.length
     const prevTag = this.commitTag
-    if (!prevTag) this.commitTag = { kind: 'edit', step: ++this.tick }
+    const tag = (this.commitTag = prevTag ?? { kind: 'edit', step: ++this.tick })
     try {
       this.batched(fn)
     } finally {
       this.commitTag = prevTag
     }
     const parts = this.history.splice(from)
-    if (parts.length) this.history.push(parts.length > 1 ? { ...parts[parts.length - 1], group: parts, selBefore: parts[0].selBefore } : parts[0])
+    if (parts.length) this.history.push({ ...(parts.length > 1 ? { ...parts[parts.length - 1], group: parts, selBefore: parts[0].selBefore } : parts[0]), step: tag.step })
     if (this.history.length > 500) this.history.shift()
   }
 
@@ -1541,7 +1543,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (opts.history !== false) {
       this.lastCommand.edited()
       const now = Date.now()
-      const last = this.history[this.history.length - 1]
+      // the last step, and the last part of one made of several (`together`: a selection over a table goes, the letter typed
+      // over it comes): what is typed next goes on in that part, since Undo and Redo go by the parts
+      const steps: Entry[] = []
+      for (let e: Entry | undefined = this.history[this.history.length - 1]; e; e = e.group?.[e.group.length - 1]) steps.push(e)
+      const last = steps[steps.length - 1]
       const label = opts.apart ? 'replace' : (opts.label ?? 'edit')
       const selBefore = this.input.caret ?? sel
       // same paragraph, not just same address: a collaborator's edit above can bring another paragraph to that address
@@ -1549,14 +1555,18 @@ export class DocxEditor implements RichHost<Paragraph> {
       const typing = !this.noCoalesce && label === 'type' && last?.label === 'type' && pas.length === 1 && next.length === 1 && last.after.length === 1 && (end === undefined || end === last.selAfter.f.o)
       // (not one step with typing a collaborator's edit of the paragraph came after: undoing it would take theirs along)
       if (typing && last.pas[0] === pas[0] && last.after[0].pid === before[0].pid && now - last.t < 1500 && !this.editedSince(last, last.after)) {
-        last.after = next
-        last.selAfter = sel
-        last.t = now
-        last.at = ++this.tick
-        last.keep = last.keep && opts.keep && [Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])]
-        // (the cuts were those of the first letter, not of all that was typed)
-        delete last.trackedCuts
-        stepTag = { kind: 'edit', step: last.made ?? last.at }
+        const keep = last.keep && opts.keep && ([Math.min(last.keep[0], opts.keep[0]), Math.min(last.keep[1], opts.keep[1])] as [number, number])
+        this.tick++
+        for (const e of steps) {
+          e.after = next
+          e.selAfter = sel
+          e.t = now
+          e.at = this.tick
+          e.keep = keep
+          // (the cuts were those of the first letter, not of all that was typed)
+          delete e.trackedCuts
+        }
+        stepTag = { kind: 'edit', step: steps[0].step ?? last.made ?? last.at! }
       } else {
         let part = 0
         if (before[0].pb) for (let i = at - 1; i >= 0 && sameBlock(list[i], before[0]); i--) part++
