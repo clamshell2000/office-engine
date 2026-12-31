@@ -383,7 +383,7 @@ export class Evaluator implements Ev {
       if (def.kind === 'lazy') return def.fn(args.map((v): Ast => (v === undefined ? { type: 'missing' } : { type: 'value', value: v })), this, false)
       return def.fn(args.map((v, i) => {
         if (v !== undefined) return v
-        return def.omittedAsNA?.includes(i) ? ERR.NA : null
+        return def.omittedAsTrue?.includes(i) ? true : def.omittedAsNA?.includes(i) ? ERR.NA : null
       }), this, false)
     }, FUNCTIONS[name].min, FUNCTIONS[name].max)
   }
@@ -599,6 +599,7 @@ export class Evaluator implements Ev {
     }
     let refs = false
     const vals = args.map((a, i) => {
+      if (a.type === 'missing' && def.omittedAsTrue?.includes(i)) return true
       if (a.type === 'missing' && def.omittedAsNA?.includes(i)) return ERR.NA
       const arrays = takesArrays(name, i, args) ? 1 : 0
       this.arrays += arrays
