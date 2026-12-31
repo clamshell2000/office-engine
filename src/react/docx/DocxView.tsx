@@ -52,7 +52,7 @@ import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
 import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
 import { BlockView, ctxIn, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
-import { anchorBlock, shownText } from './anchors'
+import { shownText, anchorPlace, headingsIn } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, endBefore, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
@@ -184,10 +184,17 @@ function handleCursor(d: (typeof HANDLES)[number], rot: number) {
   return ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize'][((Math.round(at + rot / 45) % 4) + 4) % 4]
 }
 
-/** heading entries for the outline panel */
-function outlineOf(blocks: Block[], titleId: string | undefined) {
-  const out: { bi: number; lvl: number; text: string }[] = []
-  blocks.forEach((b, bi) => {
+/** an entry of the outline: the path of the heading, its level and text */
+interface OutlineItem {
+  pa: string
+  lvl: number
+  text: string
+}
+
+/** heading entries for the outline panel; `cells`: with those in tables, which Word leaves out and GitHub does not */
+function outlineOf(blocks: Block[], titleId: string | undefined, cells: boolean) {
+  const out: OutlineItem[] = []
+  const add = (b: Block, pa: string) => {
     if (b.t !== 'p' || b.pid === undefined) return
     const title = !!titleId && b.sid === titleId
     const level = headingLevel(b)
@@ -196,9 +203,21 @@ function outlineOf(blocks: Block[], titleId: string | undefined) {
     // (what stands for a picture or a note mark is no text)
     const text = shownText(b).replace(/\uFFFC/g, '').trim()
     const number = b.marker?.num && b.marker.num.fmt !== 'bullet' ? b.marker.text.trim() : ''
-    if (text) out.push({ bi, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text: number ? `${number} ${text}` : text })
+    if (text) out.push({ pa, lvl: title ? 0 : lvl + (titleId ? 1 : 0), text: number ? `${number} ${text}` : text })
+  }
+  blocks.forEach((b, bi) => {
+    if (b.t !== 'tbl') add(b, String(bi))
+    else if (cells) for (const { pa, p } of headingsIn([b])) add(p, `${bi}${pa.slice(1)}`)
   })
   return out
+}
+/** the last of them that does not stand behind the paragraph `pa` */
+const headingAt = (items: OutlineItem[], pa: string) => {
+  const at = pa.split('.').map(Number)
+  return items.reduce((acc, h, i) => {
+    const d = h.pa.split('.').map((n, k) => Number(n) - (at[k] ?? 0)).find((x) => x)
+    return !d || d < 0 ? i : acc
+  }, -1)
 }
 /**
  * Whether what reaches past the foot of page `p` is a picture or another object higher than a page's text (`avail`, px)
@@ -2227,47 +2246,53 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
 
   // ---- outline ----
   const titleId = meta?.styles?.find((x) => x.canon === 'title')?.id
+  const inCells = client.info?.imported === 'markdown'
   const headings = useMemo(
-    () => (outline ? outlineOf(st.blocks, titleId) : []),
+    () => (outline ? outlineOf(st.blocks, titleId, inCells) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [outline, version, titleId],
   )
   // the heading jumped to counts as current while its page is the one in view, though it may sit
   // below headings further up that page
-  const [jumpBi, setJumpBi] = useState(-1)
+  const [jumpPa, setJumpPa] = useState('')
+  const jumpBi = jumpPa ? parseInt(jumpPa) : -1
   // until the caret goes somewhere else on that page: then the heading above the caret is current again
   useEffect(() => {
-    if (caretBi >= 0 && caretBi !== jumpBi) setJumpBi(-1)
+    if (caretBi >= 0 && caretBi !== jumpBi) setJumpPa('')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [caretBi])
   const curPage = pages[Math.max(0, lowerIndex(tops, third))]
   const topBlock = curPage?.start ?? 0
   const jumped = curPage && jumpBi >= curPage.start && jumpBi < curPage.end ? jumpBi : -1
   const atBlock = Math.max(topBlock, caretBi, jumped)
-  const activeHeading = headings.reduce((acc, h, i) => (h.bi <= atBlock ? i : acc), -1)
+  const atPa = atBlock === caretBi ? lastSel!.f.pa : atBlock === jumped ? jumpPa : String(atBlock)
+  const activeHeading = headingAt(headings, atPa)
   // A block past what is laid out yet (a long document still being measured, a slow machine) is gone to once its page is
   // there, unless something else has happened meanwhile (`dropJump`, a newer jump): the click was not lost.
-  const waiting = useRef<{ block: Block; id: number; from: ReturnType<typeof jumpFrom> } | null>(null)
+  const waiting = useRef<{ block: Block; id: number; from: ReturnType<typeof jumpFrom>; sub: string } | null>(null)
   // (the caret goes to the start of the block: only which block it is matters)
-  const gotoBlock = (bi: number, from = jumpFrom(stampOf(st.blocks[bi], false))) => {
+  // `pa`: a paragraph in it, of a table
+  const gotoBlock = (bi: number, from = jumpFrom(stampOf(st.blocks[bi], false)), pa = String(bi)) => {
     const sc = scrollRef.current
-    const pi = pagesOf(pages, bi)[0]
+    // (a table goes over many pages, and only those in view are drawn: the one with the paragraph)
+    const pi = st.blocks[bi]?.t === 'tbl' ? pageOfPos(pa) : pagesOf(pages, bi)[0]
     waiting.current = null
     if (!sc || !st.blocks[bi]) return
     if (pi < 0) {
       const id = jump.current.id + 1
       jump.current = { id, at: performance.now() }
-      waiting.current = { block: st.blocks[bi], id, from }
+      waiting.current = { block: st.blocks[bi], id, from, sub: pa.slice(String(bi).length) }
       return
     }
-    setJumpBi(bi)
+    setJumpPa(pa)
     scrollToY(tops[pi] - 16)
     afterScroll(() => {
-      const el = pagesRef.current?.querySelector(`[data-pa="${bi}"]`)
+      const el = pagesRef.current?.querySelector(`[data-pa="${pa}"]`)
       if (el) scrollByY(el.getBoundingClientRect().top - sc.getBoundingClientRect().top - 24)
-      if (jumpLands(from, stampOf(st.blocks[bi], false))) editor.input.restore({ a: { pa: String(bi), o: 0 }, f: { pa: String(bi), o: 0 } })
+      if (jumpLands(from, stampOf(st.blocks[bi], false))) editor.input.restore({ a: { pa, o: 0 }, f: { pa, o: 0 } })
     })
   }
+  const gotoPa = (pa: string) => gotoBlock(parseInt(pa), undefined, pa)
   useEffect(() => {
     const w = waiting.current
     if (!w) return
@@ -2275,7 +2300,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     // rewritten or gone is no longer what was clicked)
     const bi = w.id === jump.current.id ? st.blocks.indexOf(w.block) : -1
     if (bi < 0) waiting.current = null
-    else if (pagesOf(pages, bi)[0] >= 0) gotoBlock(bi, w.from)
+    else if (pagesOf(pages, bi)[0] >= 0) gotoBlock(bi, w.from, `${bi}${w.sub}`)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pages])
 
@@ -2330,8 +2355,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     return true
   }
   const gotoAnchor = (name: string) => {
-    const bi = anchorBlock(st.blocks, name)
-    if (bi >= 0) gotoBlock(bi)
+    const pa = anchorPlace(st.blocks, name)
+    if (pa !== undefined) gotoPa(pa)
   }
   const anchorOf = (t: EventTarget) => (t as Element).closest?.<HTMLElement>('a[data-anchor]')?.dataset.anchor
 
@@ -2339,13 +2364,13 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const { ctl, headless } = viewer
   // the headings for the controller: read again once the document stops changing, not on every keystroke
   const observed = useControllerObserved(ctl)
-  const [ctlHeadings, setCtlHeadings] = useState<{ bi: number; lvl: number; text: string }[]>([])
+  const [ctlHeadings, setCtlHeadings] = useState<OutlineItem[]>([])
   useEffect(() => {
     if (!observed) return
-    const id = setTimeout(() => setCtlHeadings(outlineOf(st.blocks, titleId)), 150)
+    const id = setTimeout(() => setCtlHeadings(outlineOf(st.blocks, titleId, inCells)), 150)
     return () => clearTimeout(id)
-  }, [observed, version, titleId, st])
-  const ctlActive = ctlHeadings.reduce((acc, h, i) => (h.bi <= atBlock ? i : acc), -1)
+  }, [observed, version, titleId, st, inCells])
+  const ctlActive = headingAt(ctlHeadings, atPa)
   useEffect(() => {
     ctl?.update({ zoom: { value: zoom, effective: z } })
   }, [ctl, zoom, z])
@@ -2353,7 +2378,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     ctl?.update({ page: { current: cur, count: pageCount } })
   }, [ctl, cur, pageCount])
   useEffect(() => {
-    ctl?.update({ outline: { kind: 'headings', items: ctlHeadings.map((h, i) => ({ id: String(h.bi), title: h.text, level: h.lvl, current: i === ctlActive })) } })
+    ctl?.update({ outline: { kind: 'headings', items: ctlHeadings.map((h, i) => ({ id: h.pa, title: h.text, level: h.lvl, current: i === ctlActive })) } })
   }, [ctl, ctlHeadings, ctlActive])
   // undo and redo run only while editing (below), so they are offered only then
   useEffect(() => {
@@ -2368,7 +2393,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const publishedSelection = useRef<Sel | null>(null)
   const publishFormat = useViewCommands(ctl, {
     setZoom,
-    goto: (id) => gotoBlock(Number(id)),
+    goto: gotoPa,
     gotoPage: (n) => {
       dropJump()
       const at = Math.min(Math.max(1, n), tops.length)
@@ -2413,7 +2438,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     const seen = (r: DOMRect | undefined) => (r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom && r.left >= box.left && r.right <= box.right ? r : undefined)
     // (as the page has it: a click just made is not told of yet)
     const sel = isEditing ? editor.input.sel() : null
-    const of = JSON.stringify([sel?.f, find.open && [find.q, find.idx], jumpBi])
+    const of = JSON.stringify([sel?.f, find.open && [find.q, find.idx], jumpPa])
     if (was?.y !== undefined && was.of === of && !scrolledFrom(was, sc, scroll.now())) return { ...was, y: undefined, x: undefined, tries: 0 }
     // what the reader is at, when it is in view: the caret, else the match of Find, else the heading gone to
     let at: DOMRect | undefined
@@ -2426,7 +2451,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     }
     if (find.open) at ??= seen(shownRanges.current['de-find-cur']?.[0]?.getBoundingClientRect())
     let y = at && (at.top + at.bottom) / 2
-    if (jumpBi >= 0) at ??= seen(root.querySelector(`[data-pa="${jumpBi}"]`)?.getBoundingClientRect())
+    if (jumpBi >= 0) at ??= seen(root.querySelector(`[data-pa="${jumpPa}"]`)?.getBoundingClientRect())
     // (a document at its start stays there, unless that takes the caret out of the view)
     if (scroll.now() < 1 && !(at && (at.bottom - box.top) * k > box.height)) {
       if (Math.abs(sc.scrollLeft) < 1) return
@@ -2640,7 +2665,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           </div>
           {headings.length ? (
             headings.map((h, i) => (
-              <button key={h.bi} type="button" className={i === activeHeading ? 'de-outline-item on' : 'de-outline-item'} style={{ paddingLeft: 10 + h.lvl * 14 }} onClick={() => gotoBlock(h.bi)}>
+              <button key={h.pa} type="button" className={i === activeHeading ? 'de-outline-item on' : 'de-outline-item'} style={{ paddingLeft: 10 + h.lvl * 14 }} onClick={() => gotoPa(h.pa)}>
                 {h.text}
               </button>
             ))

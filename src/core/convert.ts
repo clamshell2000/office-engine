@@ -1094,7 +1094,12 @@ class BodyWriter {
         continue
       }
       table = false
-      this.onPara?.(p)
+      if (this.onPara) {
+        // (only the order is asked for)
+        this.onPara(p)
+        body = '</w:p>'
+        continue
+      }
       let pPr = ''
       const list = this.rels ? p.list : undefined
       if (p.code !== undefined) pPr += `<w:pStyle w:val="${this.codeId(p.code)}"/>`
@@ -1248,6 +1253,7 @@ class BodyWriter {
  * document counts and does not have.
  */
 export function paragraphOrder(paras: ImportPara[], seen = false): (ImportPara | null)[] {
+  if (!paras.some((p) => p.table)) return paras.slice()
   const out: (ImportPara | null)[] = []
   const writer = new BodyWriter(624, 840, false)
   writer.onPara = (p, covered) => void (seen && covered ? 0 : out.push(p))

@@ -528,8 +528,11 @@
  *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
  *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
  *   the upload itself)
+ * - 166: a table of HTML in a Markdown file that goes on over blank lines, as one with Markdown in its cells does, is one
+ *   table: a copy of before has an empty table there, and what the cells hold below it. Another document, so older
+ *   operations do not apply to the document of such a file: see `MARKDOWN_CELLS_REV`
  */
-export const OPS_REV = 165
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -552,6 +555,9 @@ export const MARKDOWN_ITEM_REV = 162
 
 /** the same for a Markdown file that begins with a rule (`OpenResult.firstRule`): the text down to the next rule is of the document since */
 export const MARKDOWN_RULE_REV = 164
+
+/** the same for one with a table of HTML that goes on over blank lines (`OpenResult.readCells`) */
+export const MARKDOWN_CELLS_REV = 166
 
 /**
  * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
@@ -579,7 +585,7 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; readCells?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
   const from = info?.imported
   return Math.max(
     info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
@@ -588,6 +594,7 @@ export const needsRev = (info: { imported?: string; kind?: string; readAnew?: bo
     info?.readHtml ? MARKDOWN_HTML_REV : 0,
     info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
     info?.firstRule ? MARKDOWN_RULE_REV : 0,
+    info?.readCells ? MARKDOWN_CELLS_REV : 0,
     from === 'markdown' ? MARKDOWN_REV : 0,
     from === 'graphviz' ? DIAGRAM_REV : 0,
     from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,
