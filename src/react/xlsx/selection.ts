@@ -213,6 +213,24 @@ export interface CellsHeld {
   /** the sheet, by its id (`XlsxStore.idOf`): a new sheet may be given the file name of a deleted one */
   sheet: string
   cells?: Range[]
+  /** a place more than the cells in it: rows and columns put in or deleted move it, cells sorted or cut leave it behind */
+  place?: boolean
+}
+
+/** A finished fill: the cells it was made from (`src`) and those with the ones it filled (`ext`), as they were then; `held`: where `ext` is now. */
+export interface Filled {
+  held: CellsHeld
+  src: Range
+  ext: Range
+}
+
+/** where the cells of a fill are now; none: they are the same block no more (rows put in between them, some deleted) */
+export const filledNow = ({ held, src, ext }: Filled): Pick<Filled, 'src' | 'ext'> | undefined => {
+  const [at, more] = held.cells ?? []
+  if (!at || more) return undefined
+  const [dr, dc] = [at.r0 - ext.r0, at.c0 - ext.c0]
+  if (at.r1 - ext.r1 !== dr || at.c1 - ext.c1 !== dc) return undefined
+  return { ext: at, src: { r0: src.r0 + dr, r1: src.r1 + dr, c0: src.c0 + dc, c1: src.c1 + dc } }
 }
 
 /** the rows (or columns) of these ranges, as runs */

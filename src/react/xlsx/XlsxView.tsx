@@ -57,7 +57,7 @@ import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
-import { addArea, addressed, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, runAfter, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
+import { addArea, addressed, addsRange, areasOf, filledNow, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, runAfter, takeOut, withoutDeleted, type Area, type CellsHeld, type Filled, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
@@ -773,7 +773,7 @@ class XlsxStore {
     const { relocated, renamed, sheets, remote, undone } = res
     for (const watch of this.watching) watch(res)
     // (`rebased`: an edit made again around a collaborator's, which moves nothing anew)
-    if (!res.rebased) for (const h of this.holding.keys()) this.moved(h, h.cells && heldAfter(h.cells, res, meta.sheets[this.indexOf(h.sheet)]?.path))
+    if (!res.rebased) for (const h of this.holding.keys()) this.moved(h, h.cells && (h.place && relocated?.kind !== 'shift' ? h.cells : heldAfter(h.cells, res, meta.sheets[this.indexOf(h.sheet)]?.path)))
     if (remote) for (const w of this.waitingPastes) if (w.theirs(res)) w.stale = true
     if (from?.cells && !res.rebased && noteChange(from.later, { res: { relocated, renamed, sheets, remote, undone }, sheets: meta.sheets })) from.version++
     if (from?.pending && !res.rebased) {
@@ -2181,8 +2181,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const [linkAsk, setLinkAsk] = useState<PromptSpec | null>(null)
   /** the cells a dialog, a menu or a card of this grid is open for: they stay where they are, whatever is done in the sheet meanwhile */
   const holds = useRef(new Set<CellsHeld>())
-  const holdCells = (cells: Range[], gone?: () => void): CellsHeld => {
-    const held = store.hold({ sheet: sid, cells }, gone)
+  const holdCells = (cells: Range[], gone?: () => void, place?: boolean): CellsHeld => {
+    const held = store.hold({ sheet: sid, cells, place }, gone)
     holds.current.add(held)
     return held
   }
@@ -2197,20 +2197,35 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   /** those a link is asked for, and those the menu was opened on */
   const linkHeld = useRef<{ dialog?: CellsHeld; menu?: CellsHeld }>({})
   const afterDrag = useRef<(() => void) | null>(null)
-  /** the fill handle being dragged: the cells it started from, and the cell it is over */
-  const fillRef = useRef<{ src: Range; to?: { r: number; c: number } } | null>(null)
+  /** the fill handle being dragged: the cells it started from, and those as far as it is now, whatever rows and columns a collaborator puts in or deletes */
+  const fillRef = useRef<{ src: CellsHeld; to?: CellsHeld } | null>(null)
   /** a `Ctrl`+drag begun on a selected cell or heading: what was selected, and where it began */
   const taking = useRef<{ was: Selection; r: number; c: number; axis: 'cell' | 'col' | 'row' } | null>(null)
   const [fillTo, setFillTo] = useState<{ r: number; c: number } | null>(null)
+  /** the cell the handle is over; one above or left of the first cells is as good as their last */
+  const fillEnd = () => {
+    const [to] = fillRef.current?.to?.cells ?? []
+    return to && { r: to.r1, c: to.c1 }
+  }
+  const endFill = () => {
+    letGo(fillRef.current?.src)
+    letGo(fillRef.current?.to)
+    fillRef.current = null
+    setFillTo(null)
+  }
   /** ends the watch of a drag that may go past the grid's edge (`followOut`) */
   const stopOut = useRef<(() => void) | null>(null)
   /** one step of a drag that is past the edge, with the sheet as it was drawn last; false: the pointer is over the cells */
   const stepOut = useRef<(x: number, y: number) => boolean>(() => false)
   /**
    * the tag a finished fill leaves at the corner of the filled cells, with what it filled and the mode it used (what a
-   * drag amounted to, when it chose); `step`: the fill recorded a history step, which the tag's menu takes back first
+   * drag amounted to, when it chose); `step`: the fill recorded a history step, which the tag's menu takes back first.
+   * `held`: where the cells it filled from (`src`) and filled (together `ext`, as they were then) are now
    */
-  const [fillTag, setFillTag] = useState<{ src: Range; ext: Range; mode: 'copy' | 'series'; step?: XlsxEditResult['step'] } | null>(null)
+  const [fillTag, setFillTag] = useState<(Filled & { mode: 'copy' | 'series'; step?: XlsxEditResult['step'] }) | null>(null)
+  const tagNow = useRef(fillTag)
+  tagNow.current = fillTag
+  useEffect(() => () => letGo(fillTag?.held), [fillTag?.held]) // eslint-disable-line react-hooks/exhaustive-deps
   /** the result of the last edit `run` made (what an automatic fill amounted to is read from it) */
   const lastEdit = useRef<XlsxEditResult | null>(null)
   const [fillMenu, setFillMenu] = useState<{ x: number; y: number } | null>(null)
@@ -2306,13 +2321,60 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           const [r, c] = was.from ? corner(was.from.r, was.from.c) : [0, 0]
           return ar === was.ar && ac === was.ac && fr === was.fr && fc === was.fc && (!was.from || (r === was.from.r && c === was.from.c)) ? was : { ...was, ar, ac, fr, fc, from: was.from && { r, c } }
         }
-        setSelState((was) => {
+        const followAll = (was: Selection): Selection => {
           const current: Selection = follow(was)
           const rest = current.rest?.map(follow)
           return rest?.some((a, i) => a !== current.rest![i]) ? { ...current, rest } : current
+        }
+        setSelState(followAll)
+        const t = taking.current
+        const from = t && now(t.r, t.c)
+        if (t) taking.current = { ...t, was: followAll(t.was), ...(from && { r: from[0], c: from[1] }) }
+        // (the edge being dragged is that of its column or row, wherever that is by now)
+        setResizing((was) => {
+          if (!was || m?.axis !== was.axis) return was
+          const i = shift(was.i)
+          return i === null ? null : i === was.i ? was : { ...was, i, on: undefined }
         })
       }),
     [client, sheet, setEdit, cellGone],
+  )
+  /** the tag of a fill is taken away; the keyboard, when it is on the tag or in its menu, goes back to the cells */
+  const tagKeyed = useRef(false)
+  const dropTag = () => {
+    if (fillTag) tagKeyed.current = !!keyboardAt()?.closest(fillMenu ? '[data-fill-tag], .de-ctx' : '[data-fill-tag]')
+    setFillTag(null)
+    setFillMenu(null)
+  }
+  // (once they are gone: the menu, drawn again, would take it back)
+  useLayoutEffect(() => {
+    if (!fillTag && tagKeyed.current) focusGrid()
+    tagKeyed.current = false
+  }, [fillTag]) // eslint-disable-line react-hooks/exhaustive-deps
+  const dropTagNow = useRef(dropTag)
+  dropTagNow.current = dropTag
+  // What is being filled goes with its rows and columns (`holdCells`); nothing is filled from cells that are gone, deleted
+  // or cut away. The tag of a fill goes as after an edit made here: it would write over what somebody else did.
+  useEffect(
+    () =>
+      client.on('collab:xlsx', (res) => {
+        const x = res.relocated
+        const [from] = fillRef.current?.src.cells ?? []
+        if (fillRef.current && (!from || (x?.kind === 'move' && !res.rebased && x.from === pathOf(sid) && overlaps(x.range, from)))) endFill()
+        else if (fillRef.current) {
+          const to = fillEnd()
+          setFillTo((was) => (to ? (was?.r === to.r && was.c === to.c ? was : to) : null))
+        }
+        const tag = tagNow.current
+        if (!tag) return
+        const ext = filledNow(tag)?.ext
+        // (`sheetwide`: the range stands for the sheet, a column's width say; rows put in or deleted move them, no more)
+        const theirs = res.remote && !res.sheets && (res.relocated ? res.relocated.kind !== 'shift' : !res.sheetwide) && res.sheet === place()
+        if (ext && !(theirs && overlaps(res.range, ext))) return
+        tag.held.cells = undefined
+        dropTagNow.current()
+      }),
+    [client, sheet], // eslint-disable-line react-hooks/exhaustive-deps
   )
   // What is typed and not entered holds addresses as a cell's formula does: the formula in the editor, with the
   // reference being pointed at, and the text of a box that takes one, follow what a collaborator moves or renames.
@@ -2367,7 +2429,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   const resting = useResting()
   // (a cell the keyboard came to shows its note as one the pointer rests on; a click shows the thread in the panel)
   const byKey = useRef(false)
-  const [resizing, setResizing] = useState<{ axis: 'col' | 'row'; i: number; start: number; size: number; dragged?: boolean } | null>(null)
+  /** the edge being dragged; `px`: what it was dragged to, and `on`: the sizes that was given to */
+  const [resizing, setResizing] = useState<{ axis: 'col' | 'row'; i: number; start: number; size: number; px?: number; on?: Axis } | null>(null)
 
   const { rowAxis, colAxis } = s
   const drawings = useSheetDrawings(client, sheet, store.edits, store.signs)
@@ -3254,10 +3317,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     }
     // Excel's fill-options tag: floats at the bottom-right of the *visible* part of the filled range,
     // so a long fill keeps its tag on screen instead of losing it past the viewport edge
-    if (fillTag && editable && !edit && !fillRef.current &&
-        fillTag.ext.r0 <= rr1 && fillTag.ext.r1 >= rr0 && fillTag.ext.c0 <= cc1 && fillTag.ext.c1 >= cc0) {
-      const tagR = Math.min(fillTag.ext.r1, rr1)
-      const tagC = Math.min(fillTag.ext.c1, cc1)
+    const tagged = fillTag && editable && !edit && !fillRef.current ? filledNow(fillTag)?.ext : undefined
+    if (tagged && tagged.r0 <= rr1 && tagged.r1 >= rr0 && tagged.c0 <= cc1 && tagged.c1 >= cc0) {
+      const tagR = Math.min(tagged.r1, rr1)
+      const tagC = Math.min(tagged.c1, cc1)
       out.push(
         <button
           key="filltag"
@@ -3759,10 +3822,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       lastEdit.current = res
       store.applied(res, meta)
       // the tag offers to redo the fill it came from: after an undo, a redo or any other edit it would write over them
-      if (res && !refilling.current) {
-        setFillTag(null)
-        setFillMenu(null)
-      }
+      if (res && !refilling.current) dropTag()
       const h = store.history
       // the worker's own count where it gives one: an edit that changed nothing records no step
       if (res?.history) store.history = res.history
@@ -5811,7 +5871,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
 
   /** the cells the handle would fill if let go over `to`: down or right of the selection, whichever it is further along */
   const fillExtent = (to: { r: number; c: number }, from?: Range): Range | null => {
-    const src = from ?? fillRef.current?.src ?? rect
+    const src = from ?? fillRef.current?.src.cells?.[0] ?? rect
     const dr = to.r - src.r1
     const dc = to.c - src.c1
     if (dr > 0 && dr >= dc) return { r0: src.r0, c0: src.c0, r1: to.r, c1: src.c1 }
@@ -5832,6 +5892,8 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const w = src.c1 - src.c0 + 1
     const before = store.history.undo
     lastEdit.current = null
+    // (a collaborator may move them before the fill is answered)
+    const tag = { held: holdCells([ext]), src, ext }
     let ok: boolean
     // (the drag decides per column what Excel would: the worker does, from the cells, so every replica agrees)
     // (the names of days and months of the reader's language go with it: the others' copies may not know them)
@@ -5859,8 +5921,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       ok = await sheetOp({ op: 'paste', range, cells, from: { sheet: clip.sheet, r0: src.r0, c0: src.c0, rows: origins } })
     }
     const res = lastEdit.current as XlsxEditResult | null
+    const now = filledNow(tag)
     // (a fill that was refused, a protected sheet's say, filled nothing: no tag offers to make it again)
-    if (!ok || !res) {
+    if (!ok || !res || !now) {
+      letGo(tag.held)
       setFillTag(null)
       return
     }
@@ -5868,9 +5932,10 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const used = mode === 'auto' ? (res.filled ?? 'copy') : mode
     const after = store.history.undo
     const step = after > before || after >= 200 ? res.step : undefined
-    setSelState({ ar: src.r0, ac: src.c0, fr: ext.r1, fc: ext.c1 })
-    if (showTag) setFillTag({ src, ext, mode: used, step })
-    else setFillTag((t) => (t ? { ...t, mode: used, step } : t))
+    setSelState({ ar: now.src.r0, ac: now.src.c0, fr: now.ext.r1, fc: now.ext.c1 })
+    if (showTag) return setFillTag({ ...tag, mode: used, step })
+    letGo(tag.held)
+    setFillTag((t) => (t ? { ...t, mode: used, step } : t))
   }
 
   /** the tag's menu: the finished fill is taken back (one step) and made again with the mode picked, so Undo takes it all back at once */
@@ -5878,7 +5943,7 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     const tag = fillTag
     setFillMenu(null)
     // (one pick at a time: a second one while the first is taking the fill back would take back a step that is not the fill's)
-    if (!tag || refilling.current) return
+    if (!tag || refilling.current || !filledNow(tag)) return
     refilling.current = true
     try {
       if (tag.step !== undefined) {
@@ -5889,7 +5954,9 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
           return
         }
       }
-      await doFill(tag.src, { r: tag.ext.r1, c: tag.ext.c1 }, mode, false)
+      // (where they are by now: a collaborator may have moved them, or written in them, while it was taken back)
+      const at = filledNow(tag)
+      if (at) await doFill(at.src, { r: at.ext.r1, c: at.ext.c1 }, mode, false)
     } finally {
       refilling.current = false
     }
@@ -5951,13 +6018,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       e.preventDefault()
       // (what is filled on from is taken now: not from a column or row whose end is still to come)
       if (unended()) return
-      fillRef.current = { src: { ...rect } }
+      endFill()
+      fillRef.current = { src: holdCells([{ ...rect }], undefined, true) }
       followOut()
       afterDrag.current = () => {
-        const f = fillRef.current
-        fillRef.current = null
-        setFillTo(null)
-        if (f?.to) void doFill(f.src, f.to, 'auto')
+        const src = fillRef.current?.src.cells?.[0]
+        const to = fillEnd()
+        endFill()
+        if (src && to) void doFill(src, to, 'auto')
       }
       return
     }
@@ -6110,18 +6178,27 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
   useEffect(() => {
     if (!resizing) return
     const axis = resizing.axis === 'col' ? colAxis : rowAxis
+    // The sizes were read anew, a collaborator put in a column say: it stays as wide as it was dragged, unless it was
+    // hidden. (Once for each: a column of a text file that is as wide as was guessed is widened again, see `fits`.)
+    if (resizing.px !== undefined && resizing.on !== axis) {
+      if (resizing.size && !axis.own(resizing.i)) return setResizing(null)
+      resizing.on = axis
+      axis.set(resizing.i, resizing.px)
+      setDetailTick((t) => t + 1)
+    }
     const move = (e: MouseEvent) => {
       const d = (resizing.axis === 'col' ? way * (e.clientX - resizing.start) : e.clientY - resizing.start) / zoom
-      if (!d && !resizing.dragged) return
-      resizing.dragged = true
-      axis.set(resizing.i, Math.max(resizing.axis === 'col' ? 8 : 6, Math.round((resizing.size + d) / axis.scale)))
+      if (!d && resizing.px === undefined) return
+      resizing.px = Math.max(resizing.axis === 'col' ? 8 : 6, Math.round((resizing.size + d) / axis.scale))
+      resizing.on = axis
+      axis.set(resizing.i, resizing.px)
       setDetailTick((t) => t + 1)
     }
     const up = () => {
-      const px = axis.own(resizing.i)
+      const { px } = resizing
       setResizing(null)
       // a click on an edge is not a resize: nothing is written, as in Excel
-      if (!resizing.dragged) return
+      if (px === undefined) return
       // resize every selected full column / row together
       const runs = sizedWith(resizing.axis, resizing.i)
       // the dragged row has a height of its own from now on: it is not fitted while the edit is on its way
@@ -6889,9 +6966,14 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
     if (taking.current) return r >= 0 || c >= 0 ? takeTo(r, c) : undefined
     if (pd) return pointRange(pd.ar, pd.ac, r, c, pd.axis)
     if (fill) {
-      if (r < 0 || c < 0 || (fill.to?.r === r && fill.to?.c === c)) return
-      fill.to = { r, c }
-      setFillTo({ r, c })
+      const [src] = fill.src.cells ?? []
+      if (r < 0 || c < 0 || !src) return
+      const [at, to] = [fillEnd(), { r: Math.max(r, src.r1), c: Math.max(c, src.c1) }]
+      if (at?.r === to.r && at.c === to.c) return
+      letGo(fill.to)
+      // (with the cells on the way there: when the last of them are deleted, it is as far as those before)
+      fill.to = holdCells([{ ...src, r1: to.r, c1: to.c }], undefined, true)
+      setFillTo(to)
     } else if (dragging.current === 'col') {
       // (a drag begun on a heading goes on over the headings, wherever the pointer is beside them)
       if (c >= 0 && c !== sel.fc) setSelState((p) => inPlace(p, columns(sel.ac, c)))
