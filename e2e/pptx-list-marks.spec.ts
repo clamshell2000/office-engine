@@ -49,9 +49,9 @@ async function look(v: Viewer, id: number) {
   const marks = got.lines.map((l) => {
     let [from, to] = [Infinity, -Infinity]
     const row = (y: number) => Math.round((y * got.k + up) * s)
-    // (not over the text: on Linux red is read there too in the line being edited, most likely the colored edges of its
-    // letters. A mark that reaches into the text is seen at the start of it)
-    const [skip, on] = (l.rtl ? [l.left - 3, l.right - 3] : [l.left + 3, l.right + 3]).map((x) => x * got.k * s)
+    // (up to the text and not over it: where the browser smooths letters by the thirds of a pixel, as on Linux in a line
+    // being edited, the left edge of a black letter is red)
+    const [skip, on] = (l.rtl ? [l.left - 3, l.right + 1] : [l.left - 1, l.right + 3]).map((x) => x * got.k * s)
     for (let y = row(l.top); y < row(l.top + l.height); y++)
       for (let x = 0; x < shot.w; x++) {
         if (x > skip && x < on) continue
