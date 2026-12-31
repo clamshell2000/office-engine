@@ -221,6 +221,9 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
   ppr.self = ppr.c.length === 0
 }
 
+/** a text of one empty paragraph: that of what the file gives none */
+const NO_TEXT: XEl = { n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }
+
 /** the languages with capitals of their own */
 const CASE_LANG = /^(tr|az|lt|el|nl)(-|$)/i
 
@@ -1176,7 +1179,7 @@ export class PptxPresentation {
       txBody = el((cell ? A : P) + 'txBody', {}, [el(A + 'bodyPr'), el(A + 'lstStyle')])
       // in a cell the text body comes before the cell properties
       if (cell) shape.c.unshift(txBody)
-      else shape.c.push(txBody)
+      else setOrdered(shape, txBody, 'txBody', ['nvSpPr', 'spPr', 'style', 'txBody', 'extLst'])
       shape.self = false
     }
     const had = serialize(kidsOf(txBody, 'p'))
@@ -2373,7 +2376,9 @@ class SlideRenderer {
     const tinted = part.diagram && labelColor(part.diagram.drawing, part.diagram.colors, el.a.modelId)
     const color = tinted ? between(tinted, this.cc()) : colorOf(fontRef, this.cc())
     const look: RunProps | undefined = fontRef || tinted ? { ...some('color', color), ...some('font', this.font(face)) } : undefined
-    const text = el.n === 'sp' ? this.textBody(kid(el, 'txBody'), chain, ph, look, part, sid) : undefined
+    // (PowerPoint writes an empty placeholder for a picture, a chart, a table or a film without a text: it is as empty as one with)
+    const body = kid(el, 'txBody') ?? (ph && sid !== undefined ? NO_TEXT : undefined)
+    const text = el.n === 'sp' ? this.textBody(body, chain, ph, look, part, sid) : undefined
     // the slide's own title placeholder names the slide (outline, slide list)
     if (text && part === this.slide && this.title === undefined && (ph?.type === 'title' || ph?.type === 'ctrTitle')) {
       const t = plainTitle(text.paras.map((p) => p.runs.map((r) => r.br ? ' ' : r.text).join('')))
@@ -2627,7 +2632,7 @@ class SlideRenderer {
         const textEl = kid(tc, 'txBody')
         // an empty cell has a body too: it is edited in the slide's own table, and makes its row as high as a line
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
-        if (!text && !hidden) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
+        if (!text && !hidden) text = this.textBody(NO_TEXT, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
           const [l, r] = [emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marR, 91440))]
           text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]
