@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { deflateRawSync } from 'node:zlib'
+import { convertRtf } from '../src/core/legacy'
 import { Cfb } from '../src/core/legacy/cfb'
 import { geomXml } from '../src/core/legacy/art/geometry'
 import { inflate } from '../src/core/legacy/art/metro'
@@ -358,7 +359,7 @@ describe('what a file can say of a path', () => {
     expect(geom(12, {}, room)).toContain('prst="star5"')
   })
 
-  test('so in a .ppt and a .doc', async () => {
+  test('so in a .ppt, a .doc and an .rtf', async () => {
     const points = Array.from({ length: 60000 }, (_, i): Pt => [(i * 7) % 1000, (i * 13) % 1000])
     const size: [number, number][] = [[P.geoRight, 1000], [P.geoBottom, 1000]]
     const complex: [number, Uint8Array][] = [[P.pVertices, small(points)]]
@@ -377,6 +378,11 @@ describe('what a file can say of a path', () => {
     const bytes = [...complex[0][1]]
     d.p([...Array.from({ length: 10 }, () => d.shape({ spt: 100, rect: [0, 0, 1440, 1440], props: size, complex: [[P.pVertices, bytes]] })), { text: 'x' }])
     expect(kinds(await partOf(await docToDocx(Cfb.open(d.build())), 'word/document.xml'))).toEqual(expected)
+
+    const sp = (name: string, value: string | number) => `{\\sp{\\sn ${name}}{\\sv ${value}}}`
+    const one = `{\\shp{\\*\\shpinst\\shpleft0\\shptop0\\shpright1440\\shpbottom1440${sp('shapeType', 100)}${sp('geoRight', 1000)}${sp('geoBottom', 1000)}${sp('pVerticies', `4;${points.length};${points.map((p) => `(${p})`).join(';')}`)}}}`
+    const rtf = await convertRtf(new TextEncoder().encode(`{\\rtf1 x${one.repeat(10)}\\par}`))
+    expect(kinds(await partOf(rtf.file, 'word/document.xml'))).toEqual(expected)
   }, 30000)
 
   test('sizes of nothing, and vertices that end too soon', () => {
