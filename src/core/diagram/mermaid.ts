@@ -2,7 +2,7 @@
  * Mermaid: flowchart / graph, sequenceDiagram, classDiagram, stateDiagram, erDiagram, pie, gantt and mindmap.
  * https://mermaid.js.org/intro/syntax-reference.html
  */
-import type { GanttTask, TreeNode } from './charts'
+import { MAX_TASKS, type GanttTask, type TreeNode } from './charts'
 import { GraphBuilder, type Dir, type GEdge, type GNode, type Graph, type Head, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
@@ -1209,13 +1209,53 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 /** the days all the tasks of a chart may step over, one by one, for `excludes` */
 const MAX_EXCLUDED = 500_000
 
+/** the tasks `after a b` or `until a b` names */
+const ids = (s: string | undefined, word: string): string[] => (s?.startsWith(word) && /^\s/.test(s.slice(word.length)) ? [...new Set(s.slice(word.length).trim().split(/\s+/))] : [])
+
+/** what must be known first: a time of a task, and the id by which it is named (`after a`, `until b`) when it is */
+type Wait = { on: number; id?: string }
+
+/** the steps that may be walked round circles of tasks: one of a hundred tasks takes some hundreds */
+const MAX_CIRCLED = 2_000_000
+
+/**
+ * Calls `known` for each of `waits`, those it waits for before it. Where they wait for one another in a circle, `cut`
+ * takes out one that names a task, the first of them in the text. (Walked without calls in calls: a chart may be one
+ * chain of thousands of tasks.)
+ */
+function inOrder(waits: Wait[][], known: (n: number) => void, cut: (n: number, w: Wait) => void) {
+  const done = new Set<number>()
+  let steps = 0
+  waits.forEach((_, first) => {
+    const path = [first]
+    const at = new Map([[first, 0]])
+    while (path.length) {
+      const n = path[path.length - 1]
+      const next = done.has(n) ? undefined : waits[n].find((w) => !done.has(w.on))
+      if (!next) {
+        if (!done.has(n)) known(n)
+        done.add(n)
+        at.delete(path.pop()!)
+      } else if (at.has(next.on)) {
+        const circle = path.slice(at.get(next.on)).map((x) => ({ x, w: waits[x].find((w) => !done.has(w.on))! }))
+        if ((steps += path.length) > MAX_CIRCLED) throw new DiagramError('The Gantt chart is too large to draw (too many tasks that wait for one another)')
+        const named = circle.filter(({ w }) => w.id !== undefined).reduce((a, b) => (b.x < a.x ? b : a))
+        cut(named.x, named.w)
+        while (path[path.length - 1] !== named.x) at.delete(path.pop()!)
+      } else {
+        at.set(next.on, path.length)
+        path.push(next.on)
+      }
+    }
+  })
+}
+
 function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   left.what = 'Mermaid Gantt chart'
   let fmt = 'YYYY-MM-DD'
   let t = title
   const sections: { name: string; tasks: GanttTask[] }[] = []
-  const byId = new Map<string, GanttTask>()
-  let last: GanttTask | undefined
+  const read: { task: GanttTask; data: string; line: number }[] = []
   /** the day of a task that says none; with times of day, seconds or milliseconds there is one day only, the first */
   const today = () => {
     const d = new Date()
@@ -1272,53 +1312,72 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
     else if ((m = /^section\s+(.*)$/.exec(l))) sections.push({ name: mText(m[1]), tasks: [] })
     else if ((m = /^([^:]+?)\s*:\s*(.+)$/.exec(l))) {
       const name = mText(m[1])
-      const parts = m[2].split(',').map((x) => x.trim()).filter(Boolean)
       const task: GanttTask = { name, start: 0, end: 0 }
-      let vert = false
-      while (parts.length && /^(done|active|crit|milestone|vert)$/.test(parts[0])) {
-        const tag = parts.shift() as 'done' | 'active' | 'crit' | 'milestone' | 'vert'
-        // (a `vert` marker is drawn as a milestone)
-        task[tag === 'vert' ? 'milestone' : tag] = true
-        vert ||= tag === 'vert'
-      }
-      let id: string | undefined
-      if (parts.length >= 3) id = parts.shift()
-      let startRaw: string | undefined
-      let endRaw: string | undefined
-      if (parts.length >= 2) [startRaw, endRaw] = parts
-      else endRaw = parts[0]
-      // "id, duration": an id is a word that is not a duration, a date or a dependency
-      const startAt = (s: string | undefined): number => {
-        if (!s) return last ? last.end : today()
-        const after = /^after\s+(.+)$/.exec(s)
-        if (after) {
-          const ends = after[1].split(/\s+/).map((x) => byId.get(x)?.end).filter((x): x is number => x !== undefined)
-          return ends.length ? Math.max(...ends) : last ? last.end : today()
-        }
-        return parseDate(s, fmt) ?? (last ? last.end : today())
-      }
-      if (parts.length === 2 && !/^after\s/.test(startRaw!) && parseDate(startRaw!, fmt) === undefined && !/^\d/.test(startRaw!)) {
-        id = startRaw
-        startRaw = undefined
-      }
-      task.start = startAt(startRaw)
-      const dur = endRaw && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(endRaw)
-      const until = endRaw && /^until\s+(.+)$/.exec(endRaw)
-      if (dur) task.end = later(task.start, Number(dur[1]), dur[2])
-      else if (until) task.end = byId.get(until[1].trim())?.start ?? task.start
-      else if (endRaw) {
-        const date = parseDate(endRaw, fmt)
-        task.end = date === undefined ? task.start + (task.milestone ? 0 : 864e5) : inclusive ? date + 864e5 : date
-      } else task.end = task.start + 864e5
-      // (a task that ends on a date written YYYY-MM-DD ends there; mermaid counts the days of any other)
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
-      if (task.milestone) task.shown = vert ? task.start : task.end
-      if (id) byId.set(id, task)
       if (!sections.length) sections.push({ name: '', tasks: [] })
       sections[sections.length - 1].tasks.push(task)
-      last = task
+      read.push({ task, data: m[2], line })
     } else left.add(line, written)
   }
+  if (read.length > MAX_TASKS) throw new DiagramError(`The Gantt chart is too large to draw (${read.length} tasks)`)
+  // what each task says, once all are read: it may name one that is written below it
+  const plans = read.map(({ task, data, line }) => {
+    const parts = data.split(',').map((x) => x.trim()).filter(Boolean)
+    let vert = false
+    while (parts.length && /^(done|active|crit|milestone|vert)$/.test(parts[0])) {
+      const tag = parts.shift() as 'done' | 'active' | 'crit' | 'milestone' | 'vert'
+      // (a `vert` marker is drawn as a milestone)
+      task[tag === 'vert' ? 'milestone' : tag] = true
+      vert ||= tag === 'vert'
+    }
+    let id = parts.length >= 3 ? parts.shift() : undefined
+    let [start, end]: (string | undefined)[] = parts.length >= 2 ? parts : [undefined, parts[0]]
+    // "id, duration": an id is a word that is not a duration, a date or a dependency
+    if (start && parts.length === 2 && !/^(?:after\s|\d)/.test(start) && parseDate(start, fmt) === undefined) [id, start] = [start, undefined]
+    return { task, line, vert, id, end, date: start === undefined ? undefined : parseDate(start, fmt), after: ids(start, 'after'), until: ids(end, 'until') }
+  })
+  // (of two tasks with one id the later, as in mermaid)
+  const byId = new Map(plans.flatMap((p, k) => (p.id === undefined ? [] : [[p.id, k] as const])))
+  // the start of task k is 2k, its end 2k + 1
+  const waits: Wait[][] = []
+  /** the start of a task that has no other: the end of the one before it */
+  const follow = (k: number) => {
+    if (k && plans[k].date === undefined && !waits[2 * k].length) waits[2 * k].push({ on: 2 * k - 1 })
+  }
+  plans.forEach((p, k) => {
+    // (a task cannot wait for itself)
+    const there = (x: string) => byId.has(x) && byId.get(x) !== k
+    const named = (all: string[], word: string, at: 0 | 1): Wait[] => {
+      const lost = all.filter((x) => !there(x))
+      if (lost.length) left.add(p.line, `${word} ${lost.join(' ')}`)
+      return all.filter(there).map((id) => ({ on: 2 * byId.get(id)! + at, id }))
+    }
+    waits.push(named(p.after, 'after', 1), [{ on: 2 * k }, ...named(p.until, 'until', 0)])
+    follow(k)
+  })
+  const time = ({ on }: Wait) => (on % 2 ? plans[on >> 1].task.end : plans[on >> 1].task.start)
+  const known = (n: number) => {
+    const { task, date, end, until, vert } = plans[n >> 1]
+    if (n % 2 === 0) {
+      // (the latest end of those it comes after)
+      task.start = date ?? (waits[n].length ? waits[n].map(time).reduce((a, b) => Math.max(a, b)) : today())
+      return
+    }
+    const dur = end && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(end)
+    const day = end && !until.length ? parseDate(end, fmt) : undefined
+    // (the earliest start of those it goes on until)
+    if (until.length) task.end = waits[n].length > 1 ? waits[n].slice(1).map(time).reduce((a, b) => Math.min(a, b)) : task.start
+    else if (dur) task.end = later(task.start, Number(dur[1]), dur[2])
+    else if (day !== undefined) task.end = inclusive ? day + 864e5 : day
+    else task.end = task.start + (task.milestone ? 0 : 864e5)
+    // (a task that ends on a date written YYYY-MM-DD ends there; mermaid counts the days of any other)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
+    if (task.milestone) task.shown = vert ? task.start : task.end
+  }
+  inOrder(waits, known, (n, w) => {
+    waits[n] = waits[n].filter((x) => x !== w)
+    left.add(plans[n >> 1].line, `${n % 2 ? 'until' : 'after'} ${w.id}`)
+    if (n % 2 === 0) follow(n >> 1)
+  })
   // times of day only, or seconds counted from the beginning (those of a real date are 1970 only on its first day): the
   // axis names no date
   const counted = /^x$/i.test(fmt)

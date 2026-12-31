@@ -121,7 +121,7 @@ function ticksOf(step: Step, t0: number, t1: number): number[] {
   return out
 }
 
-const MAX_TASKS = 3000
+export const MAX_TASKS = 3000
 /** the times a Date holds: 100 000 000 days either side of 1970 */
 const MAX_TIME = 8.64e15
 
@@ -141,7 +141,6 @@ function clock(t: number, step: number): string {
 export function renderGantt(g: Gantt): Rendered {
   const tasks = g.sections.flatMap((s) => s.tasks)
   if (!tasks.length) throw new Error('The Gantt chart has no tasks')
-  if (tasks.length > MAX_TASKS) throw new DiagramError(`The Gantt chart is too large to draw (${tasks.length} tasks)`)
   let t0 = Infinity
   let t1 = -Infinity
   for (const t of tasks) {
