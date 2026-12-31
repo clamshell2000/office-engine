@@ -56,7 +56,8 @@ export function readDxf(el: XEl, col: ColorOf): Dxf {
     out.color = col(kid(font, 'color'))
   }
   const fill = kid(el, 'fill')
-  if (fill) out.background = fillCss(fill, col, true)
+  // ("No Color" takes the fill of the cell away, which a format that says nothing of the fill leaves)
+  if (fill) out.background = kid(fill, 'patternFill')?.a.patternType === 'none' ? 'transparent' : fillCss(fill, col, true)
   const border = kid(el, 'border')
   if (border) out.borders = borderCss(border, col)
   out.numFmt = kid(el, 'numFmt')?.a.formatCode

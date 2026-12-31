@@ -55,7 +55,7 @@ function preset(name: string, wb: XlsxWorkbook): Style | undefined {
 
 /** an element of a style the file defines itself: its differential format, the lines between cells included */
 function part(dxf: XEl, col: (el: XEl | undefined) => string | undefined, size: number): Part {
-  const { borders, numFmt: _, ...font } = readDxf(dxf, col)
+  const { borders, numFmt: _, background, ...font } = readDxf(dxf, col)
   const lines: Part['lines'] = {}
   const set = (edge: TableEdge, line: string | number | undefined) => line !== undefined && (lines[edge] = String(line))
   set('left', borders?.borderLeft)
@@ -67,7 +67,7 @@ function part(dxf: XEl, col: (el: XEl | undefined) => string | undefined, size: 
     // (read as a side is)
     if (el) set(edge, borderCss({ n: 'border', a: {}, c: [{ ...el, n: 'left' }], t: '' }, col).borderLeft)
   }
-  return { ...font, lines, size }
+  return { ...font, ...(background !== 'transparent' ? { background } : {}), lines, size }
 }
 
 const read = new WeakMap<XlsxWorkbook, Map<string, Promise<Style | undefined>>>()

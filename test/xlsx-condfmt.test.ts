@@ -22,12 +22,13 @@ const PINK = '#ffc7ce'
 const BLUE = '#bdd7ee'
 
 const solid = (rgb: string) => `<fill><patternFill><bgColor rgb="${rgb}"/></patternFill></fill>`
-/** formats 0: pink fill; 1: blue fill, bold, red text; 2: a number format and a bottom border; 3: italic, struck, not underlined */
+/** formats 0: pink fill; 1: blue fill, bold, red text; 2: a number format and a bottom border; 3: italic, struck, not underlined; 4: the fill "No Color" */
 const DXFS = [
   solid('FFFFC7CE'),
   `<font><b/><color rgb="FF9C0006"/></font>${solid('FFBDD7EE')}`,
   '<numFmt numFmtId="164" formatCode="0.00&quot; kg&quot;"/><border><bottom style="medium"><color rgb="FF00FF00"/></bottom></border>',
   '<font><i/><strike/><u val="none"/></font>',
+  '<fill><patternFill patternType="none"><fgColor indexed="64"/><bgColor indexed="65"/></patternFill></fill>',
 ]
 const STYLES =
   `<styleSheet xmlns="${NS}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><u/><sz val="11"/><name val="Calibri"/></font></fonts>` +
@@ -329,6 +330,24 @@ describe('how rules combine', () => {
     const l = await looks(o)
     expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
     expect(l.B1.css!.textDecoration).toBe('line-through')
+  })
+
+  test('the fill "No Color" takes the color of the cell away, on the page too; the first rule that names a fill has it', async () => {
+    const yellow = STYLES.replace('<fills count="1">', '<fills count="2">')
+      .replace('</fill></fills>', '</fill><fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills>')
+      .replace('</cellXfs>', '<xf numFmtId="0" fontId="0" fillId="1" borderId="0"/></cellXfs>')
+    const sheet = async (tail: string) => openBook(await book({ styles: yellow, sheets: [{ name: 'S', rows: rows([[{ s: 3, v: 0 }], [{ s: 3, v: 1 }]]), tail }] }))
+    const none = (v: string) => rule('cellIs', 'dxfId="4" operator="equal"', f(v))
+
+    const o = await sheet(cf('A1:A2', none('0')))
+    expect(await looks(o)).toEqual({ A1: { css: { background: 'transparent' } } })
+    const yellows = async (from: Opened) => String(await from.engine.call('xlsx.svg', [0, 0])).toLowerCase().split('rgb(255,255,0)').length - 1
+    expect([await yellows(await sheet('')), await yellows(o)]).toEqual([2, 1])
+
+    const first = await looks(await sheet(cf('A1:A2', none('0'), is('lessThan', '2'))))
+    expect([first.A1.css?.background, first.A2.css?.background]).toEqual(['transparent', PINK])
+    const second = await looks(await sheet(cf('A1:A2', is('lessThan', '2'), none('0'))))
+    expect([second.A1.css?.background, second.A2.css?.background]).toEqual([PINK, PINK])
   })
 })
 
