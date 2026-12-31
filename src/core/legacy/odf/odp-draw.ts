@@ -318,10 +318,11 @@ export class Drawer {
     const { env } = this
     const box = frameBox(el)
     if (!box) return undefined
+    const { outlines } = env.styles
     let geom: Geom | undefined
     switch (el.name) {
       case 'draw:custom-shape':
-        geom = customGeom(child(el, 'draw:enhanced-geometry'), box.w, box.h)
+        geom = customGeom(child(el, 'draw:enhanced-geometry'), box.w, box.h, outlines)
         break
       case 'draw:rect':
         geom = rectGeom(el, box.w, box.h)
@@ -332,13 +333,13 @@ export class Drawer {
         break
       case 'draw:polygon':
       case 'draw:polyline':
-        geom = polyGeom(el, box.w, box.h, el.name === 'draw:polygon')
+        geom = polyGeom(el, box.w, box.h, el.name === 'draw:polygon', outlines)
         break
       case 'draw:path':
-        geom = svgPathGeom(el, box.w, box.h)
+        geom = svgPathGeom(el, box.w, box.h, outlines)
         break
       case 'draw:regular-polygon':
-        geom = regularGeom(el, box.w, box.h)
+        geom = regularGeom(el, box.w, box.h, outlines)
         break
       default:
         geom = { xml: RECT, flipH: false, flipV: false, open: false }
@@ -398,8 +399,9 @@ export class Drawer {
       if (b) {
         const k = 72 / 2540
         const box: Box = { x: b[0] * k, y: b[1] * k, w: (b[2] - b[0]) * k, h: (b[3] - b[1]) * k, rot: 0, flipH: false, flipV: false }
-        const geom = svgPathGeom(el, box.w, box.h, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
-        if (geom) {
+        const geom = svgPathGeom(el, box.w, box.h, env.styles.outlines, [b[0], b[1], b[2] - b[0], b[3] - b[1]])
+        // (one there is no room for is a straight line)
+        if (geom && geom.xml !== RECT) {
           // (PowerPoint takes a connector with a preset shape only: a route of its own is a shape, not filled)
           const xml = `<p:sp>${this.nv('Sp', el, 'Connector', '<p:cNvSpPr/>')}<p:spPr>${xfrm(box)}${geom.xml}<a:noFill/>${lineXml(props.g, env.styles, 'solid')}</p:spPr></p:sp>`
           return { xml, box }

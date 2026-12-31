@@ -625,21 +625,27 @@ const emuPt = (v: string | undefined) => `${Math.round(Number(v) / 12.7) / 1000}
 export const drawingId = (run: RNode) => attrsOf(kidOf(kidsOf(kidOf(run, 'drawing'))[0], 'docPr')).id
 
 /** the size, description and picture of a drawing run */
-export function drawingOf(run: RNode): { w: string; h: string; descr?: string; rid?: string; name?: string } | undefined {
+export function drawingOf(run: RNode): { w: string; h: string; descr?: string; rid?: string; fill?: string; name?: string } | undefined {
   const drawing = kidOf(run, 'drawing')
   const box = kidsOf(drawing)[0]
   const ext = attrsOf(kidOf(box, 'extent'))
   if (!box || !ext.cx || !ext.cy) return undefined
   const pr = attrsOf(kidOf(box, 'docPr'))
   let rid: string | undefined
+  // (the picture a shape is filled with is part of its look, not a picture that stands there)
+  let fill: string | undefined
   const walk = (n: RNode) => {
     for (const c of kidsOf(n)) {
+      if (c.q === 'a:blipFill') {
+        fill ??= attrsOf(kidOf(c, 'blip')).embed
+        continue
+      }
       if (local(c.q) === 'blip') rid ??= attrsOf(c).embed
       walk(c)
     }
   }
   walk(box)
-  return { w: emuPt(ext.cx), h: emuPt(ext.cy), descr: pr.descr, rid, name: pr.name }
+  return { w: emuPt(ext.cx), h: emuPt(ext.cy), descr: pr.descr, rid, fill, name: pr.name }
 }
 
 /** the XML of a draw:frame (or shape) of the source with another size, description or picture (`href`) */
@@ -652,7 +658,8 @@ export function redrawn(xml: string, was: RNode, now: RNode, href: string | unde
     if (inner.length !== 1) return undefined
     frame = inner[0]
   }
-  if (!a || !b || !frame) return undefined
+  // (the picture of a fill is named by the style of the shape: another one is not written)
+  if (!a || !b || !frame || a.fill !== b.fill) return undefined
   if (a.w !== b.w || a.h !== b.h) {
     setAttr(frame, 'svg:width', b.w)
     setAttr(frame, 'svg:height', b.h)
