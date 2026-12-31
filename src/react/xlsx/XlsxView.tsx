@@ -3179,18 +3179,20 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const cell = row?.find((x) => x[0] === m.c0) ?? ([m.c0, '', 0, 0] as CellOut)
       out.push(cellEl(m.r0, cell, colAxis.pos(m.c1 + 1) - colAxis.pos(m.c0), rowAxis.pos(m.r1 + 1) - rowAxis.pos(m.r0), undefined, m))
     }
-    // the places without a cell in rows / columns that have a format of their own show it (a fill, borders)
+    // the places without a cell in rows / columns that have a format of their own show it (a fill, borders), and all
+    // others that of the Normal style, the workbook's first
+    const normal = shows(styles[0])
     const block = (r: number) => s.blocks.get(Math.floor(r / BLOCK))
-    if (s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
+    if (normal || s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
       for (const r of rowAxis.shown(rr0, rr1)) {
         const own = block(r)?.own.get(r)
-        if (!own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
+        if (!normal && !own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
         const row = store.drawnRow(sheet, r)
         const has = row?.length ? new Set(row.map((x) => x[0])) : undefined
         for (const c of colAxis.shown(cc0, cc1)) {
           if (has?.has(c) || covered.has(r * 16384 + c)) continue
           const st = own || store.placeStyle(sheet, r, c)
-          if ((st && shows(styles[st])) || store.look(sheet, r, c)) out.push(cellEl(r, [c, '', st, 0]))
+          if (shows(styles[st]) || store.look(sheet, r, c)) out.push(cellEl(r, [c, '', st, 0]))
         }
       }
     }
