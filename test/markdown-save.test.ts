@@ -584,6 +584,10 @@ describe('a link that was its own address follows its text', () => {
     }
     // (beside another address in brackets the line break of the file stays too)
     expect(await edit(`Mail <me@a.com> or\n${A} now\n`, 'or ', 'X', false)).toEqual({ text: `Mail <me@a.com> or\nX<${A}> now\n`, lost: [] })
+    expect(await edit(`Mail <me@a.com>\n<${A}> now\n`, 'loads', 'X', false)).toEqual({ text: `Mail <me@a.com>\n<${A}>X now\n`, lost: [] })
+    // (nor does the block under a heading written anew move away from it)
+    expect(await edit(`- # Get ${A}\n- Milk\n`, 'Get ', 'X', false)).toEqual({ text: `- # Get X<${A}>\n- Milk\n`, lost: [] })
+    expect(await edit(`# ${A}\nText\n`, 'loads', 'X', false)).toEqual({ text: `# <${A}>X\nText\n`, lost: [] })
     const d = await open(`#### Releases\n\n<${A}>\n\nThe newest one.\n`)
     opBackspace(d.ed, at(find(d, 'https')[0], 0))
     await d.settled()

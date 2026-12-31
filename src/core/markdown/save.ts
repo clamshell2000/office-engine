@@ -816,7 +816,7 @@ const TEX = '\u2029'
 const texLines = (s: string) => s.split(TEX).join('\n')
 
 /** a word as it is compared between the file and the document: without what Markdown writes into it */
-const bared = (word: string) => word.replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+const bared = (word: string) => word.replace(/<((?:[a-z][a-z\d+.-]*:|[^\s<>@]+@)[^\s<>]*)>/gi, '$1').replace(/<\/?(?:strong|em|del|sup|sub)>|\]\([^()\s]*\)|\]\[[^\]]*\]|!(?=\[)|\\(?=[!-/:-@[-`{-~])|[*~`[\]]/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
 /** a picture as a line of the source has it */
 const PICTURE = /!\[(?:[^[\]\\]|\\.)*\](?:\((?:[^()\\]|\\.|\([^()]*\))*\)|\[[^\]]*\])/g
@@ -1284,7 +1284,8 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
       // nothing: it is on the line the item above would have had
     } else if (k !== undefined && levels[i] < 3 && (k === 0 ? !prev : prevK === k - 1)) {
       const a = k ? file.units[k - 1].to + 1 : file.front
-      const had = out.length
+      // (-1: a `# heading` is above it, which is one line and takes no other)
+      const had = prev?.k === 'text' && prev.h && /^[> \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*#/.test(out[out.length - 1]?.text ?? '') ? -1 : out.length
       copy(a, o!.from)
       passed = Math.max(passed, k + 1)
       // (written anew, it may run into the one above where nothing stood between)
