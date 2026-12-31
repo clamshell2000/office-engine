@@ -2538,8 +2538,10 @@ class SlideRenderer {
     return out
   }
 
-  private table(tbl: XEl, box: Box, part: Part, sid?: number): SlideEl {
+  private table(tbl: XEl, frame: Box, part: Part, sid?: number): SlideEl {
     const cols = kids(kid(tbl, 'tblGrid'), 'gridCol').map((g) => emuToPx(num(g.a.w, 0)))
+    // (PowerPoint lays a table out from its columns, whatever its frame says)
+    const w = cols.reduce((a, b) => a + b, 0) || frame.w
     const tblPr = kid(tbl, 'tblPr')
     const flag = (k: string) => tblPr?.a[k] === '1' || tblPr?.a[k] === 'true'
     const styleId = kid(tblPr, 'tableStyleId')?.t.trim()
@@ -2657,7 +2659,7 @@ class SlideRenderer {
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
     })
-    return { t: 'table', box, cols, rows, sid, ...(rtl ? { rtl } : {}) }
+    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, sid, ...(rtl ? { rtl } : {}) }
   }
 }
 

@@ -912,7 +912,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const high = Math.abs(to.h - was.h) > 0.01
     const k = to.h / (sum(heights) || 1)
     const box = high ? { ...to, h: (sum(el.rows.map((r) => r.h)) || el.box.h) * k } : { ...to, h: el.box.h }
-    if (!high && to.w === was.w) return { box }
+    // (moved only: the frame goes on saying what it said)
+    if (!high && to.w === was.w) return { box: { ...box, w: el.frameW ?? box.w } }
     // (a copy of the table at the new width: measured and gone at once)
     const copy = table.cloneNode(true) as HTMLTableElement
     Object.assign(copy.style, { visibility: 'hidden', position: 'absolute', left: '0', top: '0', width: `${to.w}px` })

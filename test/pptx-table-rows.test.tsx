@@ -92,6 +92,20 @@ async function slide(xml: string, part = 'ppt/slides/slide1.xml') {
 }
 const rowsOf = async (rows: [h: number, ...cells: string[]][]) => (await slide(table(rows))).rows
 
+test('a table is as wide as its columns are together, whatever its frame says, in a group too (#1781)', async () => {
+  const said = async (xml: string) => {
+    const { box, frameW } = (await slide(xml)).table
+    return { box, frameW }
+  }
+  const t = table([[40, small, small, small]])
+  expect(await said(t)).toEqual({ box: { x: 0, y: 0, w: 300, h: 100 }, frameW: undefined })
+  expect(await said(t.replace(`cx="${e(300)}"`, `cx="${e(90)}"`))).toEqual({ box: { x: 0, y: 0, w: 300, h: 100 }, frameW: 90 })
+  expect(await said(t.replace(/<a:gridCol w="\d+"\/>/g, '<a:gridCol w="0"/>'))).toEqual({ box: { x: 0, y: 0, w: 300, h: 100 }, frameW: undefined })
+  // (PowerPoint does not scale the columns of a table with its group)
+  const group = `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="40" name="G"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="${e(50)}" y="0"/><a:ext cx="${e(150)}" cy="${e(50)}"/><a:chOff x="0" y="0"/><a:chExt cx="${e(300)}" cy="${e(100)}"/></a:xfrm></p:grpSpPr>${t}</p:grpSp>`
+  expect((await said(group)).box).toEqual({ x: 50, y: 0, w: 300, h: 50 })
+})
+
 describe('a table in a PDF', () => {
   const down = tc(empty(), { at: ' vMerge="1"' })
   const over = (rows: number, n: number) => tc(lines(n), { at: ` rowSpan="${rows}"` })

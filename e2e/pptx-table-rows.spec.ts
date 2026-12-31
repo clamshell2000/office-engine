@@ -1,4 +1,4 @@
-/** The rows of a slide's table on the screen are as high as in PowerPoint: merged cells (#1760), empty ones (#1652), and while the table is edited */
+/** The rows of a slide's table on the screen are as high as in PowerPoint: merged cells (#1760), empty ones (#1652), and while the table is edited; it is as wide as its columns (#1781) */
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
@@ -16,21 +16,22 @@ const empty = (sz: number) => `<a:p><a:endParaRPr lang="en-US" sz="${sz * 100}"/
 const small = tc(empty(1))
 const down = tc('<a:p/>', ' vMerge="1"')
 const over = (rows: number, n: number) => tc(lines(n), ` rowSpan="${rows}"`)
-const table = (id: number, x: number, rows: [h: number, ...cells: string[]][], more = '') => {
+/** `frame`: how wide its frame says it is, when that is not what its columns are together */
+const table = (id: number, x: number, rows: [h: number, ...cells: string[]][], more = '', frame = 80 * (rows[0].length - 1)) => {
   const cols = rows[0].length - 1
   return (
-    `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="T${id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${e(x)}" y="${e(40)}"/><a:ext cx="${e(80 * cols)}" cy="${e(rows.reduce((n, r) => n + r[0], 0))}"/></p:xfrm>` +
+    `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${id}" name="T${id}"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="${e(x)}" y="${e(40)}"/><a:ext cx="${e(frame)}" cy="${e(rows.reduce((n, r) => n + r[0], 0))}"/></p:xfrm>` +
     `<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr${more}/><a:tblGrid>${`<a:gridCol w="${e(80)}"/>`.repeat(cols)}</a:tblGrid>` +
     `${rows.map(([h, ...cells]) => `<a:tr h="${e(h)}">${cells.join('')}</a:tr>`).join('')}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
   )
 }
 
-async function open(tree: string, setup?: (v: Viewer) => Promise<unknown>): Promise<Viewer> {
+async function open(tree: string, setup?: (v: Viewer) => Promise<unknown>, editable = true): Promise<Viewer> {
   const z = unzipSync(new Uint8Array(readFileSync(`${SAMPLES}/sample.pptx`)))
   const xml = strFromU8(z['ppt/slides/slide1.xml'])
   z['ppt/slides/slide1.xml'] = strToU8(xml.slice(0, xml.indexOf('<p:grpSpPr')) + '<p:grpSpPr/>' + tree + xml.slice(xml.indexOf('</p:spTree>')))
   const file = Buffer.from(zipSync(z))
-  const v = await viewer({ src: 'gen/rows.pptx', editable: true, onSave: true }, {
+  const v = await viewer({ src: 'gen/rows.pptx', editable, onSave: true }, {
     setup: async (v) => {
       await v.page.route('**/gen/rows.pptx', (r) => r.fulfill({ body: file }))
       await setup?.(v)
@@ -166,5 +167,60 @@ test('a table whose rows are higher than the file says is moved and resized from
   const t = await saved()
   near(t.rows, low, 1)
   expect(Math.abs(t.box.h - t.rows.reduce((a, b) => a + b, 0))).toBeLessThan(0.01)
+  expect(v.errors).toEqual([])
+})
+
+test('a table is as wide as its columns, whatever its frame says: selected, aligned, moved and resized so (#1781)', async () => {
+  const row = [40, tc(lines(1)), small, small] as [number, ...string[]]
+  const v = await open(table(30, 100, [row, row], '', 90) + table(31, 500, [row], '', 400))
+  const wide = (id: number) => shape(v, id).locator('table').evaluate((t) => (t as HTMLElement).offsetWidth)
+  near([await wide(30), await wide(31)], [240, 240], 1.5)
+  const saved = async () => {
+    const xml = strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))['ppt/slides/slide1.xml'])
+    const t = xml.slice(xml.indexOf('name="T30"'), xml.indexOf('name="T31"'))
+    const px = (re: RegExp) => [...t.matchAll(re)].map((m) => Math.round((Number(m[1]) / 9525) * 100) / 100)
+    return { x: px(/<a:off x="(-?\d+)"/g)[0], cx: px(/<a:ext cx="(\d+)"/g)[0], cols: px(/<a:gridCol w="(\d+)"/g), rows: px(/<a:tr h="(\d+)"/g) }
+  }
+  const at = (left: string) => v.page.waitForFunction((l) => document.querySelector<HTMLElement>('.de-slide-frame[data-slide="1"] [data-top="30"]')!.style.left === l, left)
+  await shape(v, 30).locator('td').first().click()
+  await v.page.keyboard.press('Escape')
+  const sel = () => v.page.locator('.de-shape-sel').evaluate((el) => (el as HTMLElement).offsetWidth)
+  expect(await sel()).toBe(240)
+  // moved: nothing but its place is written
+  await v.page.keyboard.press('ArrowRight')
+  await at('101px')
+  expect(await saved()).toEqual({ x: 101, cx: 90, cols: [80, 80, 80], rows: [40, 40] })
+  await v.page.locator('button[title="Align on slide"]').first().click()
+  await v.page.getByRole('option', { name: 'Right' }).click()
+  await v.page.waitForFunction(() => parseFloat(document.querySelector<HTMLElement>('.de-slide-frame[data-slide="1"] [data-top="30"]')!.style.left) > 200)
+  const slide = await v.page.locator('.de-slide-frame[data-slide="1"] .de-slide-inner').evaluate((el) => parseFloat((el as HTMLElement).style.width))
+  expect(Math.abs((await saved()).x + 240 - slide)).toBeLessThan(0.02)
+  // dragged: from the width it is seen at
+  await v.page.keyboard.press('ControlOrMeta+z')
+  await at('101px')
+  const scale = await shape(v, 30).evaluate((el) => el.getBoundingClientRect().width / (el as HTMLElement).offsetWidth)
+  const h = (await v.page.locator('.de-h-e').boundingBox())!
+  const [x, y] = [h.x + h.width / 2, h.y + h.height / 2]
+  await v.page.mouse.move(x, y)
+  await v.page.mouse.down()
+  await v.page.mouse.move(x + 60 * scale, y, { steps: 4 })
+  await v.page.mouse.up()
+  await v.page.waitForFunction(() => document.querySelector<HTMLElement>('.de-slide-frame[data-slide="1"] [data-top="30"] table')!.offsetWidth > 250)
+  const t = await saved()
+  near([t.cx, ...t.cols], [300, 100, 100, 100], 1.5)
+  near(t.rows, [40, 40], 0.01)
+  expect(Math.abs((await sel()) - t.cx)).toBeLessThan(1)
+  expect(v.errors).toEqual([])
+})
+
+test('a copy of slides that are shown, not edited, has no line for each empty cell', async () => {
+  const says = (t: string) => tc(`<a:p><a:r><a:rPr lang="en-US" sz="1000"/><a:t>${t}</a:t></a:r></a:p>`)
+  const v = await open(table(30, 100, [[20, says('one'), small, small], [20, small, small, says('two')]]) + table(31, 500, [[20, says('three'), small]]), undefined, false)
+  await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await v.page.locator('.de-slide-frame[data-slide="1"]').click()
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.keyboard.press('ControlOrMeta+c')
+  const text = await v.page.evaluate(() => navigator.clipboard.readText())
+  expect(text.split('\n').slice(0, 3)).toEqual(['one', 'two', 'three'])
   expect(v.errors).toEqual([])
 })
