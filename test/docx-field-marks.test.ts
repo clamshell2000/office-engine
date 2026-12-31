@@ -3,8 +3,8 @@
  * runs written beside comment marks keep what they are.
  */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { opBackspace, opDeleteForward } from '../src/react/edit/input'
-import { clients, commentParts, field, fld, instr, open, p, rangeEnd, rangeStart, run } from './docx-holds'
+import { opBackspace, opDelete, opDeleteForward, opInsert } from '../src/react/edit/input'
+import { clients, commentParts, field, fld, instr, open, p, rangeEnd, rangeStart, run, sdt } from './docx-holds'
 
 afterEach(() => {
   for (const c of clients.splice(0)) c.destroy()
@@ -117,6 +117,55 @@ describe('a range takes a field whole or leaves its marks', () => {
     expect(after).toContain('>es<')
     await x.erase(0, x.end())
     expect((await x.save()).body).not.toContain('fldChar')
+  })
+})
+
+describe('a selection over the edge of a content control that cuts a field (#1534)', () => {
+  const signed = p(run('Signed on '), field('DATE', run('31 December 2026')), run(' in Paris.'))
+  const all = async (x: Doc, way: 'undo' | 'redo') => {
+    while (way === 'undo' ? x.ed.canUndo : x.ed.canRedo) {
+      x.ed[way]()
+      await x.settle()
+    }
+  }
+  for (const [name, body, a, f, want] of [
+    // (the marks of a field take a place each: the result begins at 13)
+    ['into it', p(run('One line')) + sdt('<w:id w:val="7"/>', signed + p(run('second'))) + p(run('Last')), [0, 4], [1, 16], 'One X / [|December 2026] in Paris. / second / Last'],
+    ['out of it', sdt('<w:id w:val="7"/>', p(run('first')) + signed) + p(run('After it')), [1, 16], [2, 6], 'first / Signed on [|31 X] / it'],
+  ] as const)
+    test(`${name}: the field stays whole in its paragraph, and Undo gives everything back`, async () => {
+      const x = await open(body)
+      const was = (await x.save()).body
+      opInsert(x.ed, { a: { pa: String(a[0]), o: a[1] }, f: { pa: String(f[0]), o: f[1] } }, 'X')
+      await x.settle()
+      expect(await saved(x)).toBe(want)
+      x.ed.input.lastSel = x.sel(0, 3)
+      x.ed.toggle('b')
+      await x.settle()
+      await all(x, 'undo')
+      expect((await x.save()).body).toBe(was)
+      await all(x, 'redo')
+      expect(await saved(x)).toBe(want)
+    })
+
+  test('suggesting, from a paragraph a page break cuts: the break is struck with the text, and Redo does it again', async () => {
+    const x = await open(p(run('one'), '<w:r><w:br w:type="page"/></w:r>', run('two')) + sdt('<w:id w:val="7"/>', p(run('three'))) + p(run('Last')))
+    const was = (await x.save()).body
+    x.ed.setTracking(true)
+    opDelete(x.ed, { a: { pa: '0', o: 1 }, f: { pa: '2', o: 2 } })
+    await x.settle()
+    const marks = () => x.st.blocks.map((b) => b.t === 'p' && [b.br?.tc?.k, b.runs.map((r) => (r.t === 'text' ? r.text + (r.tc ? '-' : '') : '')).join('|'), b.end?.k])
+    const struck = [
+      [undefined, 'o|ne-', undefined],
+      ['del', 'two-', 'del'],
+      [undefined, 'th-|ree', undefined],
+      [undefined, 'Last', undefined],
+    ]
+    expect(marks()).toEqual(struck as never)
+    await all(x, 'undo')
+    expect((await x.save()).body).toBe(was)
+    await all(x, 'redo')
+    expect(marks()).toEqual(struck as never)
   })
 })
 

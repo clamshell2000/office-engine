@@ -1338,13 +1338,19 @@ export class DocxEditor implements RichHost<Paragraph> {
         const [a, b] = [inIt.indexOf(true), inIt.lastIndexOf(true)]
         return (a > 0 || !from) && (b < list.length - 1 || toEnd)
       }
-      const goes = list.slice(0, -1).map((_, i) => lone || chains[i] === chains[i + 1] || apartOf(chains[i].split(' '), chains[i + 1].split(' ')).flat().every((id) => !id || whole(id)))
-      this.together(() => list.forEach((pa, i) => this.strikeText(pa, mark, i ? 0 : from, i === list.length - 1 ? to : Infinity, i < list.length - 1 && goes[i])))
+      const pids = list.map((pa) => this.para(pa)!.pid)
+      // (the parts of a paragraph that a page break cuts have one mark, behind the last of them)
+      const goes = list.slice(0, -1).map((_, i) => pids[i] !== pids[i + 1] && (lone || chains[i] === chains[i + 1] || apartOf(chains[i].split(' '), chains[i + 1].split(' ')).flat().every((id) => !id || whole(id))))
+      this.together(() => list.forEach((pa, i) => this.strikeText(pa, mark, i ? 0 : from, i === list.length - 1 ? to : Infinity, i < list.length - 1 && goes[i], i > 0)))
     } else {
       const all = list.flatMap((pa) => this.para(pa)!.runs as RRun[])
-      const kept = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
+      const stays = staying(all, from, plen(all) - plen(last.runs as RRun[]) + to)
+      // (the marks of a field that is cut stay in its paragraph, where the rest of it is: one with its marks in two
+      // paragraphs is read as text that cannot be edited)
+      const own = new Set(toEnd ? [] : (last.runs as RRun[]))
+      const [kept, below] = [stays.filter((r) => !own.has(r)), stays.filter((r) => own.has(r))]
       let head: Paragraph | undefined = this.withRuns(first, normalize([...splitRuns(first.runs as RRun[], from)[0], ...kept]))
-      let tail: Paragraph | undefined = this.withRuns(last, splitRuns(last.runs as RRun[], to)[1])
+      let tail: Paragraph | undefined = this.withRuns(last, normalize([...below, ...splitRuns(last.runs as RRun[], to)[1]]))
       if (!from && !kept.length && !first.br) head = undefined
       if (toEnd) tail = undefined
       // (all of it: one empty line is left, outside the controls where it can be)
