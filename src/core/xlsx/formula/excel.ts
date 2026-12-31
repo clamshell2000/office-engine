@@ -22,7 +22,7 @@ const halfPair = (name: string, n: number) => PAIRS[name] !== undefined && n % 2
  * The arguments that have to be cells: Excel takes no value, sum or array there. (Not here: AGGREGATE, and the criteria
  * of the database functions, where it opens a file with any of them.)
  */
-const RANGE_ARGS: Record<string, (i: number) => boolean> = {
+export const RANGE_ARGS: Record<string, (i: number) => boolean> = {
   SUMIF: (i) => i === 0 || i === 2,
   AVERAGEIF: (i) => i === 0 || i === 2,
   COUNTIF: (i) => i === 0,

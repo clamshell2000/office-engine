@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, fold, numEq, plain, type Equality } from './values'
+import { compare, compareText, fold, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -97,7 +97,52 @@ function firstWhere(n: number, after: (i: number) => boolean): number {
   return lo
 }
 
+/** more than any row or column there is */
+const MAX = 0x7fffffff
+
+/** whether the cell after `i` holds the same value (a number that is not finite is `numEq` to every other: it does not) */
+const equalBeside = (list: Value[], i: number): boolean => valueEq(list[i], list[i + 1]) && list[i] !== Infinity && list[i] !== -Infinity
+
+/**
+ * The approximate match of a list in ascending order, searched by halves as Excel does it: the last cell not above
+ * `x`, -1 if none. A list in no order gives the cell the halves lead to. In the middle the first cell of the type of
+ * `x` from there on counts; with none up to the end of the part, the search goes on below. A cell equal to `x` ends it:
+ * the answer is the last of the equal ones that follow without a gap. `n`: the length of the list with the empty cells
+ * after it that are not in `list` (a whole column). `next`: the first cell of that type from one on; `end`: the last of
+ * the equal ones from one on.
+ *
+ * (The steps are those of `MATCH` in ClosedXML, compared there with Excel at random, and XLibur, which has them for
+ * VLOOKUP, HLOOKUP and LOOKUP too.)
+ */
+export function halves(list: Value[], x: Value, n: number, next?: (i: number) => number, end?: (i: number) => number): number {
+  // (an empty value is of no type: no cell is like it)
+  if (!ordered(x)) return -1
+  const like = (i: number) => typeof list[i] === typeof x
+  next ??= (i) => {
+    while (i < list.length && !like(i)) i++
+    return i < list.length ? i : n
+  }
+  end ??= (i) => {
+    while (i + 1 < list.length && equalBeside(list, i)) i++
+    return i
+  }
+  let lo = 0
+  let hi = n - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const i = next(mid)
+    const c = i > hi ? 1 : compare(list[i], x)
+    if (c === 0) return end(i)
+    if (c > 0) hi = Math.max(lo, (i > hi ? mid : i) - 1)
+    else lo = Math.min(hi, i + 1)
+  }
+  // (what stands before `lo` was looked at last and is below `x`: two steps at most)
+  for (let i = Math.min(lo, list.length - 1); i >= 0; i--) if (like(i) && compare(list[i], x) <= 0) return end(i)
+  return -1
+}
+
 type Ordered = number | string | boolean
+const ordered = (x: Value): x is Ordered => typeof x === 'number' || typeof x === 'string' || typeof x === 'boolean'
 
 /** the values of one type, smallest first, each with the first and the last cell it is in */
 interface Groups {
@@ -121,6 +166,9 @@ export class Cells {
   private asNumber: Partial<Record<'month' | 'day', { upTo: number; where: Map<number, Where> }>> = {}
   private sortedBy?: Map<string, Groups | null>
   private runs?: Map<string, { at: number[]; best: Ordered[] } | null>
+  /** for `upTo`: the next cell of a type, by type, and the last of the equal cells one after another each is in */
+  private nexts?: Map<string, Int32Array>
+  private ends?: Int32Array
   /** the totals of all the cells; those of a running range are marked as they are asked: see `tally` */
   private total?: Tally
   private marks: number[] = []
@@ -225,17 +273,42 @@ export class Cells {
     return g
   }
 
+  /** the approximate match of a list in ascending order (see `halves`): its cells and what follows them, `n` in all */
+  upTo(x: Value, n: number): number {
+    const { list } = this
+    if (!ordered(x)) return -1
+    const next = (this.nexts ??= new Map()).get(typeof x) ?? this.nextOf(typeof x)
+    if (!this.ends) {
+      this.ends = new Int32Array(list.length)
+      work.walked += list.length
+      for (let i = list.length - 1; i >= 0; i--) this.ends[i] = i + 1 < list.length && equalBeside(list, i) ? this.ends[i + 1] : i
+    }
+    return halves(list, x, n, (i) => (i < list.length ? next[i] : n), (i) => this.ends![i])
+  }
+
+  /** for each cell the first one of `type` from it on; past the end of the sheet's rows where there is none */
+  private nextOf(type: string): Int32Array {
+    const next = new Int32Array(this.list.length)
+    work.walked += next.length
+    let at = MAX
+    for (let i = next.length - 1; i >= 0; i--) {
+      if (typeof this.list[i] === type) at = i
+      next[i] = at
+    }
+    this.nexts!.set(type, next)
+    return next
+  }
+
   /**
-   * The approximate match of data in order: of the cells of the type of `x`, the last one not past it (`dir` 1: not
-   * above, -1: not below) before the first one that is; -1 if none. (The data need not be in order: the answer is the
-   * one a walk from the start gives. The first cell past `x` is where the largest so far first is.)
+   * The approximate match of data in descending order: of the cells of the type of `x`, the last one not below it
+   * before the first one that is; -1 if none. (The data need not be in order: the answer is the one a walk from the
+   * start gives. The first cell below `x` is where the smallest so far first is.)
    */
-  approx(x: Value, dir: 1 | -1): number | undefined {
-    if (typeof x !== 'number' && typeof x !== 'string' && typeof x !== 'boolean') return -1
+  downTo(x: Value): number | undefined {
+    if (!ordered(x)) return -1
     // (a number that is not finite is `numEq` to every other: there is no order to go by)
     if (typeof x === 'number' && !Number.isFinite(x)) return undefined
-    const key = `${typeof x}${dir}`
-    let run = (this.runs ??= new Map()).get(key)
+    let run = (this.runs ??= new Map()).get(typeof x)
     if (run === undefined) {
       work.walked += this.list.length
       run = { at: [], best: [] }
@@ -248,15 +321,15 @@ export class Cells {
           break
         }
         const o = v as Ordered
-        // (numbers by their exact value: the largest, not one `numEq` to it that came before)
-        if (best === undefined || (typeof o === 'string' ? compareText(o, best as string) * dir > 0 : (Number(o) - Number(best)) * dir > 0)) best = o
+        // (numbers by their exact value: the smallest, not one `numEq` to it that came before)
+        if (best === undefined || (typeof o === 'string' ? compareText(o, best as string) < 0 : Number(o) < Number(best))) best = o
         run.at.push(i)
         run.best.push(best)
       }
-      this.runs!.set(key, run)
+      this.runs!.set(typeof x, run)
     }
     if (!run) return undefined
-    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) * dir > 0)
+    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) < 0)
     return k ? run.at[k - 1] : -1
   }
 

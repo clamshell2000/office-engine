@@ -11,6 +11,7 @@ import { type CellXtra, XtraMap } from './cellxtra'
 import { colAt, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, RowAttrMap, T_EMPTY, type FilterCol, type SheetData, wrote } from './workbook'
 import { shiftValidations, type DataValidation } from './validation'
 import { joinCols } from './layout'
+import { levelOf } from './outline'
 
 export interface Snapshot {
   rows: (unknown[] | undefined)[]
@@ -389,6 +390,7 @@ export const plainAt = (d: SheetData, r: number, colStyle: string | undefined): 
  * its height / width, as in Excel; hidden they are not. A cell is put in only where its format is another one than its
  * row and column give it: whole rows and columns cost none. Under the header row of a table the row takes the height and
  * the format of the row below, the first one of its data, and so do the cells in the columns of the table. `tables`: those of the sheet, where they were before the insert.
+ * Between two rows (columns) of a group they are of it too: at the lower of the two levels of the outline.
  */
 export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: number, tables: readonly (Range & { headers: number })[]) {
   if (at < 1) return
@@ -397,7 +399,9 @@ export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: 
   if (axis === 'row') {
     const heads = tables.filter((t) => t.headers && t.r0 === at - 1 && t.r1 >= at)
     const like = d.rowAttrs.get(heads.length ? end : at - 1)
-    const x = like?.x?.customFormat === '1' || like?.x?.customFormat === 'true' ? { s: like.x.s ?? '0', customFormat: '1' } : undefined
+    const level = Math.min(levelOf(d.rowAttrs.get(at - 1)?.x), levelOf(d.rowAttrs.get(end)?.x))
+    const own = like?.x?.customFormat === '1' || like?.x?.customFormat === 'true'
+    const x = own || level ? { ...(own && { s: like!.x!.s ?? '0', customFormat: '1' }), ...(level && { outlineLevel: String(level) }) } : undefined
     // (a height Excel measured for what that row holds is not that of an empty one)
     const ht = like?.auto ? undefined : like?.ht
     const cells: unknown[] = []
@@ -427,7 +431,8 @@ export function dressInserted(d: SheetData, axis: 'row' | 'col', at: number, n: 
   const left = d.colInfo.find((ci) => ci.min <= at - 1 && at - 1 <= ci.max)
   if (left && left.max < at) {
     const w = left.w || left.prevW || d.defaultColW
-    if (w !== d.defaultColW || left.x?.style) d.colInfo = joinCols([...d.colInfo, { min: at, max: end - 1, w, ...(left.x?.style && { x: { style: left.x.style } }) }])
+    const level = Math.min(levelOf(left.x), levelOf(d.colInfo.find((ci) => ci.min <= end && end <= ci.max)?.x))
+    if (w !== d.defaultColW || left.x?.style || level) d.colInfo = joinCols([...d.colInfo, { min: at, max: end - 1, w, ...((left.x?.style || level) && { x: { ...(left.x?.style && { style: left.x.style }), ...(level && { outlineLevel: String(level) }) } }) }])
   }
   const style = colStyle(at)
   const found: [number, number][] = []

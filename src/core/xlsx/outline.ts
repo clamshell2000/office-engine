@@ -40,6 +40,9 @@ export interface Fold {
   marks: [number, boolean][]
 }
 
+/** the level the other attributes of a row (column) give it: 0, in no group; 7, the deepest there is */
+export const levelOf = (x: Record<string, string> | undefined): number => Math.max(0, Math.min(7, Math.trunc(Number(x?.outlineLevel)) || 0))
+
 /** the groups: at every level the runs of neighbours of at least that level. `lines` in the sheet's order */
 export function groupsOf(lines: readonly OutlineLine[], after: boolean): OutlineGroup[] {
   const out: OutlineGroup[] = []

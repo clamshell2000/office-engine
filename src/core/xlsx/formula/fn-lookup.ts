@@ -1,7 +1,8 @@
 /** Lookup & reference functions. */
 import { A, flat, grid, guard, lift, pick, type Ev, type FnDef } from './fn'
-import { cellsOf, type Cells } from './kept'
+import { cellsOf, halves, type Cells } from './kept'
 import { INTERSECT } from './parser'
+import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
 import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, wildcard, type Val } from './values'
@@ -36,23 +37,38 @@ function findExact({ list, kept }: Line, x: Value, wild: boolean, last = false):
   return known ?? findWhere(list, last, (v) => valueEq(v, x))
 }
 
+/** the first text (the last, searching from the end) in which the regular expression `x` finds something; -1 if none */
+function findRegex({ list }: Line, x: Value, last: boolean): number {
+  const re = regexOf(str(x))
+  // (what the search may cost grows with the texts it goes through)
+  const meter = { left: 1_000_000 }
+  return findWhere(list, last, (v) => {
+    if (typeof v !== 'string') return false
+    meter.left += 100 + 50 * v.length
+    return re.test(v, meter)
+  })
+}
+
 /**
- * Approximate match on sorted data. dir=1: last value <= x (ascending); dir=-1: last value >= x (descending).
- * Values of another type are skipped, like Excel's binary search on well-formed data.
+ * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: last
+ * value >= x (descending). Values of another type are skipped, as Excel does.
  */
-function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1): number {
-  const known = kept?.ready() ? kept.approx(x, dir) : undefined
+function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): number {
+  if (dir === 1) return kept?.ready() ? kept.upTo(x, n) : halves(list, x, n)
+  const known = kept?.ready() ? kept.downTo(x) : undefined
   if (known !== undefined) return known
   let best = -1
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    const c = compare(v, x)
-    if (dir === 1 ? c <= 0 : c >= 0) best = i
-    else break
+    if (compare(v, x) < 0) break
+    best = i
   }
   return best
 }
+
+/** how many cells a line of `v` has as it is written: those of a whole column are more than the ones read of it */
+const length = (v: Val, { list }: Line, line: 'col' | 'row' | 'all'): number => (v instanceof RangeV ? (line === 'all' ? v.h * v.w : line === 'col' ? v.h : v.w) : list.length)
 
 /** the exact match, else the next larger (dir 1) or next smaller (-1) value: the first of it in the order searched */
 function findNear(of: Line, x: Value, dir: 1 | -1, last: boolean): number {
@@ -92,7 +108,7 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   if (idx < 1) throw ERR.VALUE
   if (idx > size) throw ERR.REF
   const keys = line(d, vertical ? 'col' : 'row')
-  const i = approx ? findApprox(keys, x, 1) : findExact(keys, x, true)
+  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
   if (i < 0) throw ERR.NA
   return vertical ? d[i][idx - 1] : d[idx - 1][i]
 }
@@ -103,7 +119,7 @@ function match(a: Val[], ev: Ev): number {
   if (d.length > 1 && d[0].length > 1) throw ERR.NA
   const list = line(d, 'all')
   const type = a.length > 2 ? Math.sign(num(ev.scalar(a[2]))) : 1
-  const i = type === 0 ? findExact(list, x, true) : findApprox(list, x, type as 1 | -1)
+  const i = type === 0 ? findExact(list, x, true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
   if (i < 0) throw ERR.NA
   return i + 1
 }
@@ -131,6 +147,7 @@ function xlookup(a: Val[], ev: Ev): Val {
   let i = -1
   if (mode === 0 || mode === 2) i = findExact(list, x, mode === 2, last)
   else if (mode === 1 || mode === -1) i = findNear(list, x, mode, last)
+  else if (mode === 3) i = findRegex(list, x, last)
   else throw ERR.VALUE
   if (i < 0) {
     if (notFound !== undefined) return notFound
@@ -152,6 +169,7 @@ function xmatch(a: Val[], ev: Ev): number {
   let i = -1
   if (mode === 0 || mode === 2) i = findExact(list, x, mode === 2, last)
   else if (mode === 1 || mode === -1) i = findNear(list, x, mode, last)
+  else if (mode === 3) i = findRegex(list, x, last)
   else throw ERR.VALUE
   if (i < 0) throw ERR.NA
   return i + 1
@@ -162,17 +180,18 @@ function lookup(a: Val[], ev: Ev): Value {
   const d = grid(a[1], ev)
   let keys: Line
   let vals: Value[]
+  let along: 'col' | 'row' | 'all' = 'all'
   if (a.length > 2) {
     keys = line(d, 'all')
     vals = line(grid(a[2], ev), 'all').list
   } else if (d[0].length > d.length) {
-    keys = line(d, 'row')
+    keys = line(d, (along = 'row'))
     vals = d[d.length - 1]
   } else {
-    keys = line(d, 'col')
+    keys = line(d, (along = 'col'))
     vals = line(d, 'col', d[0].length - 1).list
   }
-  const i = findApprox(keys, x, 1)
+  const i = findApprox(keys, x, 1, length(a[1], keys, along))
   if (i < 0 || i >= vals.length) throw ERR.NA
   return vals[i]
 }
