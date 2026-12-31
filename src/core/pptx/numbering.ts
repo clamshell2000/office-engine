@@ -1,5 +1,22 @@
 /** The numbers of a slide's auto-numbered lists: counted by the parser, and by the editor while a text is typed. */
 
+import { dict } from '../dict'
+
+/** the schemes a file may name (`ST_TextAutonumberScheme`) */
+const SCHEMES = new Set(
+  [
+    ...['alphaLc', 'alphaUc', 'arabic', 'romanLc', 'romanUc'].flatMap((k) => ['ParenBoth', 'ParenR', 'Period'].map((end) => k + end)),
+    ...['arabicPlain', 'circleNumDbPlain', 'circleNumWdBlackPlain', 'circleNumWdWhitePlain', 'arabicDbPeriod', 'arabicDbPlain', 'arabic1Minus', 'arabic2Minus', 'hebrew2Minus'],
+    ...['ea1ChsPeriod', 'ea1ChsPlain', 'ea1ChtPeriod', 'ea1ChtPlain', 'ea1JpnChsDbPeriod', 'ea1JpnKorPlain', 'ea1JpnKorPeriod'],
+    ...['thaiAlpha', 'thaiNum', 'hindiAlpha', 'hindiNum'].flatMap((k) => ['Period', 'ParenR', 'ParenBoth'].map((end) => k + end)),
+    'hindiAlpha1Period',
+  ].filter((x) => !/^hindi(?:Alpha|Num)ParenBoth$|^hindiAlphaParenR$/.test(x)),
+)
+export const isAutoType = (type: unknown): type is string => SCHEMES.has(type as string)
+
+/** whether `mark` can be the mark of a list item: one character that is seen, in any font (those of private use are signs of a symbol font only) */
+export const isMark = (mark: unknown): mark is string => typeof mark === 'string' && /^[^\p{Cc}\p{Cs}\p{Co}\p{Z}\p{M}\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff0-\uffff]$/u.test(mark)
+
 function romanize(n: number): string {
   // a start number comes straight from the file (up to 2^31): past what Roman numerals spell, the number itself
   if (!(n > 0 && n <= 3999)) return String(n)
@@ -58,21 +75,33 @@ export function autoNum(type: string, n: number): string {
  * Counts the paragraphs of one text, in order: the call gives the number of an auto-numbered one (`auto`), and nothing
  * for any other. A list goes on while its level keeps the scheme and `startAt`. A paragraph without a number ends the
  * lists at its level and below; `plain` (it has no bullet at all) does so also when it has no `text`. A paragraph with
- * no `text` is not counted; what it is told is the number it gets once it has some.
+ * no `text` is not counted; what it is told is the number it gets once it has some. `next`: that number of the paragraph
+ * that comes next at `lvl`; `startFor`: the `startAt` with which it is `n` (that of the list there, where it goes on in it).
  */
 export function listCounter() {
   const lists: ({ n: number; type: string; startAt: number } | undefined)[] = []
-  return ({ lvl, auto, plain, text }: { lvl: number; auto?: { type: string; startAt: number }; plain: boolean; text: boolean }): string | undefined => {
+  const next = (lvl: number, auto: { type: string; startAt: number }) => {
+    const at = lists[lvl]
+    return at && at.type === auto.type && at.startAt === auto.startAt ? at.n + 1 : auto.startAt
+  }
+  const count = ({ lvl, auto, plain, text }: { lvl: number; auto?: { type: string; startAt: number }; plain: boolean; text: boolean }): string | undefined => {
     if (!auto) {
       if (plain || text) for (let d = lvl; d < 9; d++) lists[d] = undefined
       return undefined
     }
-    const at = lists[lvl]
-    const n = at && at.type === auto.type && at.startAt === auto.startAt ? at.n + 1 : auto.startAt
+    const n = next(lvl, auto)
     if (text) {
       lists[lvl] = { n, type: auto.type, startAt: auto.startAt }
       for (let d = lvl + 1; d < 9; d++) lists[d] = undefined
     }
     return autoNum(auto.type, n)
   }
+  const startFor = (lvl: number, type: string, n: number) => {
+    const at = lists[lvl]
+    return at?.type === type && at.n + 1 === n ? at.startAt : n
+  }
+  return Object.assign(count, { next, startFor })
 }
+
+/** the kinds of number a list of a page or a document has (a `w:numFmt`), as a slide numbers so */
+export const AUTO_TYPES: Record<string, string> = dict({ decimal: 'arabicPeriod', decimalZero: 'arabicPeriod', lowerLetter: 'alphaLcPeriod', upperLetter: 'alphaUcPeriod', lowerRoman: 'romanLcPeriod', upperRoman: 'romanUcPeriod' })

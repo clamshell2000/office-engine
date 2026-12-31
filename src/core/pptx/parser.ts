@@ -8,7 +8,7 @@ import { readPptxComments, PptxComments, staleAnchors, writePptxComments } from 
 import { cssFont } from '../fonts'
 import { dateFieldText } from './date'
 import { fitToText, shrinkText, type TextSize } from './fit'
-import { listCounter } from './numbering'
+import { isAutoType, isMark, listCounter } from './numbering'
 import { keepParas, rawItems, readItems } from './paras'
 import { adjValues, geomDef, geomPaths, type GeomDef, type GeomPath } from './geometry'
 import { patternMix } from './paint'
@@ -203,7 +203,11 @@ export function applyPPr(ppr: RNode, spec: PParaSpec, A: string) {
       setAttr(ppr, 'marL', String(lvl * LEVEL_STEP))
       setAttr(ppr, 'indent', '0')
     } else {
-      const node = spec.bullet === 'bullet' ? el(A + 'buChar', { char: '•' }) : el(A + 'buAutoNum', { type: 'arabicPeriod' })
+      const { type = 'arabicPeriod', startAt = 1 } = spec.auto ?? {}
+      const node =
+        spec.bullet === 'bullet'
+          ? el(A + 'buChar', { char: isMark(spec.mark) ? spec.mark : '•' })
+          : el(A + 'buAutoNum', { type: isAutoType(type) ? type : 'arabicPeriod', ...(Number.isInteger(startAt) && startAt > 1 && startAt <= 32767 ? { startAt: String(startAt) } : {}) })
       // the list's own font, for numbers the theme's: the font of the symbol before (on the paragraph, or inherited)
       // would draw the numbers as symbols
       removeKids(ppr, (l) => l === 'buFontTx')
@@ -2203,6 +2207,7 @@ class SlideRenderer {
       return {
         // (`l` and `r` are sides; a right-to-left paragraph that says none is at the right)
         algn: L.algn ?? (L.rtl ? 'right' : 'left'),
+        ...(sid !== undefined && pPr?.a.algn ? { algnOwn: true as const } : {}),
         ...(L.rtl ? { rtl: true } : {}),
         marL: L.marL ?? 0,
         ...(L.marR ? { marR: L.marR } : {}),
