@@ -420,8 +420,14 @@
  * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
  *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
  *   compares it
+ * - 157: functions of Excel and Google Sheets give what those do in more cases: an argument left out in IF, CHOOSE, IFERROR
+ *   and IFNA is an empty value to a text (`IF(TRUE,,1)&"|"`) and counts in COUNT, a text among the conditions of AND, OR
+ *   and XOR is left out, `MATCH` with -1 takes the first of equal values, VLOOKUP says #N/A before #REF!, TEXTJOIN without
+ *   its second argument, MARGINOFERROR, SORTN, `skipping` of QUERY, COUNTUNIQUEIFS (`#NAME?` before). In a presentation a
+ *   level line that is moved stays level (`cy="0"`), and an empty placeholder PowerPoint wrote without a text gets one to
+ *   hold what is set on it: a copy of before leaves it as it is
  */
-export const OPS_REV = 156
+export const OPS_REV = 157
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
