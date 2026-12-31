@@ -2,7 +2,8 @@ import { cssFont } from '../../core/fonts'
 import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { acrossOf } from '../../core/pptx/direction'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
 import type { Gradient, ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
@@ -1338,7 +1339,8 @@ export class PptxEditor implements RichHost<EPara> {
         const p = paras[i]
         if (!p) return
         const above = spaceAbove(p, i)
-        Object.assign(el.style, { [columned ? 'marginBlockStart' : 'paddingBlockStart']: above ? `${above}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        const { down, lead } = lineShift(p, i)
+        Object.assign(el.style, { paddingBlockStart: '', marginBlockStart: lead ? `${lead}px` : '', ...(above ? { [columned ? 'marginBlockStart' : 'paddingBlockStart']: `${above}px` } : {}), position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean
@@ -1363,6 +1365,8 @@ export class PptxEditor implements RichHost<EPara> {
   private textSize(): TextSize | undefined {
     const { body } = this
     if (this.cell || body?.autofit !== 'shape' || body.vert || (body.cols && body.cols.n > 1)) return undefined
+    const shape = this.shape?.(this.slide, this.sid)
+    if (body.upright && acrossOf(shape?.box.rot).side) return undefined
     if (this.paras === this.first?.paras) return this.first.size
     const box = this.input.root?.closest<HTMLElement>('.de-txt')
     if (!box?.isConnected || !box.parentElement) return undefined
@@ -1375,7 +1379,6 @@ export class PptxEditor implements RichHost<EPara> {
       const { width, height } = getComputedStyle(copy)
       return { w: parseFloat(width), h: parseFloat(height) }
     }
-    const shape = this.shape?.(this.slide, this.sid)
     let size: TextSize & { h: number }
     if (!body.wrap) size = measure(0, 0)
     else {

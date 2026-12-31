@@ -5,7 +5,8 @@ import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Gradient, Shadow
 import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted, solidTable } from '../../core/pptx/shadow'
-import { frameOfText, markPlace, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { flowOf, spacedAbove, STACKED_GAP, uprightBox } from '../../core/pptx/direction'
+import { firstIndent, frameOfText, largest, lineShift, markPlace, NO_SHIFT, spaceAbove, type Margins } from '../../core/pptx/textframe'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -408,25 +409,31 @@ export const shownText = new WeakMap<Element, TextBody>()
 const tabStopsAttr = (tabs: SlideTabStop[] | undefined) => tabsAttr(tabs?.map((t) => ({ pos: t.pos * 0.75, a: t.a })))
 
 /** (drawn again only when its text is: a key typed in one box of a slide leaves the others as they are) */
-export const TextView = memo(function TextView({ text, cell, edit, bare, upended, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
+export const TextView = memo(function TextView({ text, cell, edit, bare, upended, box: shape, client, live = true, frame, cast }: { /** a copy for a shadow to be made of: nothing of it is found, followed or copied */ cast?: boolean; text: TextBody; /** it is a table cell's: one that makes its row higher (`grows`), or one that fills the rows as they come to be (`fills`: merged, or vertical) */ cell?: 'grows' | 'fills'; edit?: TextEdit; /** nothing is drawn around the text */ bare?: boolean; /** its shape is flipped vertically: PowerPoint turns the text round */ upended?: boolean; /** the box of its shape, where the text does not turn with that (`upright`) */ box?: Box; /** reads the pictures of picture bullets, once `live` */ client?: DocumentClient; live?: boolean; /** the margins of its shape's text rectangle */ frame?: Margins }) {
   const str = useStrings()
   const id = useId().replace(/:/g, '')
   const prompt = text.ph && { title: str.pptx.placeholderTitle, subtitle: str.pptx.placeholderSubtitle, text: str.pptx.placeholder }[text.ph]
   const tabbed = tabbedParas(text)
-  const [l, t, r, b] = text.ins.map((v, i) => v + (frame?.[i] ?? 0))
+  const flow = flowOf(text.vert)
+  const upright = text.upright && shape ? uprightBox(shape, frame) : undefined
+  const [l, t, r, b] = text.ins.map((v, i) => v + (upright ? 0 : (frame?.[i] ?? 0)))
+  const stacked = flow?.letters === 'upright'
+  const look = stacked ? (r: TRun, edge?: boolean): CSSProperties => ({ ...runStyle(r, edge), letterSpacing: `calc(${r.spc ?? 0}pt + ${STACKED_GAP}em)` }) : runStyle
   const style: CSSProperties = {
     // (from the lines of the grid, not from inside the borders: these take no room of a cell in PowerPoint)
     ...(cell === 'grows' ? { position: 'relative', inset: 'auto', margin: 'var(--de-over)', minHeight: 'calc(100% + var(--de-lines))' } : cell ? { inset: 'var(--de-over)' } : {}),
     padding: `${t}px ${r}px ${b}px ${l}px`,
     justifyContent: text.anchor === 'ctr' ? 'center' : text.anchor === 'b' ? 'flex-end' : 'flex-start',
   }
-  if (text.vert) style.writingMode = text.vert === 'vert270' ? 'sideways-lr' : 'vertical-rl'
+  if (flow) Object.assign(style, { writingMode: flow.mode, textOrientation: flow.letters })
+  if (upright) Object.assign(style, { inset: 'auto', left: upright.x, top: upright.y, width: upright.w, height: upright.h, boxSizing: 'border-box' })
   // (turned about the box's centre, the editor's caret and selection with it)
-  const turn = (text.rot ?? 0) + (upended ? 180 : 0)
+  const turn = (text.rot ?? 0) + (upright ? -(shape!.rot ?? 0) : upended ? 180 : 0)
   if (turn % 360) style.transform = `rotate(${turn}deg)`
   // columns filled one after the other, as PowerPoint fills them. CSS columns are no flex box: they are in a block of
   // their own, no taller than the text box, which the box anchors as a whole (as the PDF does)
   const cols = text.cols && text.cols.n > 1 ? text.cols : undefined
+  const above = spacedAbove(flow)
   // (vertical text with columns is as it was, a block at the top: its columns run the other way, and "no taller than
   // the box" is not what bounds them)
   // (a block centred between the sides, `anchorCtr`, is one of its own too: as wide as its widest line)
@@ -453,6 +460,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
       spellCheck={edit ? false : undefined}
     >
       {text.paras.map((p, i) => {
+        const { down, lead } = above ? lineShift(p, i) : NO_SHIFT
         const bullet = p.runs.some((r) => r.fld || r.br || r.text) ? p.bullet : undefined
         const place = markPlace(p)
         const ps: CSSProperties = {
@@ -461,7 +469,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
           paddingInlineEnd: p.marR || undefined,
-          textIndent: (bullet ? place.at - p.marL : p.indent) || undefined,
+          textIndent: (bullet ? place.at - p.marL : firstIndent(p)) || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
           [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
           // (what is said after the last paragraph of a cell takes no room)
@@ -470,6 +478,10 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,
         }
+        if (lead) ps.marginBlockStart = lead
+        if (down) (ps.position = 'relative'), (ps.insetBlockStart = down)
+        // (CSS spaces letters after each, PowerPoint before)
+        if (stacked) (ps.position = 'relative'), (ps.insetInlineStart = +(STACKED_GAP * largest(p)).toFixed(2))
         // lines that do not wrap: a paragraph is as wide as its longest (at least the box's width), and a longer one runs
         // over the box on the sides its alignment gives (CSS aligns no line wider than its block)
         if (!text.wrap && !cols) Object.assign(ps, { inlineSize: 'max-content', minInlineSize: '100%', alignSelf: p.algn === 'center' ? 'center' : p.algn === 'right' ? 'flex-end' : 'flex-start' })
@@ -492,12 +504,12 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           if (edit) {
             if (r.fld)
               return (
-                <span key={k} data-o={at} data-obj="" contentEditable={false} style={runStyle(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
+                <span key={k} data-o={at} data-obj="" contentEditable={false} style={look(r)} onMouseUp={(e) => caretBeside(e.currentTarget, e.clientX)}>
                   {runContent(r, laid, alone)}
                 </span>
               )
             return (
-              <span key={k} data-o={at} style={none ? { ...runStyle(r), lineHeight: 0, verticalAlign: 'middle' } : runStyle(r)}>
+              <span key={k} data-o={at} style={none ? { ...look(r), lineHeight: 0, verticalAlign: 'middle' } : look(r)}>
                 {r.br ? '\n' : runContent(r, laid, alone)}
               </span>
             )
@@ -506,7 +518,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
             return r.br ? (
               <br key={k} />
             ) : (
-              <span key={k} style={runStyle(r)}>
+              <span key={k} style={look(r)}>
                 {runContent(r, laid, alone)}
               </span>
             )
@@ -515,11 +527,11 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
             <br key={k} data-r={k} />
           ) : href ? (
             <a key={k} data-r={k} href={href} target="_blank" rel="noreferrer noopener" style={{ color: 'inherit' }}>
-              <span style={runStyle(r, !!edge)}>{runContent(r, laid, alone, edge)}</span>
+              <span style={look(r, !!edge)}>{runContent(r, laid, alone, edge)}</span>
             </a>
           ) : (
             // (a target that is not followed stays readable, as the address of a cell's link does)
-            <span key={k} data-r={k} style={runStyle(r, !!edge)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
+            <span key={k} data-r={k} style={look(r, !!edge)} title={r.href} {...actionData({ jump: r.jump, show: r.show })}>
               {runContent(r, laid, alone, edge)}
             </span>
           )
@@ -829,7 +841,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               )
             })}
           </svg>
-          {(!fill || fill.t === 'none') && el.text && !(editing && !editing.cell && editing.sid === el.sid) && <TextView text={el.text} upended={box.flipV} client={client} live={live} frame={frame} bare cast />}
+          {(!fill || fill.t === 'none') && el.text && !(editing && !editing.cell && editing.sid === el.sid) && <TextView text={el.text} upended={box.flipV} box={box} client={client} live={live} frame={frame} bare cast />}
         </CastShadow>
       )}
       {boxed && <div className="de-shadow" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', ...boxed }} />}
@@ -873,7 +885,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
           </>
         ),
       )}
-      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} cast={copied} upended={box.flipV} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
+      {editing && !editing.cell && editing.sid === el.sid ? <TextView text={editing.text} edit={editing.edit} upended={box.flipV} box={box} client={client} live={live} frame={frame} /> : el.text && <TextView text={el.text} cast={copied} upended={box.flipV} box={box} client={client} live={live} frame={frame} bare={(!el.fill || el.fill.t === 'none') && !el.stroke} />}
       {/* (the outline again, unseen: a thin one is 12px on the screen for the pointer, at any zoom) */}
       {hollow && (
         <svg className="de-hits" width={w} height={h} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>

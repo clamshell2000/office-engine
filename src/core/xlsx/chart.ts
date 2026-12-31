@@ -537,7 +537,7 @@ interface ChartStyle {
   axis: string
 }
 
-function chartStyle(style: number | undefined, ctx: ColorCtx): ChartStyle {
+function chartStyle(style: number | undefined, ctx: ColorCtx, slides?: boolean): ChartStyle {
   const s = style && style >= 1 && style <= 48 ? style : 2
   const col = (s - 1) % 8
   const row = Math.floor((s - 1) / 8)
@@ -557,7 +557,8 @@ function chartStyle(style: number | undefined, ctx: ColorCtx): ChartStyle {
   const out: ChartStyle = { color, text: gray(65, '#595959'), axis: gray(25, '#bfbfbf'), grid: gray(15, '#d9d9d9') }
   if (row === 4) out.plot = col <= 1 ? scheme('bg1', [mod('lumMod', 95000)], ctx, '#f2f2f2') : scheme(`accent${col - 1}`, [mod('lumMod', 20000), mod('lumOff', 80000)], ctx, '#f2f2f2')
   if (row === 5) {
-    out.bg = scheme('tx1', [mod('lumMod', 85000), mod('lumOff', 15000)], ctx, '#262626')
+    // (PowerPoint's is the color itself)
+    out.bg = slides ? scheme('tx1', [], ctx, '#000000') : scheme('tx1', [mod('lumMod', 85000), mod('lumOff', 15000)], ctx, '#262626')
     out.plot = scheme('tx1', [mod('lumMod', 75000), mod('lumOff', 25000)], ctx, '#404040')
     out.text = scheme('bg1', [], ctx, '#ffffff')
     out.grid = scheme('bg1', [mod('lumMod', 50000)], ctx, '#808080')
@@ -1069,7 +1070,7 @@ interface SeriesCtx {
   markers: boolean
   /** a 3D group: its lines are ribbons, filled */
   three: boolean
-  /** a bar chart of one series on a slide, and there the outline of an inverted bar */
+  /** a bar chart on a slide, and there the outline of an inverted bar */
   barOfSlide?: boolean
   invertLine?: string
   /** the series read whose cells are all hidden, in a chart of visible cells only */
@@ -1429,8 +1430,8 @@ export interface ChartOptions {
   /** a chart area the file says nothing about shows what is behind it (on a slide), not a white box */
   clear?: boolean
   /**
-   * the chart is a presentation's: PowerPoint takes `c:varyColors` and `c:invertIfNegative` of a bar chart of one
-   * series as on when they are left out (which Excel is not known to)
+   * the chart is a presentation's: PowerPoint takes `c:varyColors` of a bar chart of one series, `c:invertIfNegative` of
+   * any bar chart and `c:roundedCorners` as on when they are left out (which Excel is not known to)
    */
   slides?: boolean
 }
@@ -1476,7 +1477,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!chart || !plot) return null
   // (a chart may map the colors itself: `c:clrMapOvr`)
   const ctx: ColorCtx = { theme: opts.theme, clrMap: kid(root, 'clrMapOvr')?.a.bg1 ? kid(root, 'clrMapOvr')!.a : opts.clrMap }
-  const style = chartStyle(styleOf(root), ctx)
+  const style = chartStyle(styleOf(root), ctx, opts.slides)
   const base = txLook(root, ctx)
   const font = textLookOf(root, ctx)?.font
   const fontSize = base?.size || 10
@@ -1498,8 +1499,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const grouping = val(kid(g, 'grouping'), type === 'bar' ? 'clustered' : 'standard') as Grouping
     const radarStyle = type === 'radar' ? val(kid(g, 'radarStyle'), 'marker') : undefined
     const series: ChartSeries[] = []
-    const barOfSlide = !!opts.slides && type === 'bar' && count === 1
-    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || barOfSlide) && variesColors(type, count)
+    const barOfSlide = !!opts.slides && type === 'bar'
+    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || (barOfSlide && count === 1)) && variesColors(type, count)
     // a line chart marks its points unless it says not to; a scatter chart of style line or smooth has no markers
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
@@ -1631,13 +1632,14 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     fontSize,
     textColor,
     ...(font ? { font } : {}),
-    bg: bg === undefined ? (opts.clear && !spPr ? null : style.bg) : bg,
+    // (a dark style's text is light: its background stays with it)
+    bg: bg === undefined ? (style.bg ?? (opts.clear && !spPr ? null : undefined)) : bg,
     ...(bgLook ? { bgLook } : {}),
     border: border === null || (opts.clear && !spPr) ? null : border?.color,
     plotFill: plotFill === undefined ? style.plot : plotFill,
     ...(plotLook ? { plotLook } : {}),
     ...(plotBorder !== undefined ? { plotBorder } : {}),
-    ...(on(kid(root, 'roundedCorners')) ? { rounded: true } : {}),
+    ...(on(kid(root, 'roundedCorners'), opts.slides) ? { rounded: true } : {}),
     gridColor: style.grid,
     axisColor: style.axis,
     // Excel leaves a gap where the element is missing

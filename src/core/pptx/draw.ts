@@ -6,7 +6,7 @@ import type { FontBook } from '../font/book'
 import { bounds, multiply, parseColor, parsePath, rectPath, rotate, scale, transformPath, translate, IDENTITY } from '../draw/path'
 import { decodeGif, decodePng, imageLoader, jpegInfo, sniffImage } from '../draw/image'
 import { svgItems } from '../draw/svg-in'
-import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
+import { layoutParagraphs, type LaidOut, type LayoutOptions, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
 import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg } from '../draw/types'
 import { openHref } from '../url'
@@ -22,14 +22,15 @@ import { pictureShadow, png, shadowMatrix, slanted, solidTable, type PictureShad
 import { ALIGN, tileSize, uprightArea } from './picfill'
 import { plainNumber } from './numbering'
 import { rowHeights } from './table-rows'
-import { frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
+import { acrossOf, flowOf, spacedAbove, STACKED_GAP, uprightBox } from './direction'
+import { firstIndent, firstLead, frameOfText, heightFor, spaceAbove, type Margins } from './textframe'
 import { underlineOf } from './underline'
 import type { Box, Effects, Fill, PicFx, Shadow, SlideEl, SlideModel, Stroke, TCell, TextBody, Tiling, TRun } from './types'
 
 export { lineEnd } from './lines'
 
-/** the directions of text that is laid out turned (`a:bodyPr vert`, `a:tcPr vert`) */
-const VERTICAL = new Set(['vert', 'eaVert', 'vert270', 'mongolianVert', 'wordArtVertRtl'])
+/** how PowerPoint spaces lines (see `lineShift`, which does the same on the screen) */
+const LEADING = { first: firstLead }
 
 /** characters of a symbol font as the file has them (split by it, they come out on their own) */
 const SYMBOLS = /([\uF020-\uF0FF])/
@@ -358,7 +359,7 @@ class SlideDrawer {
     // the text first: a shape that grows to its text is drawn at the size it grows to
     let text: DrawItem[] = []
     if (el.text && !el.text.empty) {
-      let laid = await this.text(el.text, box.w, box.h, box.flipV, frameOfText(el, box.w, box.h))
+      let laid = await this.text(el.text, box.w, box.h, box, frameOfText(el, box.w, box.h))
       text = laid.items
       // the height whose text rectangle holds the text, laid out again for the rectangle of that height
       let tall = box.h
@@ -366,13 +367,13 @@ class SlideDrawer {
         const next = heightFor(el, box.w, laid.needed)
         if (next === undefined || next <= tall + 1) break
         tall = next
-        laid = await this.text(el.text, box.w, tall, box.flipV, frameOfText(el, box.w, tall))
+        laid = await this.text(el.text, box.w, tall, box, frameOfText(el, box.w, tall))
       }
       if (tall > box.h) {
         // the top stays where it is, unless the text is anchored at the bottom (it grows up) or the middle (both ways)
         const grow = tall - box.h
         // (upside down, the side the text begins at is the other one)
-        const up = el.text.anchor === 'ctr' ? grow / 2 : (el.text.anchor === 'b') !== !!box.flipV ? grow : 0
+        const up = el.text.anchor === 'ctr' ? grow / 2 : (el.text.anchor === 'b') !== (el.text.upright ? acrossOf(box.rot).over : !!box.flipV) ? grow : 0
         // the centre moves down the shape's own (turned) height by what it grows below its anchored edge
         const d = grow / 2 - up
         const a = ((box.rot ?? 0) * Math.PI) / 180
@@ -523,12 +524,12 @@ class SlideDrawer {
         const cell = row.cells[ci]
         const t = cell.text
         // (vertical text is laid out in the cell as it comes to be: it does not make its row higher)
-        if (cell.hidden || !t || VERTICAL.has(t.vert ?? '')) continue
+        if (cell.hidden || !t || t.vert) continue
         const w = right(ci, cell.colSpan) - (xs[ci] ?? 0)
         const paras = await this.paras(t)
         // (the space after the last paragraph of a cell takes no room)
         if (paras.length) paras[paras.length - 1].after = 0
-        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) }))
+        laid.set(cell, await layoutParagraphs(this.opts.fonts, paras, Math.max(0, w - t.ins[0] - t.ins[2]), { wrap: t.wrap, spill: !t.wrap, leading: LEADING, onMissing: (f) => this.missing(f) }))
       }
     }
     const heights = rowHeights(rows, (ri, ci) => {
@@ -568,7 +569,7 @@ class SlideDrawer {
           const free = Math.max(0, h - t.ins[1] - t.ins[3] - own.height)
           texts.push({ t: 'group', transform: translate(x + t.ins[0], y + t.ins[1] + (t.anchor === 'ctr' ? free / 2 : t.anchor === 'b' ? free : 0)), items: own.items })
         }
-        else if (t && VERTICAL.has(t.vert ?? '')) texts.push({ t: 'group', transform: translate(x, y), items: (await this.text(t, w, h)).items })
+        else if (t && t.vert) texts.push({ t: 'group', transform: translate(x, y), items: (await this.text(t, w, h)).items })
         edge(cell.tlbr, x, y, x + w, y + h)
         edge(cell.bltr, x, y + h, x + w, y)
         edge(cell.bt, x, y, x + w, y)
@@ -739,7 +740,8 @@ class SlideDrawer {
       ...(p.rtl ? { rtl: true } : {}),
       marL: p.marL,
       ...(p.marR ? { marR: p.marR } : {}),
-      indent: p.indent,
+      // (that of a list item is where its mark is, see `markPlace`)
+      indent: bullet && mark ? p.indent : firstIndent(p),
       ...(p.lnPx ? { linePx: p.lnPx } : { lineMult: (p.lnPct ?? 1) * 1.2 }),
       before: spaceAbove(p, i),
       after: p.spcAft,
@@ -752,13 +754,26 @@ class SlideDrawer {
    * A shape's text in its box (box-local px): insets, columns, vertical anchor, vertical text turned, text that shrinks
    * to fit (`normAutofit`). `needed`: the box height the text takes (its insets too), for a shape that grows to it.
    */
-  private async text(t: TextBody, w: number, h: number, upended?: boolean, frame?: Margins): Promise<{ items: DrawItem[]; needed: number; vertical: boolean }> {
+  private async text(t: TextBody, w: number, h: number, shape?: Pick<Box, 'rot' | 'flipV'>, frame?: Margins): Promise<{ items: DrawItem[]; needed: number; vertical: boolean }> {
     if (t.empty) return { items: [], needed: 0, vertical: false }
-    const vertical = VERTICAL.has(t.vert ?? '')
-    // the text rectangle is the outline's: its sides are turned into those of text that is laid out turned
-    let [rl, rt, rr, rb] = frame ?? [0, 0, 0, 0]
-    if (vertical) [rl, rt, rr, rb] = t.vert === 'vert270' ? [rb, rl, rt, rr] : [rt, rr, rb, rl]
-    const [l, top, r, b] = [t.ins[0] + rl, t.ins[1] + rt, t.ins[2] + rr, t.ins[3] + rb]
+    if (t.upright && shape) {
+      // (in a box of its own, turned back by what the shape is turned by)
+      const at = uprightBox({ w, h, rot: shape.rot, flipV: shape.flipV }, frame)
+      const own = await this.text({ ...t, upright: undefined }, at.w, at.h)
+      return { items: [{ t: 'group', transform: multiply(rotate(-(shape.rot ?? 0), at.w / 2, at.h / 2), translate(at.x, at.y)), items: own.items }], needed: own.needed, vertical: own.vertical || acrossOf(shape.rot).side }
+    }
+    const way = flowOf(t.vert)
+    const vertical = !!way
+    const up = way?.mode === 'sideways-lr'
+    // (lines that go from left to right: laid out as those from right to left, and put in the other order)
+    const back = way?.mode === 'vertical-lr'
+    const how: Pick<LayoutOptions, 'leading' | 'standing'> = {
+      ...(spacedAbove(way) ? { leading: LEADING } : {}),
+      ...(way?.letters === 'upright' ? { standing: { letters: 'all', gap: STACKED_GAP } } : way?.letters === 'mixed' ? { standing: { letters: 'mixed' } } : {}),
+    }
+    // the sides of the text rectangle and the insets, turned into those of text that is laid out turned
+    const [il, it, ir, ib] = t.ins.map((v, i) => v + (frame?.[i] ?? 0))
+    const [l, top, r, b] = up ? [ib, il, it, ir] : vertical ? [it, ir, ib, il] : [il, it, ir, ib]
     // vertical text is laid out across the box's height, then turned
     const bw = vertical ? h : w
     const bh = vertical ? w : h
@@ -766,8 +781,8 @@ class SlideDrawer {
     const cols = t.cols && t.cols.n > 1 ? t.cols : undefined
     const colW = cols ? Math.max(0, (bw - l - r - (cols.n - 1) * cols.spc) / cols.n) : Math.max(0, bw - l - r)
     const paras = await this.paras(t)
-    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
-    const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room) : { items: out.items, height: out.height })
+    const lay = async (k: number, reduce: number) => ({ ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k, reduce)), colW, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: [k, reduce] as const })
+    const flow = (out: LaidOut) => (cols ? columns(out, cols.n, colW + cols.spc, room, back) : back ? columns(out, 1, 0, Infinity, back) : { items: out.items, height: out.height })
     // text fits when its lines are no lower than the box, and (not wrapped) no wider
     // (a word or a glyph wider than its line overflows it even when lines wrap)
     const fits = (o: LaidOut, f: { height: number }) => f.height <= room + 1 && o.width <= colW + 1
@@ -808,14 +823,14 @@ class SlideDrawer {
     if (t.anchorCtr && !vertical && !cols && out.width > 0 && out.width < colW) {
       const block = Math.ceil(out.width * 100) / 100 + 0.02
       const k = out.scale
-      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, onMissing: (f) => this.missing(f) })), scale: k }
+      out = { ...(await layoutParagraphs(this.opts.fonts, paras.map((p) => scaled(p, k[0], k[1])), block, { wrap: t.wrap, spill: !t.wrap, ...how, onMissing: (f) => this.missing(f) })), scale: k }
       laid = flow(out)
       dx = (colW - block) / 2
     }
-    const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : t.anchor === 'b' ? room - laid.height : 0
+    const dy = t.anchor === 'ctr' ? (room - laid.height) / 2 : (t.anchor === 'b') !== back ? room - laid.height : 0
     let m: Matrix = translate(l + dx, top + dy)
-    if (vertical) m = multiply(m, t.vert === 'vert270' ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
-    const turn = (t.rot ?? 0) + (upended ? 180 : 0)
+    if (vertical) m = multiply(m, up ? [0, -1, 1, 0, 0, h] : [0, 1, -1, 0, w, 0])
+    const turn = (t.rot ?? 0) + (shape?.flipV ? 180 : 0)
     if (turn % 360) m = multiply(m, rotate(turn, w / 2, h / 2))
     return { items: [{ t: 'group', transform: m, items: laid.items }], needed: laid.height + t.ins[1] + t.ins[3], vertical }
   }
@@ -974,9 +989,9 @@ function scaled(p: ParaSpec, k: number, reduce: number): ParaSpec {
 /**
  * Lines flowed into `n` columns `step` px apart, each as high as the box's `room`, or as much higher as the text needs
  * to fit in them (as `fitColumns` does on the screen): a line goes to the next column when it would end below the
- * column, unless it is the column's first
+ * column, unless it is the column's first. `back`: the last line of each column first
  */
-function columns(out: LaidOut, n: number, step: number, room: number): { items: DrawItem[]; height: number } {
+function columns(out: LaidOut, n: number, step: number, room: number, back = false): { items: DrawItem[]; height: number } {
   const lines = out.lines ?? []
   if (!lines.length) return { items: out.items, height: out.height }
   /** the lines of each column when columns are `tall`, and the height of the highest */
@@ -1012,7 +1027,7 @@ function columns(out: LaidOut, n: number, step: number, room: number): { items: 
   const items: DrawItem[] = []
   laid.at.forEach(({ col, top }, i) => {
     const part = out.items.slice(lines[i].start, lines[i].end)
-    if (part.length) items.push({ t: 'group', transform: translate(col * step, -top), items: part })
+    if (part.length) items.push({ t: 'group', transform: translate(col * step, back ? laid.height + top - lines[i].top - lines[i].bottom : -top), items: part })
   })
   return { items, height: laid.height }
 }
