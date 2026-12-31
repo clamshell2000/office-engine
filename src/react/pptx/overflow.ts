@@ -14,6 +14,8 @@ export interface TextEnd {
   within: boolean
 }
 
+export const isBefore = (a: TextEnd, b: TextEnd): boolean => (a.para - b.para || a.run - b.run || a.n - b.n) < 0
+
 /** a rectangle as the text runs: from line to line (`top`, `bottom`), along a line in left-to-right text (`left`, `right`) */
 interface Place {
   top: number
@@ -49,8 +51,8 @@ const placed = (r: DOMRect, vert: string | undefined): Place =>
 function* unitsOf(el: Element, p: TPara, vert: string | undefined): Generator<Unit & { of: Element }> {
   const doc = el.ownerDocument
   let some = false
-  for (const drawn of el.querySelectorAll('[data-r]')) {
-    const run = Number(drawn.getAttribute('data-r'))
+  for (const drawn of el.querySelectorAll('[data-r], [data-c]')) {
+    const run = Number(drawn.getAttribute('data-r') ?? drawn.getAttribute('data-c'))
     const r = p.runs[run]
     if (!r) continue
     some = true
@@ -86,7 +88,10 @@ const plain = ({ top, bottom, left, right }: Place): Place => ({ top, bottom, le
 export function textEnd(el: HTMLElement, box: HTMLElement, text: TextBody): TextEnd | undefined | null {
   if (hasRoom(el, box, text)) return undefined
   const turned = new Map<HTMLElement, string>()
-  for (let e: HTMLElement | null = el; e; e = e.parentElement) if (e.style.transform.includes('rotate')) turned.set(e, e.style.transform)
+  // (what a shadow is made of is slanted or scaled as well)
+  let held: HTMLElement | null = null
+  for (let e: HTMLElement | null = el; e; e = e.parentElement) if (e.className === 'de-cast') held = e
+  for (let e: HTMLElement | null = el; e; e = e.parentElement) if (held && e !== held && held.contains(e) ? e.style.transform : e.style.transform.includes('rotate')) turned.set(e, e.style.transform)
   // (measured upright, and each line at its start: how it is aligned says nothing of how long it is)
   const aligned = Array.from(el.children, (p) => [p as HTMLElement, (p as HTMLElement).style.textAlign] as const)
   for (const e of turned.keys()) e.style.transform = 'none'
@@ -189,7 +194,7 @@ function dotted(el: HTMLElement, line: Line, text: TextBody, edge: number | unde
   const p = text.paras[line.para]
   const drawn = el.children[line.para] as HTMLElement
   const last = line.units.filter((u) => u.text.trim()).at(-1) ?? line.units.at(-1)!
-  const like = drawn.querySelector(`[data-r="${last.run}"]`)
+  const like = drawn.querySelector(`[data-r="${last.run}"], [data-c="${last.run}"]`)
   const width = dotsWidth(like && like.tagName !== 'BR' ? like : drawn) * scale + 0.5 * scale
   const whole = placed(drawn.getBoundingClientRect(), text.vert)
   const right = (edge ?? whole.right) - (p.marR ?? 0) * scale

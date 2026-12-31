@@ -6,7 +6,7 @@ import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted } from '../../core/pptx/shadow'
 import { frameOfText, spaceAbove, type Margins } from '../../core/pptx/textframe'
-import { textEnd, type TextEnd } from './overflow'
+import { isBefore, textEnd, type TextEnd } from './overflow'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
 import type { Matrix } from '../../core/draw/types'
@@ -355,12 +355,19 @@ function useTextEnd(text: TextBody, over: TextBody['over'], apart: boolean, fram
   const [round, again] = useState(0)
   const [found, setFound] = useState<{ text: TextBody; at: string; end?: TextEnd }>()
   const at = `${over} ${round} ${frame}`
+  const laid = useRef<unknown>(null)
   const known = !!over && found?.text === text && found.at === at
   useIsoLayoutEffect(() => {
     const el = body.current
-    if (!over || known || !el) return
+    if (!over || !el) return
+    // (the tabs of what is drawn now, to measure it by, and those of what is left of it, which is drawn anew)
+    const tabs = known && laid.current === found ? [] : el.querySelectorAll<HTMLElement>('[data-tabs]')
+    if (tabs.length && el.getBoundingClientRect().width > 0) layUpright(tabs)
+    if (known) laid.current = found
+    if (known && !(tabs.length && found.end)) return
     const end = textEnd(el, apart ? el.parentElement! : el, text)
-    if (end !== null) setFound({ text, at, end })
+    // (a tab may be wider in what is left, in columns above all: that is looked at once more, and only ever gets shorter)
+    if (known ? end && isBefore(end, found.end!) : end !== null) setFound({ text, at, end: end ?? undefined })
   })
   useIsoLayoutEffect(() => {
     const el = body.current?.closest<HTMLElement>('.de-txt')
@@ -372,11 +379,18 @@ function useTextEnd(text: TextBody, over: TextBody['over'], apart: boolean, fram
       if (now !== size) (size = now), anew()
     })
     sized.observe(el)
+    // (once for fonts that come one after another: every such text of a slide is measured again)
+    let soon: ReturnType<typeof setTimeout> | undefined
+    const loaded = () => {
+      clearTimeout(soon)
+      soon = setTimeout(anew, 60)
+    }
     const fonts = el.ownerDocument.fonts
-    fonts?.addEventListener('loadingdone', anew)
+    fonts?.addEventListener('loadingdone', loaded)
     return () => {
+      clearTimeout(soon)
       sized.disconnect()
-      fonts?.removeEventListener('loadingdone', anew)
+      fonts?.removeEventListener('loadingdone', loaded)
     }
   }, [over])
   return { body, end: known ? found.end : undefined }
@@ -488,14 +502,6 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
               </span>
             )
           }
-          if (cast)
-            return r.br ? (
-              <br key={k} />
-            ) : (
-              <span key={k} style={runStyle(r)}>
-                {runContent(r, laid, alone)}
-              </span>
-            )
           const past = !!stop && k > stop.run
           const at0 = stop && k === stop.run && !r.br ? stop.n : undefined
           const shown = (style: CSSProperties) => ({ ...style, ...(past ? { display: 'none' } : {}) })
@@ -508,6 +514,14 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
                 {dots}
                 {at0 < r.text.length && <span style={{ display: 'none' }}>{runContent(r.math ? r : { ...r, text: r.text.slice(at0) }, false, alone)}</span>}
               </>
+            )
+          if (cast)
+            return r.br ? (
+              <br key={k} data-c={k} style={past ? { display: 'none' } : undefined} />
+            ) : (
+              <span key={k} data-c={k} style={shown(runStyle(r))}>
+                {content(r)}
+              </span>
             )
           const href = openHref(r.href)
           return r.br ? (

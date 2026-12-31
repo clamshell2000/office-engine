@@ -805,10 +805,9 @@ class SlideDrawer {
 
   /** `paras`, laid out as `out`, up to its line `last`, with a … after the last word there that leaves room for it */
   private async dotted<T extends LaidOut>(paras: ParaSpec[], out: T, last: number, lay: (paras: ParaSpec[]) => Promise<T>): Promise<{ paras: ParaSpec[]; out: T }> {
-    const { para, stop } = out.lines![last]
-    const before = out.lines![last - 1]
-    const from = before?.para === para ? before.stop : { run: 0, at: 0 }
-    const { runs } = paras[para]
+    const { para, from, stop } = out.lines![last]
+    // (capitals are counted as they are laid out: more than the letters of the file, where one has none of its own)
+    const runs = paras[para].runs.map((r) => (r.style.caps ? { ...r, text: r.text.toUpperCase() } : r))
     /** the line's text, a character for each of its runs' */
     const line = runs.slice(from.run, stop.run + 1).map((r, i) => r.text.slice(i ? 0 : from.at, i + from.run === stop.run ? stop.at : undefined)).join('')
     const upto = (n: number): ParaSpec[] => {
@@ -1007,7 +1006,10 @@ function lastLine(out: LaidOut, n: number, room: number): number | undefined {
 }
 
 /** the lines of `out` up to `last` */
-const upTo = (out: LaidOut, last: number): { items: DrawItem[]; height: number } => ({ items: out.items.slice(0, out.lines![last].end), height: out.lines![last].bottom })
+function upTo(out: LaidOut, last: number): { items: DrawItem[]; height: number } {
+  const line = out.lines?.[last]
+  return line ? { items: out.items.slice(0, line.end), height: line.bottom } : out
+}
 
 /**
  * Lines flowed into `n` columns `step` px apart, each as high as the box's `room`, or as much higher as the text needs

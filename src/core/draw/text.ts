@@ -318,9 +318,9 @@ export interface LaidOut {
   width: number
   /**
    * each line (an empty paragraph is one): its top and bottom, and the items drawn for it, `items[start, end)`: what a
-   * caller needs to flow lines into columns or pages; how wide it is, and where in the paragraph's runs it ends
+   * caller needs to flow lines into columns or pages; how wide it is, and where in the paragraph's runs it starts and ends
    */
-  lines?: { top: number; bottom: number; start: number; end: number; width: number; para: number; stop: Pos }[]
+  lines?: { top: number; bottom: number; start: number; end: number; width: number; para: number; from: Pos; stop: Pos }[]
 }
 
 /**
@@ -354,7 +354,7 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
     if (empty) {
       // an empty paragraph is one line of its end size
       const h = p.linePx ?? p.emptySize * (p.lineMult ?? 1.2)
-      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length, width: 0, para, stop: { run: 0, at: 0 } })
+      laidLines.push({ top: y, bottom: y + h, start: items.length, end: items.length, width: 0, para, from: { run: 0, at: 0 }, stop: { run: 0, at: 0 } })
       y += h + p.after
       continue
     }
@@ -421,8 +421,8 @@ export async function layoutParagraphs(book: FontBook, paras: ParaSpec[], width:
       for (const part of parts) x = emit(items, part[0], part[1], part[2], x, baseline, trail.has(part) ? { stretch: 0, spaces: 0 } : just)
       widest = Math.max(widest, x0 + line.width + marR)
       y = baseline + below
-      const to = runs[line.to.run]
-      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length, width: x0 + line.width + marR, para, stop: to ? { run: to.of.run, at: to.of.at + line.to.at } : { run: p.runs.length, at: 0 } })
+      const place = ({ run, at }: Pos): Pos => (runs[run] ? { run: runs[run].of.run, at: runs[run].of.at + at } : { run: p.runs.length, at: 0 })
+      laidLines.push({ top: lineTop, bottom: y, start: lineStart, end: items.length, width: x0 + line.width + marR, para, from: place(line.from), stop: place(line.to) })
     })
     y += p.after
   }

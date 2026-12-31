@@ -77,9 +77,12 @@ export const FIT_STEPS: readonly (readonly [number, number])[] = [
  */
 export const lineFits = (top: number, bottom: number, room: number): boolean => bottom - (bottom - top) / 4 <= room
 
+/** a word: letters up to a space, or one character of a writing that has no spaces (Chinese, Japanese, Korean) */
+const WORD = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u{20000}-\u{323af}]+/gu
+
 /** where a text too long for its shape can end before a …, the longest part first: after each word of `line`, or (one word) each letter */
 export function wordEnds(line: string): number[] {
-  const words = [...line.matchAll(/\S+/g)].map((m) => m.index + m[0].length)
+  const words = [...line.matchAll(WORD)].map((m) => m.index + m[0].length)
   const first = [...(/^\s*\S+/.exec(line)?.[0] ?? '')]
   const letters: number[] = []
   let at = 0

@@ -8,9 +8,9 @@ useBrowser()
 
 const E = 9525
 const S = '.de-slide-frame[data-slide="1"]'
-interface Box { x: number; y: number; w: number; h: number; over: string; body?: string; paras: string; rot?: number }
+interface Box { x: number; y: number; w: number; h: number; over: string; body?: string; paras: string; rot?: number; fill?: string }
 const box = (b: Box, id: number) =>
-  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="${(b.rot ?? 0) * 60000}"><a:off x="${b.x * E}" y="${b.y * E}"/><a:ext cx="${b.w * E}" cy="${b.h * E}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="B${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm rot="${(b.rot ?? 0) * 60000}"><a:off x="${b.x * E}" y="${b.y * E}"/><a:ext cx="${b.w * E}" cy="${b.h * E}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${b.fill ?? ''}</p:spPr>` +
   `<p:txBody><a:bodyPr wrap="square" vertOverflow="${b.over}" ${b.body ?? ''}/><a:lstStyle/>${b.paras}</p:txBody></p:sp>`
 const run = (text: string, sz = 1400, pr = '') => `<a:r><a:rPr lang="en-US" sz="${sz}"${pr}><a:latin typeface="Arial"/></a:rPr><a:t>${text}</a:t></a:r>`
 const para = (inner: string, pPr = '') => `<a:p>${pPr}${inner}</a:p>`
@@ -24,9 +24,12 @@ async function deck(boxes: Box[], params = {}): Promise<Viewer> {
   const body = Buffer.from(zipSync(z))
   const v = await viewer({ src: 'gen/over.pptx', name: 'over.pptx', ...params }, { setup: (v) => v.page.route('**/gen/over.pptx', (r) => r.fulfill({ body })).then(() => {}) })
   await v.page.locator(`${S} .de-txt`).first().waitFor()
-  await v.page.evaluate(() => document.fonts.ready)
+  await settled(v)
   return v
 }
+
+/** the fonts are there, and the texts measured with them */
+const settled = (v: Viewer) => v.page.evaluate(() => document.fonts.ready.then(() => new Promise<void>((r) => setTimeout(r, 200))))
 
 /** the lines seen of each text box, a … that is drawn as one, and what is in the page of it */
 const seen = (v: Viewer, sel = `${S} .de-el > .de-txt`) =>
@@ -78,6 +81,37 @@ test('clip and ellipsis on a slide; all of the text while it is edited', async (
   const xml = strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))['ppt/slides/slide1.xml'])
   expect(xml.match(/vertOverflow="\w+"/g)).toEqual(['vertOverflow="overflow"', 'vertOverflow="clip"', 'vertOverflow="ellipsis"'])
   expect(xml).toContain('down to the end')
+  expect(v.errors).toEqual([])
+})
+
+test('tabs stay at their stops, and a slanted shadow has the lines of its text', async () => {
+  const tabs = [...'abcdefghijklmn'].join('\t')
+  const one = '<a:pPr><a:tabLst><a:tab pos="914400" algn="l"/></a:tabLst></a:pPr>'
+  const stopped = [...three({ y: 260, w: 150, h: 62, paras: para(run('one\ttwo\tthree\tfour\tfive\tsix'), one) }), ...three({ y: 400, w: 150, h: 62, body: 'numCol="2" spcCol="91440"', paras: para(run(tabs)) })]
+  const shadow = `<a:noFill/><a:effectLst><a:outerShdw dist="0" sy="60000" kx="800000" algn="bl"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>`
+  const v = await deck([...three({ y: 10, w: 220, h: 60, paras: para(run(tabs)) }), ...three({ y: 120, w: 220, h: 60, paras: para(run(LONG)), fill: shadow }), ...stopped])
+  const [whole, clip, dots] = (await seen(v)).map((x) => x.lines)
+  expect(whole.slice(0, 2)).toEqual(['a\tb\tc\td', 'e\tf\tg\th'])
+  expect(clip).toEqual(whole.slice(0, 2))
+  expect(dots).toEqual([whole[0], 'e\tf\tg\th…'])
+  const stops = await v.page.locator(`${S} .de-el > .de-txt`).evaluateAll((els) =>
+    els.slice(0, 3).map((el) => Array.from(el.querySelectorAll('.de-tabchar'), (t) => t.getBoundingClientRect()).filter((r) => r.height).slice(0, 4).map((r) => Math.round(r.right - el.getBoundingClientRect().left))),
+  )
+  expect(stops[1]).toEqual(stops[0])
+  expect(stops[2]).toEqual(stops[0])
+  // (a stop of its own; and in columns nothing stands beside the box)
+  const [all, cut, end] = (await seen(v)).slice(6, 9).map((x) => x.lines)
+  expect(all.length).toBeGreaterThan(2)
+  expect(cut).toEqual(all.slice(0, 2))
+  expect(end).toHaveLength(2)
+  const beside = await v.page.locator(`${S} .de-el > .de-txt`).evaluateAll((els) =>
+    els.slice(9, 12).map((el) => Math.max(...Array.from(el.querySelectorAll('[data-r]'), (r) => [...r.getClientRects()].map((c) => c.right)).flat()) - el.getBoundingClientRect().right),
+  )
+  expect(Math.max(...beside)).toBeLessThan(1)
+  const text = (await seen(v)).slice(3, 6).map((x) => x.lines.length)
+  expect(text[0]).toBeGreaterThan(2)
+  expect(text.slice(1)).toEqual([2, 2])
+  expect(await v.page.locator(`${S} .de-cast .de-txt`).evaluateAll((els) => els.map((e) => Array.from(e.querySelectorAll<HTMLElement>('[data-c] > span, .de-dots')).map((x) => (x.className ? '…' : x.style.display)).join()))).toEqual(['', 'none', '…,none'])
   expect(v.errors).toEqual([])
 })
 
@@ -141,7 +175,7 @@ test('a text box on a sheet, which Excel writes with clip', async () => {
   const v = await viewer({ src: 'gen/over.xlsx' }, { setup: (v) => v.page.route('**/gen/over.xlsx', (r) => r.fulfill({ body })).then(() => {}) })
   await v.ready('xlsx')
   await v.page.locator('.de-xl-shapes .de-txt').nth(2).waitFor()
-  await v.page.evaluate(() => document.fonts.ready)
+  await settled(v)
   const [whole, clip, dots] = (await seen(v, '.de-xl-shapes .de-txt')).map((x) => x.lines)
   expect(whole.length).toBeGreaterThan(3)
   expect(clip).toEqual(whole.slice(0, 3))

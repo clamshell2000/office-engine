@@ -29,6 +29,7 @@ async function lines(body: Partial<TextBody>, w: number, h: number): Promise<str
   }
   return [...rows.values()].map((s) => s.trimEnd())
 }
+const BR = run('', { br: true })
 const LONG = 'aaaa bbb cccc ddd eeee fff'
 
 describe('in a PDF', () => {
@@ -62,6 +63,18 @@ describe('in a PDF', () => {
     expect(await lines({ paras: some, over: 'ellipsis', wrap: false }, PX, LINE)).toEqual(['aa…'])
   })
 
+  test('empty lines of breaks, and capitals that are more letters than the text has', async () => {
+    const at = async (runs: TRun[][], h: number) => lines({ paras: runs.map((r) => para(r)), over: 'ellipsis' }, PX * 8, LINE * h)
+    expect(await at([[run('one'), BR, BR, BR, run('two')]], 2)).toEqual(['one', '…'])
+    expect(await at([[run('one'), BR, BR, BR, run('two')]], 4)).toEqual(['one', 'two'])
+    expect(await at([[BR, BR, BR, run('two')]], 1)).toEqual(['…'])
+    expect(await at([[BR, BR, BR, run('two')]], 3)).toEqual(['…'])
+    expect(await at([[run('one')], [BR, BR, run('two')]], 2)).toEqual(['one', '…'])
+    expect(await at([[run('one'), BR]], 1)).toEqual(['one…'])
+    expect(await at([[run('ßßß ßßß ßßß ßßß', { caps: true })]], 2)).toEqual(['SSSSSS', 'SSSSSS…'])
+    expect(await at([[run('aß bß '), run('cß dß eß fß gß', { caps: true })]], 2)).toEqual(['aß bßCSS', 'DSS ESS…'])
+  })
+
   test('columns are filled, and the last one ends', async () => {
     const paras = [para([run('aaa bbb ccc ddd eee fff')])]
     const cols = { n: 2, spc: PX }
@@ -74,7 +87,7 @@ describe('in a PDF', () => {
     const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
     for (let i = 0; i < Number(process.env.OE_ROUNDS ?? 60); i++) {
       const word = () => 'abcdefg'.slice(rnd(3), 4 + rnd(4))
-      const paras = Array.from({ length: 1 + rnd(4) }, () => para(Array.from({ length: 1 + rnd(3) }, () => run(Array.from({ length: rnd(6) }, word).join(' ') + ' ', { b: !rnd(2) })), { algn: (['left', 'center', 'right', 'justify'] as const)[rnd(4)] }))
+      const paras = Array.from({ length: 1 + rnd(4) }, () => para(Array.from({ length: 1 + rnd(3) }, () => run(Array.from({ length: rnd(6) }, word).join(' ') + ' ', { b: !rnd(2) })).flatMap((r) => (rnd(4) || !r.text.trim() ? [r] : [r, BR, run('h ')])), { algn: (['left', 'center', 'right', 'justify'] as const)[rnd(4)] }))
       const [w, h] = [PX * (9 + rnd(8)), LINE * (1 + rnd(5)) + rnd(4)]
       const whole = await lines({ paras }, w, h)
       // (an empty line is not drawn: counted by where the next one stands is not needed, texts here end in a space)
@@ -93,9 +106,29 @@ describe('in a PDF', () => {
       }
     }
   })
+
+  test('at random, of any kind: it is drawn, and what is shown is the beginning of the text', async () => {
+    let seed = Number(process.env.OE_SEED ?? 1) * 7919 + 13
+    const rnd = (n: number) => Math.floor(((seed = (seed * 48271) % 2147483647) / 2147483647) * n)
+    const words = ['a', 'bb', 'ccc', 'dddd', 'eeeeeeeeeeee', 'ß', 'ﬃ', '日本語日本語', 'é', '👍', 'x-y-z', '', ' ', '\t', 'İ']
+    const bare = (rows: string[]) => rows.join('').replace(/\s/g, '')
+    const piece = () => (rnd(6) ? run(Array.from({ length: rnd(6) }, () => words[rnd(words.length)]).join(rnd(5) ? ' ' : ''), { ...(rnd(4) ? {} : { caps: true }), ...(rnd(4) ? {} : { sz: 6 + rnd(14) }) }) : BR)
+    for (let i = 0; i < Number(process.env.OE_ROUNDS ?? 150); i++) {
+      const paras = Array.from({ length: 1 + rnd(4) }, () => para(Array.from({ length: rnd(5) }, piece), { algn: (['left', 'center', 'right', 'justify'] as const)[rnd(4)], spcBef: rnd(3) ? 0 : 6, marL: rnd(3) ? 0 : 20, indent: rnd(3) ? 0 : -10 }))
+      const body: Partial<TextBody> = { paras, anchor: (['t', 'ctr', 'b'] as const)[rnd(3)], ...(rnd(5) ? {} : { cols: { n: 2, spc: 8 } }), ...(rnd(5) ? {} : { anchorCtr: true }), wrap: !!rnd(6) }
+      const [w, h] = [PX * (4 + rnd(14)), 10 + rnd(100)]
+      const [whole, clip, dots] = [await lines(body, w, h), await lines({ ...body, over: 'clip' }, w, h), await lines({ ...body, over: 'ellipsis' }, w, h)]
+      if (body.cols) continue
+      expect(clip).toEqual(whole.slice(0, clip.length))
+      if (bare(dots) === bare(whole)) continue
+      expect(bare(dots).endsWith('…')).toBe(true)
+      expect(bare(whole).startsWith(bare(dots).slice(0, -1))).toBe(true)
+    }
+  })
 })
 
 test('the places a … can stand', () => {
   expect(wordEnds('ab cde  f ')).toEqual([9, 6, 2, 1])
+  expect(wordEnds('ab 日本。')).toEqual([6, 5, 4, 2, 1])
   expect(wordEnds('   ')).toEqual([])
 })
