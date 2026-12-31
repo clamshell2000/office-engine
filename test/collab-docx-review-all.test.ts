@@ -313,7 +313,7 @@ describe('accept / reject all in a room', () => {
     for (const c of cs) c.close()
   })
 
-  test('docx.settle is not applied ahead of time during prepare and reverts cleanly; reviewAll is pessimistic', async () => {
+  test('docx.settle is done at once and reverts cleanly; reviewAll waits for the room', async () => {
     const x = await open(await src())
     registerHost(x.client, 'docx', { editor: x.ed, st: x.st })
     const adapter = new DocxCollab(x.client)
@@ -323,11 +323,11 @@ describe('accept / reject all in a room', () => {
     expect(adapter.pessimistic({ t: 'review', moves: [], accept: true, all: true, key: 'k' } as never)).toBe(true)
     const was = await adapter.digest()
     await adapter.prepare([op as never], [])
-    expect(await adapter.digest()).toBe(was)
     const res = await adapter.apply(op as never, 'remote')
-    const now = await adapter.digest()
-    expect(now).not.toBe(was)
-    await adapter.revert(res.undo)
+    expect(await adapter.digest()).not.toBe(was)
+    adapter.revert(res.undo)
+    // (in the file once the task ends: mostly it is put back before that)
+    adapter.taskDone()
     expect(await adapter.digest()).toBe(was)
     adapter.dispose()
     x.close()

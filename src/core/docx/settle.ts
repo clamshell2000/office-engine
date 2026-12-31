@@ -197,6 +197,7 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   // (a header written since stays as it was written)
   for (const [part, x] of step.parts) if ((await doc.pkg.text(part)) === x[from]) doc.pkg.setPart(part, x[to]), parts.push(part)
   const comments: DocComment[] = []
+  const texts: NonNullable<DocxSettled['texts']> = []
   for (const [id, x] of step.comments) {
     const o = doc.comments.orig.get(id)!
     if (o.xml !== x[from]) continue
@@ -210,6 +211,7 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
       doc.comments.onChange?.(id, now)
       comments.push(now)
     }
+    if (o.text !== text) texts.push([id, o.text, text])
     o.text = text
   }
   step.off = back
@@ -220,7 +222,7 @@ export async function settleChanges(doc: DocxDocument, key: string, accept: bool
   // (one deleted when it was decided may be there again when that is taken back)
   const present = new Set(doc.order())
   const pids = [...new Set([...step.pids, ...(back ? writtenSince(doc, step) : [])])].filter((pid) => present.has(pid))
-  return { ...(await shown(doc, step, items, parts)), ...(comments.length ? { comments } : {}), count: step.count, pids, drop: back ? [] : step.drop }
+  return { ...(await shown(doc, step, items, parts)), ...(comments.length ? { comments } : {}), ...(texts.length ? { texts } : {}), count: step.count, pids, drop: back ? [] : step.drop }
 }
 
 /** what the editor has to show anew: tables with what is in their cells, headers, the page */

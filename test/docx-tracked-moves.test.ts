@@ -33,6 +33,11 @@ const marked = (blocks: Block[]): string[] =>
     return [b.runs.map((r) => sign(r.tc?.k) + textOf({ ...b, runs: [r] }) + sign(r.tc?.k)).join('') + (b.end ? `¶${sign(b.end.k)}` : '')]
   })
 const said = (d: Doc) => marked(d.blocks)
+/** what `d` asked for is on its way to the room */
+const sent = async (d: { collab: ReturnType<typeof startCollab> }) => {
+  for (let i = 0; i < 100 && !d.collab.session['inflight']; i++) await Promise.resolve()
+  expect(d.collab.session['inflight']).toBeTruthy()
+}
 const select = (d: Doc, sel: Sel) => {
   d.ed.input.lastSel = sel
   d.ed.input.sel = () => sel
@@ -325,6 +330,8 @@ describe('in a room', () => {
     a.ed.review(true)
     expect(said(a)).toEqual(AS_IS)
     b.ed.review(false, true)
+    // (it is sent: one that is not is taken back as if it had never been asked for)
+    await sent(a)
     a.ed.undo()
     // (the undo that waited is made just after the answer)
     await Bun.sleep(20)

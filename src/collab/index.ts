@@ -200,7 +200,7 @@ export function startCollab(client: DocumentClient, opts: CollabOptions): Collab
   adapter.nextId = () => session.nextId()
   adapter.onPresence = (p) => session.setPresence(p)
   const live = () => session.status === 'live'
-  if (docx) docx.defer = (fn) => session.defer(fn)
+  if (docx) docx.withdraw = (which) => session.withdraw(which as (op: unknown) => boolean)
   if (adapter instanceof XlsxCollab) adapter.live = live
   if (adapter instanceof PptxCollab) adapter.parts = () => session.parts
   client.link = { live, watch: (fn) => session.on('status', () => fn(live())), idle: () => session.idle(), ordering: () => session.ordering, pending: (fn) => session.on('pending', fn) }
