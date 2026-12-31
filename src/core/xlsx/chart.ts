@@ -13,7 +13,7 @@
 import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
-import { kid, kids, num, textOf, type XEl } from '../xml'
+import { desc, kid, kids, num, textOf, type XEl } from '../xml'
 import { formatValue } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
@@ -383,6 +383,25 @@ export interface RangeValues {
  * or a table is read too where the cells it stands for are of several rows and columns (categories of several levels).
  */
 export type RangeReader = (ref: string, levels?: boolean) => Promise<RangeValues | null>
+
+type Cells = Pick<RangeValues, 'values' | 'formats'>
+
+/** a series of a PivotChart, as its PivotTable has it */
+export interface PivotSeries {
+  /** the members of the column fields it is of; none where the table has no such field */
+  name?: string
+  /** then: what stands over its column, which is not the name Excel gives it */
+  field?: string
+  values: Cells
+  /** the names of its points, of the innermost field first (none: a table without fields on its rows); null where a group goes on */
+  levels: Cells[]
+}
+
+/**
+ * Reads the series of a PivotChart whose values the part says are at `ref`: 'total' for a column of totals, which such
+ * a chart does not show, undefined where no PivotTable is there.
+ */
+export type PivotReader = (ref: string) => Promise<PivotSeries | 'total' | undefined>
 
 const GROUPS: Record<string, ChartType> = dict({
   barChart: 'bar', bar3DChart: 'bar', lineChart: 'line', line3DChart: 'line', areaChart: 'area', area3DChart: 'area',
@@ -888,13 +907,18 @@ async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, siz
   return a
 }
 
-/** a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache */
-async function source(el: XEl | undefined, src: Sources, levels?: boolean): Promise<Read | null> {
+const refOf = (el: XEl | undefined) => kid(el, 'numRef') ?? kid(el, 'strRef') ?? kid(el, 'multiLvlStrRef')
+
+/**
+ * a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache;
+ * `saved`: its cache, else the cells
+ */
+async function source(el: XEl | undefined, src: Sources, levels?: boolean, saved?: boolean): Promise<Read | null> {
   if (!el) return null
-  const ref = kid(el, 'numRef') ?? kid(el, 'strRef') ?? kid(el, 'multiLvlStrRef')
+  const ref = refOf(el)
   const lit = kid(el, 'numLit') ?? kid(el, 'strLit')
   const f = textOf(kid(ref, 'f'))
-  if (f) {
+  if (f && !(saved && desc(ref, 'pt'))) {
     const got = await src.read(f, levels).catch(() => null)
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
@@ -906,7 +930,7 @@ async function source(el: XEl | undefined, src: Sources, levels?: boolean): Prom
 }
 
 /** the most levels of categories read */
-const MAX_LEVELS = 8
+export const MAX_LEVELS = 8
 
 /** multi-level categories as saved: the first level is the innermost, the labels next to the axis */
 async function multiLevel(cache: XEl | undefined, src: Sources): Promise<Read | null> {
@@ -964,6 +988,8 @@ interface SeriesCtx {
   ctx: ColorCtx
   read: Sources
   plotVisOnly: boolean
+  /** a PivotChart: what its series are in its PivotTable */
+  pivot?: PivotReader
   date1904: boolean
   style: ChartStyle
   /** the series in the chart, for a style's spread of shades */
@@ -979,15 +1005,33 @@ interface SeriesCtx {
   invertLine?: string
 }
 
-async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolean, sc: SeriesCtx): Promise<ChartSeries> {
+/** a series read; undefined for one that is not shown */
+async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolean, sc: SeriesCtx): Promise<ChartSeries | undefined> {
   const { ctx, read, plotVisOnly, date1904, style } = sc
-  const tx = await source(kid(ser, 'tx'), read)
-  const given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
-  const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const scatter = type === 'scatter' || type === 'bubble'
-  let catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter)
-  const valSrc = await source(kid(ser, scatter ? 'yVal' : 'val'), read)
-  if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
+  const vals = kid(ser, scatter ? 'yVal' : 'val')
+  const pivot = await sc.pivot?.(textOf(kid(refOf(vals), 'f')))
+  if (pivot === 'total') return undefined
+  // (a PivotChart whose table is not there shows what was saved with it)
+  const saved = !!sc.pivot
+  const tx = await source(kid(ser, 'tx'), read, false, saved)
+  let given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
+  let catSrc: Read | null
+  let valSrc: Read | null
+  if (pivot) {
+    const { values, levels } = pivot
+    take(read, values.values.length * (1 + levels.length))
+    // (what is of no field Excel calls "Total", in the language it runs in: as it was saved)
+    given = pivot.name ?? (given && given !== pivot.field ? given : 'Total')
+    valSrc = { values: values.values, format: formatOf(values.formats) }
+    const [inner, ...outer] = levels
+    catSrc = !inner ? { values: values.values.map(() => textOf(desc(kid(ser, 'cat'), 'v')) || 'Total') } : { values: inner.values, format: formatOf(inner.formats), outer: outer.map((l) => l.values), outerFormats: outer.map((l) => formatOf(l.formats)) }
+  } else {
+    catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter, saved)
+    valSrc = await source(vals, read, false, saved)
+    if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
+  }
+  const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
   let values = (valSrc?.values ?? []).map(toNum)
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
@@ -1301,7 +1345,7 @@ export interface ChartOptions {
  * The chart in `root` (a chart part's `c:chartSpace`), or null where it has no kind this reads (it stays a placeholder).
  * `read` gives a series reference's cells; `theme` resolves its colors; `budget` is shared by the charts read together.
  */
-export async function readChart(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; read: RangeReader }): Promise<ChartModel | null> {
+export async function readChart(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; read: RangeReader; pivot?: PivotReader }): Promise<ChartModel | null> {
   const src: Sources = { read: opts.read, left: MAX_CHART_POINTS, spare: MAX_CHART_POINTS, shared: opts.budget, taken: 0, takenSpare: 0 }
   try {
     const model = await readModel(root, opts, src)
@@ -1320,7 +1364,7 @@ export async function readChart(root: XEl | undefined, opts: ChartOptions & { da
  */
 export const variesColors = (type: ChartType | 'ofPie', count: number): boolean => type === 'pie' || type === 'doughnut' || type === 'ofPie' || (count === 1 && (type === 'bar' || type === 'bubble'))
 
-async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean }, src: Sources): Promise<ChartModel | null> {
+async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; pivot?: PivotReader }, src: Sources): Promise<ChartModel | null> {
   const chart = kid(root, 'chart')
   const plot = kid(chart, 'plotArea')
   if (!chart || !plot) return null
@@ -1332,7 +1376,9 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   const fontSize = base?.size || 10
   const textColor = base?.color ?? style.text
   // (Excel writes it; a file that leaves it out shows its hidden rows and columns too)
-  const plotVisOnly = on(kid(chart, 'plotVisOnly'))
+  const pivot = kid(root, 'pivotSource') && (opts.pivot ?? (async () => undefined))
+  // (a PivotChart shows its table wherever it is hidden)
+  const plotVisOnly = !pivot && on(kid(chart, 'plotVisOnly'))
   const groups: ChartGroup[] = []
   let seriesIndex = 0
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former
@@ -1352,7 +1398,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
@@ -1360,6 +1406,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src, opts.date1904)
     for (const { ser, at } of sers) {
       const s = await seriesOf(ser, inFile + at, type, varyColors, sc)
+      if (!s) continue
       // (a series with an element of its own for its labels never takes those of its group, whatever that says)
       if (!kid(ser, 'dLbls')) s.labels = groupLabels
       places[at] = seriesIndex
