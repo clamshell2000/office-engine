@@ -11,7 +11,7 @@
 import { hexToRgb, rgbToHex } from '../color'
 import { lineHeight, textWidth, type Pt, type Svg } from '../diagram/svg'
 import { type ChartAxis, type ChartGroup, type ChartModel, type Fill, type LineLook, type View3D } from './chart'
-import { catLabels, cumulative, extent, fillPaint, gridPaint, highest, intervals, isStacked, labelShown, linePaint, niceScale, pointFill, pointLine, PX, surfaceBands, textOf, tickLabels, type Box } from './chart-svg'
+import { axisScale, catLabels, cumulative, extent, fillPaint, gridPaint, highest, isStacked, labelShown, linePaint, pointFill, pointLine, PX, surfaceBands, surfaceScale, textOf, tickLabels, type Box } from './chart-svg'
 import { drawLabel, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 
 type V3 = [number, number, number]
@@ -301,10 +301,8 @@ const sidesOf = (shape: string) => (shape === 'box' || shape.startsWith('pyramid
 
 /** a value axis' scale, ticks and their labels */
 function valueScale(m: ChartModel, g: ChartGroup, a: ChartAxis | undefined, len: number, across: boolean) {
-  const [lo, hi] = extent(g, m.blanks)
-  const whole = g.grouping === 'percentStacked'
-  const scale = niceScale(lo, hi, { min: a?.min ?? (whole ? lo : undefined), max: a?.max ?? (whole ? hi : undefined), major: a?.major, ticks: intervals(len, textOf(m, a?.text).size, across) })
-  const f = a?.format ?? (whole ? '0%' : g.series.find((s) => s.format)?.format)
+  const scale = g.type === 'surface' ? surfaceScale(g, m, a) : axisScale(m, a, extent(g, m.blanks), len, across, 'none')
+  const f = a?.format ?? (g.grouping === 'percentStacked' ? '0%' : g.series.find((s) => s.format)?.format)
   return { scale, labels: tickLabels(scale.ticks, a, f, m.date1904) }
 }
 
@@ -405,7 +403,10 @@ export function drawCartesian3D(svg: Svg, m: ChartModel, g: ChartGroup, area: Bo
     : turnedView(v3, W, H, D, box)
   const catLen = horizontal ? H : W
   const valLen = horizontal ? W : H
-  const { scale, labels } = valueScale(m, g, valAxis, valLen, horizontal)
+  // its labels have the room it takes in the picture, turned and tipped (in perspective Excel's is a little lower)
+  const [foot, head] = [view.at([0, 0, 0]), view.at(horizontal ? [W, 0, 0] : [0, H, 0])]
+  const seen = Math.hypot(head.x - foot.x, head.y - foot.y) - (v3.rightAngle ? 0 : textOf(m, valAxis?.text).size / 2)
+  const { scale, labels } = valueScale(m, g, valAxis, seen, horizontal)
   const along = (v: number) => {
     let f = (v - scale.min) / (scale.max - scale.min || 1)
     if (valAxis?.reverse) f = 1 - f

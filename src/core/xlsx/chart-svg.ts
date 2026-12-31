@@ -666,9 +666,9 @@ const xValued = (g: ChartGroup) => g.type === 'scatter' || g.type === 'bubble'
 
 /** the extent of a group's values on its value axis: of the ends of all the parts, when stacked (shares, when 100%) */
 export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [number, number] {
-  // an empty cell is zero in stacked columns and areas, and in the others where the chart says so: the axis takes it in
-  // too (not in stacked lines, stock charts and bubbles, where nothing is drawn for one)
-  const filled = isStacked(g) ? g.type !== 'line' : blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble'
+  // an empty cell is zero in surfaces and in stacked columns and areas, and in the others where the chart says so: the
+  // axis takes it in too (not in stacked lines, stock charts and bubbles, where nothing is drawn for one)
+  const filled = isStacked(g) ? g.type !== 'line' : g.type === 'surface' || (blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble')
   if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v) => v ?? 0) })) }
   const all = isStacked(g) && g.type === 'bar' ? barEnds(g) : g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
   const known = all.filter((v): v is number => v !== null)
@@ -1878,7 +1878,7 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
   const cx = box.x + box.w / 2
   const cy = box.y + box.h / 2
   const all = g.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const scale = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { min: a?.min, max: a?.max, major: a?.major, ticks: Math.max(2, Math.round(R / 30)) })
+  const scale = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { ...fixedOf(a), ticks: (R + valT.size * 1.5) / (valT.size * 1.32), room: 'none' })
   const f = a?.format ?? g.series.find((s) => s.format)?.format
   const ang = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / n
   const at = (k: number, v: number): [number, number] => {
@@ -1933,11 +1933,13 @@ export interface Band {
   look?: FillLook
 }
 
+/** the value axis of a surface, whose steps are its bands: six at most, five in one seen from above, whatever its size */
+export const surfaceScale = (g: ChartGroup, m: ChartModel, a: ChartAxis | undefined) => niceScale(...extent(g, m.blanks), { ...fixedOf(a), ticks: g.three ? 6 : 5, room: 'none' })
+
 /** a surface's value bands: one per step of its value axis, in the style's colors unless the file gives a band its own */
 export function surfaceBands(g: ChartGroup, m: ChartModel): Band[] {
   const a = m.axes.find((x) => x.kind === 'val' && g.axIds.includes(x.id))
-  const all = g.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const s = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { min: a?.min, max: a?.max, major: a?.major, ticks: 6 })
+  const s = surfaceScale(g, m, a)
   const f = a?.format ?? g.series.find((x) => x.format)?.format
   const out: Band[] = []
   for (let k = 0; k + 1 < s.ticks.length && out.length < SURFACE_BANDS; k++) {

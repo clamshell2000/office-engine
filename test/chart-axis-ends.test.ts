@@ -318,6 +318,80 @@ describe('chart axes: stacks', () => {
   })
 })
 
+describe('chart axes: no room past the largest value', () => {
+  const radar = (v: number[], o: Partial<Spec> = {}) => ends({ type: 'radar', values: [v], w: 300, ...o })
+
+  test('a radar chart ends on it, in as many rings as there is room for', async () => {
+    expect(await radar([90, 100, 80, 70, 60])).toEqual([0, 100, 20])
+    expect(await radar([101, 40, 60, 20, 80])).toEqual([0, 120, 20])
+    expect(await radar([7, 3, 5, 2, 4])).toEqual([0, 7, 1])
+    expect(await radar([100, 98, 99, 98.5, 99.5])).toEqual([97, 100, 0.5])
+  })
+
+  test('the rings of large and small radar charts', async () => {
+    expect(await radar([2.31, 2.34, 1.89, 1.35, 3.24, 2.47, 4.9], { w: 463, h: 340, font: 12 })).toEqual([0, 5, 1])
+    expect(await radar([198.06, 234.77, 355.62, 583.6, 446.87, 608.69, 810], { w: 498, h: 210, font: 18 })).toEqual([0, 1000, 500])
+    expect(await radar([118.44, 186.29, 175.52, 290], { w: 652, h: 190, font: 12 })).toEqual([0, 300, 100])
+    expect(await radar([380.95, 227.36, 231.05, 342.34, 810], { w: 610, h: 505, font: 9 })).toEqual([0, 900, 100])
+    expect(await radar([133.88, 72.77, 73.2, 390], { w: 582, h: 400, font: 12 })).toEqual([0, 400, 50])
+    expect(await radar([7.5, 4.54, 3.32, 5.35, 9.9], { w: 897, h: 375, font: 9 })).toEqual([0, 10, 1])
+    expect(await radar([1.48, 2.84, 4.67, 6.9], { w: 344, h: 285, font: 18 })).toEqual([0, 8, 2])
+    expect(await radar([2.85, 1.08, 0.78, 3.34, 3.26, 5], { w: 428, h: 205, font: 16 })).toEqual([0, 6, 2])
+    expect(await radar([13.1, 31.02, 16.87, 50], { w: 855, h: 485, font: 18 })).toEqual([0, 50, 10])
+  })
+
+  const RIGHT = '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D>'
+  const TURNED = '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="0"/><c:perspective val="30"/></c:view3D>'
+
+  test('so do 3D columns, lines and areas', async () => {
+    const col = (v: number[], h = 288) => ends({ type: 'bar3D', values: [v], view: RIGHT, w: 400, h })
+    expect(await col([98, 99, 100])).toEqual([97, 100, 0.5])
+    expect(await col([500, 530, 560])).toEqual([470, 560, 10])
+    expect(await col([10, 20, 30])).toEqual([0, 30, 5])
+    expect(await col([30, 60, 100], 340)).toEqual([0, 100, 10])
+  })
+
+  test('the steps of a 3D axis have the room it takes in the picture, not the whole height of the plot', async () => {
+    const turned = (type: string, v: number[], h = 288) => ends({ type, values: [v], view: TURNED, format: '0.0000', w: 400, h })
+    expect(await turned('line3D', [10, 20, 30])).toEqual([0, 30, 5])
+    expect(await turned('line3D', [30, 60, 100], 340)).toEqual([0, 100, 20])
+    // (lines are drawn straight in 3D, also where the file says smooth)
+    expect(await ends({ type: 'line3D', values: [[10, 95, 95, 10]], smooth: true, view: TURNED, w: 400, h: 340 })).toEqual([0, 100, 20])
+    expect(await turned('area3D', [500, 530, 560])).toEqual([450, 600, 50])
+    expect(await turned('area3D', [-5, 50, 95])).toEqual([-50, 100, 50])
+  })
+
+  test('3D bars by the length they have along the bottom', async () => {
+    const bars = (w: number) => ends({ type: 'bar3D', across: true, values: [[10, 20, 37.9]], view: RIGHT, w, h: 200, font: 10 })
+    expect(await bars(260)).toEqual([0, 40, 20])
+    expect(await bars(280)).toEqual([0, 40, 10])
+    expect(await bars(520)).toEqual([0, 40, 5])
+  })
+
+  test('surfaces: six steps at most, five in one seen from above', async () => {
+    const values = [[98, 99, 100], [98.5, 99, 99.5]]
+    expect(await ends({ type: 'surface3D', values, view: RIGHT, w: 400 })).toEqual([97, 100, 0.5])
+    expect(await ends({ type: 'surface3D', values: [[0, 50, 100], [20, 70, 30]], view: RIGHT, w: 400 })).toEqual([0, 100, 20])
+    const bands = async (v: number[][]) => {
+      const model = await readChart(parseXml(xml({ type: 'surface', values: v }).replace('<c:dispBlanksAs', '<c:legend><c:legendPos val="r"/></c:legend><c:dispBlanksAs')), { theme: DEFAULT_THEME, date1904: false, read: async () => null })
+      return [...renderChart(model!, 400, 300).matchAll(/>(-?[\d.]+-[\d.]+)</g)].map((m) => m[1])
+    }
+    expect(await bands(values)).toEqual(['97-98', '98-99', '99-100'])
+    expect(await bands([[10, 20, 15], [4, 6, 8]])).toEqual(['0-5', '5-10', '10-15', '15-20'])
+    expect(await bands([[0, 50, 101], [20, 70, 30]])).toEqual(['0-50', '50-100', '100-150'])
+  })
+
+  test('an empty cell of a surface is zero, whatever the chart says', async () => {
+    for (const blanks of ['gap', 'zero'] as const) {
+      expect(await ends({ type: 'surface3D', values: [[490, null, 500], [495, 492, 498]], view: RIGHT, blanks, ...PLAIN })).toEqual([0, 500, 100])
+    }
+  })
+
+  test('a surface keeps the ends the file fixes', async () => {
+    expect(await ends({ type: 'surface3D', values: [[10, 20, 30], [15, 12, 20]], view: RIGHT, scaling: fixed({ min: 5 }), ...PLAIN })).toEqual([5, 30, 5])
+  })
+})
+
 describe('chart axes: what is to be seen', () => {
   test('a smooth line may turn past its points', async () => {
     const v = [10, 95, 95, 10]
