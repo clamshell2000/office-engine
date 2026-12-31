@@ -165,3 +165,10 @@ test('a hidden part of a table is left out, and a form laid in the line stays in
   for (const tag of ['thead', 'tbody', 'tfoot']) expect(JSON.stringify(await blocksOf(table(tag)))).not.toContain('"no"')
   expect(await shown('<div>Send <form style="display:inline"><b>it</b></form> now</div>\n')).toEqual(['Send it now'])
 })
+
+test('an HTML paragraph takes its direction from its block, not an inline run', async () => {
+  const blocks = await blocksOf('<html dir="rtl"><body><p>موعد (42).</p><section dir="ltr"><p>גן 7</p><p dir="ltr" style="direction: RTL; text-align:left">בית</p></section><ul><li>نجمة</li></ul></body></html>')
+  expect(blocks.map((p) => !!p.ps.bidi)).toEqual([true, false, true, true])
+  expect(blocks[2].ps.align).toBe('left')
+  expect((await blocksOf('<p><span dir="rtl">שחר</span></p>'))[0].ps.bidi).toBeUndefined()
+})

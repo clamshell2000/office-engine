@@ -597,6 +597,7 @@ export interface Paragraph {
 
 /** null (alignment, spacing, page break): the paragraph stops setting the property itself, its style decides. */
 export interface ParaDirty {
+  bidi?: boolean
   style?: string
   align?: 'left' | 'center' | 'right' | 'justify' | 'distribute' | null
   list?: 'bullet' | 'number' | 'none'

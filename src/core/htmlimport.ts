@@ -104,6 +104,7 @@ export function importParas(paras: PastedPara[], keep: Keep = {}): ImportPara[] 
       ...(p.start !== undefined ? { start: p.start } : {}),
       ...(p.listId ? { listId: p.listId } : {}),
       // (a file's paragraphs; an item's indent is its list's)
+      ...(p.bidi !== undefined ? { bidi: p.bidi } : {}),
       ...(p.place?.align || p.align ? { align: p.place?.align || p.align } : {}),
       ...(!p.list && indentSteps(p.place) ? { indent: indentSteps(p.place) } : {}),
     }

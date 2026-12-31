@@ -277,3 +277,21 @@ describe('a document of another kind shows what its save writes', () => {
     expect([row(d), row(again)]).toEqual([['right', 'center', 'justify'], ['right', 'center', 'justify']])
   })
 })
+
+test('pasted paragraph direction survives a save, including a change back to left-to-right', async () => {
+  const d = await pasted('<div style="direction:rtl"><p>باب 5.</p><p dir="ltr">קו 3</p><p>דף</p></div><p>סוף</p>')
+  const directions = (doc: D) => doc.blocks.map((b) => !!(b as Paragraph).ps.bidi)
+  expect(directions(d)).toEqual([true, false, true, false])
+  const again = await d.reopen()
+  docs.push(again)
+  expect(directions(again)).toEqual(directions(d))
+  const rtl = await pasted('<p dir="rtl" style="direction:ltr">אב</p>', para('', '<w:bidi/>'))
+  expect(directions(rtl)).toEqual([false])
+  expect(await rtl.xml()).toContain('<w:bidi w:val="0"/>')
+})
+
+test('direction in a pasted table is inherited down to a cell and stops at the table', () => {
+  const [table, after] = htmlToParas('<style>.line { direction: rtl }</style><table><tr class="line"><td>ليل</td><td dir="ltr">טל</td></tr></table><p dir="auto">نور</p>', false, { tables: true, paste: true })
+  expect(table.table![0].map((c) => c.paras[0].bidi)).toEqual([true, false])
+  expect(after.bidi).toBeUndefined()
+})
