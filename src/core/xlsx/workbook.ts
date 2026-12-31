@@ -24,7 +24,7 @@ import { groupsOf, shutRows, type OutlineLine, type SheetOutline } from './outli
 import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { checkboxComplements } from './checkbox'
-import { quoteSheet } from './formula/refs'
+import { quoteSheet, THIS_BOOK } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
@@ -660,6 +660,8 @@ class SheetHandler implements SaxHandler {
     private basePt = 11,
     /** whether a cell's metadata (`cm`) says its array formula is a dynamic one */
     private dynamic: (cm: number) => boolean = () => false,
+    /** the defined names of the workbook, by their names in lower case */
+    private names?: { has(name: string): boolean },
   ) {}
 
   open(name: string, a: Attrs, selfClosing = false): boolean | void {
@@ -1037,7 +1039,7 @@ class SheetHandler implements SaxHandler {
         if (again) this.d.xtra.delete(key)
         if (this.formula) {
           // (another program may have left the prefixes of newer functions out)
-          this.formula = withFunctionPrefixes(this.formula)
+          this.formula = withFunctionPrefixes(this.formula, undefined, this.names)
           this.d.formulas.set(key, this.formula)
           if (!this.d.clock && CLOCK.test(this.formula)) this.d.clock = true
         }
@@ -1425,6 +1427,8 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
+  /** how many workbooks it links to: formulas number them from 1 */
+  links = 0
   /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
   dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
@@ -1444,15 +1448,23 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+      tables: this.tableNames(),
+      links: { has: (n) => n >= 1 && n <= this.links },
       callable: this.callable,
     }
   }
-  /** whether a name belongs to the sheet written before it and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
+  private namedTables?: { of: TableInfo[]; names: Set<string> }
+  /** the names of the tables, in lower case (made once for the tables there are: asked for every formula written) */
+  private tableNames(): ReadonlySet<string> {
+    if (this.namedTables?.of !== this.tables) this.namedTables = { of: this.tables, names: new Set(this.tables.map((t) => t.name.toLowerCase())) }
+    return this.namedTables.names
+  }
+  /** whether a name belongs to the sheet written before it (`[0]`: to the workbook) and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
   readonly callable = (sheet: string, name: string): boolean => {
     const defs = this.names.get(name.toLowerCase())
     if (!defs || functionNames().has(name.toUpperCase())) return false
-    const at = this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
-    return at >= 0 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
+    const at = sheet === THIS_BOOK ? undefined : this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
+    return at !== -1 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
   }
   /** which names are local to sheet `from`; `on`: but those a formula on that sheet finds there, its own or the workbook's */
   localNames(from: number, on?: number): LocalName {
@@ -1542,6 +1554,7 @@ export class XlsxWorkbook {
     wb.macros = !!relOfType(rels, 'vbaProject')
     wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
+    wb.links = kids(kid(root, 'externalReferences'), 'externalReference').length
     wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()
@@ -1931,7 +1944,7 @@ export class XlsxWorkbook {
           }
           await loader(d, rep)
         } else {
-          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm))
+          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm), this.formulaBook().names)
           await parseXmlStream(await this.pkg.stream(info.path, (l, t) => bytes('sheet', l, t)), h, {
             onChunk: () => report(h.headerReady, () => h.newSizes.splice(0)),
           })

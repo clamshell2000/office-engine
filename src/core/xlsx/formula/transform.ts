@@ -1,9 +1,9 @@
 /** Formula text rewriting (fill/copy, row/col insert/delete, sheet rename) and dependency extraction. */
 import { excelArity, MACRO_NAMES } from './excel-names'
-import { bracketed } from './structured'
+import { bracketed, inBrackets, isLoose } from './structured'
 import { tokenize, type Token } from './lexer'
 import { parseFormula, type Ast, type WrittenOut } from './parser'
-import { fmtRef, normalizeRef, quoteSheet, refInBounds, sameSheet, type RefAddr } from './refs'
+import { fmtRef, normalizeRef, quotePrefix, quoteSheet, refInBounds, sameSheet, THIS_BOOK, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type CellRef, type RangeRef } from './types'
 
 /** a formula that is one already: what it calls was asked about when it was entered or read */
@@ -450,7 +450,7 @@ export function columnRenamer(renames: ColumnRename[]): (text: string, here?: st
     if (!tables.size) return text
     let params: Set<string> | undefined
     return rewrite(text, (t) => {
-      if (t.t !== 'name' || t.sheet !== undefined) return undefined
+      if (t.t !== 'name' || (t.sheet !== undefined && t.sheet !== THIS_BOOK)) return undefined
       const open = t.v.indexOf('[')
       const table = open < 0 ? t.v : open > 0 ? t.v.slice(0, open) : here
       const columns = table === undefined ? undefined : tables.get(table.toLowerCase())
@@ -474,7 +474,7 @@ export function columnRenamer(renames: ColumnRename[]): (text: string, here?: st
         if (to === null) gone = true
         return to ?? ''
       }
-      let inner = t.v.slice(open + 1, -1)
+      let inner = inBrackets(t.v).slice(open + 1, -1)
       if (bracketed(inner)) {
         inner = inner.replace(/\[((?:'[\s\S]|[^[\]'])*)\]/g, (all, name: string) => {
           const to = name.trim().startsWith('#') ? undefined : renamed(name)
@@ -496,7 +496,7 @@ export function tableRenamer(names: Map<string, string>): (text: string) => stri
     !names.size
       ? text
       : rewrite(text, (t) => {
-          if (t.t !== 'name' || t.sheet !== undefined) return undefined
+          if (t.t !== 'name' || (t.sheet !== undefined && t.sheet !== THIS_BOOK)) return undefined
           const open = t.v.indexOf('[')
           const to = open === 0 ? undefined : names.get((open < 0 ? t.v : t.v.slice(0, open)).toLowerCase())
           return to === undefined ? undefined : to + (open < 0 ? '' : t.v.slice(open))
@@ -807,14 +807,71 @@ function callsNew(text: string): boolean {
   return false
 }
 
+/** a function a file names where a value goes: `BYROW(B2:C4,_xleta.SUM)` */
+const ETA = /^(?:_xlfn\.|_xlws\.)*_xleta\.(?:_xlfn\.|_xlws\.)*/i
+/** either mark, with its name: the function, or the table */
+const MARKED = /(?<![\p{L}\p{N}_.\\])(?:(?:_xl(?:fn|ws)\.)*_xleta\.(?:_xl(?:fn|ws)\.)*([A-Za-z][A-Za-z\d.]*)|([\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*)\[\s*\])/giu
+/** a sheet that may need quotes and has none (see `quotePrefix`) */
+const BARE_SHEET = /(?<![\p{L}\p{N}_.$'\u00a1-\uffff])(?:R\d*(?:C\d*)?|C\d*|TRUE|FALSE|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+)!/iu
+
 /**
- * The formula as a file holds it: the functions newer than the format given their prefix (one typed has none), the
- * operators and shorthands a file has no word for written out. `table`: the table the formula's cell is in.
- * A sheet holds its formulas so too (`SheetData.formulas`), whether they were typed or read: copies that share a
- * workbook compare them as text. What a person reads is `stripFunctionPrefixes` of it.
+ * What programs write in more than one way, in the one way a sheet holds it. A table named alone and a function named
+ * where a value goes stand here as they are typed: a file says what each is (`Stock[]`, `_xleta.SUM`: see
+ * `formulaForFile`), which is a matter of the tables and names there are when it is written, and formulas must not
+ * read otherwise in a copy that came to the workbook at another time. Only one that a name of the formula itself, or
+ * of the workbook (`names`), would hide keeps its mark.
  */
-export function withFunctionPrefixes(text: string, table?: string): string {
-  text = withParameterPrefixes(withoutAt(withThisRow(text, table)))
+function plainForms(text: string, names: { has(name: string): boolean } | undefined): string {
+  const marked = text.includes('[]') || /_xleta\./i.test(text)
+  if (!marked && !(text.includes('!') && (BARE_SHEET.test(text) || text.includes('[0]!'))) && !(text.includes('[') && isLoose(text))) return text
+  const lead = text.startsWith('=') ? 1 : 0
+  // (the most of them, as Excel writes them: one name after the other, with no text or other name around that may look so)
+  if (marked && !/["'!]|\b(?:LET|LAMBDA)\s*\(/i.test(text) && !(text.includes('[') && isLoose(text))) {
+    return text.replace(MARKED, (all, fn: string | undefined, table: string | undefined) => {
+      const name = (fn ?? table)!
+      return names?.has(name.toLowerCase()) || (fn && !excelArity(fn.toUpperCase())) ? all : name
+    })
+  }
+  let params: Set<string> | undefined
+  const hidden = (name: string) => {
+    if (!params) {
+      try {
+        params = parameters(parseFormula(text, undefined, ANY_NAME))
+      } catch {
+        params = new Set()
+      }
+    }
+    return params.has(name.toLowerCase()) || !!names?.has(name.toLowerCase())
+  }
+  return rewrite(text, (t) => {
+    const src = text.slice(t.s + lead, t.e + lead)
+    const sheet = t.t === 'ref' ? t.ref.sheet : t.t === 'err' || t.t === 'name' ? t.sheet : undefined
+    if (sheet !== undefined) {
+      const quoted = src.startsWith(`${sheet}!`) ? quotePrefix(sheet) : sheet
+      return quoted === sheet ? undefined : quoted + src.slice(sheet.length)
+    }
+    if (t.t !== 'name') return undefined
+    const fn = src.replace(ETA, '')
+    if (fn !== src) return excelArity(fn.toUpperCase()) && !hidden(fn) ? fn : undefined
+    if (/^[^[]+\[\s*\]$/.test(t.v)) {
+      const name = t.v.slice(0, t.v.indexOf('['))
+      return hidden(name) ? (src === t.v ? undefined : t.v) : name
+    }
+    const now = inBrackets(t.v)
+    // (`[0]!Stock[Qty]`: the table is the workbook's without that)
+    return now === src || (now === t.v && !src.startsWith('[0]!')) ? undefined : now
+  })
+}
+
+/**
+ * The formula as a sheet holds it (`SheetData.formulas`), whether it was typed or read: as a file does, with the
+ * functions newer than the format given their prefix (one typed has none), and the operators and shorthands a file has
+ * no word for written out; but for what `plainForms` leaves to the save. Copies that share a workbook compare the
+ * formulas as text. `table`: the table the formula's cell is in; `names`: the defined names. What a person reads is
+ * `stripFunctionPrefixes` of it.
+ */
+export function withFunctionPrefixes(text: string, table?: string, names?: { has(name: string): boolean }): string {
+  text = plainForms(withParameterPrefixes(withoutAt(withThisRow(text, table))), names)
   if (!callsNew(text)) return text
   return rewrite(text, (t) => {
     if (t.t !== 'func') return undefined

@@ -8,6 +8,7 @@ import type { BookOp, CellInput, ClipCell, FmtBlock, Range, SheetOp, SheetProgre
 import { MAX_TEXT_ROWS } from '../core/xlsx/limits'
 import { isRuns } from '../core/xlsx/filtered'
 import { canonCols, rowKey } from '../core/xlsx/layout'
+import { withFunctionPrefixes } from '../core/xlsx/formula'
 import { expandShared } from '../core/xlsx/structure'
 import { MAX_COL, T_EMPTY, T_SST, T_STR, type XlsxWorkbook } from '../core/xlsx/workbook'
 import { crc32 } from '../core/zipwrite'
@@ -716,6 +717,7 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
     return k
   }
   const plain = styleOf(0)
+  const names = wb.formulaBook().names
   h.tag('B')
   h.num(wb.sheets.length)
   if (wb.dayFirst) h.tag('D')
@@ -746,7 +748,8 @@ export async function xlsxDigest(ed: XlsxEditor): Promise<string> {
         h.num(st[1])
         if (f !== undefined) {
           h.tag('=')
-          h.str(f)
+          // (a mark that a name of the workbook made it keep: one held before that name went is the same formula)
+          h.str(/_xleta\.|\[\]/i.test(f) ? withFunctionPrefixes(f, undefined, names) : f)
           h.tag(d.dynamic.has(key) ? 'd' : 's')
         } else if (empty) h.tag('e')
         else {

@@ -134,6 +134,8 @@ export interface PivotLine {
   /** the data field it shows, when the data fields are on its axis */
   data: number
   items: Value[]
+  /** how many of `items` are those of the line before, and are not named again in its cells (none: 0) */
+  repeat?: number
 }
 
 /** a pivot table as the file shows it, for GETPIVOTDATA */
@@ -149,6 +151,8 @@ export interface PivotInfo {
   /** the names of the fields on its rows and columns, outermost first ('' where the data fields stand) */
   rowFields: string[]
   colFields: string[]
+  /** the column of the labels of each field on its rows, from its first: fields in compact form share one */
+  rowCols: number[]
   /** the values it shows: the name shown ("Sum of Sales") and the field summed ("Sales") */
   dataFields: { name: string; field: string }[]
   rows: PivotLine[]

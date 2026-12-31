@@ -13,8 +13,8 @@
 import { colorOf, cssColor, drawingColor, type ColorCtx } from '../color'
 import { dict } from '../dict'
 import type { Theme } from '../theme'
-import { kid, kids, num, textOf, type XEl } from '../xml'
-import { formatValue } from './numfmt'
+import { desc, kid, kids, num, textOf, type XEl } from '../xml'
+import { formatText, formatValue } from './numfmt'
 
 export type ChartType = 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter' | 'bubble' | 'radar' | 'stock' | 'surface'
 export type Grouping = 'clustered' | 'stacked' | 'percentStacked' | 'standard'
@@ -374,6 +374,8 @@ export interface RangeValues {
   hidden: boolean[]
   /** the columns of a reference of one area: the shape of a category range of several levels, and of the values */
   cols?: number
+  /** what the cells say that hold neither a number nor a text (TRUE, #N/A), by index */
+  words?: Record<number, string>
 }
 
 /**
@@ -381,6 +383,25 @@ export interface RangeValues {
  * or a table is read too where the cells it stands for are of several rows and columns (categories of several levels).
  */
 export type RangeReader = (ref: string, levels?: boolean) => Promise<RangeValues | null>
+
+type Cells = Pick<RangeValues, 'values' | 'formats'>
+
+/** a series of a PivotChart, as its PivotTable has it */
+export interface PivotSeries {
+  /** the members of the column fields it is of; none where the table has no such field */
+  name?: string
+  /** then: what stands over its column, which is not the name Excel gives it */
+  field?: string
+  values: Cells
+  /** the names of its points, of the innermost field first (none: a table without fields on its rows); null where a group goes on */
+  levels: Cells[]
+}
+
+/**
+ * Reads the series of a PivotChart whose values the part says are at `ref`: 'total' for a column of totals, which such
+ * a chart does not show, undefined where no PivotTable is there.
+ */
+export type PivotReader = (ref: string) => Promise<PivotSeries | 'total' | undefined>
 
 const GROUPS: Record<string, ChartType> = dict({
   barChart: 'bar', bar3DChart: 'bar', lineChart: 'line', line3DChart: 'line', areaChart: 'area', area3DChart: 'area',
@@ -578,15 +599,22 @@ function ownLine(spPr: XEl | undefined, ctx: ColorCtx, defWidth: number): LineLo
   return { color: l.color, width: l.width ?? defWidth, ...(l.dash ? { dash: l.dash } : {}) }
 }
 
+/** the text the cell at `k` of what was read shows */
+export function cellText(cells: Omit<RangeValues, 'hidden'>, k: number, date1904: boolean): string {
+  const v = cells.values[k]
+  return cells.words?.[k] ?? (typeof v === 'number' ? (Number.isFinite(v) ? formatValue(v, cells.formats[k] || 'General', date1904).text : '') : v ? formatText(v, cells.formats[k]) : '')
+}
+
 /** whether labels of these settings show anything */
 export const anyLabel = (l: DataLabels) => l.value || l.percent || l.category || l.series || !!l.bubbleSize || !!l.range || !!l.rich
 
 /** the newer settings an element keeps in its extensions (`c:extLst`), as `c15:showLeaderLines` */
 const extension = (el: XEl | undefined, name: string) => kids(kid(el, 'extLst'), 'ext').map((e) => kid(e, name)).find(Boolean)
 
-async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources): Promise<DataLabels | undefined> {
-  if (!el || on(kid(el, 'delete'))) return undefined
-  const l = labelOf(el, ctx, undefined)
+async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources, date1904: boolean): Promise<DataLabels | undefined> {
+  if (!el) return undefined
+  // (labels deleted show nothing, but a point's own that stand beside the word)
+  const l = on(kid(el, 'delete')) ? { value: false, percent: false, category: false, series: false } : labelOf(el, ctx, undefined)
   // a point's own label (`c:dLbl`) over the series': shown, hidden, moved or with a text of its own
   const points: Record<number, DataLabels | null> = {}
   for (const d of kids(el, 'dLbl')) {
@@ -599,7 +627,7 @@ async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources): Promi
     const own = labelOf(d, ctx, l)
     const tx = kid(d, 'tx')
     const rich = kid(tx, 'rich')
-    if (rich) own.rich = richRuns(rich, ctx)
+    if (rich) own.rich = await cellFields(richRuns(rich, ctx), d, src, date1904)
     else if (kid(tx, 'strRef')) {
       const text = (await source(tx, src))?.values.filter((x) => x !== null && x !== '').join(' ')
       if (text) own.rich = [[{ text: String(text) }]]
@@ -641,6 +669,25 @@ function labelOf(el: XEl, ctx: ColorCtx, under: DataLabels | undefined): DataLab
     ...(sep ? { sep } : {}),
     ...(text ? { text } : {}),
   }
+}
+
+/**
+ * The runs of a label's own text with each field that shows a cell (`CELLREF`) as the text of that cell, else as the
+ * one saved: a table beside the text says which cell a field is of. The text saved in the field is no more than its kind.
+ */
+async function cellFields(paras: TextRun[][], label: XEl, src: Sources, date1904: boolean): Promise<TextRun[][]> {
+  if (!paras.some((p) => p.some((r) => r.field === 'CELLREF'))) return paras
+  const table = kids(extension(label, 'dlblFieldTable'), 'dlblFTEntry').slice(0, MAX_RUNS)
+  const fields = kids(kid(kid(label, 'tx'), 'rich'), 'p').flatMap((p) => kids(p, 'fld')).filter((f) => f.a.type === 'CELLREF')
+  const shown = await Promise.all(fields.map(async (f) => {
+    const entry = table.find((e) => textOf(kid(e, 'txfldGUID')) === f.a.id)
+    const at = textOf(kid(entry, 'f'))
+    const cells = at ? await src.read(at).catch(() => null) : null
+    if (cells) take(src, cells.values.length)
+    return entry && (cells?.values.length ? cellText(cells, 0, date1904) : textOf(kid(kid(kid(entry, 'dlblFieldTableCache'), 'pt'), 'v')))
+  }))
+  let k = 0
+  return paras.map((p) => p.map((r) => (r.field === 'CELLREF' ? { ...r, text: shown[k++] ?? r.text } : r)))
 }
 
 /** the most paragraphs and runs read of one rich text */
@@ -724,7 +771,7 @@ function sparePoints(m: ChartModel): number {
 function bare(m: ChartModel): ChartModel {
   const groups = m.groups.map((g) => ({
     ...g,
-    series: g.series.map(({ catLevels, labelRange, errors, ...s }) => ({ ...s, ...(errors ? { errors: errors.filter((e) => e.kind !== 'cust') } : {}) })),
+    series: g.series.map(({ catLevels, labelRange, errors, ...s }) => ({ ...s, ...(labelRange ? { labelRange: [] } : {}), ...(errors ? { errors: errors.filter((e) => e.kind !== 'cust') } : {}) })),
   }))
   return { ...m, groups, ...(m.key !== undefined ? { key: `${m.key} bare` } : {}) }
 }
@@ -860,13 +907,18 @@ async function axisTexts(a: ChartAxis, el: XEl, ctx: ColorCtx, src: Sources, siz
   return a
 }
 
-/** a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache */
-async function source(el: XEl | undefined, src: Sources, levels?: boolean): Promise<Read | null> {
+const refOf = (el: XEl | undefined) => kid(el, 'numRef') ?? kid(el, 'strRef') ?? kid(el, 'multiLvlStrRef')
+
+/**
+ * a data source (`c:cat`, `c:val`, `c:xVal`, `c:yVal`, `c:tx`): its reference read from the cells, else its cache;
+ * `saved`: its cache, else the cells
+ */
+async function source(el: XEl | undefined, src: Sources, levels?: boolean, saved?: boolean): Promise<Read | null> {
   if (!el) return null
-  const ref = kid(el, 'numRef') ?? kid(el, 'strRef') ?? kid(el, 'multiLvlStrRef')
+  const ref = refOf(el)
   const lit = kid(el, 'numLit') ?? kid(el, 'strLit')
   const f = textOf(kid(ref, 'f'))
-  if (f) {
+  if (f && !(saved && desc(ref, 'pt'))) {
     const got = await src.read(f, levels).catch(() => null)
     if (got) take(src, got.values.length)
     const multi = ref?.n === 'multiLvlStrRef'
@@ -878,7 +930,7 @@ async function source(el: XEl | undefined, src: Sources, levels?: boolean): Prom
 }
 
 /** the most levels of categories read */
-const MAX_LEVELS = 8
+export const MAX_LEVELS = 8
 
 /** multi-level categories as saved: the first level is the innermost, the labels next to the axis */
 async function multiLevel(cache: XEl | undefined, src: Sources): Promise<Read | null> {
@@ -936,6 +988,8 @@ interface SeriesCtx {
   ctx: ColorCtx
   read: Sources
   plotVisOnly: boolean
+  /** a PivotChart: what its series are in its PivotTable */
+  pivot?: PivotReader
   date1904: boolean
   style: ChartStyle
   /** the series in the chart, for a style's spread of shades */
@@ -951,28 +1005,46 @@ interface SeriesCtx {
   invertLine?: string
 }
 
-async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolean, sc: SeriesCtx): Promise<ChartSeries> {
+/** a series read; undefined for one that is not shown */
+async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolean, sc: SeriesCtx): Promise<ChartSeries | undefined> {
   const { ctx, read, plotVisOnly, date1904, style } = sc
-  const tx = await source(kid(ser, 'tx'), read)
-  const given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
-  const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const scatter = type === 'scatter' || type === 'bubble'
-  let catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter)
-  const valSrc = await source(kid(ser, scatter ? 'yVal' : 'val'), read)
-  if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
+  const vals = kid(ser, scatter ? 'yVal' : 'val')
+  const pivot = await sc.pivot?.(textOf(kid(refOf(vals), 'f')))
+  if (pivot === 'total') return undefined
+  // (a PivotChart whose table is not there shows what was saved with it)
+  const saved = !!sc.pivot
+  const tx = await source(kid(ser, 'tx'), read, false, saved)
+  let given = tx?.values.filter((x) => x !== null && x !== '').join(' ') || textOf(kid(kid(ser, 'tx'), 'v'))
+  let catSrc: Read | null
+  let valSrc: Read | null
+  if (pivot) {
+    const { values, levels } = pivot
+    take(read, values.values.length * (1 + levels.length))
+    // (what is of no field Excel calls "Total", in the language it runs in: as it was saved)
+    given = pivot.name ?? (given && given !== pivot.field ? given : 'Total')
+    valSrc = { values: values.values, format: formatOf(values.formats) }
+    const [inner, ...outer] = levels
+    catSrc = !inner ? { values: values.values.map(() => textOf(desc(kid(ser, 'cat'), 'v')) || 'Total') } : { values: inner.values, format: formatOf(inner.formats), outer: outer.map((l) => l.values), outerFormats: outer.map((l) => formatOf(l.formats)) }
+  } else {
+    catSrc = await source(kid(ser, scatter ? 'xVal' : 'cat'), read, !scatter, saved)
+    valSrc = await source(vals, read, false, saved)
+    if (catSrc && !scatter) catSrc = levelsOf(catSrc, valSrc)
+  }
+  const name = given || `Series${num(val(kid(ser, 'idx')), i)! + 1}`
   const sizeSrc = type === 'bubble' ? await source(kid(ser, 'bubbleSize'), read) : null
   let values = (valSrc?.values ?? []).map(toNum)
   let sizes = sizeSrc ? sizeSrc.values.map(toNum) : undefined
   // categories that are numbers or dates are shown in their format, text as it is
-  const catText = (v: number | string | null, format = catSrc?.format) => {
+  const catText = (v: number | string | null, format: string | undefined) => {
     if (v === null) return ''
     const n = typeof v === 'number' ? v : format ? toNum(v) : null
     // (a number that is none, 1e999 read from a cell, has no format to be shown in)
     return n === null || !Number.isFinite(n) ? String(v) : formatValue(n, format || 'General', date1904).text
   }
-  let cats = (catSrc?.values ?? []).map((v) => catText(v))
+  let cats = (catSrc?.values ?? []).map((v) => catText(v, catSrc?.format))
   let catValues = !scatter && catSrc ? catSrc.values.map(toNum) : undefined
-  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats?.[i])))
+  let catLevels = scatter ? undefined : catSrc?.outer?.map((l, i) => cats.map((_, k) => catText(l[k] ?? null, catSrc!.outerFormats ? catSrc!.outerFormats[i] : catSrc!.format)))
   // a scatter series without X values, or with X values that are text, is numbered 1, 2, 3, ... (left undefined), as
   // Excel does; with numbers, a missing one leaves a gap
   const textX = !!catSrc?.values.some((v) => v !== null && v !== '' && toNum(v) === null)
@@ -1070,8 +1142,10 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     const k = idx < 0 ? undefined : shownAt ? shownAt(idx) : idx
     if (k !== undefined && k < values.length) points[k] = { ...points[k], second: true }
   }
-  const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read), shownAt)
-  const labelRange = await spare(read, (from) => rangeTexts(ser, from, shownAt && hidden))
+  const labels = shownLabels(await labelsOf(kid(ser, 'dLbls'), ctx, read, date1904), shownAt)
+  const ranged = extension(ser, 'datalabelsRange')
+  // (texts there is no room for are none: a field of the label's text would say its kind)
+  const labelRange = ranged && ((await spare(read, (from) => rangeTexts(ranged, from, plotVisOnly, date1904))) ?? [])
   const trends = trendsOf(ser, ctx, style.text, line?.color ?? fill ?? color)
   const errors = await errorsOf(ser, type, ctx, style.text, read, shownAt && hidden)
   const explosion = num(val(kid(ser, 'explosion')))
@@ -1104,15 +1178,17 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   }
 }
 
-/** the texts of a series' points from the range of cells its labels name, the hidden rows' left out */
-async function rangeTexts(ser: XEl, src: Sources, hidden: boolean[] | undefined): Promise<string[] | undefined> {
-  const el = extension(ser, 'datalabelsRange')
-  if (!el) return undefined
+/**
+ * The texts of a series' points from the range of cells its labels name (`el`), as the cells show them. The points
+ * shown take them in turn: the hidden cells of the range are left out where the chart shows visible cells only, not
+ * those beside hidden points.
+ */
+async function rangeTexts(el: XEl, src: Sources, plotVisOnly: boolean, date1904: boolean): Promise<string[] | undefined> {
   const f = textOf(kid(el, 'f'))
   const got = f ? await src.read(f).catch(() => null) : null
-  if (got) take(src, got.values.length)
-  const values = got?.values ?? cacheOf(kid(el, 'dlblRangeCache'), src)?.values
-  return values?.filter((_, k) => !hidden?.[k]).map((v) => String(v ?? ''))
+  if (!got) return cacheOf(kid(el, 'dlblRangeCache'), src)?.values.map((v) => v ?? '')
+  take(src, got.values.length)
+  return got.values.map((_, k) => cellText(got, k, date1904)).filter((_, k) => !(plotVisOnly && got.hidden[k]))
 }
 
 /** the most trend lines read of one series */
@@ -1269,7 +1345,7 @@ export interface ChartOptions {
  * The chart in `root` (a chart part's `c:chartSpace`), or null where it has no kind this reads (it stays a placeholder).
  * `read` gives a series reference's cells; `theme` resolves its colors; `budget` is shared by the charts read together.
  */
-export async function readChart(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; read: RangeReader }): Promise<ChartModel | null> {
+export async function readChart(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; read: RangeReader; pivot?: PivotReader }): Promise<ChartModel | null> {
   const src: Sources = { read: opts.read, left: MAX_CHART_POINTS, spare: MAX_CHART_POINTS, shared: opts.budget, taken: 0, takenSpare: 0 }
   try {
     const model = await readModel(root, opts, src)
@@ -1288,7 +1364,7 @@ export async function readChart(root: XEl | undefined, opts: ChartOptions & { da
  */
 export const variesColors = (type: ChartType | 'ofPie', count: number): boolean => type === 'pie' || type === 'doughnut' || type === 'ofPie' || (count === 1 && (type === 'bar' || type === 'bubble'))
 
-async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean }, src: Sources): Promise<ChartModel | null> {
+async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904: boolean; pivot?: PivotReader }, src: Sources): Promise<ChartModel | null> {
   const chart = kid(root, 'chart')
   const plot = kid(chart, 'plotArea')
   if (!chart || !plot) return null
@@ -1300,7 +1376,9 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   const fontSize = base?.size || 10
   const textColor = base?.color ?? style.text
   // (Excel writes it; a file that leaves it out shows its hidden rows and columns too)
-  const plotVisOnly = on(kid(chart, 'plotVisOnly'))
+  const pivot = kid(root, 'pivotSource') && (opts.pivot ?? (async () => undefined))
+  // (a PivotChart shows its table wherever it is hidden)
+  const plotVisOnly = !pivot && on(kid(chart, 'plotVisOnly'))
   const groups: ChartGroup[] = []
   let seriesIndex = 0
   // a series' place in the file → its place in plot order: legend entries deleted are named by the former
@@ -1320,21 +1398,24 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
     const sers = kids(g, 'ser').map((ser, at) => ({ ser, at, order: num(val(kid(ser, 'order')), at)! })).sort((a, b) => a.order - b.order || a.at - b.at)
+    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src, opts.date1904)
     for (const { ser, at } of sers) {
+      const s = await seriesOf(ser, inFile + at, type, varyColors, sc)
+      if (!s) continue
+      // (a series with an element of its own for its labels never takes those of its group, whatever that says)
+      if (!kid(ser, 'dLbls')) s.labels = groupLabels
       places[at] = seriesIndex
-      series.push(await seriesOf(ser, inFile + at, type, varyColors, sc))
+      series.push(s)
       seriesIndex++
     }
     places.forEach((to, at) => listedAt.set(inFile + at, to))
     // a group with no series draws nothing (and has no values to scale)
     if (!series.length) continue
-    const groupLabels = await labelsOf(kid(g, 'dLbls'), ctx, src)
-    if (groupLabels) for (const s of series) s.labels ??= groupLabels
     groups.push({
       type,
       dir: val(kid(g, 'barDir')) === 'bar' ? 'bar' : 'col',

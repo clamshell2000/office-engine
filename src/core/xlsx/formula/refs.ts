@@ -38,14 +38,38 @@ export function sameSheet(a: string | undefined, b: string | undefined): boolean
   return a.toLowerCase() === b.toLowerCase()
 }
 
+const CELL = /^[A-Za-z]{1,3}\d+$/
+
 /** Sheet name as it must appear before '!' (quoted when needed). */
 export function quoteSheet(name: string): string {
   const plain =
     /^[\p{L}_][\p{L}\p{N}\p{M}_.]*$/u.test(name) &&
-    !/^[A-Za-z]{1,3}\d+$/.test(name) &&
+    !CELL.test(name) &&
     !/^(R\d*C?\d*|C\d*)$/i.test(name) &&
     !/^(TRUE|FALSE)$/i.test(name)
   return plain ? name : `'${name.replace(/'/g, "''")}'`
+}
+
+/** the sheet before `!` that says the workbook itself: `[0]!Costs` is the workbook's name, not one of a sheet */
+export const THIS_BOOK = '[0]'
+
+/** whether what is before `!` is another workbook, or a sheet of one: what has a name here is not what it names */
+export const ofAnotherBook = (sheet: string | undefined): boolean => !!sheet?.startsWith('[') && sheet !== THIS_BOOK
+
+/** whether a name reads as a row and a column by their numbers (`R2C1`, `RC`, `C`): no name in Excel */
+export function isR1C1(name: string): boolean {
+  const m = /^(?:R(\d*)(?:C(\d*))?|C(\d*)(?:R(\d*))?)$/i.exec(name)
+  const within = (n: string | undefined, max: number) => !n || (Number(n) >= 1 && Number(n) <= max)
+  return !!m && within(m[1], MAX_ROW + 1) && within(m[2], MAX_COL + 1) && within(m[3], MAX_COL + 1) && within(m[4], MAX_ROW + 1)
+}
+
+/**
+ * A sheet before `!` as it was written without quotes (`Q1:Q4`, `[1]TRUE`), in quotes where Excel does not read it so.
+ * (`Q1!B4` it does: alone, a name like a cell stays as it is written.)
+ */
+export function quotePrefix(text: string): string {
+  const names = text.replace(/^\[\d+\]/, '').split(':')
+  return names.every((n) => !n || quoteSheet(n) === n || (names.length === 1 && CELL.test(n) && !isR1C1(n))) ? text : `'${text}'`
 }
 
 const cellText = (r: number, c: number, ar: boolean, ac: boolean) =>

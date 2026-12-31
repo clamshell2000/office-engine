@@ -25,7 +25,6 @@ import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
 import { columnRenamer, dropSheetInFormula, moveRefsInFormula, refsIn, renameSheetInFormula, shiftFormula, shiftName, stretched, translateFormula, type ColumnRename, type MoveOp } from './formula'
-import { quoteSheet } from './formula/refs'
 import { runsOf } from './filtered'
 import type { Range } from './types'
 import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
@@ -1469,6 +1468,17 @@ const chartFormulas = (xml: string, fn: (f: string) => string) =>
     return g === f ? all : open + escText(g) + close
   })
 
+/**
+ * A pivot chart whose PivotTable is on the sheet `from`, now on `to`. Excel finds the table by this name alone, written
+ * without the quotes a formula has (`[Book1.xlsx]My sheet!PivotTable1`); a chart whose table it does not find stays as
+ * it was saved.
+ */
+const pivotSource = (xml: string, from: string, to: string) =>
+  !xml.includes('pivotSource') ? xml : xml.replace(/(<(?:[\w.-]+:)?pivotSource\b[^>]*>\s*<(?:[\w.-]+:)?name>\s*(?:\[[^\]<]*\])?)([^<]*)(![^!<]*<)/, (all, open: string, name: string, table: string) =>
+    // (with the quotes, as it was once written here)
+    [textContent(name), textContent(name).replace(/^'|'$/g, '').replace(/''/g, "'")].some((n) => sameName(n, from)) ? open + escText(to) + table : all,
+  )
+
 const isChart = (path: string) => /^xl\/charts\/[^/]+\.xml$/i.test(path)
 const isPivotCache = (path: string) => /^xl\/pivotCache\/pivotCacheDefinition[^/]*\.xml$/i.test(path)
 const isCtrlProp = (path: string) => /^xl\/ctrlProps\/[^/]+\.xml$/i.test(path)
@@ -1549,11 +1559,7 @@ export async function rewriteDrawn(pkg: OpcPackage, parts: { path: string; type:
     const next = formula(named)
     return next === named ? f : next
   }
-  const pivot = (xml: string) =>
-    xml.replace(/(<(?:[\w.-]+:)?pivotSource>\s*<(?:[\w.-]+:)?name>(?:\[\d+\])?)([^<]*)!/, (all, open: string, name: string) =>
-      textContent(name).replace(/^'|'$/g, '').replace(/''/g, "'").toLowerCase() === sheet.from.toLowerCase() ? `${open}${escText(quoteSheet(sheet.to))}!` : all,
-    )
-  await editParts(pkg, of((t) => t === 'chart' || t === 'chartEx'), (xml) => pivot(chartFormulas(xml, cells)))
+  await editParts(pkg, of((t) => t === 'chart' || t === 'chartEx'), (xml) => pivotSource(chartFormulas(xml, cells), sheet.from, sheet.to))
   await editParts(pkg, of((t) => t === 'drawing' || t === 'chartUserShapes'), links(formula))
 }
 
@@ -1651,7 +1657,10 @@ export async function followParts(pkg: OpcPackage, t: Transform, own: { path: st
   const rw = rewriteFor(t)
   const formula = (f: string) => rw.formula(f, '')
   if (mainPath) parts.push(...(await editParts(pkg, [mainPath], (xml) => definedNames(xml, rw.name))))
-  parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => chartFormulas(xml, formula))))
+  parts.push(...(await editParts(pkg, pkg.paths().filter(isChart), (xml) => {
+    const next = chartFormulas(xml, formula)
+    return t.kind === 'rename' ? pivotSource(next, t.from, t.to) : next
+  })))
   const everywhere = t.kind === 'rename' || t.kind === 'drop'
   const ownPaths = new Set(own.map((s) => s.path))
   const bookRels = await Promise.all(book.map(async (s) => ({ path: s.path, name: s.name, rels: [...((await pkg.rels(s.path).catch(() => undefined))?.values() ?? [])] })))
