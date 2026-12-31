@@ -342,6 +342,20 @@ test('Align lines several shapes up with one another and one with the slide; Dis
   expect(v.errors).toEqual([])
 })
 
+test('Distribute with a long shape over small ones: the outermost by their centers stay (#1742)', async () => {
+  const v = await open(box(2, 60, 60, 800) + box(3, 100, 300) + box(4, 300, 300) + box(5, 700, 300))
+  await v.page.locator('.de-slide-frame[data-slide="1"] [data-top="3"]').waitFor()
+  await click(v, 170, 350)
+  await v.page.keyboard.press('ControlOrMeta+a')
+  await v.page.locator('button[title="Align"]').first().click()
+  await v.page.getByRole('option', { name: 'Distribute horizontally' }).click()
+  // (800 and 3 times 150 in the 750 from 100 to 850: each overlaps the next by 500 / 3)
+  expect(whole(await saved(v)).map((x) => x[1])).toEqual([67, 100, 83, 700])
+  await v.page.keyboard.press('ControlOrMeta+z')
+  expect(whole(await saved(v)).map((x) => x[1])).toEqual([60, 100, 300, 700])
+  expect(v.errors).toEqual([])
+})
+
 const onSlide = async (v: Viewer, n: number) => {
   await v.page.locator('.de-thumb').nth(n - 1).click()
   await v.page.waitForFunction((n) => document.querySelector('.de-thumb[aria-current="true"] .de-thumb-n')?.textContent === String(n), n)
