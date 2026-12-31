@@ -1,0 +1,379 @@
+/**
+ * Floats of a page over one another in the order the file says, and boxes as high as their text: on screen as in the
+ * PDF of the same file, and in the web page.
+ */
+import { describe, expect, test } from 'bun:test'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import type { DrawItem } from '../src/core/draw/types'
+import { FontBook } from '../src/core/font'
+import { FIT_LEAST } from '../src/core/ooxml'
+import { OpcPackage } from '../src/core/opc'
+import { BlobSource } from '../src/core/source'
+import { ZipArchive } from '../src/core/zip'
+import { bareDocx, para, wordPart, type DocxParts } from '../test/docx-builder'
+import { floatBox, floatShape, type Anchor } from '../test/floats-fixtures'
+import { buildFont } from '../test/font-tables'
+import { useBrowser, viewer, type Viewer } from './harness'
+
+useBrowser({ args: ['--font-render-hinting=none'] })
+
+const CODES = Array.from({ length: 95 }, (_, i) => 0x20 + i)
+const FONT = buildFont({ family: 'Line Test', advances: [500, ...CODES.map((c) => (c === 32 ? 250 : 380 + ((c * 67) % 290)))], chars: CODES.map((c, i) => [c, i + 1]), hhea: [930, -240, 90], win: [930, 240], typo: [930, -240, 90] })
+const PX = 96 / 2.54
+const A4 = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/>'
+const p = (run: string) => `<w:p>${run}</w:p>`
+const run = (text: string) => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`
+
+async function open(body: string, parts: DocxParts = {}, params: Record<string, string | number | boolean> = {}) {
+  const blob = await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Line Test" w:hAnsi="Line Test" w:cs="Line Test"/><w:sz w:val="22"/>', sectPr: A4, ...parts })
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(blob)))
+  const pages = await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Line Test', src: FONT }]), part: async (n) => (pkg.has(n) ? new Uint8Array(await (await pkg.blob(n)).arrayBuffer()) : null) })
+  const bytes = Buffer.from(await blob.arrayBuffer())
+  const v = await viewer(
+    { src: 'gen/cover.docx', editable: true, fonts: JSON.stringify([{ family: 'Line Test', src: 'gen/line.ttf' }]), ...params },
+    { viewport: { width: 1500, height: 1500 }, setup: (v) => v.ctx.route('**/gen/**', (route) => route.fulfill({ body: route.request().url().endsWith('.ttf') ? Buffer.from(FONT) : bytes, contentType: 'application/octet-stream' })) },
+  )
+  await v.page.waitForFunction((n) => document.querySelectorAll('.de-pages .de-page-inner').length >= n, pages.length)
+  await v.page.waitForTimeout(400)
+  return { v, pages }
+}
+
+/** the color at points (px of the page) of what is on screen: a picture of it, not what the styles say */
+async function colors(v: Viewer, points: [number, number][]): Promise<string[]> {
+  const png = await v.page.locator('.de-pages .de-page').first().screenshot()
+  return v.page.evaluate(
+    async ([src, points, paper]) => {
+      const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${src}`)).blob())
+      const c = document.createElement('canvas')
+      c.width = img.width
+      c.height = img.height
+      const g = c.getContext('2d')!
+      g.drawImage(img, 0, 0)
+      const k = img.width / paper
+      return points.map(([x, y]) => [...g.getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data.slice(0, 3)].join())
+    },
+    [png.toString('base64'), points, 21 * PX] as const,
+  )
+}
+
+/** where a point (cm) of the first page is on screen, as wide as that shows it */
+async function onScreen(v: Viewer, x: number, y: number): Promise<[number, number]> {
+  const page = (await v.page.locator('.de-pages .de-page').first().boundingBox())!
+  return [page.x + (x / 21) * page.width, page.y + (y / 21) * page.width]
+}
+
+/** what covers a point of a page of the PDF, of the rectangles it is filled with: the last one drawn */
+function covering(items: DrawItem[], [x, y]: [number, number]): string {
+  let on = ''
+  const walk = (list: DrawItem[], dx: number, dy: number) => {
+    for (const i of list) {
+      if (i.t === 'group') walk(i.items, dx + (i.transform?.[4] ?? 0), dy + (i.transform?.[5] ?? 0))
+      else if (i.t === 'path' && i.fill?.t === 'color') {
+        const [xs, ys] = [i.d.flatMap((s) => ('x' in s ? [s.x + dx] : [])), i.d.flatMap((s) => ('y' in s ? [s.y + dy] : []))]
+        const { r, g, b } = i.fill.color
+        if (x > Math.min(...xs) && x < Math.max(...xs) && y > Math.min(...ys) && y < Math.max(...ys)) on = [r, g, b].join()
+      }
+    }
+  }
+  walk(items, 0, 0)
+  return on
+}
+
+const RED = '224,102,102'
+const BLUE = '109,158,235'
+const hex = (c: string) => c.split(',').map((n) => Number(n).toString(16).padStart(2, '0')).join('')
+
+describe('floats over one another', () => {
+  /** the two of case `i`, of which `a` is first in the file; where they overlap */
+  const place = (i: number) => [1.5 + (i % 4) * 4.6, 3 + Math.floor(i / 4) * 4] as const
+  const shape = (i: number, color: string, off: number, a: Partial<Anchor>) => floatShape({ w: 2.4, h: 1.8, hRel: 'page', x: place(i)[0] + off, vRel: 'page', y: place(i)[1] + off, ...a }, 'rect', hex(color))
+  const point = (i: number): [number, number] => [(place(i)[0] + 1.7) * PX, (place(i)[1] + 1.4) * PX]
+  const square = '<wp:wrapSquare wrapText="bothSides"/>'
+
+  test('as the file says, on screen, in the PDF, zoomed and in the web page', async () => {
+    const cases: [Partial<Anchor>, Partial<Anchor>, string][] = [
+      [{ z: 300 }, { z: 100 }, RED],
+      [{ z: 100 }, { z: 300 }, BLUE],
+      [{ z: 100 }, { z: 100 }, BLUE],
+      [{ z: 300, behind: true }, { z: 100, behind: true }, RED],
+      [{ z: 900, behind: true }, { z: 1 }, BLUE],
+      [{ z: 300, wrap: square }, { z: 100 }, RED],
+      [{ z: 251660288 }, { z: 251659264 }, RED],
+      [{ z: 4e9 }, { z: 3e9 }, BLUE],
+    ]
+    const first = cases.map(([a], i) => shape(i, RED, 0, a)).join('')
+    const second = cases.map(([, b], i) => shape(i, BLUE, 1, b)).join('')
+    const points = cases.map((_, i) => point(i))
+    const want = cases.map((c) => c[2])
+    const errors: string[] = []
+    for (const zoom of [1, 1.5]) {
+      // (the second of each in a paragraph of its own)
+      const { v, pages } = await open(p(first + run('one')) + p(run('two') + second), {}, { zoom })
+      expect(points.map((at) => covering(pages[0].items, at))).toEqual(want)
+      expect(await colors(v, points)).toEqual(want)
+      errors.push(...v.errors)
+    }
+    // two that stand by their paragraph in a web page, too
+    const { v: w } = await open(p(floatShape({ w: 3, h: 2, z: 300 }, 'rect', hex(RED)) + floatShape({ w: 3, h: 2, x: 1, y: 0.5, z: 100 }, 'rect', hex(BLUE)) + run('text')) + para('end'))
+    const { text } = await w.downloadAs('Web page')
+    const web = await w.ctx.newPage()
+    await web.setContent(text)
+    const over = await web.evaluate(() => {
+      const [a, b] = [...document.querySelectorAll<HTMLElement>('.de-flow-float')]
+      return Number(getComputedStyle(a).zIndex) > Number(getComputedStyle(b).zIndex)
+    })
+    expect(over).toBe(true)
+    expect([...errors, ...w.errors]).toEqual([])
+  })
+
+  test('those of a header and a footer are under the body', async () => {
+    const parts: DocxParts = {
+      files: {
+        'word/header1.xml': wordPart('hdr', p(shape(0, RED, 0, { z: 300 }) + shape(1, RED, 0, { z: 100 }) + shape(2, RED, 0, { z: 900 }) + shape(3, RED, 0, { z: 900, wrap: square }))),
+        'word/footer1.xml': wordPart('ftr', p(shape(0, BLUE, 1, { z: 100 }) + shape(1, BLUE, 1, { z: 300 }))),
+      },
+      rels: ['header', 'footer'].map((k) => `<Relationship Id="r${k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${k}" Target="${k}1.xml"/>`).join(''),
+      types: ['header', 'footer'].map((k) => `<Override PartName="/word/${k}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join(''),
+      sectPr: `<w:headerReference w:type="default" r:id="rheader"/><w:footerReference w:type="default" r:id="rfooter"/>${A4}`,
+    }
+    const { v, pages } = await open(p(shape(2, BLUE, 1, { z: 1, behind: true }) + shape(3, BLUE, 1, { z: 1, behind: true }) + run('text')), parts)
+    const points = [0, 1, 2, 3].map(point)
+    const want = [RED, BLUE, BLUE, BLUE]
+    expect(points.map((at) => covering(pages[0].items, at))).toEqual(want)
+    // (on screen the footer is over the header where one of each meet, as in the first)
+    expect(await colors(v, points.slice(1))).toEqual(want.slice(1))
+    expect(v.errors).toEqual([])
+  })
+
+  const SHADE = '204,255,204'
+  const shaded = (inner: string, extra = '') => `<w:p><w:pPr>${extra}<w:shd w:val="clear" w:color="auto" w:fill="${hex(SHADE)}"/></w:pPr>${inner}</w:p>`
+
+  test('the shading of a header: over what is behind its text, under its other floats and all of the body', async () => {
+    // (each stands 0.1 cm down a line of its own, far enough right of the words)
+    const by = (x: number, color: string, a: Partial<Anchor>) => floatShape({ w: 2, h: 1, hRel: 'page', x, y: 0.1, ...a }, 'rect', hex(color))
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': wordPart('hdr', shaded(by(6, RED, { z: 5, wrap: square }) + by(9, RED, { z: 5 }) + by(12, RED, { z: 900, behind: true }) + '<w:r><w:rPr><w:sz w:val="72"/></w:rPr><w:t>i</w:t></w:r>')) },
+      rels: '<Relationship Id="rheader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>',
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
+      sectPr: `<w:headerReference w:type="default" r:id="rheader"/>${A4}`,
+    }
+    const { v, pages } = await open(p(floatShape({ w: 2, h: 1, hRel: 'page', x: 15, vRel: 'page', y: 1.1, z: 1, behind: true }, 'rect', hex(BLUE)) + run('text')), parts)
+    const points = [7, 10, 13, 16].map((x): [number, number] => [x * PX, 1.5 * PX])
+    const want = [RED, RED, SHADE, BLUE]
+    expect(points.map((at) => covering(pages[0].items, at))).toEqual(want)
+    expect(await colors(v, points)).toEqual(want)
+    // the header is still what a double click there is for
+    await v.page.mouse.dblclick(...(await onScreen(v, 7, 1.5)))
+    await v.page.locator('.de-hfd').waitFor()
+    expect(v.errors).toEqual([])
+  })
+
+  test('a picture behind the whole page, in a header or in a footer, is under the text of both and under the body', async () => {
+    const page = floatShape({ w: 21, h: 29.7, hRel: 'page', x: 0, vRel: 'page', y: 0, z: 9, behind: true }, 'rect', hex(BLUE))
+    const logo = floatShape({ w: 2, h: 1, hRel: 'page', x: 1, vRel: 'page', y: 12, z: 5, behind: true }, 'rect', hex(RED))
+    // Of the body, all with lower numbers: a picture behind its text, and a shape over the text that covers half of one
+    // of the header or footer. Another one of that reaches from the first line of the body to below it.
+    const [PIC, OVER] = ['147,196,125', '255,217,102']
+    const at = (x: number, y: number, w: number, h: number) => ({ w, h, hRel: 'page', x, vRel: 'page', y }) as const
+    const body = floatShape({ ...at(14, 17, 2, 1), z: 3, behind: true }, 'rect', hex(PIC)) + floatShape({ ...at(4, 20, 3, 1), z: 4 }, 'rect', hex(OVER))
+    const over = floatShape({ ...at(2, 20, 3, 1), z: 900 }, 'rect', hex(RED)) + floatShape({ ...at(16, 2, 2, 1.5), z: 901 }, 'rect', hex(RED))
+    // (the other of the two with nothing behind its text, and with something)
+    for (const [one, other] of [['header', ''], ['footer', ''], ['header', p(logo)], ['footer', p(logo)]]) {
+      const parts: DocxParts = {
+        files: Object.fromEntries(['header', 'footer'].map((k) => [`word/${k}1.xml`, wordPart(k === 'header' ? 'hdr' : 'ftr', (one === k ? p(page + over) : other) + shaded(run(k)))])),
+        rels: ['header', 'footer'].map((k) => `<Relationship Id="r${k}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${k}" Target="${k}1.xml"/>`).join(''),
+        types: ['header', 'footer'].map((k) => `<Override PartName="/word/${k}1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join(''),
+        sectPr: `<w:headerReference w:type="default" r:id="rheader"/><w:footerReference w:type="default" r:id="rfooter"/>${A4}`,
+      }
+      const { v, pages } = await open(p(body) + shaded(run('text')), parts)
+      // (the last line of the header, of the body and of the footer; and between them)
+      const lines = await v.page.evaluate(() => {
+        const page = document.querySelector('.de-page')!.getBoundingClientRect()
+        return ['.de-hf:not(:last-child)', '.de-page-body', '.de-hf:last-child'].map((part) => {
+          const r = [...document.querySelectorAll(`${part} .de-p`)].at(-1)!.getBoundingClientRect()
+          return ((r.top + r.height / 2 - page.top) / page.width) * 21
+        })
+      })
+      const spots = [...lines.map((y) => [15, y]), [17, lines[1]], [17, 2.2], [15, 15], [15, 17.5], [3, 20.5], [4.5, 20.5]]
+      const points = spots.map(([x, y]): [number, number] => [x * PX, y * PX])
+      const want = [SHADE, SHADE, SHADE, SHADE, RED, BLUE, PIC, RED, OVER]
+      expect(points.map((at) => covering(pages[0].items, at))).toEqual(want)
+      expect(await colors(v, points)).toEqual(want)
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('one in a floating table is in the same order as those of the page', async () => {
+    const cell = '<w:shd w:val="clear" w:color="auto" w:fill="FFE599"/>'
+    const CELL = '255,229,153'
+    const table = (x: number, y: number, inner: string) =>
+      `<w:tbl><w:tblPr><w:tblpPr w:leftFromText="0" w:rightFromText="0" w:vertAnchor="page" w:horzAnchor="page" w:tblpX="${Math.round(x * 567)}" w:tblpY="${Math.round(y * 567)}"/><w:tblW w:w="2268" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="2268"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="1701" w:hRule="exact"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2268" w:type="dxa"/>${cell}</w:tcPr>${p(inner + run('c'))}</w:tc></w:tr></w:tbl>`
+    // (in a cell 4 x 3 cm large, 1 cm in; the one of the page covers the right half of it)
+    const inCell = (z: number, behind = false) => floatShape({ w: 2, h: 1, x: 1, y: 1, z, behind }, 'rect', hex(BLUE))
+    const onPage = (x: number, y: number, z: number) => floatShape({ w: 2, h: 1, hRel: 'page', x: x + 2, vRel: 'page', y: y + 1.2, z }, 'rect', hex(RED))
+    const spots: [number, number][] = [[3, 4], [10, 4], [3, 9], [3, 14]]
+    const body =
+      p(run('first ') + onPage(...spots[0], 5) + onPage(...spots[1], 1000)) +
+      table(...spots[0], inCell(1000)) + p(run('a')) + table(...spots[1], inCell(5)) + p(run('b')) + table(...spots[2], inCell(5, true)) + p(run('c')) +
+      table(...spots[3], inCell(5))
+    const rest = Array.from({ length: 30 }, () => run('beside the table'))
+    const inside = ([x, y]: [number, number], dx: number, dy: number): [number, number] => [(x + dx) * PX, (y + dy) * PX]
+    const points = [inside(spots[0], 2.5, 1.6), inside(spots[1], 2.5, 1.6), inside(spots[2], 1.5, 1.5), inside(spots[3], 0.5, 2.6), inside(spots[3], 3.5, 0.6), inside(spots[3], 1.5, 1.5)]
+    const want = [BLUE, RED, CELL, CELL, CELL, BLUE]
+    const { v, pages } = await open(body + rest.map(p).join(''))
+    expect(points.map((at) => covering(pages[0].items, at))).toEqual(want)
+    expect(await colors(v, points)).toEqual(want)
+    // nor does the shading of what stands beside them cover them
+    const { v: w } = await open(body + rest.map((r) => shaded(r)).join(''))
+    expect(await colors(w, points)).toEqual(want)
+    expect([...v.errors, ...w.errors]).toEqual([])
+  })
+
+  test('the footnotes: over what is behind the text, under what is in front of it; a press beside them is for the text', async () => {
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const parts: DocxParts = {
+      files: {
+        'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${shaded(run('a note ').repeat(3))}</w:footnote>`),
+        'word/footer1.xml': wordPart('ftr', para('footer words')),
+      },
+      rels: `<Relationship Id="rFn" Type="${R}/footnotes" Target="footnotes.xml"/><Relationship Id="rfooter" Type="${R}/footer" Target="footer1.xml"/>`,
+      types: ['footnotes', 'footer'].map((k, i) => `<Override PartName="/word/${k}${i || ''}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${k}+xml"/>`).join(''),
+      sectPr: `<w:footerReference w:type="default" r:id="rfooter"/>${A4}`,
+    }
+    // (the note is the last line above the margin of 2 cm; each stands across it)
+    const across = (color: string, x: number, behind: boolean) => floatShape({ w: 3, h: 2, hRel: 'page', x, vRel: 'page', y: 26.5, z: 5, behind }, 'rect', hex(color))
+    const text = `${run('text with a note')}<w:r><w:footnoteReference w:id="1"/></w:r>`
+    const points: [number, number][] = [10, 15].map((x) => [x * PX, 27.45 * PX])
+    for (const [floats, want] of [[across(BLUE, 9, true), [SHADE, SHADE]], [across(RED, 14, false), [SHADE, RED]], [across(BLUE, 9, true) + across(RED, 14, false), [SHADE, RED]]] as const) {
+      const { v, pages } = await open(p(floats + text) + para('last line'), parts)
+      expect(points.map((at) => covering(pages[0].items, at))).toEqual([...want])
+      expect(await colors(v, points)).toEqual([...want])
+      await v.edit()
+      const box = (await v.page.locator('.de-page-notes').first().boundingBox())!
+      const [left] = await onScreen(v, 0.6, 0)
+      const [right] = await onScreen(v, 20.5, 0)
+      for (const [x, word] of [[left, 'ab'], [right, 'cd']] as const) {
+        await v.page.locator('.de-page-body [data-pa="0"]').click({ position: { x: 5, y: 5 } })
+        await v.page.waitForTimeout(500)
+        await v.page.mouse.click(x, box.y + box.height / 2)
+        await v.page.keyboard.type(word)
+        await v.page.waitForFunction((w) => document.querySelector('.de-page-body [data-pa="1"]')!.textContent!.includes(w), word, { timeout: 5000 })
+      }
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('the pointer takes the one on top: of two behind the text, and the width of a column over a float', async () => {
+    const behind = (color: string, z: number, off: number) => floatShape({ w: 4, h: 3, hRel: 'page', x: 10 + off, vRel: 'page', y: 20 + off, z, behind: true }, 'rect', hex(color))
+    const grid = `<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${`<w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${para('cell')}${para('')}</w:tc>`.repeat(2)}</w:tr></w:tbl>`
+    const { v } = await open(p(behind(RED, 900, 0) + behind(BLUE, 100, 1) + floatShape({ w: 4, h: 3, hRel: 'page', x: 5.3, vRel: 'page', y: 2.6, z: 900 }, 'rect', 'FFE599') + run('text')) + grid + para('end'))
+    await v.edit()
+    const handle = (await v.page.locator('.de-col-resize').first().boundingBox())!
+    expect(await v.page.evaluate(([x, y]) => document.elementFromPoint(x, y)!.className, [handle.x + handle.width / 2, handle.y + handle.height / 2])).toBe('de-col-resize')
+    // where both are: the red one goes, though it is before the other in the file
+    await v.page.mouse.click(...(await onScreen(v, 12.5, 22)))
+    await v.page.locator('.de-img-sel').waitFor()
+    await v.page.keyboard.press('Delete')
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-float[data-behind]').length === 1)
+    expect(await colors(v, [[10.5 * PX, 20.5 * PX], [12.5 * PX, 22 * PX]])).toEqual(['255,255,255', BLUE])
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('boxes as high as their text', () => {
+  interface Frame { top: number; height: number; text: number }
+  /** the shapes on screen (px of the page): their outlines, not their elements, and where their text starts */
+  const shown = (v: Viewer) =>
+    v.page.evaluate(() => {
+      const page = document.querySelector('.de-pages .de-page-inner')!
+      const from = page.getBoundingClientRect()
+      const z = from.width / (page as HTMLElement).offsetWidth
+      return [...page.querySelectorAll('.de-tbox')].map((el) => {
+        const shape = [...el.querySelectorAll('.de-ddgm svg path, .de-ddgm svg rect, .de-ddgm svg ellipse')].map((e) => e.getBoundingClientRect()).sort((a, b) => b.height - a.height)[0]
+        const range = document.createRange()
+        range.selectNodeContents(el.querySelector('.de-tframe')!)
+        const text = [...el.querySelectorAll('.de-tframe .de-p')][0].getBoundingClientRect()
+        return { top: (shape.top - from.top) / z, height: shape.height / z, text: (text.top - shape.top) / z, box: el.getBoundingClientRect().height / z }
+      })
+    }) as Promise<(Frame & { box: number })[]>
+
+  /** the same of the PDF; the text from its first line's top */
+  function printed(items: DrawItem[]): { top: number; height: number }[] {
+    const out: { top: number; height: number }[] = []
+    const walk = (list: DrawItem[], dy: number) => {
+      for (const i of list) {
+        if (i.t === 'group') walk(i.items, dy + (i.transform?.[5] ?? 0))
+        else if (i.t === 'path' && i.fill?.t === 'color' && [i.fill.color.r, i.fill.color.g, i.fill.color.b].join() === '255,255,204') {
+          const ys = i.d.flatMap((s) => ('y' in s ? [s.y] : []))
+          out.push({ top: dy + Math.min(...ys), height: Math.max(...ys) - Math.min(...ys) })
+        }
+      }
+    }
+    walk(items, 0)
+    return out.sort((a, b) => a.top - b.top || a.height - b.height)
+  }
+
+  const words = (n: number) => Array.from({ length: n }, (_, i) => `line ${i + 1}`)
+  const at = (x: number, y: number, a: Partial<Anchor> = {}): Anchor => ({ w: 4, h: 4, hRel: 'page', x, vRel: 'page', y, ...a })
+  const body =
+    p(floatBox(at(2, 2), words(1), true) + floatBox(at(7, 2.5, { h: 0.4 }), words(3), true) + floatBox(at(12, 3, { share: 0.36 }), words(2), '<a:spAutoFit/>') + run('text')) +
+    p(floatBox(at(2, 8), words(1), true, 'ellipse') + floatBox(at(7, 8.5, { h: 1 }), words(4), true, 'ellipse') + floatBox(at(12, 9), words(1), true, 'roundRect')) +
+    p(floatBox(at(2, 0, { vAlign: 'bottom' }), words(2), true) + floatBox(at(7, 0, { vAlign: 'center' }), words(1), true) + floatBox(at(12, 14), words(1), FIT_LEAST) + floatBox(at(12, 20, { h: 0.5 }), words(3), FIT_LEAST, 'ellipse'))
+
+  for (const zoom of [1, 1.5])
+    test(`are drawn as in the PDF, at ${zoom * 100} %`, async () => {
+      const { v, pages } = await open(body, {}, { zoom })
+      const screen = (await shown(v)).sort((a, b) => a.top - b.top || a.height - b.height)
+      const pdf = printed(pages[0].items)
+      expect(screen.length).toBe(pdf.length)
+      screen.forEach((s, i) => {
+        expect({ i, top: Math.abs(s.top - pdf[i].top) < 2 ? 0 : s.top - pdf[i].top, height: Math.abs(s.height - pdf[i].height) < 2 ? 0 : s.height - pdf[i].height }).toEqual({ i, top: 0, height: 0 })
+        // (the element is as high as what is drawn in it: what stands by it goes by that)
+        expect(Math.abs(s.box - s.height)).toBeLessThan(3)
+      })
+      expect(v.errors).toEqual([])
+    })
+
+  test('the text round one, and what follows it, goes by that height', async () => {
+    const square = '<wp:wrapSquare wrapText="bothSides"/>'
+    const long = run('the lines beside the box are short and those below it are as long as the page is wide '.repeat(8))
+    for (const prst of ['rect', 'ellipse']) {
+      const { v, pages } = await open(p(floatBox({ w: 6, h: 8, wrap: square }, words(2), true, prst) + long) + p(floatBox({ w: 6, h: 8, share: 0.3, wrap: '<wp:wrapTopAndBottom/>' }, words(1), true, prst) + run('under')) + para('end'))
+      const lines = (n: number) => pages[0].items.flatMap((i) => (i.t === 'text' ? [i.y] : [])).at(n)!
+      const end = await v.page.evaluate(() => {
+        const page = document.querySelector('.de-pages .de-page-inner')!
+        const range = document.createRange()
+        range.selectNodeContents([...page.querySelectorAll('.de-page-body .de-p')].at(-1)!)
+        const [r, f] = [range.getBoundingClientRect(), page.getBoundingClientRect()]
+        const k = f.width / (page as HTMLElement).offsetWidth
+        return [(r.top - f.top) / k, (r.bottom - f.top) / k]
+      })
+      // (the first box alone would be 8 cm high as the file says, the other 30% of the page)
+      expect(lines(-1)).toBeLessThan(15 * PX)
+      // (the base line of the last paragraph is in its line on screen)
+      expect(lines(-1)).toBeGreaterThan(end[0])
+      expect(lines(-1)).toBeLessThan(end[1])
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('one that keeps with the paragraph before it stays on the page that has room for it as it is drawn', async () => {
+    const rows = Array.from({ length: 20 }, (_, i) => para(`row ${i}`)).join('')
+    const page = '<w:pgSz w:w="11906" w:h="8070"/><w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="0" w:footer="0" w:gutter="0"/>'
+    for (const [box, on] of [[floatBox({ w: 6, h: 8, wrap: '<wp:wrapTopAndBottom/>' }, words(1), true), 0], [floatBox({ w: 6, h: 8, wrap: '<wp:wrapTopAndBottom/>' }, words(1)), 1]] as const) {
+      const { v, pages } = await open(`${rows}<w:p><w:pPr><w:keepNext/></w:pPr>${run('kept')}</w:p>${p(box + run('its'))}`, { sectPr: page })
+      expect(pages.length).toBe(on + 1)
+      expect(await v.page.evaluate(() => [...document.querySelectorAll('.de-page-body [data-pa]')].filter((e) => e.textContent!.includes('kept')).map((e) => Number(e.closest<HTMLElement>('.de-page')!.dataset.page)))).toEqual([on + 1])
+      expect(v.errors).toEqual([])
+    }
+  })
+
+  test('in the web page no higher than its text either', async () => {
+    const { v } = await open(p(floatBox({ w: 6, h: 8 }, words(1), true) + run('text')) + para('end'))
+    const { text } = await v.downloadAs('Web page')
+    const web = await v.ctx.newPage()
+    await web.setContent(text)
+    expect(await web.evaluate(() => document.querySelector('.de-flow-float')!.getBoundingClientRect().height)).toBeLessThan(40)
+  })
+})

@@ -121,8 +121,6 @@ const FLOW_CSS = `
 .de-flow-float.de-flow-row { display: flex; align-items: flex-end; justify-content: center; }
 .de-flow-float.de-flow-row > span { flex: 0 1 auto; }
 .de-flow-over, .de-flow-behind { position: absolute; display: block; }
-.de-flow-over { z-index: 1; }
-.de-flow-behind { z-index: -1; }
 .de-flow .de-p { position: relative; }
 .de-flow-strut { width: 0; }
 .de-flow-box { position: relative; max-width: 100%; }

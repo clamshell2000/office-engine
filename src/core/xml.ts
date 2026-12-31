@@ -532,10 +532,10 @@ export class TreeBuilder implements SaxHandler {
       this.peeking++
       return
     }
-    // (a slide's reader asks a link's extensions whether it keeps the text's color, and a picture's may be all that
-    // names it: those are not skipped)
+    // (a slide's reader asks a link's extensions whether it keeps the text's color, a picture's may be all that names it,
+    // and a text box's say what its height is (`FIT_LEAST`): those are not skipped)
     const under = name === 'extLst' ? this.parents[this.parents.length - 1]?.n : undefined
-    if (this.o.skip?.has(name) && under !== 'blip' && !(this.o.items && under === 'hlinkClick')) return true
+    if (this.o.skip?.has(name) && under !== 'blip' && under !== 'bodyPr' && !(this.o.items && under === 'hlinkClick')) return true
     if (name === 'Fallback') {
       // the fallback stands in when no choice was understood
       if (this.o.understood && this.alt.length && !this.alt[this.alt.length - 1]) {

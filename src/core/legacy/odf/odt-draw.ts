@@ -3,7 +3,7 @@
  * replacement images of embedded objects), text frames (draw:text-box) and simple shapes with text, inline (anchored
  * as a character) or floating (anchored to a paragraph, character or the page).
  */
-import { svgBlipExt } from '../../ooxml'
+import { FIT_LEAST, svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import type { Part } from '../../ooxml'
 import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
@@ -404,7 +404,7 @@ export class OdtDraw {
       `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr${body !== undefined ? ' txBox="1"' : ''}/>` +
       `<wps:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="${prst}"><a:avLst/></a:prstGeom>${fill}${ln}</wps:spPr>` +
       (body !== undefined ? `<wps:txbx><w:txbxContent>${body}</w:txbxContent></wps:txbx>` : '') +
-      `<wps:bodyPr rot="0" vert="horz" wrap="square" ${bodyAttrs}>${auto ? '<a:spAutoFit/>' : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
+      `<wps:bodyPr rot="0" vert="horz" wrap="square" ${bodyAttrs}>${auto ? FIT_LEAST : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
     )
   }
 

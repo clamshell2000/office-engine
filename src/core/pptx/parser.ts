@@ -1683,14 +1683,39 @@ class SlideRenderer {
     return undefined
   }
 
+  /** the fill of the theme's lists that a style names */
+  private themeStyle(ref: XEl | undefined): XEl | undefined {
+    const idx = num(ref?.a.idx, 0)!
+    return idx >= 1001 ? this.theme.bgFillStyles[idx - 1001] : this.theme.fillStyles[idx - 1]
+  }
+
+  /**
+   * The properties of the last shape of `chain`, a gradient in them whole: its colors, its direction and whether it turns
+   * with the shape are each those of the next gradient under it (of the shapes it inherits from, then the theme's `style`)
+   * where it does not say them, whatever other fill is between, as PowerPoint, Word and Excel have it
+   */
+  private wholeFill(chain: XEl[], style: XEl | undefined): XEl | undefined {
+    const fillOf = (e: XEl) => kid(e, 'spPr')?.c.find((c) => FILLS.has(c.n))
+    const last = chain[chain.length - 1]
+    const spPr = kid(last, 'spPr')
+    const own = fillOf(last)
+    if (own?.n !== 'gradFill') return spPr
+    const grad = [...chain.slice(0, -1).reverse().map(fillOf), style].reduce<XEl>((g, under) => {
+      if (under?.n !== 'gradFill') return g
+      const lin = kid(g, 'lin')
+      const way = under.c.find((c) => c.n === 'lin' || c.n === 'path')
+      const stops = kid(kid(g, 'gsLst'), 'gs') ? kid(g, 'gsLst') : kid(under, 'gsLst')
+      const to = kid(g, 'path') ?? (lin && way?.n === 'lin' ? { ...lin, a: { ...way.a, ...lin.a } } : (lin ?? way))
+      return { ...g, a: { ...under.a, ...g.a }, c: [stops, to].filter((c) => !!c) }
+    }, own)
+    return { ...spPr!, c: spPr!.c.map((c) => (c === own ? grad : c)) }
+  }
+
   /** a fill of the theme's lists: the ids it names are the theme part's own */
   private themeFill(ref: XEl | undefined, box?: Box): Fill | undefined {
-    if (!ref) return undefined
-    const idx = num(ref.a.idx, 0)!
-    if (!idx) return undefined
+    if (!ref || !num(ref.a.idx, 0)) return undefined
     const phClr = colorOf(ref, this.cc())
-    const list = idx >= 1001 ? this.theme.bgFillStyles : this.theme.fillStyles
-    const style = list[(idx >= 1001 ? idx - 1001 : idx - 1)]
+    const style = this.themeStyle(ref)
     if (!style) return phClr ? { t: 'solid', c: phClr } : undefined
     return this.fill({ n: 'x', a: {}, c: [style], t: '' }, this.master?.themeRels ?? new Map(), phClr, undefined, box) ?? (phClr ? { t: 'solid', c: phClr } : undefined)
   }
@@ -2328,7 +2353,8 @@ class SlideRenderer {
       if (bg) fill = { ...bg, under: true }
     }
     // inherited placeholder fills resolve media against the current part (image fills on layouts are rare)
-    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(kid(chain[i], 'spPr'), part.rels, undefined, grp, box)
+    const fillRef = kid(chain.reduce<XEl | undefined>((s, e) => kid(e, 'style') ?? s, undefined), 'fillRef')
+    for (let i = chain.length - 1; i >= 0 && !fill; i--) fill = this.fill(this.wholeFill(chain.slice(0, i + 1), this.themeStyle(fillRef)), part.rels, colorOf(fillRef, this.cc()), grp, box)
     if (!fill && style) fill = this.themeFill(kid(style, 'fillRef'), box)
     const ln = lineOf(chain)
     const stroke = this.stroke(ln, kid(style, 'lnRef'), grp)

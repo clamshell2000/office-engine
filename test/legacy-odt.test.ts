@@ -547,6 +547,8 @@ describe('OpenDocument text → DOCX', () => {
     expect(paras[1].runs.find((r) => r.t === 'img')).toMatchObject({ w: 144, h: 72 })
     const box = paras[2].runs.find((r) => r.t === 'box')!
     expect(box.t === 'box' && box.w).toBe(144)
+    // (its height is a least one)
+    expect(box.t === 'box' && box.frames![0]).toMatchObject({ grow: true, least: true, box: { h: 48 } })
     expect(box.t === 'box' && box.blocks.map((b) => (b.t === 'p' ? textOf(b) : '')).join('')).toBe('In a box')
     expect(paras[3].runs.find((r) => r.t === 'img')).toMatchObject({ href: 'https://example.com/' })
     expect(textOf(paras[4])).toBe('missing')

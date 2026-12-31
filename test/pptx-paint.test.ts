@@ -552,6 +552,42 @@ describe('radial and rectangular gradients (#826)', () => {
     expect(all.map((c) => /[\d.]+(?=deg)/.exec(c)![0])).toEqual(['270', '270', '60'])
   })
 
+  test('what a gradient does not say is that of the gradient under it: its style, and what it inherits from', async () => {
+    const stops = (a: string, b: string) => `<a:gsLst><a:gs pos="0">${rgb(a)}</a:gs><a:gs pos="100000">${rgb(b)}</a:gs></a:gsLst>`
+    const own = stops('FFFFFF', '1F4E79')
+    const themed = (dir: string, attrs = '') => `<a:gradFill${attrs}>${stops('FFFF00', 'FF0000')}${dir}</a:gradFill>`
+    const style = (idx: number) => `<p:style><a:lnRef idx="0"/><a:fillRef idx="${idx}"/><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style>`
+    const [blue, red] = ['#ffffff 0%, #1f4e79 100%', '#ffff00 0%, #ff0000 100%']
+    // (each as PowerPoint, Word and Excel draw it)
+    const rows: [string, number, string][] = [
+      [`<a:gradFill>${own}</a:gradFill>`, 1, `linear-gradient(90deg, ${blue})`],
+      [`<a:gradFill>${own}</a:gradFill>`, 2, `linear-gradient(180deg, ${blue})`],
+      [`<a:gradFill>${own}</a:gradFill>`, 3, `linear-gradient(135deg, ${blue})`],
+      [`<a:gradFill>${own}</a:gradFill>`, 1002, `radial-gradient(circle, ${blue})`],
+      [`<a:gradFill>${own}<a:lin/></a:gradFill>`, 2, `linear-gradient(180deg, ${blue})`],
+      [`<a:gradFill>${own}<a:path path="circle"/></a:gradFill>`, 2, `radial-gradient(circle, ${blue})`],
+      ['<a:gradFill><a:lin ang="0" scaled="0"/></a:gradFill>', 2, `linear-gradient(90deg, ${red})`],
+      ['<a:gradFill/>', 2, `linear-gradient(180deg, ${red})`],
+      [`<a:gradFill>${own}<a:lin ang="5400000"/></a:gradFill>`, 1002, `linear-gradient(180deg, ${blue})`],
+    ]
+    const theme = (x: string) =>
+      x
+        .replace(/<a:fillStyleLst>.*?<\/a:fillStyleLst>/s, `<a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill>${themed('<a:lin ang="5400000"/>')}${themed('<a:lin ang="2700000"/>', ' rotWithShape="0"')}</a:fillStyleLst>`)
+        .replace(/<a:bgFillStyleLst>.*?<\/a:bgFillStyleLst>/s, `<a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill>${themed('<a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path>')}</a:bgFillStyleLst>`)
+    const styled = (id: number, fill: string, idx: number) => sp(id, fill).replace('</p:sp>', `${style(idx)}</p:sp>`)
+    // a placeholder over its layout's: the gradient there, one through a solid fill, and none
+    const held = (id: number, idx: number, fill: string, more = '') => sp(id, fill).replace('<p:nvPr/>', `<p:nvPr><p:ph type="body" idx="${idx}"/></p:nvPr>`).replace('</p:sp>', `${more}</p:sp>`)
+    const layout = (x: string) => x.replace('</p:spTree>', held(90, 71, themed('<a:lin ang="5400000"/>')) + held(91, 72, `<a:solidFill>${rgb('00FF00')}</a:solidFill>`) + '</p:spTree>')
+    const turned = styled(40, `<a:gradFill>${own}</a:gradFill>`, 3).replace('<a:xfrm>', '<a:xfrm rot="2700000">')
+    const slide = rows.map(([f, i], k) => styled(10 + k, f, i)).join('') + held(30, 71, `<a:gradFill>${own}</a:gradFill>`) + held(31, 72, `<a:gradFill>${own}</a:gradFill>`) + held(32, 72, `<a:gradFill>${own}</a:gradFill>`, style(2)) + turned
+    const rels = strFromU8(SAMPLE['ppt/slides/_rels/slide1.xml.rels'])
+    const m = await (await open(deck(slide, { 'ppt/theme/theme1.xml': theme, [`ppt/slideLayouts/${/slideLayouts\/([^"]+)/.exec(rels)![1]}`]: layout }))).slide()
+    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [e.fill.css] : []))
+    expect(css).toEqual([...rows.map((r) => r[2]), `linear-gradient(180deg, ${blue})`, `linear-gradient(90deg, ${blue})`, `linear-gradient(180deg, ${blue})`,
+      // (the style's stays where it is on the slide when the shape is turned, and so does this one)
+      `linear-gradient(90deg, ${blue})`])
+  })
+
   test('the PDF draws the same: a circle from the corner, four sides for a rectangle', async () => {
     const d = await open(deck(sp(10, grad('circle', corner)) + sp(11, grad('rect', corner))))
     const paints: Extract<DrawItem, { t: 'path' }>[] = []

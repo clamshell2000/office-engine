@@ -23,21 +23,26 @@ export interface Anchor {
   wrap?: string
   inCell?: boolean
   rot?: number
+  /** how high it stands over other floats (`relativeHeight`) */
+  z?: number
+  /** its height as a share of the page's (`wp14:sizeRelV`) */
+  share?: number
 }
 
 /** a floating drawing around `data` (the `a:graphicData`) */
-export const anchor = (data: string, { w, h, hRel = 'column', x = 0, hAlign, vRel = 'paragraph', y = 0, vAlign, behind, wrap = '<wp:wrapNone/>', inCell = true }: Anchor) =>
-  `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" behindDoc="${behind ? 1 : 0}" layoutInCell="${inCell ? 1 : 0}"><wp:positionH relativeFrom="${hRel}">${hAlign ? `<wp:align>${hAlign}</wp:align>` : `<wp:posOffset>${emu(x)}</wp:posOffset>`}</wp:positionH><wp:positionV relativeFrom="${vRel}">${vAlign ? `<wp:align>${vAlign}</wp:align>` : `<wp:posOffset>${emu(y)}</wp:posOffset>`}</wp:positionV><wp:extent cx="${emu(w)}" cy="${emu(h)}"/>${wrap}<wp:docPr id="1" name="F" descr="float"/><a:graphic>${data}</a:graphic></wp:anchor></w:drawing></w:r>`
+export const anchor = (data: string, { w, h, hRel = 'column', x = 0, hAlign, vRel = 'paragraph', y = 0, vAlign, behind, wrap = '<wp:wrapNone/>', inCell = true, z, share }: Anchor) =>
+  `<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0"${z === undefined ? '' : ` relativeHeight="${z}"`} behindDoc="${behind ? 1 : 0}" layoutInCell="${inCell ? 1 : 0}"><wp:positionH relativeFrom="${hRel}">${hAlign ? `<wp:align>${hAlign}</wp:align>` : `<wp:posOffset>${emu(x)}</wp:posOffset>`}</wp:positionH><wp:positionV relativeFrom="${vRel}">${vAlign ? `<wp:align>${vAlign}</wp:align>` : `<wp:posOffset>${emu(y)}</wp:posOffset>`}</wp:positionV><wp:extent cx="${emu(w)}" cy="${emu(h)}"/>${wrap}<wp:docPr id="1" name="F" descr="float"/><a:graphic>${data}</a:graphic>${share ? `<wp14:sizeRelV xmlns:wp14="http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing" relativeFrom="page"><wp14:pctHeight>${share * 100000}</wp14:pctHeight></wp14:sizeRelV>` : ''}</wp:anchor></w:drawing></w:r>`
 
 const data = (uri: string, inner: string) => `<a:graphicData uri="${uri}">${inner}</a:graphicData>`
 
 export const floatPicture = (a: Anchor, crop = '') =>
   anchor(data(PICTURE, pic(emu(a.w), emu(a.h), a.rot ? geom('rect') : undefined, '', crop).replace('<a:xfrm>', a.rot ? `<a:xfrm rot="${a.rot * 60000}">` : '<a:xfrm>')), a)
 
-export const floatBox = (a: Anchor, lines: string[], grow = false) =>
-  anchor(data(WPS, wsp(geom('rect') + solid('FFFFCC') + ln('000000'), txbx(...lines), grow ? '<wps:bodyPr><a:spAutoFit/></wps:bodyPr>' : '<wps:bodyPr/>')), a)
+/** `grow`: as high as its text; or what its `wps:bodyPr` holds */
+export const floatBox = (a: Anchor, lines: string[], grow: boolean | string = false, prst = 'rect', color = 'FFFFCC') =>
+  anchor(data(WPS, wsp(geom(prst) + solid(color) + ln('000000'), txbx(...lines), grow ? `<wps:bodyPr>${grow === true ? '<a:spAutoFit/>' : grow}</wps:bodyPr>` : '<wps:bodyPr/>')), a)
 
-export const floatShape = (a: Anchor) => anchor(data(WPS, wsp(geom('ellipse') + solid('99CCFF') + ln('000000'))), a)
+export const floatShape = (a: Anchor, prst = 'ellipse', color = '99CCFF') => anchor(data(WPS, wsp(geom(prst) + solid(color) + ln('000000'))), a)
 
 export const floatGroup = (a: Anchor) => {
   const [cx, cy] = [emu(a.w), emu(a.h)]
