@@ -83,7 +83,11 @@ function tableOps(was: Table, now: Table, places: Places): DocxOp[] | null {
  */
 export function docxInit(initial: readonly Block[], final: readonly Block[], history: readonly DocxOp[], places: Places = {}): DocxOp[] {
   const ops: DocxOp[] = []
-  for (const op of history) if (op && (op.t === 'call' || op.t === 'image' || op.t === 'link' || op.t === 'comment')) ops.push(op)
+  for (const op of history) {
+    if (!op) continue
+    if (op.t === 'call' || op.t === 'image' || op.t === 'link' || op.t === 'comment') ops.push(op)
+    else if (op.t === 'review' && op.all && op.key && op.rest !== false) ops.push({ t: 'call', method: 'docx.settle', args: [op.key, op.accept] })
+  }
   // the blocks left as they were: in both, in the same order; a table whose cells alone were written in is one, and
   // `typedIn` what was written
   const typedIn: DocxOp[] = []

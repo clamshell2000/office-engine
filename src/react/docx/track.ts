@@ -16,7 +16,7 @@ import { carriedLess, carriedOnce } from '../../core/docx/carried'
 import type { Block, Carried, Inline, Paragraph, TrackMark } from '../../core/docx/types'
 import { goesWith } from '../../core/docx/spec'
 import { findAll } from '../../core/find'
-import { normalize, plen, rlen, runsText, shiftPa, splitRuns, type RRun, type Sel } from '../edit/rich'
+import { normalize, plen, rlen, runsText, shiftPa, splitRuns, stable, type RRun, type Sel } from '../edit/rich'
 
 /**
  * A character, or what stands between two entries: the mark of the paragraph `of`, or (`part`) the page break after the
@@ -72,7 +72,7 @@ function localOf(lens: number[], pa0: string, g: number): { pa: string; o: numbe
 }
 
 /** runs as text to compare them by, however they are cut and their keys ordered */
-const said = (runs: Inline[]) => JSON.stringify(normalize(runs as RRun[]), (_, v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
+const said = (runs: Inline[]) => stable(normalize(runs as RRun[]))
 
 /** rebuilds runs from tokens: characters of the same source run with the same mark join */
 function runsOf(toks: Char[]): Inline[] {
@@ -416,21 +416,72 @@ export function resolveRuns(runs: Inline[], a: number, b: number, accept: boolea
 }
 
 /**
+ * `runs` with what is inside `ranges` (in order, by where they begin) reviewed, each by the verdict `by` has for it, in
+ * one pass however many there are. `hit` is told of each range that has something to review, and of the runs with it.
+ */
+export function resolveRanges<R extends { a: number; b: number }>(runs: Inline[], ranges: readonly R[], accept: boolean, by: (range: R) => Verdict, hit: (range: R, found: Inline[]) => void): Inline[] {
+  let i = 0
+  let at = 0
+  /** what is left of run `i`, which a range ends in */
+  let rest: Inline | undefined
+  const upTo = (to: number): Inline[] => {
+    const got: Inline[] = []
+    while (i < runs.length && at < to) {
+      const r = rest ?? runs[i]
+      const n = rlen(r as RRun)
+      if (at + n > to) {
+        const [[a], [b]] = splitRuns([r as RRun], to - at)
+        got.push(a as Inline)
+        rest = b as Inline
+        at = to
+      } else {
+        got.push(r)
+        rest = undefined
+        at += n
+        i++
+      }
+    }
+    return got
+  }
+  const out: Inline[] = []
+  let any = false
+  for (const range of ranges) {
+    for (const r of upTo(range.a)) out.push(r)
+    const mid = upTo(range.b)
+    const verdict = by(range)
+    const found = mid.filter((x) => (x.tc && verdict(x.tc) !== x.tc) || (x.t === 'field' && x.other && verdict(x.other) !== x.other))
+    if (found.length) hit(range, found)
+    any ||= found.length > 0
+    for (const r of found.length ? resolveRuns(mid, 0, plen(mid as RRun[]), accept, verdict) : mid) out.push(r)
+  }
+  if (!any) return runs
+  for (const r of upTo(Infinity)) out.push(r)
+  return normalize(out as RRun[]) as Inline[]
+}
+
+/**
  * The page breaks between `paras` (parts of one paragraph, one after the other) accepted or rejected: one that goes
  * joins the parts beside it, one that stays loses its mark.
  */
-export function resolveBreaks(paras: Paragraph[], accept: boolean, chosen: (p: Paragraph) => boolean = () => true, verdict: Verdict = verdictOf(accept)): Paragraph[] {
+export function resolveBreaks(
+  paras: Paragraph[],
+  accept: boolean,
+  chosen: (p: Paragraph) => boolean = () => true,
+  verdict: (tc: TrackMark, p: Paragraph) => TrackMark | undefined | null = verdictOf(accept),
+): Paragraph[] {
   const out: Paragraph[] = []
   for (const p of paras) {
     const tc = p.br?.tc
     const last = out[out.length - 1]
     if (!tc || !last || last.pid !== p.pid || !chosen(p)) out.push(p)
-    else if (verdict(tc) === tc) out.push(p)
-    else if (verdict(tc) === null) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
     else {
-      const { tc: _tc, ...br } = p.br!
-      const left = verdict(tc)
-      out.push({ ...p, br: left ? { ...br, tc: left } : br, edited: true })
+      const left = verdict(tc, p)
+      if (left === tc) out.push(p)
+      else if (left === null) out[out.length - 1] = { ...last, runs: normalize([...last.runs, ...p.runs] as RRun[]) as Inline[], edited: true, ...(p.end || last.end ? { end: p.end } : {}) }
+      else {
+        const { tc: _tc, ...br } = p.br!
+        out.push({ ...p, br: left ? { ...br, tc: left } : br, edited: true })
+      }
     }
   }
   return out
@@ -497,7 +548,15 @@ export const added = (p: Paragraph) => p.runs.every((r) => r.tc?.k === 'ins') &&
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
  * one `mayGo` names.
  */
-export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean, accept: boolean, join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph, gone: (i: number) => boolean, mayGo = false, verdict: Verdict = verdictOf(accept)): Paragraph[] {
+export function resolveMarks(
+  paras: Paragraph[],
+  chosen: (i: number) => boolean,
+  accept: boolean,
+  join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph,
+  gone: (i: number) => boolean,
+  mayGo = false,
+  verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
+): Paragraph[] {
   const out: Paragraph[] = []
   /** the parts before a page break of a paragraph whose other parts are now of another one (`page`: which starts a page) */
   const moved = new Map<number, { of: Paragraph; page: boolean }>()
@@ -512,7 +571,7 @@ export function resolveMarks(paras: Paragraph[], chosen: (i: number) => boolean,
     }
     // (the parts of one paragraph say the same)
     else if (out.length && p.pid === out[0].pid && p.orig?.join() !== out[0].orig?.join()) p = { ...p, orig: out[0].orig, edited: true }
-    const left = p.end && chosen(i) ? verdict(p.end) : undefined
+    const left = p.end && chosen(i) ? verdict(p.end, i) : undefined
     if (!p.end || !chosen(i) || left === p.end) {
       out.unshift(p)
       continue

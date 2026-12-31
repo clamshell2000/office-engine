@@ -83,8 +83,32 @@ export const sameMarks = (a: string[] | undefined, b: string[] | undefined) => (
  */
 const samePoints = (a: RRun, b: RRun) => !a.rp?.endsWith('|p') || String(a.src) === String(b.src)
 
+/**
+ * `v` as JSON, whatever order its properties were set in: what is compared by it was made in different places (a letter
+ * typed here, the text around it that came with the file or from the room)
+ */
+export function stable(v: unknown): string {
+  if (!v || typeof v !== 'object') return JSON.stringify(v) ?? 'null'
+  if (Array.isArray(v)) return `[${v.map(stable).join()}]`
+  let out = ''
+  for (const k of Object.keys(v).sort()) {
+    const x = (v as Record<string, unknown>)[k]
+    if (x !== undefined) out += `${out && ','}${JSON.stringify(k)}:${stable(x)}`
+  }
+  return `{${out}}`
+}
+
+/**
+ * The same properties and wrappers (`rp`). Of runs of two paragraphs, joined now, the counts of points are of two
+ * XMLs and say nothing: told apart by them, the text was one run in the file of a copy that had read one of the
+ * paragraphs again and two in another's, which was stopped as one out of step.
+ */
+const uncounted = (rp: string | undefined) => rp?.replace(/\|m\d+/, '') || undefined
+const paraOf = (r: RRun) => (r.src as [number, number] | undefined)?.[0]
+const sameLook = (a: RRun, b: RRun) => a.rp === b.rp || (paraOf(a) !== paraOf(b) && uncounted(a.rp) === uncounted(b.rp))
+
 const sameText = (a: RRun, b: RRun) =>
-  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && a.rp === b.rp && samePoints(a, b) && a.mk === b.mk && sameSource(a.in, b.in)
+  a.t === 'text' && b.t === 'text' && a.href === b.href && a.lk === b.lk && sameRecord(a.s, b.s) && sameRecord(a.d, b.d) && sameMarks(a.cm, b.cm) && sameRecord(a.tc, b.tc) && sameLook(a, b) && samePoints(a, b) && a.mk === b.mk && sameSource(a.in, b.in)
 
 /**
  * Comment threads text inserted at `o` joins: those covering both the character before and the one after (typing at

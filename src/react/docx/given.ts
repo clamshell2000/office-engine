@@ -3,7 +3,7 @@
  * each changed is told by the names of the attributes (`given`), so that both stay; of one attribute, one of the two does.
  */
 import type { Inline, Paragraph } from '../../core/docx/types'
-import { normalize, plen, type RRun } from '../edit/rich'
+import { normalize, plen, stable, type RRun } from '../edit/rich'
 
 type Look = Record<string, unknown>
 
@@ -16,8 +16,6 @@ const PARA_LOOK = ['sid', 'pd', 'ps', 'lst', 'ilvl', 'marker', 'markSz', 'markFo
 const MOST = 200
 
 const isLook = (x: unknown): x is Look => !!x && typeof x === 'object' && !Array.isArray(x)
-/** as JSON, whatever order its keys were set in */
-const stable = (x: unknown) => JSON.stringify(x, (_, v: unknown) => (isLook(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
 
 function differ(a: Look, b: Look, at: string, out: Set<string>) {
   for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {

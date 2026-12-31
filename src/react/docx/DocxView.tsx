@@ -331,7 +331,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     editor.onImage = (x) => setImg((p) => (p?.pa === x?.pa && p?.o === x?.o && p?.w === x?.w && p?.h === x?.h && p?.target === x?.target && p?.alt === x?.alt && p?.held === x?.held && p?.rot === x?.rot ? p : x))
     editor.onFloat = (x) => setFloat((p) => (p?.pa === x?.pa && p?.o === x?.o ? p : x))
     editor.onMoveLost = () => setToast(str.docx.moveFirst)
-    editor.onMoveWaits = () => setToast(str.docx.moveWaits)
+    editor.onMoveWaits = (all) => setToast(all ? strNow.current.docx.reviewWaits : strNow.current.docx.moveWaits)
     editor.onNoteText = () => setNoteText((n) => n + 1)
     editor.onPainter = setPainter
     return () => {

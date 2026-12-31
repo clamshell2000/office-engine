@@ -22,7 +22,11 @@ type Transform = (op: DocxOp, prior: DocxOp, seen: boolean) => DocxOp | null
  * `merge`: the transform of two changes; `settle`: `op` with the marks it brings of the moves `names` accepted or
  * rejected. Returns the transform of any two ops (see `Adapter.transform`).
  */
-export function withReviews(merge: Transform, settle: (op: DocxOp, names: readonly string[], accept: boolean) => DocxOp): Transform {
+export function withReviews(
+  merge: Transform,
+  settle: (op: DocxOp, names: readonly string[], accept: boolean) => DocxOp,
+  moveReview?: (op: ReviewOp, prior: DocxOp) => ReviewOp,
+): Transform {
   return (op, prior, seen) => {
     const done = (o: DocxOp) => (o.t === 'review' && Array.isArray(o.rec) ? o.rec : [])
     if (op.t !== 'review') {
@@ -32,9 +36,10 @@ export function withReviews(merge: Transform, settle: (op: DocxOp, names: readon
       // (`seen`: `op` was made before the review, which was made from the document with it)
       return out && !seen && prior.settled?.length ? settle(out, prior.settled, prior.accept) : out
     }
-    // (one not made yet is made wherever it lands, from the document there. `seen`: it is made, before `prior`: what it
+    // (one not made yet moves its recorded change ranges past prior ops; `seen`: it is made, before `prior`: what it
     // did is carried over that, for the changes made after it)
-    if (!seen || !done(op).length || prior.t === 'review') return op
+    if (!seen) return moveReview ? moveReview(op, prior) : op
+    if (!done(op).length || prior.t === 'review') return op
     let past: DocxOp | null = prior
     const rec: DocxOp[] = []
     for (const step of done(op)) {

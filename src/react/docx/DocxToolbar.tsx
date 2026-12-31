@@ -280,7 +280,7 @@ export function DocxToolbar(props: {
           if (v.endsWith('All'))
             void editor
               .reviewAll(accept, (done) => told(done, 0, false, t.docx.moveWaits))
-              .then(({ done, left, lost }) => told(done, left, false, ...(lost ? [t.docx.moveFirst] : [])))
+              .then(({ done, left, lost, undone }) => undone || told(done, left, false, ...(lost ? [t.docx.moveFirst] : [])))
           else told(editor.review(accept), 0, editor.moveHeld)
         }}
       />
