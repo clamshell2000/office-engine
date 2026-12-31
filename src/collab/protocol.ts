@@ -403,8 +403,11 @@
  * - 150: a formula rounds as Excel does: a SUM or AVERAGE of numbers that balance is 0 and 1E+15 less 999999999999999
  *   is 1, INT, LEFT, DATE… take 28.999999999999996 for 29, MOD and QUOTIENT round nothing, and a number in a formula is
  *   read to its 15th digit: a copy of before works out other values from the same edit
+ * - 149: the comparison of a filter that is kept as the file has it reads `~` as Excel does (`D~1*` lets D1 through, and
+ *   `D~~1` D~~1), and one that asks for what is not a number lets that number kept as text through: a copy of before
+ *   hides other rows, where it works them out itself
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

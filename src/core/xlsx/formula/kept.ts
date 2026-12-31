@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, digits15, fold, near, numEq, plain, valueEq, type Equality } from './values'
+import { compare, compareText, digits15, fold, latin, near, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -20,9 +20,9 @@ const MARK_CELLS = 64
 /**
  * The work done, counted, for the tests of its cost (a time says little on a busy machine): cells read by ranges,
  * cells walked to make something of them, answers taken from what was made, the running ranges, what they hold and
- * how many of them a value stored looked at.
+ * how many of them a value stored looked at, and texts compared to put them in order or to find one.
  */
-export const work = { read: 0, walked: 0, served: 0, runs: 0, met: 0, listed: 0, marks: 0, charged: 0 }
+export const work = { read: 0, walked: 0, served: 0, runs: 0, met: 0, listed: 0, marks: 0, charged: 0, compared: 0 }
 
 /** where a value is: one position, or several (most values of a list of keys are there once) */
 type Where = number | number[]
@@ -100,6 +100,23 @@ function firstWhere(n: number, after: (i: number) => boolean): number {
   return lo
 }
 
+/** the order of texts, counted: beyond plain ASCII it is by far the most of the work */
+const order = (a: string, b: string): number => {
+  work.compared++
+  return compareText(a, b)
+}
+
+/** puts texts in order into a list in order, from the last on: each finds its place, and what is behind it moves once */
+function insert(list: string[], more: string[]) {
+  let end = list.length
+  for (const t of more) list.push(t)
+  for (let i = more.length - 1; i >= 0; i--) {
+    const at = firstWhere(end, (k) => order(list[k], more[i]) > 0)
+    while (end > at) list[end + i] = list[--end]
+    list[at + i] = more[i]
+  }
+}
+
 /** more than any row or column there is */
 const MAX = 0x7fffffff
 
@@ -167,6 +184,13 @@ export class Cells {
   /** a text beyond plain ASCII (the collator says what it equals), a number that is not finite (it "equals" every other) */
   private odd = false
   private wild = false
+  /** a text that may equal another than `fold` makes one with it (see `latin`) */
+  private mixed = false
+  /** the texts there are, one of each that `fold` makes one: those met since it was last asked, the others in order (see `equalTexts`) */
+  private met: string[] = []
+  private inOrder: string[] = []
+  /** and the newer of them, in order too */
+  private newer: string[] = []
   /** the numbers that texts read as, for the formulas that read a date with the month first and for those with the day first */
   private asNumber: Partial<Record<'month' | 'day', { upTo: number; where: Map<number, Where> }>> = {}
   private sortedBy?: Map<string, Groups | null>
@@ -213,7 +237,12 @@ export class Cells {
         if (short !== v) this.longer.set(short, (this.longer.get(short) ?? new Set()).add(v))
       } else if (typeof v === 'string') {
         if (!plain(v)) this.odd = true
-        put(this.texts, fold(v), i)
+        const key = fold(v)
+        if (!this.texts.has(key)) {
+          this.met.push(v)
+          if (!latin(v)) this.mixed = true
+        }
+        put(this.texts, key, i)
       } else if (v instanceof FormulaError) put(this.errors, v.code, i)
       else put(this.others, v, i)
     }
@@ -250,6 +279,29 @@ export class Cells {
       return last ? g.last[i] : g.first[i]
     }
     return where.length ? where[last ? where.length - 1 : 0] : -1
+  }
+
+  /**
+   * The cells holding a text equal to `x` as `compareText` has it. More texts may be equal than `fold` makes one (`é`
+   * written as two characters, and as one): they stand side by side among the texts in order.
+   */
+  private equalTexts(x: string): number[] {
+    if (!this.mixed && latin(x)) return all(this.texts.get(fold(x)))
+    // (of a range that grows some are new each time: they join a short list, and that one the long one when it has
+    // grown, so that neither is put in order again or moved for each of them)
+    if (this.met.length) {
+      insert(this.newer, this.met.sort(order))
+      this.met = []
+      if (this.newer.length ** 2 > this.inOrder.length) {
+        insert(this.inOrder, this.newer)
+        this.newer = []
+      }
+    }
+    let at: number[] = []
+    for (const list of [this.inOrder, this.newer]) {
+      for (let k = firstWhere(list.length, (i) => order(list[i], x) >= 0); k < list.length && order(list[k], x) === 0; k++) at = merge(at, all(this.texts.get(fold(list[k]))))
+    }
+    return at
   }
 
   /** the values of a type in order (null: they cannot be put in one, or two numbers are so close as to be equal) */
@@ -355,7 +407,7 @@ export class Cells {
   /** the cells a condition that is an equality holds of, in order; undefined: read them */
   where(eq: Equality): number[] | undefined {
     this.index()
-    if (eq.type === 'text') return all(this.texts.get(eq.text))
+    if (eq.type === 'text') return this.equalTexts(eq.text)
     if (eq.type === 'boolean') return all(this.others.get(eq.value))
     if (eq.type === 'error') return all(this.errors.get(eq.code))
     if (eq.type === 'blank') {

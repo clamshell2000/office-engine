@@ -276,6 +276,12 @@ export const plain = (s: string) => {
   return true
 }
 
+/**
+ * Texts of ASCII and of Latin letters each written as one character (Vietnamese among them): two of them are equal by
+ * `compareText` when `fold` makes them one, and only then. (Not \u0133, \u0149, \u017f and the like, which equal other letters.)
+ */
+export const latin = (s: string) => /^[ -~\u00c0-\u00d6\u00d8-\u00de\u00e0-\u00f6\u00f8-\u0131\u0134-\u013e\u0141-\u0148\u014a-\u017e\u01a0\u01a1\u01af\u01b0\u1ea0-\u1ef9]*$/.test(s)
+
 /** text order: plain ASCII (letters, digits, spaces) sorts as its lower case does, the rest by collation */
 export function compareText(a: string, b: string): number {
   if (a === b) return 0
@@ -316,8 +322,10 @@ export function valueEq(a: Value, b: Value): boolean {
 
 export const hasWildcard = (s: string) => /[*?~]/.test(s)
 
-/** One UTF-16 unit as a case-insensitive RegExp compares it. */
+/** One UTF-16 unit as a case-insensitive RegExp compares it; a no-break or a full-width character is the plain one, as in Excel. */
 function foldUnit(ch: string): string {
+  if (ch === '\u00a0' || ch === '\u3000') return ' '
+  if (ch >= '\uff01' && ch <= '\uff5e') ch = String.fromCharCode(ch.charCodeAt(0) - 0xfee0)
   const u = ch.toUpperCase()
   return u.length !== 1 || (ch.charCodeAt(0) >= 128 && u.charCodeAt(0) < 128) ? ch : u
 }
@@ -363,11 +371,12 @@ export interface Wildcard {
 }
 
 /**
- * A pattern of Excel (`*` any characters, `?` one, `~` before one of the three: itself), without regard to case.
+ * A pattern of Excel (`*` any characters, `?` one, `~` before any character: that one itself, at the end: nothing),
+ * without regard to case. `begins`: a text that only begins with it fits too.
  * Matched run by run, each at the first place it fits: the time is the text times the pattern, whatever the pattern
  * (a RegExp of `a*a*a*…b` goes back over every split of the text, and a worker cannot stop it).
  */
-export function wildcard(pat: string): Wildcard {
+export function wildcard(pat: string, begins = false): Wildcard {
   const runs: Run[] = []
   let text = ''
   let any: boolean[] = []
@@ -382,10 +391,11 @@ export function wildcard(pat: string): Wildcard {
       end()
       continue
     }
-    const literal = ch === '~' && i + 1 < pat.length && '*?~'.includes(pat[i + 1])
-    text += literal ? pat[++i] : ch
+    if (ch === '~' && ++i === pat.length) break
+    text += pat[i]
     any.push(ch === '?')
   }
+  if (begins) end()
   end()
   const first = runs[0]
   const last = runs[runs.length - 1]
@@ -419,6 +429,7 @@ export function wildcard(pat: string): Wildcard {
 /** a condition that holds of the cells equal to one value: they can be found by it, without trying each */
 export type Equality =
   | { type: 'number'; n: number; read: (text: string) => number | null }
+  /** the texts equal to it by `compareText` */
   | { type: 'text'; text: string }
   | { type: 'boolean'; value: boolean }
   | { type: 'error'; code: ErrorCode }
@@ -451,8 +462,24 @@ const errCode = (s: string): ErrorCode | undefined => {
   return ERROR_CODES.find((c) => c === up) ?? (Object.hasOwn(ERROR_TYPE_EXTRA, up) ? (up as ErrorCode) : undefined)
 }
 
-/** Criteria of COUNTIF/SUMIF/...: "<5", ">=10", "<>x", "=abc", "a*c", 3, TRUE, "" (blank). */
-export function criteria(crit: Value): Matcher {
+/** the place of an error among the errors, as `<` and `>` of a criterion have them: its ERROR.TYPE */
+const errOrder = (code: ErrorCode): number => ERROR_TYPE_EXTRA[code] ?? ERROR_CODES.indexOf(code) + 1
+
+/** a text of a criterion that is a pattern: only with a `*` or a `?` in it is a `~` more than the sign it is (`~*` is a pattern, `a~~b` is none) */
+export const isPattern = (s: string) => /[*?]/.test(s)
+
+/** whether a text is equal to `x`, as Excel compares texts (`compareText`) */
+function sameText(x: string): (v: string) => boolean {
+  if (!plain(x)) return (v) => compareText(v, x) === 0
+  const up = fold(x)
+  return (v) => v === x || (plain(v) ? v.length === up.length && fold(v) === up : compareText(v, x) === 0)
+}
+
+/**
+ * Criteria of COUNTIF/SUMIF/...: "<5", ">=10", "<>x", "=abc", "a*c", 3, TRUE, "" (blank). `begins`: those of the
+ * database functions, where a text without an operator fits the texts that begin with it (`Ap` finds Apple).
+ */
+export function criteria(crit: Value, begins = false): Matcher {
   if (crit instanceof FormulaError) {
     const code = crit.code
     return equal({ type: 'error', code }, (v) => v instanceof FormulaError && v.code === code)
@@ -467,6 +494,7 @@ export function criteria(crit: Value): Matcher {
   const rest = m[2]
   const eq = op === '' || op === '='
   if (rest === '') {
+    if (op === '' && begins) return (v) => typeof v === 'string'
     if (op === '') return equal({ type: 'blank', text: true }, (v) => v === null || v === '')
     if (op === '=') return equal({ type: 'blank', text: false }, (v) => v === null)
     // every cell that is not truly empty, also one whose formula gives ""
@@ -476,8 +504,8 @@ export function criteria(crit: Value): Matcher {
   const n = parseNumberText(rest)
   if (n !== null) {
     if (eq) return isNumber(n)
-    // a number kept as text is equal to it (as for =), so it is not <> it
-    if (op === '<>') return (v) => !((typeof v === 'number' && numEq(v, n)) || (typeof v === 'string' && parseNumberText(v) === n))
+    // (a number kept as text is `=` to it and `<>` it alike: what is not equal is asked of the numbers alone)
+    if (op === '<>') return (v) => !(typeof v === 'number' && numEq(v, n))
     return (v) => typeof v === 'number' && cmpOp(op, compare(v, n))
   }
   const up = rest.toUpperCase()
@@ -490,13 +518,21 @@ export function criteria(crit: Value): Matcher {
   const ec = errCode(rest)
   if (ec) {
     const hit = (v: Value) => v instanceof FormulaError && v.code === ec
-    return op === '<>' ? (v) => !hit(v) : equal({ type: 'error', code: ec }, hit)
-  }
-  if (eq || op === '<>') {
-    const re = wildcard(rest)
-    const hit = (v: Value) => typeof v === 'string' && re.test(v)
     if (op === '<>') return (v) => !hit(v)
-    return hasWildcard(rest) ? hit : equal({ type: 'text', text: fold(rest) }, hit)
+    if (!eq) return (v) => v instanceof FormulaError && cmpOp(op, errOrder(v.code) - errOrder(ec))
+    return equal({ type: 'error', code: ec }, hit)
   }
-  return (v) => typeof v === 'string' && cmpOp(op, compare(v, rest))
+  if (!eq && op !== '<>') return (v) => typeof v === 'string' && cmpOp(op, compare(v, rest))
+  const start = begins && op === ''
+  if (isPattern(rest)) {
+    const re = wildcard(rest, start)
+    return op === '<>' ? (v) => !(typeof v === 'string' && re.test(v)) : (v) => typeof v === 'string' && re.test(v)
+  }
+  if (start) {
+    const head = fold(rest)
+    return (v) => typeof v === 'string' && fold(v).startsWith(head)
+  }
+  const same = sameText(rest)
+  if (op === '<>') return (v) => !(typeof v === 'string' && same(v))
+  return equal({ type: 'text', text: rest }, (v) => typeof v === 'string' && same(v))
 }
