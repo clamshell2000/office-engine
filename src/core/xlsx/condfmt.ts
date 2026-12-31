@@ -464,10 +464,14 @@ export function readRules(nodes: RChild[], dxfs: XEl[], col: ColorOf): Rule[] {
       const more = id ? byId.get(id)?.el : undefined
       if (more) paired.add(more)
       const rule = attempt(() => readRule(el, ranges, false, dxfs, col))
-      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays)
+      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays. The
+      // number is hidden where either says so: XlsxWriter writes it in the sheet's rule alone)
       if (rule && more) {
+        const hide = !!(rule.bar ?? rule.icons)?.hide
         if (rule.bar && kid(more, 'dataBar')) rule.bar = attempt(() => barOf(more, true, col, rule.bar!.color)) ?? rule.bar
         if (rule.icons && kid(more, 'iconSet')) rule.icons = attempt(() => iconsOf(more)) ?? rule.icons
+        const shown = rule.bar ?? rule.icons
+        if (shown && hide) shown.hide = true
       }
       rules.push(rule)
     }
