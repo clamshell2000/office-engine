@@ -10,12 +10,13 @@ import type { Font } from '../../font/font'
 import { mirrored, orderLine, resolveBidi, RTL } from '../../bidi'
 import { around, type Around } from '../../font/joining'
 import { composedAt, isHidden } from '../../font/text'
-import { stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
+import { plainBullet, stdAdvance, stdCode, stdFont, stdWidth } from '../../draw/stdfont'
 import { parseColor, rectPath } from '../../draw/path'
 import type { DrawItem, Rgba, Seg, StdFont } from '../../draw/types'
 import { autoInk, runFill } from '../../color'
 import { openHref } from '../../url'
 import { decimalAt } from '../../decimal'
+import { cellDecimal } from '../cell-decimal'
 import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
@@ -633,9 +634,6 @@ const lateRuns = new WeakMap<Env, WeakMap<object, { text: string; segs: TextSeg[
 /** measured paragraphs of a layout (its fonts): by paragraph and the field values they show */
 const mcache = new WeakMap<Env, WeakMap<Paragraph, Map<string, MPara>>>()
 
-/** the bullets Helvetica has not, as those it has that look closest; any other becomes • */
-const PLAIN_BULLET: Record<string, string> = { '◦': 'o', '○': 'o', '□': 'o', '❑': 'o', '➢': '>', '➔': '>', '⇨': '>', '→': '>' }
-
 /**
  * A bulleted paragraph's marker as it can be set. Its own font list names the list's symbol font (Symbol, Wingdings),
  * whose codes are read as Unicode bullets: when no file of that list has the bullet, the paragraph's text fonts and then
@@ -652,7 +650,7 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   const font = await foundOnce(env, key, () => servingFont(env.fonts, text, own, texts, runLook(env, s)))
   if (font === own) return marker
   if (font) return { ...marker, s: { ...s, font } }
-  const plain = marker.text.replace(/\S/gu, (c) => (stdCode(c.codePointAt(0)!) === 0x3f && c !== '?' ? (PLAIN_BULLET[c] ?? '•') : c))
+  const plain = plainBullet(marker.text)
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
@@ -1150,6 +1148,39 @@ export function breakPara(m: MPara, width: number, room?: (top: number, h: numbe
     start = ln.next
   }
   return lines
+}
+
+/**
+ * Lines of a paragraph of a table cell, `width` px wide, with those between two line breaks (or the ends of the
+ * paragraph) moved to its decimal tab stop as if a tab stood before them (see `cellDecimal`). Only as far as there is room
+ * for all of the line: no line ends elsewhere for it. One beside a float that has not that room stays, as on the screen.
+ */
+export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
+  const at = cellDecimal(m.p)
+  if (at === undefined) return lines
+  const pos = at * PX
+  return lines.map((ln, k) => {
+    if (!ln.last || !startsLine(m, ln.from)) return ln
+    // (a hanging indent is a stop too: see `tabStop`)
+    if (pos <= ln.x + 0.01 || (!k && m.indFirst < 0 && ln.x < m.indL - 0.01 && pos > m.indL)) return ln
+    const gap = pos - ln.x - following(m, ln.from, true)
+    const free = ln.w - following(m, ln.from, false)
+    const beside = ln.x + ln.w < width - m.padR - 0.01
+    const by = gap > free && beside ? 0 : Math.min(gap, free)
+    return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
+  })
+}
+
+/** whether a line that begins at `at` is the paragraph's first, or comes after a line break */
+function startsLine(m: MPara, at: Pos): boolean {
+  for (let k = at.s; k >= 0; k--) {
+    const s = m.segs[k]
+    if (k === at.s && !at.i) continue
+    if (s.k !== 'text') return false
+    const c = s.text[k === at.s ? at.i - 1 : s.text.length - 1]
+    if (c !== undefined) return c === '\n' || c === '\r'
+  }
+  return true
 }
 
 /** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */

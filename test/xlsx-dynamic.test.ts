@@ -644,11 +644,12 @@ describe('IFS, SWITCH, LOOKUP and INDEX over arrays', () => {
       '=SUM(LOOKUP(A1:A3,A1:A3,C1:C3))', '=SUM(INDEX(B1:C3,0,{1,2}))', '=SUM(INDEX(C1:C3,{1,3}))', '=SUM(INDEX(B1:C3,{1;2},{1,2}))',
       // some elements match no test
       '=SUM(IFERROR(IFS(B1:B3>2,1),100))', '=SUM(SWITCH("cd",A1:A3,C1:C3,0))', '=SUM(IFS(FALSE,1,B1:B3>2,C1:C3,TRUE,B1:B3))',
-    ])).toEqual(['2', '50', '5', '111', '60', '67.5', '40', '34', '102', '20', '51.5'])
+    ])).toEqual(['2', '50', '5', '111', '60', '11.5', '40', '34', '102', '20', '51.5'])
     await o.set(0, 'E1', '=LOOKUP(A1:A3,A1:A3,C1:C3)')
     expect(await shown(o, ['E1', 'E2', 'E3'])).toEqual(['10', '20', '30'])
     await o.set(0, 'F1', '=INDEX(B1:C3,{3;1},0)')
-    expect(await shown(o, ['F1', 'G1', 'F2', 'G2'])).toEqual(['3.5', '30', '1.5', '10'])
+    // (of the whole row an element is, the first cell, #1705)
+    expect(await shown(o, ['F1', 'G1', 'F2', 'G2'])).toEqual(['3.5', '', '1.5', ''])
   })
 
   test('a branch not taken is not computed where nothing is an array', async () => {

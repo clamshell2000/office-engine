@@ -287,6 +287,32 @@ describe('color scales, data bars, icon sets', () => {
     ])
   })
 
+  test('the numbers are hidden where the sheet\'s rule or its extension says so, of bars and of icons (#1600)', async () => {
+    const hidden = async (tail: string) => {
+      const l = await looks(await open(column([-25, 50, 75]), tail))
+      return ['A1', 'A2', 'A3'].map((a) => !!l[a]?.hide && !!(l[a]?.bar ?? l[a]?.icon)).join()
+    }
+    const sheetHides = paired.replace('<dataBar>', '<dataBar showValue="0">')
+    expect(sheetHides).not.toBe(paired)
+    expect(await hidden(sheetHides + x14Bar(''))).toBe('true,true,true')
+    expect(await hidden(paired + x14Bar('showValue="0"'))).toBe('true,true,true')
+    expect(await hidden(sheetHides + x14Bar('showValue="0"'))).toBe('true,true,true')
+    // (the rule alone, without an extension; nothing said, or said to be shown)
+    expect(await hidden(sheetHides)).toBe('true,true,true')
+    expect(await hidden(paired + x14Bar(''))).toBe('false,false,false')
+    expect(await hidden(paired.replace('<dataBar>', '<dataBar showValue="1">') + x14Bar('showValue="1"'))).toBe('false,false,false')
+    // the bar is still the one the extension describes
+    const l = await looks(await open(column([-25, 50, 75]), sheetHides + x14Bar('gradient="0"', fill)))
+    expect(l.A3).toEqual({ bar: { from: 0.25, to: 1, color: '#00b050', axis: 0.25, axisColor: '#000000' }, hide: true })
+    const set = (tag: string, attrs: string, at: string) => `<${tag}iconSet iconSet="3Flags"${attrs}>${at}</${tag}iconSet>`
+    const icons = (own: string, more: string) =>
+      cf('A1:A3', rule('iconSet', '', `${set('', own, cfvo('percent', 0) + cfvo('percent', 33) + cfvo('percent', 67))}<extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="${X14}"><x14:id>{A}</x14:id></ext></extLst>`)) +
+      `<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="${X14}" xmlns:xm="${XM}"><x14:conditionalFormattings><x14:conditionalFormatting><x14:cfRule type="iconSet" id="{A}">${set('x14:', more, [0, 33, 67].map((n) => `<x14:cfvo type="percent"><xm:f>${n}</xm:f></x14:cfvo>`).join(''))}</x14:cfRule><xm:sqref>A1:A3</xm:sqref></x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>`
+    expect(await hidden(icons(' showValue="0"', ''))).toBe('true,true,true')
+    expect(await hidden(icons('', ' showValue="0"'))).toBe('true,true,true')
+    expect(await hidden(icons('', ''))).toBe('false,false,false')
+  })
+
   test('a paired extension without a fill color takes that of the sheet rule, as Excel writes it', async () => {
     const [negative, positive] = await barsOf(paired + x14Bar(''))
     expect([negative!.color, positive!.color, positive!.axis]).toEqual(['#ff0000', '#638ec6', 0.25])
@@ -328,7 +354,7 @@ describe('how rules combine', () => {
   test('number format, borders, underline and strike over what the cell has', async () => {
     const o = await open([[{ s: 0, v: 5 }, { s: 2, v: 5 }]], cf('A1:B1', rule('cellIs', 'dxfId="2" operator="equal"', f('5')), rule('cellIs', 'dxfId="3" operator="equal"', f('5'))))
     const l = await looks(o)
-    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
+    expect(l.A1).toEqual({ css: { borderBottom: '2px solid #00ff00', ruleSides: 2, fontStyle: 'italic', textDecoration: 'line-through' }, text: '5.00 kg' })
     expect(l.B1.css!.textDecoration).toBe('line-through')
   })
 

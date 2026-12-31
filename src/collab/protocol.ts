@@ -420,10 +420,39 @@
  * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
  *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
  *   compares it
- * - 157: another layout for a slide gives lists places for content and texts places for text, the first the first: a copy
- *   of before goes by their numbers, and has them in other places
+ * - 157: functions of Excel and Google Sheets give what those do in more cases: an argument left out in IF, CHOOSE, IFERROR
+ *   and IFNA is an empty value to a text (`IF(TRUE,,1)&"|"`) and counts in COUNT, a text among the conditions of AND, OR
+ *   and XOR is left out, `MATCH` with -1 takes the first of equal values, VLOOKUP says #N/A before #REF!, TEXTJOIN without
+ *   its second argument, MARGINOFERROR, SORTN, `skipping` of QUERY, COUNTUNIQUEIFS (`#NAME?` before). In a presentation a
+ *   level line that is moved stays level (`cy="0"`), and an empty placeholder PowerPoint wrote without a text gets one to
+ *   hold what is set on it: a copy of before leaves it as it is. Cells merged get the right and bottom lines of the first
+ *   one along these edges, and the text of a slide says the mark of a bullet and the kind and start of a number
+ * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
+ *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
+ *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
+ * - 159: in a workbook, more formulas give what Excel gives: GROUPBY and PIVOTBY (headers, subtotals, order, shares,
+ *   several functions), a number of 16 digits and more as text, an odd root of a negative number, EDATE and the like
+ *   over a range (`#VALUE!`), the first cell where one value is asked for, lookups across kinds of values, capital
+ *   letters one for one, functions of a deleted cell (`#REF!`), LINEST and LOGEST over columns that depend on each
+ *   other; QUERY has a header over a calculated column, ISURL and ISEMAIL answer as Google Sheets does. SUMIF with a
+ *   short range of sums follows the cells past it, and an array formula the cells merged over its results: a copy of
+ *   before keeps the other values. A formula typed over that of a calculated column goes to every row of the table
+ *   (`calc.over`): a copy of before puts it in the empty cells alone
+ * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its
+ *   text where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and
+ *   dashes; in an .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a
+ *   cloud is one, and points that lie between two units are rounded one way in every browser. In an .rtf and an .odt
+ *   text that runs from right to left says so, and a Western font has the letters of the language of its text; tracked
+ *   rows, and the lines and the space of the cells of a .doc or .rtf, a field of an .rtf without a result, and the
+ *   phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in columns of a
+ *   .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a copy of
+ *   before (each copy converts the upload itself)
+ * - 163: Ungroup of a group stretched more one way than the other gives a turned shape the size PowerPoint gives it.
+ *   Another layout for a slide gives lists places for content and texts places for text, the first the first (a copy of
+ *   before goes by their numbers, and has them in other places). A shape that grows with its text grows from its other
+ *   side where it is turned over and its text stays upright, and keeps its size where it lies on its side
  */
-export const OPS_REV = 157
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

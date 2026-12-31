@@ -154,6 +154,15 @@ describe('line spacing, as measured in PowerPoint (#1747)', () => {
     expect(shrunk.b.y - shrunk.a.y).toBeCloseTo(size * 1.2 * 0.9, 5)
     expect(shrunk.a.y).toBeCloseTo((await base([{ text: 'a|b', pct: 90 }], { h: 400 })).a.y, 5)
   })
+
+  test('the mark of a list goes with its line, and a large one moves none', async () => {
+    const lines = async (pct: number, more: Partial<Para> = {}) => pdf(box([{ text: 'one|two', pct, ppr: `marL="${e(40)}" indent="${e(-40)}"`, ...more }]))
+    for (const pct of [70, 100, 150]) {
+      const [plain, listed] = [await lines(pct), await lines(pct, { bullet: '*' })]
+      expect([listed.at.one.y, listed.at.two.y]).toEqual([plain.at.one.y, plain.at.two.y])
+      expect(listed.at['*']).toEqual({ x: 0, y: plain.at.one.y })
+    }
+  })
 })
 
 describe('a first line that hangs further than its margin (#1754)', () => {
@@ -166,10 +175,11 @@ describe('a first line that hangs further than its margin (#1754)', () => {
       expect(px(s['padding-inline-start']) + px(s['text-indent'])).toBe(first)
     }
   })
-  test('with a bullet too: the mark at the side, the text at the margin', async () => {
+  test('with a bullet too: the mark at the side, the text behind the room the indent gives it', async () => {
     const { at } = await pdf(hang(30, -80, { bullet: '*' }))
-    expect([at['*'].x, at.one.x, at.two.x]).toEqual([0, 30, 30])
+    expect([at['*'].x, at.one.x, at.two.x]).toEqual([0, 80, 30])
     const html = renderToStaticMarkup(<SlideView model={await slide(hang(30, -80, { bullet: '*' }))} client={{} as DocumentClient} scale={1} live={false} />)
-    expect(html).toMatch(/class="de-bul" style="min-inline-size:30px/)
+    expect(html).toContain('text-indent:-30px')
+    expect(html).toMatch(/class="de-bul" style="min-inline-size:80px/)
   })
 })

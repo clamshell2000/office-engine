@@ -101,8 +101,9 @@
   --de-ph-a: #f6f7f9;
   --de-ph-b: #eff1f4;
   --de-ph-ink: #6a737d;
-  --de-ph-outline: rgba(60, 64, 67, 0.4);
-  --de-ph-hint: #80868b;
+  /* the frame and the prompt of an empty placeholder: in the color of its text, weaker where colors can be mixed (below) */
+  --de-ph-outline: currentColor;
+  --de-ph-hint: currentColor;
   /* source editor (Markdown, HTML, diagrams) */
   --de-src-bg: #ffffff;
   --de-src-gutter: #f6f7f8;
@@ -234,6 +235,11 @@
 @supports (background: color-mix(in srgb, red, transparent)) {
   .de-root { --de-src-sel: color-mix(in srgb, var(--de-accent) 25%, transparent); }
   .de-root.de-dark { --de-src-sel: color-mix(in srgb, var(--de-accent) 35%, transparent); }
+  .de-root {
+    --de-ph-outline: color-mix(in srgb, currentColor 55%, transparent);
+    /* (with a gray, not with what is behind it: a text that is gray itself has a prompt that can be read) */
+    --de-ph-hint: color-mix(in srgb, currentColor 60%, #80868b);
+  }
 }
 
 /* ---------------------------------------------------------------- chrome */
@@ -539,6 +545,8 @@
 /* the text at a tab stop past the edge of its paragraph: on its line it takes no more room than there is (the tab's
    margin), and is moved to where it stands */
 .de-p [data-held] { position: relative; left: var(--docx-held); }
+/* a number at the decimal tab stop of its table cell, without a tab before it (docx/tabs.ts) */
+.de-p [data-decimal] { margin-left: var(--docx-decimal-at); }
 .de-tabchar[data-on][data-ld="dot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left bottom 0.22em / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="middleDot"] { background: radial-gradient(circle, currentColor 0.55px, transparent 0.75px) left center / 4px 2px repeat-x; }
 .de-tabchar[data-on][data-ld="hyphen"] { background: linear-gradient(90deg, currentColor 60%, transparent 60%) left bottom 0.42em / 5px 1px repeat-x; }
@@ -827,6 +835,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-gl-h { height: 1px; left: 0; right: 0; }
 .de-gl-v { width: 1px; top: 0; bottom: 0; }
 .de-bd { position: absolute; pointer-events: none; }
+.de-cell-fill { position: absolute; }
 .de-cell {
   position: absolute;
   display: flex;
@@ -1065,9 +1074,14 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   text-align: center;
   pointer-events: none;
 }
-.de-bul { display: inline-block; text-indent: 0; white-space: pre; }
+/* A list's mark. It stands at the start of its room, however the paragraph is aligned, and takes no part in the height of
+   its line, however large it is: no height of its own, and what it is above the baseline taken back by the margin. The
+   mouse is on the text it reaches over, not on it */
+.de-bul, .de-txt-edit [data-bul]::before { display: inline-block; pointer-events: none; text-indent: 0; text-align: start; white-space: pre; line-height: 0; margin-block-start: -1em; }
+/* (a drag that begins on it, or beside it, begins at the text) */
+.de-bul { -webkit-user-select: none; user-select: none; }
 /* the same mark of a paragraph that is being edited (see EditPara) */
-.de-txt-edit [data-bul]::before { content: attr(data-bul); display: inline-block; text-indent: 0; white-space: pre; min-inline-size: var(--bul-w, 0); padding-inline-end: var(--bul-pr, 0); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
+.de-txt-edit [data-bul]::before { content: attr(data-bul); min-inline-size: var(--bul-w, 0); border-block-end: var(--bul-line, 0); font-weight: var(--bul-b, 400); font-style: var(--bul-i, normal); letter-spacing: var(--bul-spc, normal); font-size: var(--bul-size); color: var(--bul-color); font-family: var(--bul-font); font-variant-emoji: var(--bul-emoji, normal); }
 /* (a picture as the mark: as large as `BulletPicture` shows it) */
 .de-txt-edit [data-bul-img]::before { height: 0.7em; min-inline-size: max(var(--bul-w, 0px), 0.7em); background: var(--bul-img) left bottom / contain no-repeat; content: ''; content: '' / var(--bul-alt); }
 .de-stbl {

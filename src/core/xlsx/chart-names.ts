@@ -74,11 +74,11 @@ export function turnedName(svg: Svg, name: string, x: number, axisY: number, ang
 }
 
 /** a name beside an axis, `max` px wide at most: in lines where they fit its `band`, else cut */
-export function nameBeside(name: string, t: NameLook, max: number, band: number): string | string[] {
+export function nameBeside(name: string, t: NameLook, max: number, band: number): string[] {
   const text = some(name)
   const lines = textWidth(text, t.size, t.bold) <= max + 0.5 ? [name] : wrap([text], max, t.size, t.bold)
   const fits = lines.length * lineHeight(t.size) <= band && lines.every((l) => textWidth(l, t.size, t.bold) <= max + 0.5)
-  return fits ? lines : ellipsis(name, max, t.size, t.bold)
+  return fits ? lines : [ellipsis(name, max, t.size, t.bold)]
 }
 
 /** a name that stands free, in lines of `max` px at most (a word wider than that is cut) */

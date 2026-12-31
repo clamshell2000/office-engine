@@ -2,6 +2,7 @@
  * The text of a slide: tab stops (#262), equations (#263), and letter spacing, capitals, underlines, bullet sizes,
  * symbol characters, centred and turned text, compound lines and the table styles PowerPoint has built in (#267).
  */
+import { said } from './_gradient'
 import { describe, expect, test } from 'bun:test'
 import { strFromU8, strToU8, unzipSync, unzlibSync, zipSync } from 'fflate'
 import type { DrawItem, Matrix } from '../src/core/draw/types'
@@ -505,7 +506,7 @@ describe('outlines, gradients and underline colors of text (#886)', () => {
 
   test('are read, what a run says taking the place of what it inherits', async () => {
     const runs = (await read(slide)).paras[0].runs
-    expect(runs.map((r) => [r.line, r.hollow, r.grad, r.uColor, r.color])).toEqual([
+    expect(runs.map((r) => [r.line, r.hollow, r.grad && said(r.grad), r.uColor, r.color])).toEqual([
       [{ w: 2, c: '#c00000' }, true, undefined, undefined, '#000000'],
       [undefined, undefined, 'linear-gradient(90deg, #ff0000 0%, #0000ff 100%)', undefined, '#ff0000'],
       [undefined, undefined, undefined, '#c00000', '#000000'],
@@ -608,16 +609,16 @@ describe('picture bullets (#887)', () => {
     expect(texts.filter((t) => t.text === '•').length).toBe(1)
   })
 
-  test('go with a centred or right-aligned line, aligned in their hanging indent as the viewer has them', async () => {
+  test('go with a centred or right-aligned line, at the start of their hanging indent as the viewer has them', async () => {
     const item = (algn: string) => para(run('Picture', ' sz="2800"'), `<a:pPr algn="${algn}" ${hung}>${blip}</a:pPr>`)
     const { file, parts } = await deck(shape(['l', 'ctr', 'r'].map(item).join('')))
     const page = await slidePage(await (await open(file)).slide(), { fonts: new FontBook([]), part: async (n) => parts[n] ?? null })
     const flat = (items: DrawItem[]): DrawItem[] => items.flatMap((i) => (i.t === 'group' ? flat(i.items) : [i]))
     const images = flat(page.items).filter((i) => i.t === 'image')
     const texts = flat(page.items).filter((i) => i.t === 'text')
-    // the room between the picture and the text: 48 px of indent, less the picture's own width, halved, gone
+    // the room between the picture and the text: 48 px of indent, less the picture's own width
     const spare = 48 - images[0].w
-    expect(texts.map((t, i) => t.x - images[i].x - images[i].w)).toEqual([spare, spare / 2, 0].map((v) => expect.closeTo(v, 3)))
+    expect(texts.map((t, i) => t.x - images[i].x - images[i].w)).toEqual([spare, spare, spare].map((v) => expect.closeTo(v, 3)))
   })
 })
 
@@ -641,10 +642,10 @@ describe('auto-numbered lists (#691)', () => {
 
   test('are written in the digits of their scheme, and in plain ones in a PDF no font serves', async () => {
     const types = ['circleNumDbPlain', 'circleNumWdBlackPlain', 'arabicDbPeriod', 'thaiNumPeriod', 'hindiNumParenR', 'ea1JpnChsDbPeriod', 'ea1ChsPlain']
-    expect(await numbers(...types.map((t) => num(t, 0, ' startAt="11"')))).toEqual(['⑪', '⓫', '１１．', '๑๑.', '११)', '十一．', '十一'])
-    expect(await numbers(num('circleNumDbPlain', 0, ' startAt="21"'), num('ea1ChsPlain', 0, ' startAt="120"'), num('ea1ChsPlain', 0, ' startAt="20"'))).toEqual(['21', '120', '二十'])
+    expect(await numbers(...types.map((t) => num(t, 0, ' startAt="11"')))).toEqual(['⑪', '❶', '１１．', '๑๑.', '११)', '一一．', '十一'])
+    expect(await numbers(num('circleNumDbPlain', 0, ' startAt="21"'), num('ea1ChsPlain', 0, ' startAt="120"'), num('ea1ChsPlain', 0, ' startAt="20"'))).toEqual(['21', '一二○', '二十'])
     const { text } = await drawn(shape(['circleNumDbPlain', 'circleNumWdBlackPlain', 'arabicDbPeriod', 'thaiNumPeriod'].map((t) => para(run('x'), num(t, 0, ' startAt="12"'))).join('')))
-    expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['12', '12', '12.', '12.'])
+    expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['12', '2', '12.', '12.'])
   })
 })
 

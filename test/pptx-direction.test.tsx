@@ -111,6 +111,22 @@ describe('directions of text (#1657)', () => {
     expect(html).toMatch(/inset-inline-start:6\.59px/)
   })
 
+  test('a gradient goes over all of the stacked letters of a run', async () => {
+    const xml = shape(['Sil'], { body: 'vert="wordArtVert"' }).replace('<a:latin', '<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="FF0000"/></a:gs><a:gs pos="100000"><a:srgbClr val="0000FF"/></a:gs></a:gsLst><a:lin ang="5400000" scaled="0"/></a:gradFill><a:latin')
+    const page = await slidePage(await slide(xml), { fonts: new FontBook([]), part: async () => null, onWarning: () => undefined })
+    const ends: number[][] = []
+    const walk = (items: DrawItem[], m: Matrix) => {
+      for (const it of items) {
+        if (it.t === 'group') walk(it.items, it.transform ? multiply(it.transform, m) : m)
+        else if (it.t === 'text' && it.paint?.t === 'linear') ends.push([it.paint.y0, it.paint.y1].map((y) => Math.round((m[3] * y + m[5]) * 10) / 10))
+      }
+    }
+    walk(page.items, IDENTITY)
+    // from above the first (the inset) to under the last, one for the three of them
+    expect(ends).toHaveLength(3)
+    for (const [from, to] of ends) expect([from, to]).toEqual([expect.closeTo(120, 1), expect.closeTo(120 + 3 * 36 * 1.3, 0)])
+  })
+
   test('anchored at the middle and the other side, and in columns', async () => {
     const x = async (anchor: string, vert: string) => (await pdf(shape(['ab'], { body: `vert="${vert}" anchor="${anchor}"` })))[0].x
     for (const vert of ['wordArtVert', 'mongolianVert', 'vert', 'vert270']) {

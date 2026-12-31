@@ -904,10 +904,11 @@ export type SheetOp =
    * A table grows: it takes in the rows `down` (from, to) under it and the columns `right` of it, those that touch it
    * where it is applied; the rows it gets get the formats of the row above and the formulas of its calculated columns,
    * as do the data rows `rows` (from, to). `calc`:
-   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells. Made where a cell was typed
+   * the formula of cell (r, c) makes its column a calculated one and fills its empty cells; with `over` it takes the
+   * place of the formula the column has, in the cells that hold that one. Made where a cell was typed
    * (`SetOptions.grow`, `grow` of a `paste`), and applied as it says everywhere.
    */
-  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string } }
+  | { op: 'table'; table: string; down?: [number, number]; right?: [number, number]; rows?: [number, number]; calc?: { r: number; c: number; f: string; over?: true } }
 
 export type BookOp =
   | { op: 'add'; name?: string; after?: number }

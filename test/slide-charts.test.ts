@@ -119,6 +119,19 @@ describe('data labels without a position', () => {
     expect(last.x + textWidth('3234567890', last.size) / 2).toBeLessThan(481)
   })
 
+  test('with a box and turned they stand at the right too, clear of the point', async () => {
+    const boxed = (pos: string) => `<c:dLbls>${pos}<c:spPr><a:solidFill><a:srgbClr val="FFFF00"/></a:solidFill></c:spPr><c:txPr><a:bodyPr rot="-5400000"/><a:p/></c:txPr><c:showVal val="1"/></c:dLbls>`
+    const of = async (pos: string) => draw('lineChart', ser(0, Q, [21, 33, 27]).replace('<c:cat>', `${boxed(pos)}<c:cat>`))
+    const [none, right, above] = [await of(''), await of('<c:dLblPos val="r"/>'), await of('<c:dLblPos val="t"/>')]
+    expect(none).toBe(right)
+    // (turned by a quarter, the box is as wide as a line is high, and 4 px more)
+    const boxOf = (svg: string) => [...svg.matchAll(/rotate\(-90 ([\d.]+) ([\d.]+)\)"><rect [^>]*height="([\d.]+)" fill="#ffff00"/g)].map((m) => m.slice(1).map(Number))[1]
+    const point = /polygon points="([\d.]+),/.exec(above.slice(above.indexOf('polygon') + 10))!
+    const [x, , w] = boxOf(none)
+    expect(x - w / 2).toBeCloseTo(Number(point[1]) + 6, 0)
+    expect(boxOf(above)[0]).toBeCloseTo(Number(point[1]), 0)
+  })
+
   test('of a radar are still above its points', async () => {
     const [none, right] = [await draw('radarChart', line()), await draw('radarChart', line('r'))]
     expect(at(none, '33').x).toBeLessThan(at(right, '33').x)
@@ -138,6 +151,21 @@ describe('what a chart on a slide has where its file says nothing', () => {
     // the colors still vary with one series only
     expect((await read(columns(3))).groups[0].varyColors).toBe(false)
     expect((await read(columns(1))).groups[0].varyColors).toBe(true)
+  })
+
+  test('negative columns of several series have the color chosen for them, flat and in 3D (#1656)', async () => {
+    const chosen = '<c:extLst><c:ext uri="{6F2FDCE9-48DA-4B69-8628-5D25D57E5C99}"><c14:invertSolidFillFmt><c14:spPr><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></c14:spPr></c14:invertSolidFillFmt></c:ext></c:extLst>'
+    const own = '<c:dPt><c:idx val="1"/><c:invertIfNegative val="0"/></c:dPt>'
+    const three = (inside = '') => chart(group('barChart', ser(0, Q, [5, -3, 4], inside).replace('</c:ser>', `${chosen}</c:ser>`) + ser(1, Q, [5, -3, 4])) + axes())
+    const count = async (xml: string, slides = true) => (renderChart(await read(xml, slides), 480, 320).match(/fill="#C00000"/gi) ?? []).length
+    expect(await count(three())).toBe(1)
+    expect(renderChart(await read(three()), 480, 320).match(/fill="#ffffff" stroke="#000000"/g)?.length).toBe(1)
+    // a point that says so itself, and a document, whose files say it
+    expect([await count(three(own)), await count(three(), false)]).toEqual([0, 0])
+    const solid = (xml: string) => xml.replaceAll('barChart>', 'bar3DChart>').replace('<c:autoTitleDeleted', '<c:view3D/><c:autoTitleDeleted')
+    const [plain, colored] = [solid(columns(2)), solid(three())]
+    expect(renderChart(await read(colored), 480, 320)).not.toBe(renderChart(await read(plain), 480, 320))
+    expect(renderChart(await read(solid(three(own))), 480, 320)).toBe(renderChart(await read(plain), 480, 320))
   })
 
   test('a dark chart style brings its background, black with round corners (#1650)', async () => {

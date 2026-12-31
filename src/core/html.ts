@@ -30,6 +30,10 @@ export interface PastedPara {
   start?: number
   /** an item of a numbered list: the kind of its number, where the page says it (`lowerRoman`: a `w:numFmt`) */
   fmt?: string
+  /** of a paste, an item of a bulleted list: the mark the page or Word says it has (none said: the one of its depth) */
+  mark?: 'disc' | 'circle' | 'square'
+  /** of a paste, an item of a list that counts down (`<ol reversed>`): its number */
+  down?: number
   /** of a paste: the list item the paragraph is a further one of (`<li><p>a</p><p>b</p></li>`): it stands under the item's text, and has no number */
   under?: PastedPara
   /** the `<ul>` / `<ol>` the item is one of: the same object for every item of a list, so a numbered one goes on counting after what stands between two of them */
@@ -575,6 +579,14 @@ export function kindOf(el: HElement, look: HStyle): string | undefined {
   return KINDS[el.getAttribute('type')?.trim() ?? '']
 }
 
+/** the mark a `<ul>` or an `<li>` says its items have */
+function markOf(el: HElement, look: HStyle): PastedPara['mark'] {
+  const said = `${look.listStyleType || look.listStyle || ''} ${el.getAttribute('type') ?? ''}`.toLowerCase()
+  return /(?:^|\s)(disc|circle|square|none)(?=\s|$)/.exec(said)?.[1].replace('none', 'disc') as PastedPara['mark']
+}
+/** the mark Word writes as text in front of an item: the characters of its symbol fonts, and those drawn */
+const markIn = (marker: string): PastedPara['mark'] => (/^[o○◦\uf06f]$/.test(marker) ? 'circle' : /^[§■▪\uf0a7\uf06e]$/.test(marker) ? 'square' : 'disc')
+
 /** the number in a `start` or a `value`; a blank one is none, as in a browser (`Number` would read it as 0) */
 export function numberIn(v: string | null): number | undefined {
   const n = v?.trim() ? Number(v) : NaN
@@ -677,6 +689,9 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
   const starts: (number | undefined)[] = []
   /** the kind of number each `<ol>` says, by the `listId` of its items */
   const kinds = new WeakMap<object, string>()
+  /** of a paste, by the `listId` too: the mark a `<ul>` says, and the number the next item of an `<ol reversed>` has */
+  const marks = new WeakMap<object, PastedPara['mark']>()
+  const downs = new WeakMap<object, number>()
   /** the lists of Word's paragraphs: what is the `listId` of their items, and the number of the last one at each level */
   const wordLists = new Map<string, { id: object; last: { n: number; fmt?: string }[] }>()
   /** the level of the block being read, where PowerPoint says it */
@@ -690,6 +705,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
     const said = markerNumber(marker, before) ?? (NUMBERED.test(marker) ? { n: (before?.n ?? 0) + 1, fmt: before?.fmt } : undefined)
     p.list = said ? 'number' : 'bullet'
     if (level) p.level = level
+    if (!said) p.mark = markIn(marker)
     if (said) {
       p.listId = of.id
       if (said.fmt) p.fmt = said.fmt
@@ -905,6 +921,14 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
             made.start = numberIn(el.getAttribute('value')) ?? made.start
             const fmt = kindOf(el, c.look?.(el) ?? el.style) ?? (listId && kinds.get(listId))
             if (fmt) made.fmt = fmt
+            const down = listId && downs.get(listId)
+            if (down !== undefined) {
+              made.down = numberIn(el.getAttribute('value')) ?? down
+              downs.set(listId!, made.down - 1)
+            }
+          } else if (c.paste && made.list) {
+            const mark = markOf(el, c.look?.(el) ?? el.style) ?? (listId && marks.get(listId))
+            if (mark) made.mark = mark
           }
           if (read.from) made.el = el as LElement
           const own = c.paste ? readOwnPara(el.getAttribute('data-oe-p')) : undefined
@@ -918,6 +942,10 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const inner = isList ? {} : listId
         const kind = el.tagName === 'OL' && kindOf(el, c.look?.(el) ?? el.style)
         if (inner && kind) kinds.set(inner, kind)
+        if (c.paste && isList && inner) {
+          if (el.tagName === 'UL') marks.set(inner, markOf(el, c.look?.(el) ?? el.style))
+          else if (el.getAttribute('reversed') !== null) downs.set(inner, numberIn(el.getAttribute('start')) ?? Array.from(el.childNodes).filter((k) => (k as HElement).tagName === 'LI').length)
+        }
         const around = host
         if (c.paste && el.tagName === 'LI') host = made!
         const outerOutline = outline
