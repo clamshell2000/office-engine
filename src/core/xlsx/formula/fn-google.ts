@@ -14,7 +14,8 @@ const op = (o: BinOp) => S(2, 2, ([a, b]) => binop(o, a, b))
 
 type Expr =
   | { t: 'col'; i: number }
-  | { t: 'lit'; v: Value }
+  /** `name`: how Google writes a date */
+  | { t: 'lit'; v: Value; name?: string }
   | { t: 'agg'; fn: string; arg: Expr }
   | { t: 'call'; fn: string; args: Expr[] }
   | { t: 'bin'; op: string; l: Expr; r: Expr }
@@ -27,6 +28,8 @@ interface Tok {
 }
 
 const AGGS = new Set(['sum', 'avg', 'count', 'max', 'min'])
+/** the functions of one row (`scalarFn`), as Google writes them */
+const CALLS = new Map('year month day quarter dayofweek hour minute second now dateDiff toDate upper lower'.split(' ').map((x) => [x.toLowerCase(), x]))
 const CLAUSES = ['select', 'where', 'group', 'pivot', 'order', 'skipping', 'limit', 'offset', 'label', 'format', 'options']
 
 function lexQuery(q: string): Tok[] {
@@ -211,6 +214,7 @@ class QueryParser {
       }
       if (t.v === '-') {
         const e = this.atom()
+        if (e.t === 'lit' && typeof e.v === 'number' && !e.name) return { t: 'lit', v: 0 - e.v }
         return { t: 'bin', op: '-', l: { t: 'lit', v: 0 }, r: e }
       }
       throw ERR.VALUE
@@ -224,7 +228,7 @@ class QueryParser {
         this.i++
         const n = parseDateText(s.v.trim(), false)
         if (n === null) throw ERR.VALUE
-        return { t: 'lit', v: n }
+        return { t: 'lit', v: n, name: dateName(lc, n) }
       }
     }
     if (this.p('(')) {
@@ -238,6 +242,7 @@ class QueryParser {
         if (args.length !== 1) throw ERR.VALUE
         return { t: 'agg', fn: lc, arg: args[0] }
       }
+      if (!CALLS.has(lc)) throw ERR.VALUE
       return { t: 'call', fn: lc, args }
     }
     return { t: 'col', i: this.column(t.v) }
@@ -375,6 +380,36 @@ function ofOneKind(rows: Value[][], w: number): Value[][] {
   return rows.map((row) => row.map((v, j) => (kinds[j] && v !== null && typeof v !== kinds[j] && !(v instanceof FormulaError) ? null : v)))
 }
 
+const OPS: Record<string, string> = { '+': 'sum', '-': 'difference', '*': 'product', '/': 'quotient' }
+
+/** `date '2026-01-05'` as Google writes it in a name: `DATE '2026-1-5'` */
+function dateName(word: string, serial: number): string {
+  const { y, m, d } = serialToYmd(serial)
+  const s = serialSeconds(serial)
+  const [day, time] = [`${y}-${m}-${d}`, `${Math.floor(s / 3600)}:${Math.floor((s % 3600) / 60)}:${s % 60}`]
+  return word === 'date' ? `DATE '${day}'` : word === 'timeofday' ? `TIMEOFDAY '${time}'` : `DATETIME '${day} ${time}'`
+}
+
+/**
+ * The header Google gives a column without a label: the function with what it is of in brackets, nothing between two of
+ * them, and a constant as a function of nothing: `upper(Dept)`, `sum Sales`, `product(Sales2())`.
+ */
+function nameOf(e: Expr, names: string[]): string {
+  switch (e.t) {
+    case 'col':
+      return names[e.i]
+    case 'agg':
+      return `${e.fn} ${nameOf(e.arg, names)}`
+    case 'call':
+      return `${CALLS.get(e.fn)}(${e.args.map((x) => nameOf(x, names)).join('')})`
+    case 'lit':
+      return `${e.name ?? (typeof e.v === 'string' ? (e.v.includes('"') ? `'${e.v}'` : `"${e.v}"`) : str(e.v).toLowerCase())}()`
+    case 'bin':
+      return OPS[e.op] ? `${OPS[e.op]}(${nameOf(e.l, names)}${nameOf(e.r, names)})` : ''
+  }
+  return ''
+}
+
 function query(a: Val[], ev: Ev): Val {
   ev.blanks = true
   const src = a[0]
@@ -441,13 +476,7 @@ function query(a: Val[], ev: Ev): Val {
   if (q.skipping) result = result.filter((_, i) => i % q.skipping! === 0)
   if (q.offset) result = result.slice(q.offset)
   if (q.limit !== undefined) result = result.slice(0, q.limit)
-  const label = (e: Expr): string => {
-    const given = q.labels.find((l) => sameExpr(l.e, e))
-    if (given) return given.text
-    if (e.t === 'col') return names[e.i]
-    if (e.t === 'agg' && e.arg.t === 'col') return `${e.fn} ${names[e.arg.i]}`.trim()
-    return ''
-  }
+  const label = (e: Expr): string => q.labels.find((l) => sameExpr(l.e, e))?.text ?? (e.t === 'agg' ? nameOf(e, names).trim() : nameOf(e, names))
   const head = select.map(label)
   const out: Value[][] = result.map((r) => r.out)
   if (head.some(Boolean)) out.unshift(head)

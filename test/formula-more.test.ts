@@ -564,7 +564,7 @@ describe('Google Sheets functions', () => {
     expect(arr('QUERY(A1:C5,"select Col1 where Col2 = \'Ops\' and not Col3 < 100",1)')).toEqual([['Name'], ['Ann']])
     expect(arr('QUERY(A2:C5,"select A where B starts with \'D\' limit 1 offset 1",0)')).toEqual([['Dee']])
     expect(arr('QUERY(A1:C5,"select A, C*2 where A like \'_o%\' or A contains \'nn\'")')).toEqual([
-      ['Name', ''],
+      ['Name', 'product(Salary2())'],
       ['Ann', 240],
       ['Bob', 400],
     ])
