@@ -25,6 +25,7 @@ import { ContextMenu, type MenuItem } from '../common/ContextMenu'
 import { linkedSlide, Presenter } from './Presenter'
 import { Icon, pickFiles } from '../edit/Toolbar'
 import { SlideView, type SlideEditing, caretBeside } from './Slide'
+import { drawnRows, settleRows } from './table-rows'
 import { takes, textsIn } from '../../core/pptx/targets'
 import { aligned, alongBox, bounds, boxOf, canGroup, distributed, groupsIn, orderOps, resizeBox, shapesIn, targetsOf, topsOf, turnBox, type AlignTo, type Handle } from './shapes'
 import { publishLocal, registerHost } from '../../collab/hosts'
@@ -34,7 +35,7 @@ import { commentKeys } from '../comments/CommentsPanel'
 import { formatCount, formatNumber, langOf, useStrings } from '../strings'
 import { cmd, isApple, keyOf, repeatKey, shortcut } from '../common/keys'
 import { textCommand } from '../edit/text-keys'
-import { docOf, winOf } from '../common/dom'
+import { docOf, sizeObserver, winOf } from '../common/dom'
 import { nobodyFocused } from '../common/focus'
 
 interface SlideCache {
@@ -119,12 +120,28 @@ export function SlideSlot(props: { client: DocumentClient; index: number; meta: 
   return <SlideView model={model} client={client} scale={scale} live={live} editing={editing} overlay={overlay} />
 }
 
+const sum = (all: readonly number[]) => all.reduce((a, b) => a + b, 0)
+
 type DragMode = 'move' | 'rotate' | Handle
 const HANDLES: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const CURSORS = ['ns-resize', 'nesw-resize', 'ew-resize', 'nwse-resize']
 
 /** the frame of a selected shape; handles where `onHandle` is given (one shape alone: several have no common resize) */
-function Selection({ box, scale, turns, onHandle }: { box: Box; scale: number; /** it can be turned: it has the rotate handle */ turns?: boolean; onHandle?: (m: DragMode, e: React.PointerEvent) => void }) {
+function Selection({ box: said, scale, table, turns, onHandle }: { box: Box; scale: number; /** the element of a table, whose frame goes round its rows as they are drawn */ table?: () => HTMLTableElement | undefined; /** it can be turned: it has the rotate handle */ turns?: boolean; onHandle?: (m: DragMode, e: React.PointerEvent) => void }) {
+  const [drawn, setDrawn] = useState<number>()
+  useIsoLayoutEffect(() => {
+    const el = table?.()
+    const read = () => {
+      const rows = el && drawnRows(el)
+      setDrawn(rows?.length ? sum(rows) : undefined)
+    }
+    read()
+    if (!el) return
+    const sized = sizeObserver(el, read)
+    sized.observe(el)
+    return () => sized.disconnect()
+  })
+  const box = drawn === undefined ? said : { ...said, h: drawn }
   const hs = 9 / scale
   const pos: Record<Handle, [number, number]> = { nw: [0, 0], n: [0.5, 0], ne: [1, 0], e: [1, 0.5], se: [1, 1], s: [0.5, 1], sw: [0, 1], w: [0, 0.5] }
   const press = (m: DragMode) => (e: React.PointerEvent) => {
@@ -841,11 +858,11 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const was = prev.includes(top)
     const tops = was ? prev : add ? [...prev, top] : [top]
     select(index, tops)
-    const boxes = tops.map((t) => boxOf(modelOf(index), t)!)
+    const boxes = tops.map((t) => boxAt(index, t)!)
     if (boxes.some((b) => !b)) return
     const point = onSlide(e.currentTarget, e)
     // (text that reaches the sides, or runs out of the shape, is text where it is)
-    const frame = !t.closest('.de-txt span') && onFrame(boxOf(modelOf(index), top)!, point.x, point.y, FRAME / scale)
+    const frame = !t.closest('.de-txt span') && onFrame(boxAt(index, top)!, point.x, point.y, FRAME / scale)
     const sidEl = frame ? null : (t.closest('[data-sid]') as HTMLElement | null)
     const cellAt = sidEl?.dataset.cell?.split(',').map(Number)
     const next: Drag = { slide: index, tops, top, was, add, mode: 'move', sx: pressed.current.x, sy: pressed.current.y, boxes, cur: boxes, moved: false, sid: sidEl ? Number(sidEl.dataset.sid) : undefined, cell: cellAt?.length === 2 ? [cellAt[0], cellAt[1]] : undefined, px: e.clientX, py: e.clientY }
@@ -865,25 +882,46 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     if (d.sid !== undefined) beginText(d.slide, d.sid, d.px, d.py, d.cell)
   }
 
-  /** how high the text of each row of table `top` is with the table `width` px wide: what no resize makes a row lower than */
-  const rowFloors = (slide: number, top: number, width: number): number[] | undefined => {
-    const el = modelOf(slide)?.els.find((e) => e.top === top)
-    const table = slidesRef.current?.querySelector<HTMLTableElement>(`[data-slide="${slide + 1}"] .de-el[data-top="${top}"] > table.de-stbl`)
-    const total = el?.t === 'table' ? el.cols.reduce((a, b) => a + b, 0) : 0
-    if (el?.t !== 'table' || !table || !total) return undefined
-    // (a copy of the table at the new width, its rows as low as their text lets them be: measured and gone at once)
+  /** the table `top` of slide `slide` (not one in a group), and its element where it is drawn */
+  const tableOf = (slide: number, top: number) => {
+    const el = modelOf(slide)?.groups?.[top] ? undefined : modelOf(slide)?.els.find((e) => e.top === top)
+    const table = el?.t === 'table' ? slidesRef.current?.querySelector<HTMLTableElement>(`[data-slide="${slide + 1}"] .de-el[data-top="${top}"] > table.de-stbl`) : undefined
+    return el?.t === 'table' && table ? { el, table } : undefined
+  }
+
+  /** where shape `top` stands: a table as high as its rows are drawn, which is not what the file says where text made them higher */
+  const boxAt = (slide: number, top: number): Box | undefined => {
+    const box = boxOf(modelOf(slide), top)
+    const drawn = box && tableOf(slide, top)
+    const rows = drawn && drawnRows(drawn.table)
+    return rows?.length ? { ...box!, h: sum(rows) } : box
+  }
+
+  /**
+   * What table `top`, drawn `was`, is resized to when it is given the size `to`, as PowerPoint does it: its rows as they
+   * are drawn are scaled, and then made as high as their text, at the new width, needs. Returns the height each gets, and
+   * the box to be written: as much higher or lower than the one the file has.
+   */
+  const sizedTable = (slide: number, top: number, was: Box, to: Box): { box: Box; rows?: number[] } => {
+    const drawn = tableOf(slide, top)
+    const total = drawn ? sum(drawn.el.cols) : 0
+    const heights = drawn && drawnRows(drawn.table)
+    if (!drawn || !heights) return { box: to }
+    const { el, table } = drawn
+    // (a hair's breadth: what is drawn is no whole number of the units of a file)
+    const high = Math.abs(to.h - was.h) > 0.01
+    const k = to.h / (sum(heights) || 1)
+    const box = high ? { ...to, h: (sum(el.rows.map((r) => r.h)) || el.box.h) * k } : { ...to, h: el.box.h }
+    if (!high && to.w === was.w) return { box }
+    // (a copy of the table at the new width: measured and gone at once)
     const copy = table.cloneNode(true) as HTMLTableElement
-    Object.assign(copy.style, { visibility: 'hidden', position: 'absolute', left: '0', top: '0', width: `${width}px` })
-    copy.querySelectorAll<HTMLElement>(':scope > colgroup > col').forEach((c, i) => (c.style.width = `${(el.cols[i] * width) / total}px`))
-    copy.querySelectorAll<HTMLElement>('tr, td').forEach((x) => (x.style.height = '0'))
+    Object.assign(copy.style, { visibility: 'hidden', position: 'absolute', left: '0', top: '0', width: `${to.w}px` })
+    if (total) copy.querySelectorAll<HTMLElement>(':scope > colgroup > col').forEach((c, i) => (c.style.width = `${(el.cols[i] * to.w) / total}px`))
+    copy.querySelectorAll<HTMLElement>('td').forEach((x) => (x.style.height = '0'))
     table.parentElement!.appendChild(copy)
-    const out = Array.from(copy.rows, (tr, i) => {
-      // (an empty cell draws nothing: it is as high as the line that would be typed in it)
-      const empty = el.rows[i].cells.map((c) => (!c.hidden && c.rowSpan === 1 && c.text?.empty ? (c.text.paras[0]?.endSz ?? 18) * 1.6 + c.text.ins[1] + c.text.ins[3] : 0))
-      return Math.max(tr.offsetHeight, ...empty)
-    })
+    const rows = settleRows(copy, el.rows.map((r, i) => ({ ...r, h: high ? heights[i] * k : r.h })))
     copy.remove()
-    return out
+    return { box, rows }
   }
 
   // the slide a link was last followed from: what "last viewed" goes back to
@@ -945,8 +983,8 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     runShapes(
       slide,
       tops.map((top, i) => {
-        const rows = to[i].w === was[i].w && to[i].h === was[i].h ? undefined : rowFloors(slide, top, to[i].w)
-        return { op: 'xfrm', top, box: to[i], ...(rows ? { rows } : {}) }
+        const { box, rows } = sizedTable(slide, top, was[i], to[i])
+        return { op: 'xfrm', top, box, ...(rows ? { rows } : {}) }
       }),
     )
 
@@ -1027,7 +1065,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     }
     const up = () => {
       setBand(null)
-      const inside = shapesIn(modelOf(band.slide), rectOf(band))
+      const inside = shapesIn(modelOf(band.slide), rectOf(band), (t) => boxAt(band.slide, t))
       select(band.slide, [...band.base.filter((t) => !inside.includes(t)), ...inside])
     }
     const key = (e: KeyboardEvent) => {
@@ -1324,7 +1362,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     align: (k: AlignTo | 'both') => {
       const sel = targets()
       if (!sel) return
-      const was = sel.tops.map((t) => boxOf(modelOf(sel.slide), t)!)
+      const was = sel.tops.map((t) => boxAt(sel.slide, t)!)
       const slide = { x: 0, y: 0, w: meta.w, h: meta.h }
       // (centered on the slide: several as one, as they stand to each other)
       const all = bounds(was)
@@ -1334,7 +1372,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     distribute: (side: 'x' | 'y') => {
       const sel = targets()
       if (!sel) return
-      const was = sel.tops.map((t) => boxOf(modelOf(sel.slide), t)!)
+      const was = sel.tops.map((t) => boxAt(sel.slide, t)!)
       moveTo(sel.slide, sel.tops, was, distributed(was, side))
     },
     group: () => {
@@ -1647,7 +1685,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
   const arrowShapes = (dx: number, dy: number, size: boolean, fine: boolean) => {
     const sel = targets()
     if (!sel) return
-    const was = sel.tops.map((t) => boxOf(modelOf(sel.slide), t)!)
+    const was = sel.tops.map((t) => boxAt(sel.slide, t)!)
     const step = fine ? (size ? MOVE_STEP : FINE_STEP) : size ? SIZE_STEP : MOVE_STEP
     void place(
       sel.slide,
@@ -1858,7 +1896,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       pending: () => {
         const { selected, current } = cmLive.current
         // the selected shape's top right corner, else the slide's top left
-        const box = selected ? boxOf(modelOf(selected.slide), selected.tops[selected.tops.length - 1]) : undefined
+        const box = selected ? boxAt(selected.slide, selected.tops[selected.tops.length - 1]) : undefined
         return box && selected ? commentAt(selected.slide, box.x + box.w, box.y + 28) : commentAt(current, 24, 40)
       },
       placed: (threads) => {
@@ -2007,12 +2045,13 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
               key={tops[k]}
               box={box}
               scale={scale}
+              table={dragged ? undefined : () => tableOf(i, tops[k])?.table}
               turns={takes(model, tops[k]).turn}
               onHandle={
                 tops.length > 1
                   ? undefined
                   : (mode, e) => {
-                      const b = boxOf(modelOf(i), tops[0])
+                      const b = boxAt(i, tops[0])
                       const frame = (e.target as Element).closest('.de-slide-frame')?.getBoundingClientRect()
                       if (b && frame) setDrag({ slide: i, tops: [tops[0]], mode, sx: e.clientX, sy: e.clientY, boxes: [b], cur: [b], moved: false, px: e.clientX, py: e.clientY, at: [frame.left + (b.x + b.w / 2) * scale, frame.top + (b.y + b.h / 2) * scale] })
                     }
@@ -2221,7 +2260,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
                 ref={typeRef}
                 {...typeField}
                 style={(() => {
-                  const b = boxOf(modelOf(selected.slide), selected.tops[selected.tops.length - 1])
+                  const b = boxAt(selected.slide, selected.tops[selected.tops.length - 1])
                   return b && { left: left + b.x * scale, top: PAD + selected.slide * pitch + (b.y + b.h) * scale, width: Math.max(120, b.w * scale) }
                 })()}
                 onCompositionEnd={(e) => typed(e.currentTarget)}

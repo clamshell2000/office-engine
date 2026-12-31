@@ -64,12 +64,12 @@ export function bounds(boxes: Box[]): Box {
   return { x, y, w: Math.max(...all.map((b) => b.x + b.w)) - x, h: Math.max(...all.map((b) => b.y + b.h)) - y }
 }
 
-/** the shapes that lie wholly in the rectangle `r` */
-export function shapesIn(model: SlideModel | undefined, r: Box): number[] {
+/** the shapes that lie wholly in the rectangle `r`; `at`: where each stands, when that is not as the model says */
+export function shapesIn(model: SlideModel | undefined, r: Box, at = (top: number) => boxOf(model, top)): number[] {
   // (a hair's breadth: sizes come from EMU)
   const e = 0.01
   return topsOf(model).filter((t) => {
-    const b = extentOf(boxOf(model, t)!)
+    const b = extentOf(at(t)!)
     return b.x >= r.x - e && b.y >= r.y - e && b.x + b.w <= r.x + r.w + e && b.y + b.h <= r.y + r.h + e
   })
 }
