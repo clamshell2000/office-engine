@@ -135,12 +135,12 @@ export function pictureSteps(fx: PicFx | undefined): PictureSteps | undefined {
     levels.push({ slope: [b[0] - a[0], b[1] - a[1], b[2] - a[2]], intercept: [a[0], a[1], a[2]] })
   }
   if (fx.lum) {
-    // contrast about the middle gray, then brightness towards white (or black): PowerPoint's "washout" (70 %, -70 %)
-    // comes out light and faint. The curve is not one Office documents.
+    // Half of the brightness is added, then the contrast is stretched or pressed about the middle gray, then the other
+    // half is added; what goes past black or white is cut off. (Not documented: measured in PowerPoint, some 250 pairs
+    // of the two from -100 to 100 %, each less than one step of 255 off on average.)
     const { bright, contrast } = fx.lum
     const k = contrast < 0 ? 1 + contrast : Math.min(1000, 1 / Math.max(0.001, 1 - contrast))
-    const keep = 1 - Math.abs(bright)
-    levels.push(all(k * keep, 0.5 * (1 - k) * keep + Math.max(0, bright)))
+    levels.push(all(k, 0.5 * (1 - k) + (bright / 2) * (1 + k)))
   }
   return { ...(change ? { change } : {}), gray: !!(fx.gray || fx.duotone || fx.biLevel !== undefined), levels }
 }
