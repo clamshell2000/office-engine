@@ -27,7 +27,7 @@ test('empty places show the fill of the Normal style, far down too; a cell witho
       const [c, r] = [head('.de-head-c', col), head('.de-head-r', row)]
       if (!c || !r) return 'not shown'
       const [x, y] = [c.left + c.width / 2, r.top + r.height / 2]
-      const cell = [...document.querySelectorAll('.de-cell')].map((el) => ({ el, b: el.getBoundingClientRect() })).filter(({ b }) => x > b.left && x < b.right && y > b.top && y < b.bottom).pop()
+      const cell = [...document.querySelectorAll('.de-cell, .de-cell-fill')].map((el) => ({ el, b: el.getBoundingClientRect() })).filter(({ b }) => x > b.left && x < b.right && y > b.top && y < b.bottom).pop()
       const bg = cell ? getComputedStyle(cell.el).backgroundColor : ''
       return bg === 'rgba(0, 0, 0, 0)' ? '' : bg
     }, [col, row])
@@ -41,6 +41,9 @@ test('empty places show the fill of the Normal style, far down too; a cell witho
   await until('B', '1', YELLOW)
   await until('C', '1', '')
   for (const [c, r] of [['D', '1'], ['A', '2'], ['D', '2'], ['F', '9']]) await until(c, r, BLUE)
+  // (all the empty places of a pane in a few elements: one for each made the scrolling slow)
+  expect(await v.page.locator('.de-cell').count()).toBeLessThan(12)
+  expect(await v.page.locator('.de-cell-fill').count()).toBeLessThan(12)
   // a cell typed into keeps it, one whose fill is taken off has none
   await v.page.locator('.de-fx-ref').click()
   await v.page.keyboard.type('B4')
