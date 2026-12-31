@@ -718,6 +718,7 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
     else lb = { x: area.x + area.w - ls.w, y: area.y + (area.h - ls.h) / 2, w: ls.w, h: ls.h }
     drawLegend(svg, ls, lb, lt.size, lt.color, lt.bold, lt.font)
     if (!m.legend.overlay) {
+      legendBoxes.set(svg, lb)
       if (pos === 't') area = { ...area, y: area.y + ls.h + 6, h: area.h - ls.h - 6 }
       else if (pos === 'b') area = { ...area, h: area.h - ls.h - 6 }
       else if (pos === 'l') area = { ...area, x: area.x + ls.w + 8, w: area.w - ls.w - 8 }
@@ -1162,14 +1163,31 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const up = catSide.dir > 0
     const axisY = acrossY(catSide.lab)
     const axisX = acrossX(catSide.lab)
+    // beside a plot that the file places, names have the room up to the chart's edge or the axis' title, and up to the
+    // legend where it stands beside them
+    const outer = levelW.reduce((a, b) => a + b, 0)
+    const title = titleRoom(edge(catSide, false))
+    const nameRoom = (end: number) => (fixed && horizontal ? Math.min(catTextW + 6, Math.max((end - axisX) * catSide.dir - (title && title + PAD) - 2 - outer, catT.size * 2)) : catW)
+    const legend = legendBoxes.get(svg)
+    const legendEnd = legend && (up ? legend.x : legend.x + legend.w)
+    const toEdge = nameRoom(up ? chartSize.w : 0)
+    const toLegend = legendEnd !== undefined && (legendEnd - axisX) * catSide.dir > 0 ? Math.min(toEdge, nameRoom(legendEnd)) : toEdge
+    // (the outer names of several levels go over many rows: one room for all)
+    const atLegend = (y: number, half: number) => legend !== undefined && y + half > legend.y && y - half < legend.y + legend.h
+    const nameW = outer && shown.some((c) => atLegend(unitMid(c.i), catT.size / 2)) ? toLegend : toEdge
+    const nameLines = (text: string, max: number, band: number): string[] => {
+      const lines = textWidth(text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [text] : wrap([text.slice(0, 1000)], max, catT.size, catT.bold)
+      return lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5) ? lines : [ellipsis(text, max, catT.size, catT.bold)]
+    }
     let last: { x: number; w: number } | undefined
     for (const c of shown) {
       const mid = unitMid(c.i)
       if (horizontal) {
-        const max = catW - 6
-        const lines = textWidth(c.text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [c.text] : wrap([c.text.slice(0, 1000)], max, catT.size, catT.bold)
-        const fits = lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5)
-        words.text(axisX + catSide.dir * 4, mid, fits ? lines : ellipsis(c.text, max, catT.size, catT.bold), { ...o, anchor: up ? 'start' : 'end' })
+        let lines = nameLines(c.text, nameW - 6, band)
+        const half = ((lines.length - 1) * catLh + catT.size) / 2
+        const reach = 4 + highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
+        if (nameW > toLegend && reach > toLegend - 2 && atLegend(mid, half)) lines = nameLines(c.text, toLegend - 6, band)
+        words.text(axisX + catSide.dir * 4, mid, lines, { ...o, anchor: up ? 'start' : 'end' })
       } else if (angle) {
         // turned about its end next to the axis: a label turned back (counterclockwise) ends there, one turned
         // forward starts there
@@ -1189,7 +1207,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     // the outer levels, each name over the categories it spans, lines between the groups
     const rule = { stroke: m.axisColor }
-    let off = horizontal ? catW : catH
+    let off = horizontal ? nameW : catH
     for (let l = 0; l < levels.length; l++) {
       const thick = horizontal ? levelW[l] : levelH
       for (const span of levelSpans(levels, l, Math.min(n, levels[l].length))) {
@@ -1308,6 +1326,8 @@ function baseUnitOf(dates: number[], date1904: boolean): TimeUnit {
 
 /** the size of the chart a picture is of, for labels moved by fractions of it */
 const chartSizes = new WeakMap<Svg, Size>()
+/** where its legend stands, for names beside it */
+const legendBoxes = new WeakMap<Svg, Box>()
 type Size = { w: number; h: number }
 type Edge = keyof Room
 
