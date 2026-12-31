@@ -421,7 +421,9 @@ function millerJ(x: number, nmax: number): Float64Array {
   j[top] = 1
   for (let k = top; k >= 1; k--) {
     j[k - 1] = ((2 * k) / x) * j[k] - j[k + 1]
-    if (Math.abs(j[k - 1]) > 1e250) for (let i = k - 1; i <= top; i++) j[i] *= 1e-250
+    // (above x the terms fall as the order grows: past the first that is down to 0 all are, and a high order is not gone over
+    // again at every rescale)
+    if (Math.abs(j[k - 1]) > 1e250) for (let i = k - 1; i <= top && (j[i] !== 0 || i <= x); i++) j[i] *= 1e-250
   }
   let sum = j[0]
   for (let k = 2; k <= top; k += 2) sum += 2 * j[k]
