@@ -37,7 +37,7 @@ function pathBy(d: string, sx: number, sy: number): string {
 }
 
 /** a shape of a drawing whose frame is scaled: its text keeps its size, as in Word */
-function elBy(el: SlideEl, sx: number, sy: number): SlideEl {
+export function elBy(el: SlideEl, sx: number, sy: number): SlideEl {
   const box = boxBy(el.box, sx, sy)
   if (el.t === 'diagram') return { ...drawingBy(el, sx, sy), box }
   if (el.t === 'table') return { ...el, box, cols: el.cols.map((c) => c * sx), rows: el.rows.map((r) => ({ ...r, h: r.h * sy })) }
@@ -47,6 +47,12 @@ function elBy(el: SlideEl, sx: number, sy: number): SlideEl {
 }
 
 const drawingBy = (d: DiagramModel, sx: number, sy: number): DiagramModel => ({ ...d, box: boxBy(d.box, sx, sy), w: d.w * sx, h: d.h * sy, els: d.els.map((e) => elBy(e, sx, sy)) })
+
+/**
+ * Whether a box is as high as its text, whatever height the file says: Word sets the height of such a box anew each time
+ * it lays the text out, and may save another one (that of a cover page is the share of the page it was made with)
+ */
+export const asHighAsText = (x: Inline): boolean => x.t === 'box' && x.frames?.length === 1 && !!x.frames[0].grow && !x.frames[0].least
 
 type Obj = Extract<Inline, { t: 'img' | 'box' | 'shape' }>
 
@@ -66,7 +72,7 @@ function fitted(x: Inline, page: PageSetup): Inline | undefined {
   // (one resized here has the size it was given)
   if (!size || (x.t === 'img' && x.resized)) return undefined
   const of = (share: Share | undefined, own: number, across: boolean) => (share ? +(share[0] * shareOf(page, share[1], across)).toFixed(2) || own : own)
-  const [w, h] = [of(size.w, x.w, true), of(size.h, x.h, false)]
+  const [w, h] = [of(size.w, x.w, true), asHighAsText(x) ? x.h : of(size.h, x.h, false)]
   return Math.abs(w - x.w) < 0.05 && Math.abs(h - x.h) < 0.05 ? undefined : sized(x, w, h)
 }
 

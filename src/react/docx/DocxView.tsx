@@ -142,11 +142,13 @@ function floatPressed(t: HTMLElement, x: number, y: number, through = false): { 
   if (!el) {
     const page = t.closest('.de-page')
     if (!page || t.closest('.de-hf, .de-page-notes, .de-endnote') || (!through && t.closest('[data-pa]'))) return null
-    el =
-      [...page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')].filter((f) => {
-        const r = f.getBoundingClientRect()
-        return x >= r.left && x < r.right && y >= r.top && y < r.bottom
-      }).at(-1) ?? null
+    // (the one that is drawn on top there: of those with one place in the order the later one)
+    let top = -Infinity
+    for (const f of page.querySelectorAll<HTMLElement>('.de-page-body .de-float[data-behind]')) {
+      const r = f.getBoundingClientRect()
+      const z = Number(f.style.zIndex)
+      if (z >= top && x >= r.left && x < r.right && y >= r.top && y < r.bottom) [el, top] = [f, z]
+    }
   }
   return el && (through || !onText(el, x, y)) ? { el, behind: el.hasAttribute('data-behind') } : null
 }
@@ -980,8 +982,11 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   })
   const renderStart = performance.now()
   // (a font that arrives has its own line height: what is drawn is drawn again, with a context of its own)
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, editable: false, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, float: 'body' }), [client, meta?.addSpace, meta?.sz, meta?.font, fonts.gen])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, stale: () => void (staleBoxes.current = true), editable: false, addSpace: meta?.addSpace, sz: meta?.sz, font: meta?.font, float: 'body' }), [client, meta?.addSpace, meta?.sz, meta?.font, fonts.gen])
 
+  // (a text box in a cell was of another height than its cell was laid out by: laid out again, before it is read)
+  const staleBoxes = useRef(false)
+  const [, measureAgain] = useForceUpdate()
   const inLineMeasureCtx = useMemo<RenderCtx>(() => ({ ...measureCtx, inLine: true }), [measureCtx])
   const noteMeasureCtx = useMemo<RenderCtx>(() => ({ ...measureCtx, edge: true, noteBack: '', float: undefined }), [measureCtx])
   const hfRef = useRef<HTMLDivElement>(null)
@@ -1019,6 +1024,11 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   useIsoLayoutEffect(() => {
     const el = measureRef.current
     if (!el || !queue.length || !meta || !fontsReady) return
+    if (staleBoxes.current) {
+      staleBoxes.current = false
+      relayout.current = true
+      return void measureAgain()
+    }
     // The host may show the viewer scaled: what is read on screen is brought back to the px of the page. Hidden, nothing
     // can be read: the blocks wait. A box that has a size again is told of (`useSize`), one scaled up from nothing (a
     // dialog that opens) is looked at until it is there

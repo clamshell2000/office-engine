@@ -8,7 +8,7 @@ import { chmodSync, copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync, 
 import { resolve } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { build } from 'vite'
-import { ecmaPresets } from './third-party-licenses.ts'
+import { dataInSource, SEPARATOR } from './third-party-licenses.ts'
 
 const ALL = ['diagram', 'mermaid', 'plantuml', 'graphviz', 'markdown', 'convert']
 const names = process.argv.slice(2).length ? process.argv.slice(2) : ALL
@@ -112,9 +112,9 @@ async function buildServer(dir: string) {
     writeFileSync(`${dir}/dist/${f}.d.ts`, dts.replace(/(\bfrom\s+['"]\.\/[a-z]+)(['"])/g, '$1.js$2'))
   }
   copyFileSync(abs('LICENSE'), `${dir}/LICENSE`)
-  // (it draws slides and documents to PDF, preset shapes and all)
-  const { name, version, license, text } = ecmaPresets()
-  writeFileSync(`${dir}/dist/THIRD_PARTY_LICENSES.txt`, `${name}@${version} (${license})\n\n${text}\n`)
+  // (it draws slides, documents and sheets to PDF: preset shapes, the names of days and all)
+  const notices = dataInSource().map(({ name, version, license, text }) => `${name}@${version} (${license})\n\n${text}`)
+  writeFileSync(`${dir}/dist/THIRD_PARTY_LICENSES.txt`, notices.join(SEPARATOR) + '\n')
   const size = js.reduce((n, f) => n + statSync(`${dir}/dist/${f}`).size, 0)
   console.log(`@p10node/convert: ${js.length} files, ${(size / 1024).toFixed(1)} KB`)
 }

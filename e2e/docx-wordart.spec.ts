@@ -1,5 +1,7 @@
 /** Text watermarks and WordArt on screen (#322) */
 import { describe, expect, test } from 'bun:test'
+import { levelOf } from '../src/core/docx/layout/place'
+import type { Float } from '../src/core/docx/types'
 import { bareDocx, para, wordPart } from '../test/docx-builder'
 import { useBrowser, viewer } from './harness'
 
@@ -46,13 +48,15 @@ describe('docx watermarks and WordArt', () => {
         const turn = new DOMMatrix(look.transform)
         return {
           text: line.dataset.art, wide: new DOMMatrix(line.style.transform).a * line.offsetWidth, turned: Math.round((Math.atan2(turn.b, turn.a) * 180) / Math.PI),
-          fill: look.color, opacity: look.opacity, layer: getComputedStyle(art.closest('.de-float')!).zIndex,
+          fill: look.color, opacity: look.opacity, behind: Number(getComputedStyle(art.closest('.de-float')!).zIndex) < 0,
+          layer: Number(getComputedStyle(art.closest('.de-hf')!).zIndex),
         }
       })
       expect(got.text).toBe('DRAFT')
       expect(Math.abs(got.wide - 533.3)).toBeLessThan(1)
       // (as in the PDF, under all of the body: its shading, and its own pictures behind the text)
-      expect([got.turned, got.fill, got.opacity, got.layer]).toEqual([-45, 'rgb(192, 192, 192)', '0.5', '-3'])
+      expect([got.turned, got.fill, got.opacity, got.behind]).toEqual([-45, 'rgb(192, 192, 192)', '0.5', true])
+      expect(got.layer).toBeLessThan(levelOf({ behind: true } as Float))
     }
     expect(v.errors).toEqual([])
   })

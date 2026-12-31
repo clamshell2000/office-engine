@@ -155,10 +155,30 @@ function quarterForm(text: string): string | undefined {
   }
 }
 
+/** a text that counts up by the whole number it ends in (`Item 1`), or else begins with, before a space and a word (`2 pcs`) */
+export interface NumberedText {
+  before: string
+  digits: string
+  after: string
+}
+/** (more than 15 digits are no number; `1 1/2 cups` and `2.5 kg` begin with none that is whole) */
+export function numberedText(text: string): NumberedText | null {
+  const end = /^(.*\D)?(\d{1,15})$/s.exec(text)
+  if (end) return { before: end[1] ?? '', digits: end[2], after: '' }
+  const start = /^(\d{1,15})(\s+[^\d\s].*)$/s.exec(text)
+  return start && { before: '', digits: start[1], after: start[2] }
+}
+
+/** whether numbers are at the same distance, each from the one before it */
+export function evenSteps(nums: number[]): boolean {
+  const tiny = 1e-9 * nums.reduce((m, n) => Math.max(m, Math.abs(n)), 1)
+  return nums.every((n, i) => i < 2 || Math.abs(n - nums[i - 1] - (nums[1] - nums[0])) <= tiny)
+}
+
 /** what comes before the number a text ends in (null: it ends in none) */
 const stemOf = (text: string): string | null => {
-  const m = /^(.*\D)?\d{1,15}$/s.exec(text)
-  return m && (m[1] ?? '')
+  const m = numberedText(text)
+  return m && !m.after ? m.before : null
 }
 
 /** the places of `texts` by what `keys` says of each */

@@ -31,7 +31,9 @@ describe('a section of a number format that is an empty text ("") shows nothing'
     expect([f(0, '0;-0;""" "'), f(0, '0;-0;"""-"'), f(0, '0;-0;""0'), f(-3, '0;""0'), f(-3, '0;""General')]).toEqual([' ', '-', '0', '3', '3'])
     expect([f(0, '0;-0;'), f(0, '0;-0;" "'), f(0, '0;-0;"-"'), f(7, '0;-0;""')]).toEqual(['', ' ', '-', '7'])
     // (nothing in quotes: the number, as it was)
-    expect([f(5, '[Red]'), f(-1, '0;b')]).toEqual(['5', '-1'])
+    expect(f(5, '[Red]')).toBe('5')
+    // (`b` is a year of a date, and there is none for a number below zero)
+    expect(f(-1, '0;b')).toBe('########')
     // the section for text is another one
     expect([formatText('n/a', '0;-0;"";@'), formatText('n/a', '0;-0;""')]).toEqual(['n/a', 'n/a'])
   })

@@ -33,7 +33,7 @@ const CMP = new Set(['=', '<>', '<', '>', '<=', '>='])
 export const INTERSECT = ' '
 
 /** functions that give a reference: what a space after them may intersect */
-const REF_FUNCTIONS = new Set(['OFFSET', 'INDEX', 'INDIRECT', 'ANCHORARRAY', INTERSECT])
+const REF_FUNCTIONS = new Set(['OFFSET', 'INDEX', 'INDIRECT', 'IF', 'CHOOSE', 'ANCHORARRAY', INTERSECT])
 
 /**
  * How deep the tree of a formula may be. The functions that walk it call themselves: a tree deeper than their stack
@@ -54,7 +54,10 @@ export interface WrittenOut {
   to: number
 }
 
-const refLike = (a: Ast) => a.type === 'ref' || a.type === 'range' || a.type === 'name' || a.type === 'union' || (a.type === 'call' && REF_FUNCTIONS.has(a.name))
+/** a reference that is no more: `C:C 3:3` once row 3 is deleted is `C:C #REF!` */
+const isLost = (x: Ast | Token) => ('type' in x ? x.type === 'err' && x.code === '#REF!' : x.t === 'err' && x.v === '#REF!')
+
+const refLike = (a: Ast) => isLost(a) || a.type === 'ref' || a.type === 'range' || a.type === 'name' || a.type === 'union' || (a.type === 'call' && REF_FUNCTIONS.has(a.name))
 
 /** whether a name of a sheet can be called, being a LAMBDA: `North!Twice(4)` */
 export type Callable = (sheet: string, name: string) => boolean
@@ -181,7 +184,7 @@ class Parser {
     for (;;) {
       const t = this.toks[this.i]
       if (!t || !this.spaced[this.i] || !refLike(l)) return l
-      if (!(t.t === 'ref' || t.t === 'name' || t.t === 'func' || (t.t === 'punc' && t.v === '('))) return l
+      if (!(t.t === 'ref' || t.t === 'name' || t.t === 'func' || isLost(t) || (t.t === 'punc' && t.v === '('))) return l
       this.deeper()
       l = { type: 'call', name: INTERSECT, args: [l, this.range()] }
     }

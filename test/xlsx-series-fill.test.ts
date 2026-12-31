@@ -184,8 +184,8 @@ describe('the step of a series is the linear trend through the source numbers', 
     expect([value(3), value(4), value(5)]).toEqual([11, 13, 15])
     const d = await setup(col([`<c r="A1" t="d"><v>2024-01-01</v></c>`, `<c r="A2" t="d"><v>2024-01-02</v></c>`, `<c r="A3" t="d"><v>2024-01-10</v></c>`]))
     await d.ed.sheetOp(0, down(range(0, 4), src(0, 2), 'series'))
-    // serials 45292, 45293, 45301: a slope of 4.5 days, from the line through them (45304.33 at the fourth)
-    expect([d.value(3), d.value(4)]).toEqual(['2024-01-13T08:00:00', '2024-01-17T20:00:00'])
+    // serials 45292, 45293, 45301: a slope of 4.5 days, from the line through them (45304.33 at the fourth), by whole days
+    expect([d.value(3), d.value(4)]).toEqual(['2024-01-13', '2024-01-18'])
   })
 })
 

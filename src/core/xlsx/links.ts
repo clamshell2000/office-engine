@@ -4,6 +4,7 @@
  */
 import { findLinks } from '../url'
 import { ANY_NAME, parseFormula, stripFunctionPrefixes, type Ast } from './formula'
+import { ofAnotherBook } from './formula/refs'
 import type { Rel } from '../opc'
 import { linksAfter, placeRels, type RefChange } from './follow'
 import type { CellLink, Merge } from './types'
@@ -55,7 +56,7 @@ function placeOf(wb: XlsxWorkbook, text: string, sheet: number, depth = 0): Cell
   } catch {
     return undefined
   }
-  if (ast.type === 'name' && depth === 0) {
+  if (ast.type === 'name' && !ofAnotherBook(ast.sheet) && depth === 0) {
     // a defined name: the one local to the sheet first, else the workbook's
     const defs = wb.names.get(ast.name.toLowerCase()) ?? []
     const def = defs.find((n) => n.local === sheet) ?? defs.find((n) => n.local === undefined)

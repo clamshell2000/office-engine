@@ -21,10 +21,10 @@ import { joined, readable, ZIP_LIMITS } from '../limits'
 import { customIndexed, sheetColor } from '../color'
 import { criterionTest } from './criteria'
 import { groupsOf, levelOf, shutRows, type OutlineLine, type SheetOutline } from './outline'
-import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownAsText, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
+import { dateOf, elapsedFormat, formatText, formatValue, isDateFormat, isPercentFormat, readAsShown, replacedNumber, roundAsShown, shownBefore, signsOf, spaced, type Formatted, type ShownSigns } from './numfmt'
 import { parseSheetStyles, type SheetStyles } from './styles'
 import { checkboxComplements } from './checkbox'
-import { quoteSheet } from './formula/refs'
+import { quoteSheet, THIS_BOOK } from './formula/refs'
 import type { Book } from './formula/excel'
 import { expandShared, formulaAt } from './structure'
 import { panesRead } from './panes'
@@ -299,8 +299,8 @@ export class RowAttrMap extends Map<number, RowAttrs> {
  * less than 0 and shows as zero (`zeros`, see `shownCol`): up to 0.24.0 that had a minus (`-0`, `-0 m2`), and is named
  * so in the files saved then. Not where cells show it with the minus still, as with the format `0;-0`.
  *
- * So too for what the text section of a format showed then (`before`: what that was, and what the cells show now): `3`
- * for -3 in `0;@`. Not where another cell shows 3: the file does not say which of the two was meant.
+ * So too for what a cell showed otherwise then (`before`: what that was, and what the cells show now): `3` for -3 in
+ * `0;@`, `1E-05` for 0.00001. Not where another cell shows 3: the file does not say which of the two was meant.
  */
 export function withZeros(shown: string[], text: string[], zeros: Set<string>, before?: Map<string, Set<string>>): string[] {
   if (!zeros.size && !before?.size) return shown
@@ -660,6 +660,8 @@ class SheetHandler implements SaxHandler {
     private basePt = 11,
     /** whether a cell's metadata (`cm`) says its array formula is a dynamic one */
     private dynamic: (cm: number) => boolean = () => false,
+    /** the defined names of the workbook, by their names in lower case */
+    private names?: { has(name: string): boolean },
   ) {}
 
   open(name: string, a: Attrs, selfClosing = false): boolean | void {
@@ -1037,7 +1039,7 @@ class SheetHandler implements SaxHandler {
         if (again) this.d.xtra.delete(key)
         if (this.formula) {
           // (another program may have left the prefixes of newer functions out)
-          this.formula = withFunctionPrefixes(this.formula)
+          this.formula = withFunctionPrefixes(this.formula, undefined, this.names)
           this.d.formulas.set(key, this.formula)
           if (!this.d.clock && CLOCK.test(this.formula)) this.d.clock = true
         }
@@ -1425,6 +1427,8 @@ export class XlsxWorkbook {
   private sstLoading?: Promise<void>
   /** the sheets of linked workbooks, by the name formulas give them (`readExternalLinks`) */
   externals = new Map<string, ExternalSheet>()
+  /** how many workbooks it links to: formulas number them from 1 */
+  links = 0
   /** the formulas that leave open which of `05/12/2026` is the day read the day first (see `date-order.ts`) */
   dayFirst = false
   /** the workbook has a VBA project: a name the engine does not know may be one of its macros */
@@ -1444,15 +1448,23 @@ export class XlsxWorkbook {
         return (sheets ??= new Set(all()))
       },
       names: { has: (n) => this.names.has(n) || this.skippedNames.has(n) },
+      tables: this.tableNames(),
+      links: { has: (n) => n >= 1 && n <= this.links },
       callable: this.callable,
     }
   }
-  /** whether a name belongs to the sheet written before it and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
+  private namedTables?: { of: TableInfo[]; names: Set<string> }
+  /** the names of the tables, in lower case (made once for the tables there are: asked for every formula written) */
+  private tableNames(): ReadonlySet<string> {
+    if (this.namedTables?.of !== this.tables) this.namedTables = { of: this.tables, names: new Set(this.tables.map((t) => t.name.toLowerCase())) }
+    return this.namedTables.names
+  }
+  /** whether a name belongs to the sheet written before it (`[0]`: to the workbook) and is a LAMBDA, and no function of Excel's: what `North!Twice(4)` can call */
   readonly callable = (sheet: string, name: string): boolean => {
     const defs = this.names.get(name.toLowerCase())
     if (!defs || functionNames().has(name.toUpperCase())) return false
-    const at = this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
-    return at >= 0 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
+    const at = sheet === THIS_BOOK ? undefined : this.sheets.findIndex((s) => s.name.toLowerCase() === sheet.toLowerCase())
+    return at !== -1 && defs.some((d) => d.local === at && /^(?:_xlfn\.)?LAMBDA\s*\(/i.test(d.text))
   }
   /** which names are local to sheet `from`; `on`: but those a formula on that sheet finds there, its own or the workbook's */
   localNames(from: number, on?: number): LocalName {
@@ -1542,6 +1554,7 @@ export class XlsxWorkbook {
     wb.macros = !!relOfType(rels, 'vbaProject')
     wb.converted = kid(root, 'fileVersion')?.a.appName === CONVERTED
     await wb.loadNames().catch((e: Error) => console.warn('[office-engine] names and tables not read:', e.message))
+    wb.links = kids(kid(root, 'externalReferences'), 'externalReference').length
     wb.externals = await readExternalLinks(pkg, root, rels).catch((e: Error) => {
       console.warn('[office-engine] values of linked workbooks not read:', e.message)
       return new Map<string, ExternalSheet>()
@@ -1931,7 +1944,7 @@ export class XlsxWorkbook {
           }
           await loader(d, rep)
         } else {
-          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm))
+          const h = new SheetHandler(d, this.styles.xfs.map((x) => x.fontPt), this.styles.xfs[0]?.fontPt ?? 11, (cm) => this.dynamicCm.has(cm), this.formulaBook().names)
           await parseXmlStream(await this.pkg.stream(info.path, (l, t) => bytes('sheet', l, t)), h, {
             onChunk: () => report(h.headerReady, () => h.newSizes.splice(0)),
           })
@@ -2210,7 +2223,7 @@ export class XlsxWorkbook {
             break
           }
           case T_BOOL:
-            cells.push([c, v ? 'TRUE' : 'FALSE', s, 2])
+            cells.push([c, formatText(v ? 'TRUE' : 'FALSE', xf.numFmt), s, 2])
             break
           case T_ERR:
             cells.push([c, v as string, s, 2])
@@ -2301,7 +2314,7 @@ export class XlsxWorkbook {
   /**
    * What the cells of column `col` show in rows [r0, r1] ('' where a row has none), and the numbers behind them (NaN
    * where the cell is not one): what the sheet's filter compares, and lists in order. `zeros` gets what those below 0
-   * show that show as zero does; `before` what the text section of a format showed up to 0.24.0 (see `withZeros`).
+   * show that show as zero does; `before` what they showed up to 0.24.0 where that was another text (see `withZeros`).
    */
   async shownCol(d: SheetData, col: number, r0: number, r1: number, zeros?: Set<string>, before?: Map<string, Set<string>>): Promise<{ text: string[]; num: Float64Array }> {
     const n = Math.max(0, r1 - r0 + 1)
@@ -2328,12 +2341,14 @@ export class XlsxWorkbook {
           if (zeroAs.get(xf.numFmt) === text[i]) zeros.add(text[i])
         }
         // (one that shows nothing now is no longer told from an empty cell)
-        const was = before && text[i] ? shownAsText(num[i], xf.numFmt) : undefined
-        if (was !== undefined && was !== text[i]) before!.set(was, (before!.get(was) ?? new Set()).add(text[i]))
+        if (before && text[i]) for (const was of shownBefore(num[i], xf.numFmt, text[i], this.date1904)) before.set(was, (before.get(was) ?? new Set()).add(text[i]))
       } else if (t === T_SST) text[i] = formatText(this.sst[v as number] ?? '', xf.numFmt)
       else if (t === T_STR) text[i] = formatText(v as string, xf.numFmt)
-      else if (t === T_BOOL) text[i] = v ? 'TRUE' : 'FALSE'
-      else if (t === T_ERR) text[i] = v as string
+      else if (t === T_BOOL) {
+        const own = v ? 'TRUE' : 'FALSE'
+        text[i] = formatText(own, xf.numFmt)
+        if (before && text[i] && text[i] !== own) before.set(own, (before.get(own) ?? new Set()).add(text[i]))
+      } else if (t === T_ERR) text[i] = v as string
       else if (t === T_DATE) {
         const serial = xf.numFmt && xf.numFmt !== 'General' ? isoToSerial(v as string, this.date1904) : null
         text[i] = serial === null ? (v as string).replace('T00:00:00', '').replace('T', ' ').replace(/Z$/, '') : formatValue(serial, xf.numFmt, this.date1904).text

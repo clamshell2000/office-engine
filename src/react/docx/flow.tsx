@@ -3,6 +3,7 @@
  * floats, pictures and drawings are said in CSS that holds at every width, without a script. (See `flow-doc.tsx`.)
  */
 import type { CSSProperties, ReactNode } from 'react'
+import { levelOf } from '../../core/docx/layout/place'
 import type { Float, PageSetup } from '../../core/docx/types'
 
 const PX = 96 / 72
@@ -78,7 +79,7 @@ export function FlowFloat({ fl, w, h, f, children, className, attrs, sz }: { fl:
   const cls = (more: string) => `de-flow-float ${more}${className ? ` ${className}` : ''}`
   if (fl.wrap === 'none' && !f.hf && !f.cell)
     return (
-      <span {...attrs} className={cls(fl.behind ? 'de-flow-behind' : 'de-flow-over')} style={{ left: `min(${x}px, max(0px, calc(100% - ${wide}px)))`, top: `${n2(down(fl))}px`, width: `min(${wide}px, 100%)`, fontSize: font }}>
+      <span {...attrs} className={cls(fl.behind ? 'de-flow-behind' : 'de-flow-over')} style={{ zIndex: levelOf(fl), left: `min(${x}px, max(0px, calc(100% - ${wide}px)))`, top: `${n2(down(fl))}px`, width: `min(${wide}px, 100%)`, fontSize: font }}>
         {children}
       </span>
     )

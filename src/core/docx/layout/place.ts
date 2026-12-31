@@ -80,6 +80,39 @@ export function holdOnPage(box: Box, fl: Float, s: Pick<PageSetup, 'w' | 'h'>): 
   if (box.x + box.w > W && fl.hRel !== 'page') box.x = Math.max(0, W - box.w)
 }
 
+/** how many places each layer of floats has: the `z` of one (see `Float`) is below it, as Word has them */
+export const PLACES = 503316480
+
+/**
+ * Where a float is drawn, as one number (a `z-index`: it fits one): below zero those behind the text, under its shading
+ * too, which has -1 for itself; above zero those over it. In both the higher `z` is on top, whatever paragraph it is
+ * of; of those with one `z` the later one. The header and footer have an order of their own: with their text they are
+ * under all of the body.
+ */
+export const levelOf = (fl: Float): number => (fl.z ?? 1) - (fl.behind ? PLACES + 1 : 0)
+
+/** what floats draw, in the order to draw it in; `level`: that of the float each is of (see `levelOf`) */
+export const stacked = <T>(items: readonly T[], level: ReadonlyMap<T, number>): T[] => [...items].sort((a, b) => level.get(a)! - level.get(b)!)
+
+/**
+ * Which floats of a header (or of a footer) are under its text, over its shading: the text does not go round them here,
+ * so one that it goes round in Word would else hide it. With each go those it lies over: what is over what stays as the
+ * file says. `all`: in the order of the text; the others not behind the text cover it, as in Word.
+ */
+export function underText(all: readonly (Box & { fl: Float })[]): boolean[] {
+  const under = all.map(({ fl }) => !fl.behind && fl.wrap !== 'none')
+  if (!under.includes(true)) return under
+  const over = all.flatMap(({ fl }, i) => (fl.behind ? [] : [i])).sort((a, b) => levelOf(all[b].fl) - levelOf(all[a].fl) || b - a)
+  over.forEach((i, k) => {
+    const a = all[i]
+    under[i] ||= over.slice(0, k).some((j) => {
+      const b = all[j]
+      return under[j] && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    })
+  })
+  return under
+}
+
 type Floating = Extract<Inline, { t: 'img' | 'box' | 'shape' }> & { fl: Float }
 
 /**
@@ -94,7 +127,7 @@ export function takesNoRoom(x: Inline): x is Floating {
   return !x.rule && !!(x.w || x.h) && !!(x.diagram || x.wm || x.chart || x.label)
 }
 
-/** whether text goes round one that takes no room (not in a header or footer, where the PDF has it over the text) */
+/** whether text goes round one that takes no room (not in a header or footer, whose text stands over it: see `underText`) */
 export const wrapsText = (x: Inline): x is Floating => takesNoRoom(x) && x.fl.wrap !== 'none'
 
 /**
@@ -123,13 +156,15 @@ export const BY_PARAGRAPH = new Set(['paragraph', 'line', 'text'])
 
 /**
  * How far (px) the first line of a paragraph, `lh` high, is taken down by the paragraph's own floats that no text stands
- * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit.
+ * beside: what is kept with the paragraph goes to the next page with it where they and that line do not fit. `tall`: how
+ * high a text box is with its text in it.
  */
-export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6]): number {
+export function takenDown(p: Paragraph, lh: number, colX: number, colW: number, s: Parameters<typeof placeFloat>[6], tall: (x: Floating) => number | undefined): number {
   const floats: Placed[] = []
   for (const x of p.runs) {
     if (!wrapsText(x) || !BY_PARAGRAPH.has(x.fl.vRel)) continue
-    const { w, h, lean } = floatSize(x)
+    const { w, h: own, lean } = floatSize(x)
+    const h = tall(x) ?? own
     floats.push({ ...placeObject(x.fl, w, h, colX, colW, 0, s, false, lean), w, h, fl: x.fl })
   }
   return floats.length ? lineRoom(floats, colX, colW, 0, lh).top : 0

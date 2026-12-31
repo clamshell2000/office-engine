@@ -15,7 +15,7 @@ import { checkTimeZone, inTimeZone } from '../../draw/zone'
 import type { DrawItem, ImageData, Matrix, Page, Rgba } from '../../draw/types'
 import { renderChart } from '../../xlsx/chart-svg'
 import type { DocxDocument } from '../parser'
-import { framesOf, groupElement, grown, grownHeight, pictureElement, turnedSize } from '../shapes'
+import { fitToText, framesOf, groupElement, pictureElement, turnedSize } from '../shapes'
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
 import { over, type Env, type FieldValues } from './env'
@@ -240,10 +240,7 @@ async function textBox(env: Env, x: Extract<Inline, { t: 'box' }>, w: number, h:
     const [il, it, ir, ib] = frame.ins
     const across = frame.vert ? frame.box.h - t - b - it - ib : frame.box.w - l - r - il - ir
     const content = await stack(over(env, frame.fill, frame.color), blocks, Math.max(1, across), f)
-    if (frame.grow) {
-      const tall = grownHeight(drawing, frame, content.h + it + ib)
-      if (tall > height + 0.5 || !h) ({ drawing, frame, height } = grown(drawing, frame, Math.max(h, tall)))
-    }
+    if (frame.grow) ({ drawing, frame, height } = fitToText(drawing, frame, content.h + it + ib, height))
     texts.push({ frame, content })
   }
   const shapes = drawing ? await diagram(drawing) : []

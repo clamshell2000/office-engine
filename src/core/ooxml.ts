@@ -24,6 +24,13 @@ export const WML_NS =
   'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
   'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"'
 
+/**
+ * How a text box says (in its `wps:bodyPr`) that it grows with its text and is never lower than its own height, as boxes
+ * of other programs are. Word has none such: a box that fits its text is as high as that, so an extension says the rest,
+ * which Word passes over.
+ */
+export const FIT_LEAST = '<a:spAutoFit/><a:extLst><a:ext uri="{5A2D3C1E-7B64-4E0F-9C38-1D6E8F0B2A97}"><oe:least xmlns:oe="urn:p10node:office-engine:text-box"/></a:ext></a:extLst>'
+
 export const SML_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 export const SML_NS_R = `${SML_NS} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`
 

@@ -140,14 +140,15 @@ export const timeOnly = (fmt: string): boolean => {
 }
 
 /**
- * h:mm, h:mm:ss, with AM / PM (or A / P) after a space: the fraction of the day, and its format. From 24:00 on, up to the
- * 9999 hours Excel takes, it is a duration: days and a part of one, in a format that counts the hours on.
+ * h:mm, h:mm:ss, with AM / PM (or A / P) after a space, and an hour alone with AM / PM: the fraction of the day, and its
+ * format. From 24:00 on, up to the 9999 hours Excel takes, it is a duration: days and a part of one, in a format that
+ * counts the hours on.
  */
 function timeInput(t: string): TypedDate | undefined {
-  const m = /^(?:\d{1,2}|[1-9]\d{2,3}):\d{2}(:\d{2})?(\s+[ap]m?)?$/i.exec(t)
+  const m = /^(?:(?:\d{1,2}|[1-9]\d{2,3}):[0-5]\d(:\d{2})?(\s+[ap]m?)?|\d{1,2}(\s+[ap]m))$/i.exec(t)
   const serial = m && parseTime(t)
   if (!m || serial === null) return undefined
-  return serial >= 1 ? { serial, fmt: DURATION } : { serial, fmt: `h:mm${m[1] ? ':ss' : ''}${m[2] ? ' AM/PM' : ''}` }
+  return serial >= 1 ? { serial, fmt: DURATION } : { serial, fmt: `h:mm${m[1] ? ':ss' : ''}${m[2] || m[3] ? ' AM/PM' : ''}` }
 }
 
 /** a day without its time: the parts, its format, and whether it is one of the forms read in a text file too */
@@ -188,6 +189,9 @@ function dayInput(t: string, ctx: DateContext, s: DateSyntax): TypedDate | undef
     return day(y, mo, d, m[4] === undefined ? 'd-mmm' : full)
   }
   if (!typed) return undefined
+  // 1/2026: the first of the month (a year of our time: `1/5000` is a scale)
+  m = /^(\d{1,2})\/((?:19|20)\d{2})$/.exec(t)
+  if (m) return day(Number(m[2]), Number(m[1]), 1, 'mmm-yy')
   if (s.cjk) {
     m = /^(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日$/.exec(t)
     if (m) return day(m[1] ? Number(m[1]) : ctx.year, Number(m[2]), Number(m[3]), m[1] ? 'yyyy"年"m"月"d"日"' : 'm"月"d"日"')
@@ -221,7 +225,7 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
   const whole = dayInput(t, ctx, s)
   if (whole) return whole
   // a day, then the time (an ISO date also with a "T" between them)
-  const m = /^(.+?)(?: |(?<=^\d{4}-\d{1,2}-\d{1,2})T)(\d{1,2}:\d{2}(?::\d{2})?(?:\s+[ap]m?)?)$/i.exec(t)
+  const m = /^(.+?)(?: |(?<=^\d{4}-\d{1,2}-\d{1,2})T)(\d{1,2}(?::\d{2}(?::\d{2})?(?:\s+[ap]m?)?|\s+[ap]m))$/i.exec(t)
   if (!m) return undefined
   const day = dayInput(m[1], ctx, s)
   const time = timeInput(m[2])

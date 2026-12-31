@@ -375,6 +375,24 @@ export function fieldValue(v: string, decimalComma = false): number | boolean | 
 
 const zeros = (n: number) => (n ? '.' + '0'.repeat(n) : '')
 
+/** the currency signs a number may begin with, and those it may end with after a space */
+const BEFORE = ['$', '€', '£', '¥']
+const AFTER = ['€', '₫']
+const AMOUNT = ['0', '0.00', '#,##0', '#,##0.00']
+const AMOUNTS = [...BEFORE.flatMap((s) => AMOUNT.map((f) => `"${s}"${f}`)), ...AFTER.flatMap((s) => AMOUNT.map((f) => `${f} "${s}"`))]
+/** `5.5 %` */
+const SPACED = Array.from({ length: 5 }, (_, i) => `0${zeros(i)} %`)
+/** the formats of the numbers that are read in parentheses too, as accounting writes a negative one: `(40)`, `(1,234.50)` */
+const IN_PARENTHESES = [
+  'General',
+  ...Array.from({ length: 7 }, (_, i) => '0' + zeros(i)),
+  ...Array.from({ length: 7 }, (_, i) => '#,##0' + zeros(i)),
+  ...Array.from({ length: 5 }, (_, i) => '0' + zeros(i) + '%'),
+  ...SPACED,
+  ...AMOUNTS,
+]
+const parenthesized = (f: string) => `${f};(${f})`
+
 /**
  * The number formats a field of a text file can be given, so that its number is written as the file has it. A fixed
  * list: a sheet read as it streams has no formats made for it one by one.
@@ -384,12 +402,15 @@ export const FIELD_FORMATS: readonly string[] = [
   ...Array.from({ length: 15 }, (_, i) => '0' + zeros(i + 1)),
   ...Array.from({ length: 7 }, (_, i) => '#,##0' + zeros(i)),
   ...Array.from({ length: 5 }, (_, i) => '0' + zeros(i) + '%'),
-  ...['$', '€', '£', '¥'].flatMap((s) => ['0', '0.00', '#,##0', '#,##0.00'].map((f) => `"${s}"${f}`)),
-  ...['€', '₫'].flatMap((s) => ['0', '0.00', '#,##0', '#,##0.00'].map((f) => `${f} "${s}"`)),
+  ...AMOUNTS,
   // (`+1.5`: a number with the sign it was written with)
   ...Array.from({ length: 7 }, (_, i) => `+0${zeros(i)};-0${zeros(i)}`),
+  ...SPACED,
+  ...IN_PARENTHESES.map(parenthesized),
 ]
 const FIELD_FORMAT = new Map(FIELD_FORMATS.map((f, i) => [f, i + 1]))
+/** the format of a number in parentheses, by that of the number alone (0: none) */
+const PARENTHESIZED = ['General', ...FIELD_FORMATS].map((f) => FIELD_FORMAT.get(parenthesized(f)) ?? 0)
 
 /** how the numbers of a text file are written: the one decimal mark it has where its separator is `;` */
 export interface FieldSigns {
@@ -478,6 +499,7 @@ function writesPoint(sample: string, cut: boolean): boolean {
     let f = raw.trim()
     if (f[0] === '"') f = f.slice(1)
     if (f.endsWith('"')) f = f.slice(0, -1)
+    if (f[0] === '(' && f.endsWith(')')) f = f.slice(1, -1)
     if (f.endsWith('%')) f = f.slice(0, -1)
     if (DECIMAL_COMMA.test(f)) {
       comma = true
@@ -496,9 +518,6 @@ function writesPoint(sample: string, cut: boolean): boolean {
   return points > 0 || (!comma && (below || (point && !twice && !round)))
 }
 
-/** the currency signs a number may begin with, and those it may end with after a space */
-const BEFORE = ['$', '€', '£', '¥']
-const AFTER = ['€', '₫']
 /**
  * The formats of `FIELD_FORMATS` (from 1) by what a field shows: its sign (none, `%`, one before, one after), whether
  * it is grouped, its decimals. Looked up so, a large file builds no format code for each of its numbers.
@@ -528,8 +547,9 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
   // (most of a large file: a number that ends in no zero, or has no mark at all, is written as it is, unless a mark
   // before its last three digits groups them)
   if (typeof k === 'number' && c0 !== 43 && (v.charCodeAt(v.length - 1) > 48 || (Number.isInteger(k) && !v.includes('.') && !v.includes(','))) && !(signs.decimalComma && v.charCodeAt(v.length - 4) === (signs.pointGroups ? 46 : 44)) && !/[eE]/.test(v)) return { k, fmt: 0 }
-  if (typeof k === 'boolean' || (k === null && !/^\s*[-$€£¥\d]/.test(v))) return { k, fmt: 0 }
+  if (typeof k === 'boolean' || (k === null && !/^\s*[-$€£¥\d(]/.test(v))) return { k, fmt: 0 }
   const t = v.trim()
+  if (t[0] === '(') return inParentheses(t, signs) ?? { k, fmt: 0 }
   // (a `+` before seven digits or more is a telephone number)
   if (typeof k === 'number' && ((t[0] === '+' && t.replace(/\D/g, '').length >= 7) || /^-?\d+[eE]\d+$/.test(t))) return { k: null, fmt: 0 }
   if (typeof k === 'number' && t[0] === '+') {
@@ -540,6 +560,7 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
   let i = 0
   let end = t.length
   let minus = t[0] === '-'
+  let spaced = false
   if (minus) i++
   let shape = BEFORE.indexOf(t[i]) + 2
   if (shape > 1) {
@@ -553,6 +574,10 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
     if (t[end - 1] === '%') {
       shape = 1
       end--
+      if (t[end - 1] === ' ') {
+        spaced = true
+        end--
+      }
     } else if (t[end - 2] === ' ' && AFTER.includes(t[end - 1])) {
       shape = 2 + BEFORE.length + AFTER.indexOf(t[end - 1])
       end -= 2
@@ -593,11 +618,23 @@ export function fieldForm(v: string, signs: FieldSigns): { k: number | boolean |
   // than a number keeps: as it was read.)
   if (grouped && signs.pointGroups && ADDRESS.test(t)) return { k, fmt: 0 }
   if (i !== end || (!grouped && !shape && !zero) || significant > 15 || decimals > 15 || (!x && minus)) return { k, fmt: 0 }
-  const fmt = SHAPES[shape][grouped ? 1 : 0][decimals]
+  const fmt = spaced ? (grouped ? 0 : (FIELD_FORMAT.get(SPACED[decimals]) ?? 0)) : SHAPES[shape][grouped ? 1 : 0][decimals]
   if (!fmt) return { k, fmt: 0 }
   // (a whole number of up to 15 digits over a power of ten: rounded once, as reading the text rounds)
   const value = x / 10 ** (decimals + (shape === 1 ? 2 : 0))
   return { k: minus ? -value : value, fmt }
+}
+
+/** `(40)`, `(1,234.50)`, `($20.00)`, `(5%)`: a negative number, where a format writes it so again; else undefined */
+function inParentheses(t: string, signs: FieldSigns): { k: number; fmt: number } | undefined {
+  const inner = t.slice(1, -1)
+  if (!t.endsWith(')') || !/^[$€£¥]?[\d.,]/.test(inner) || /[eE]/.test(inner)) return undefined
+  const { k, fmt } = fieldForm(inner, signs)
+  // (a number without a format is shown as it is read: `.5` and `5.` would be written in other digits)
+  if (typeof k !== 'number' || !k || (!fmt && String(k) !== (signs.decimalComma ? inner.replace(',', '.') : inner))) return undefined
+  // (General writes 11 characters: a longer number has a format of its decimals)
+  const own = fmt || inner.length <= 11 ? PARENTHESIZED[fmt] : FIELD_FORMAT.get(parenthesized('0' + zeros(inner.split(/[.,]/)[1]?.length ?? 0)))
+  return own ? { k: -k, fmt: own } : undefined
 }
 
 /** Value written for a CSV field: numbers (but not codes like "007") and booleans keep their type. */

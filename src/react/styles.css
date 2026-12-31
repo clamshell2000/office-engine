@@ -454,11 +454,32 @@
 }
 .de-doc a { color: inherit; text-decoration: inherit; }
 .de-doc a[data-anchor] { cursor: pointer; }
+/* (under the body whole, also under what floats behind its text: the lowest of that is at -503316480, see `levelOf`) */
 .de-hf {
   position: absolute;
   left: 0;
   right: 0;
+  z-index: -503316481;
+  --docx-hf-text: 503316480;
+  --docx-hf-ground: 0;
+  --docx-hf-box: auto;
 }
+/* Its text does not go round its floats: where it has some that text goes round, the text is over them, and they are over
+   its shading (see `edgeLevel` in docx/float.tsx). What makes a layer of its own there would keep its text in that. */
+.de-hf:has(.de-float[data-under]) .de-p:not(.de-float *) > :not(.de-float),
+.de-hf:has(.de-float[data-under]) .de-p[data-end]:not(.de-float *)::after { position: relative; z-index: var(--docx-hf-text); }
+.de-hf:has(.de-float[data-under]) .de-p[data-cap]:not(.de-float *) { z-index: var(--docx-hf-text) !important; }
+.de-hf:has(.de-float[data-under]) .de-p.de-boxed[data-boxed]:not(.de-float *) { isolation: var(--docx-hf-box); }
+.de-hf:has(.de-float[data-under]) .de-p.de-boxed[data-boxed]:not(.de-float *)::before { z-index: var(--docx-hf-ground); }
+.de-hf:has(.de-float[data-under]) td > .de-cut { clip-path: none; }
+/* (of the two the one with a picture behind its text, which may be as large as the page, is under the other one's text) */
+.de-hf:has(.de-float[data-behind]) { z-index: -503316482; }
+/* (where both have, neither can be under the other: their text is then over what floats behind that of the body, and all
+   of their floats are under that, those over their text too, which could else cover the text of the body) */
+.de-hf:has(.de-float[data-behind]):has(~ .de-hf .de-float[data-behind]),
+.de-hf:has(.de-float[data-behind]) ~ .de-hf:has(.de-float[data-behind]) { z-index: auto; --docx-hf-text: auto; --docx-hf-ground: -1; --docx-hf-box: isolate; }
+.de-hf:has(.de-float[data-behind]):has(~ .de-hf .de-float[data-behind]) .de-float:not([data-behind]),
+.de-hf:has(.de-float[data-behind]) ~ .de-hf:has(.de-float[data-behind]) .de-float:not([data-behind]) { z-index: -503316481 !important; }
 .de-measure {
   position: absolute;
   left: -100000px;
@@ -554,7 +575,8 @@
 /* shapes likewise; what reaches just past their frame (a line of no height, an arrow head) stays within the padding */
 .de-tbl .de-cut { max-width: 100%; clip-path: inset(-6px); }
 .de-tbl-wrap > .de-tbl { margin: 0 !important; }
-.de-col-resize { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 2; touch-action: none; }
+/* (over what floats, see `levelOf`) */
+.de-col-resize { position: absolute; top: 0; bottom: 0; width: 6px; cursor: col-resize; z-index: 503316480; touch-action: none; }
 .de-col-resize:hover { background: var(--de-accent-soft); background: color-mix(in srgb, var(--de-accent) 35%, transparent); }
 .de-tbl td.de-unmarked ::selection { background: transparent; color: inherit; }
 .de-tbl td.de-cell-sel { box-shadow: inset 0 0 0 9999px var(--de-accent-soft); box-shadow: inset 0 0 0 9999px color-mix(in srgb, var(--de-accent) 16%, transparent); }

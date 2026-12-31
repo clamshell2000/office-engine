@@ -136,3 +136,5 @@ curl -F files=@deck.pptx http://localhost:3000/forms/libreoffice/convert -o deck
 [MIT](LICENSE) © p10node
 
 The definitions of the preset shapes ([presets.ts](src/core/pptx/presets.ts)) are generated from ECMA-376's own table and are © Ecma International, under [its copyright notice](src/core/pptx/presets.ts), which the builds carry in `THIRD_PARTY_LICENSES.txt`.
+
+The names of months and days in most languages ([date-names.ts](src/core/xlsx/date-names.ts)) are from the Unicode CLDR, © Unicode, Inc., under [the Unicode License](src/core/xlsx/date-names.ts), carried in the same file.

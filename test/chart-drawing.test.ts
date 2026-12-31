@@ -442,6 +442,61 @@ describe('data labels', () => {
     expect(renderChart(m, 480, 320)).toContain('>b; 33<')
   })
 
+  test('labels deleted stay away, whatever the group of the series says; a point\'s own label is still shown', async () => {
+    const all = '<c:dLbls><c:showVal val="1"/></c:dLbls>'
+    const shown = async (labels: string, group: string) => {
+      const svg = await draw(chart(bar(north({ after: labels }) + ser(1, 'South', [16, 12, 28]), { extra: group }) + AXES))
+      return ['21', '33', '27', '16', '12', '28'].filter((v) => texts(svg).some((t) => t.text === v))
+    }
+    expect(await shown('', all)).toEqual(['21', '33', '27', '16', '12', '28'])
+    expect(await shown('<c:dLbls><c:delete val="1"/></c:dLbls>', all)).toEqual(['16', '12', '28'])
+    // (as Excel writes a series whose labels are all taken off)
+    expect(await shown('<c:dLbls><c:showLegendKey val="0"/><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showBubbleSize val="0"/></c:dLbls>', all)).toEqual(['16', '12', '28'])
+    expect(await shown('<c:dLbls><c:dLbl><c:idx val="1"/><c:showVal val="1"/></c:dLbl><c:delete val="1"/></c:dLbls>', all)).toEqual(['33', '16', '12', '28'])
+    expect(await shown('<c:dLbls><c:dLbl><c:idx val="1"/><c:delete val="1"/></c:dLbl><c:showVal val="1"/></c:dLbls>', all)).toEqual(['21', '27', '16', '12', '28'])
+    expect(await shown(all, '<c:dLbls><c:delete val="1"/></c:dLbls>')).toEqual(['21', '33', '27'])
+  })
+
+  describe('texts from cells in a point\'s own label', () => {
+    const range = (texts: string[], f = '') => `<c:extLst><c:ext ${C15}><c15:datalabelsRange>${f}<c15:dlblRangeCache>${pts(texts)}</c15:dlblRangeCache></c15:datalabelsRange></c:ext></c:extLst>`
+    const field = (type: string, text = `[${type}]`) => `<a:fld id="{00000000-0000-4000-8000-000000000001}" type="${type}"><a:rPr/><a:pPr/><a:t>${text}</a:t></a:fld>`
+    /** a label for each point, as Excel writes them: a text of fields, and the switch for the range */
+    const own = (body: string, more = '<c15:showDataLabelsRange val="1"/>') =>
+      dl([0, 1, 2].map((i) => `<c:dLbl><c:idx val="${i}"/><c:tx><c:rich><a:bodyPr/><a:p>${body}</a:p></c:rich></c:tx><c:showVal val="1"/><c:extLst><c:ext ${C15}>${more}</c:ext></c:extLst></c:dLbl>`).join(''))
+    const plain = (svg: string) => [...svg.matchAll(/<text[^>]*>(.*?)<\/text>/g)].map((m) => m[1].replace(/<[^>]*>/g, ''))
+
+    test('the field is the text of the cell, beside other fields and texts', async () => {
+      const svg = await draw(chart(bar(north({ after: own(field('CELLRANGE') + '<a:r><a:t>: </a:t></a:r>' + field('VALUE')) + range(['low', 'top', 'mid']) })) + AXES))
+      expect(plain(svg)).toEqual(expect.arrayContaining(['low: 21', 'top: 33', 'mid: 27']))
+      expect(svg).not.toContain('CELLRANGE')
+    })
+
+    test('a point whose cell is empty, or past the end of the range, has no label', async () => {
+      const m = await model(chart(bar(north({ after: own(field('CELLRANGE')) + range(['', 'top']) })) + AXES))
+      const svg = renderChart(m, 480, 320)
+      expect(plain(svg)).toContain('top')
+      expect(plain(svg).filter((t) => t === '' || t.includes('['))).toEqual([])
+    })
+
+    test('without a range the field says its kind, as in Excel', async () => {
+      expect(await draw(chart(bar(north({ after: own(field('CELLRANGE')) })) + AXES))).toContain('[CELLRANGE]')
+    })
+
+    test('the cells are read before the texts saved, and shown in their number format', async () => {
+      const cells = { values: [0.25, null, 45000], formats: ['0%', undefined, 'yyyy-mm-dd'], words: { 1: '#N/A' }, hidden: [false, false, false] }
+      const m = await model(chart(bar(north({ after: own(field('CELLRANGE')) + range(['a', 'b', 'c'], '<c15:f>S!$C$1:$C$3</c15:f>') })) + AXES), async (ref) => (ref === 'S!$C$1:$C$3' ? cells : null))
+      expect(m.groups[0].series[0].labelRange).toEqual(['25%', '#N/A', '2023-03-15'])
+    })
+
+    test('a field of one cell is the text of that cell, else the one saved', async () => {
+      const table = `<c15:dlblFieldTable><c15:dlblFTEntry><c15:txfldGUID>{00000000-0000-4000-8000-000000000001}</c15:txfldGUID><c15:f>S!$D$1</c15:f><c15:dlblFieldTableCache>${pts(['saved'])}</c15:dlblFieldTableCache></c15:dlblFTEntry></c15:dlblFieldTable>`
+      const xml = chart(bar(north({ after: own(field('CELLREF'), table) })) + AXES)
+      expect(plain(await draw(xml))).toContain('saved')
+      const m = await model(xml, async (ref) => (ref === 'S!$D$1' ? { values: ['now'], formats: [], hidden: [false] } : null))
+      expect(plain(renderChart(m, 480, 320))).toContain('now')
+    })
+  })
+
   test('a line chart puts labels where the file says: below, right, left', async () => {
     const place = async (pos: string) => at(await draw(chart(line(north({ after: dl(pos) })) + AXES)), '33')
     const [above, below, right, left] = [await place(''), await place('<c:dLblPos val="b"/>'), await place('<c:dLblPos val="r"/>'), await place('<c:dLblPos val="l"/>')]

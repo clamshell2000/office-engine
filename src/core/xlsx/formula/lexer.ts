@@ -1,5 +1,5 @@
 /** Tokenizer for OOXML formula text (no leading '='). Tokens carry source spans so transforms can splice text. */
-import { colIndex, normalizeRef, type RefAddr } from './refs'
+import { colIndex, normalizeRef, THIS_BOOK, type RefAddr } from './refs'
 import { MAX_COL, MAX_REF_ROW, MAX_ROW, type ErrorCode } from './types'
 
 export class FormulaSyntaxError extends Error {
@@ -49,7 +49,7 @@ const RE_CELL = /(\$?)([A-Za-z]{1,3})(\$?)(\d+)/y
 const RE_COLS = /(\$?)([A-Za-z]{1,3}):(\$?)([A-Za-z]{1,3})/y
 const RE_ROWS = /(\$?)(\d+):(\$?)(\d+)/y
 const RE_NUM = /(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/y
-const PREFIXES = ['_XLFN.', '_XLWS.', '_XLUDF.', '_XLPM.']
+const PREFIXES = ['_XLFN.', '_XLWS.', '_XLUDF.', '_XLPM.', '_XLETA.']
 
 function at(re: RegExp, s: string, i: number): RegExpExecArray | null {
   re.lastIndex = i
@@ -213,12 +213,32 @@ export function tokenize(src: string): Token[] {
     }
     if (ch === '[') {
       // external workbook prefix: [1]Sheet1!A1 (kept verbatim as part of the sheet name)
-      const m = /\[\d+\][\w.\u00A1-\uFFFF]+!/y
+      const m = /\[\d+\][\w.\u00A1-\uFFFF]+(?::[\w.\u00A1-\uFFFF]+)?!/y
       m.lastIndex = i
       if (m.exec(src)) {
         const end = m.lastIndex - 1
         const sheet = src.slice(i, end)
         i = afterSheet(s, end + 1, sheet, sheet)
+        continue
+      }
+      // a name of a workbook by its number, of this one (`[0]!Costs`) or of a linked one (`[1]!Rate`)
+      const book = /\[\d+\](?=!)/y
+      book.lastIndex = i
+      const of = book.exec(src)?.[0]
+      if (of !== undefined) {
+        const k = book.lastIndex + 1
+        if (src[k] === '#') {
+          i = afterSheet(s, k, of, of)
+          continue
+        }
+        let j = k
+        while (j < n && isIdent(src[j])) j++
+        if (j === k || readRef(src, k)) throw new FormulaSyntaxError('expected name after !', k)
+        const table = src[j] === '['
+        if (table && (j = brackets(src, j)) < 0) throw new FormulaSyntaxError('unterminated [', k)
+        // (a table is the workbook's in any case)
+        out.push({ t: 'name', v: src.slice(k, j), ...(table && of === THIS_BOOK ? {} : { sheet: of }), s, e: j })
+        i = j
         continue
       }
       // a structured reference of the table the formula is in ([@Price], [Price]), or an optional parameter of LAMBDA

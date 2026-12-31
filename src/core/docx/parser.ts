@@ -17,6 +17,7 @@ import { latinLook, wholeLook } from './scripts'
 import { emuToPt } from '../units'
 import { lookOf } from '../pptx/look'
 import { PART_SHAPES, readDrawing, type DrawingHost, type ReadDrawing } from './drawing'
+import { PLACES } from './layout/place'
 import { plainFrame } from './shapes'
 import { artPath, vmlArt, vmlColor, vmlElements, vmlHidden, vmlRotation, vmlShape, type VmlShape } from './vml'
 import { desc, descAll, embedOf, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXml, parseXmlStream, path, TreeBuilder, type SaxHandler, type XEl } from '../xml'
@@ -458,6 +459,12 @@ function hiddenTexts(e: XEl | undefined, out = new Set<XEl>()): Set<XEl> {
 /** the shapes, pictures and charts a group or a canvas holds, at any depth */
 const shapeCount = (e: XEl): number => e.c.reduce((n, c) => n + (c.n === 'wsp' || c.n === 'pic' || c.n === 'graphicFrame' ? 1 : shapeCount(c)), 0)
 
+/**
+ * How high a float stands over others (`relativeHeight`; the `z-index` of VML counts the same way, from below zero for
+ * those behind the text), as Word has it: 0 is as good as 1, and all from the highest place on are one
+ */
+const stackOf = (v: number): Pick<Float, 'z'> => (v > 1 ? { z: Math.min(Math.round(v), PLACES - 1) } : {})
+
 /** where a DrawingML anchor stands and how text goes around it */
 function anchorFloat(a: XEl): Float {
   const emu = (v: string | undefined) => emuToPt(num(v, 0))
@@ -493,6 +500,7 @@ function anchorFloat(a: XEl): Float {
     ...(h.pct !== undefined && !simple ? { xPct: h.pct } : {}), ...(v.pct !== undefined && !simple ? { yPct: v.pct } : {}),
     ...(sw || sh ? { size: { ...(sw ? { w: sw } : {}), ...(sh ? { h: sh } : {}) } } : {}),
     ...(a.a.behindDoc === '1' || a.a.behindDoc === 'true' ? { behind: true } : {}),
+    ...stackOf(num(a.a.relativeHeight, 0)!),
     ...(a.a.layoutInCell === '0' || a.a.layoutInCell === 'false' ? { outOfCell: true } : {}),
     dist: [emu(a.a.distT), emu(a.a.distR), emu(a.a.distB), emu(a.a.distL)],
   }
@@ -516,7 +524,7 @@ function vmlFloat(style: string | undefined, wrapEl: XEl | undefined): Float | u
   return {
     hRel: prop('mso-position-horizontal-relative') ?? 'column', x: len('margin-left') + len('left'), ...(hAl && hAl !== 'absolute' ? { hAlign: hAl } : {}),
     vRel: prop('mso-position-vertical-relative') ?? 'paragraph', y: len('margin-top') + len('top'), ...(vAl && vAl !== 'absolute' ? { vAlign: vAl } : {}),
-    wrap, ...(wrap === 'none' && z < 0 ? { behind: true } : {}), dist: [0, 9, 0, 9],
+    wrap, ...(wrap === 'none' && z < 0 ? { behind: true } : {}), ...stackOf(z < 0 ? z + PLACES : z), dist: [0, 9, 0, 9],
   }
 }
 
@@ -2139,7 +2147,7 @@ export class DocxDocument {
     for (const rel of this.rels.values()) {
       if (rel.external || !rel.type.endsWith('/chart') || !this.pkg.has(rel.target) || this.charts.has(rel.target)) continue
       // (a chart part that is broken itself costs the document that chart, no more)
-      const read = async () => readSavedChart(await this.pkg.xml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), budget })
+      const read = async () => readSavedChart(await this.pkg.chartXml(rel.target), { theme: await chartTheme(this.pkg, rel.target, this.theme), budget })
       const model = await read().catch((e: Error) => {
         console.warn('[office-engine] chart not read:', e.message)
         return null

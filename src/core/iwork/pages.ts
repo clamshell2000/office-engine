@@ -5,7 +5,7 @@
  * Message and field numbers follow the reverse-engineered iWork schemas (obriensp/iWorkFileFormat,
  * psobot/keynote-parser); attribute-table semantics follow LibreOffice's libetonyek.
  */
-import { OoxmlPack, Part, WML_CT, WML_NS as NS, XML_HEAD } from '../ooxml'
+import { FIT_LEAST, OoxmlPack, Part, WML_CT, WML_NS as NS, XML_HEAD } from '../ooxml'
 import { escAttr, escText } from '../raw'
 import type { IworkPackage } from './iwa'
 import { imageData, Media } from './ooxml'
@@ -516,7 +516,7 @@ export class PagesConverter {
           `</wps:spPr><wps:txbx><w:txbxContent>${body || '<w:p/>'}</w:txbxContent></wps:txbx>` +
           `<wps:bodyPr wrap="square" lIns="${ins(1, 4)}" tIns="${ins(2, 4)}" rIns="${ins(3, 4)}" bIns="${ins(4, 4)}">` +
           // (the file is not read for whether the box grows with its text: it does, rather than cut any of it)
-          '<a:spAutoFit/></wps:bodyPr>' +
+          `${FIT_LEAST}</wps:bodyPr>` +
           '</wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>',
       },
     ]

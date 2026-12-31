@@ -537,7 +537,7 @@ describe('a float on paper and in a web page', () => {
       const [r, p] = [f.querySelector('img')!.getBoundingClientRect(), f.closest('.de-p')!.getBoundingClientRect()]
       return { x: r.left - p.left, y: r.top - p.top, w: r.width, behind: getComputedStyle(f).zIndex }
     }))
-    expect(there.map((f) => f.behind)).toEqual(['1', '-1'])
+    expect(there.map((f) => Math.sign(Number(f.behind)))).toEqual([1, -1])
     const cm = 96 / 2.54
     expect(Math.abs(there[0].x - 4 * cm)).toBeLessThanOrEqual(2)
     expect(Math.abs(there[0].y - 3 * cm)).toBeLessThanOrEqual(2)

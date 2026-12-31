@@ -380,8 +380,22 @@
  *   level or upright line has it in its place, and WordArt in a group has the size it is shown at;
  *   a placeholder of a .ppt that has no position of its own stands where its master has it: other documents than those of a
  *   copy of before (each copy converts the upload itself)
+ * - 146: the sheet that a chart sheet of an .xls file opens as is a whole one: a copy of before has it without its
+ *   beginning, and once something is typed in it can neither save the workbook nor copy the sheet (each copy converts
+ *   the upload itself)
+ * - 147: a sheet holds a formula of a file in one form, whichever way the file writes it: a table named alone without
+ *   `[]`, a function named as an argument without `_xleta.`, each part of a structured reference in brackets, a sheet
+ *   whose name reads as a cell, a number or TRUE in quotes. A copy of before holds, and compares, the text of the file
+ *   for some of these and the text typed for others. An intersection with `#REF!` is a formula, not a text, and what
+ *   Excel does not read is a text (`R2C1`, `#CALC!`, `1E-310`, a workbook there is no link to).
+ * - 148: a field `(40)`, `($1,234.50)` or `5.5 %` of a text file is a number (each copy reads the file itself), and a
+ *   formula reads more texts as numbers (`2-Jan`, `January1`, `1/2026`, `6 PM`, `5€`, `$-5`): a copy of before holds other
+ *   values. TEXT gives what Excel gives for more formats (days and months in the language a format names, `e`, `b`, other
+ *   calendars and digits, a second point, minutes after the seconds, TRUE, a minus before a text), and #VALUE! where a
+ *   letter of a date is beside the digits of a number: a copy of before computes other texts. The drag of the fill handle
+ *   counts up a lone number beside a text or a date, and `2 pcs`, and repeats dates at uneven steps
  */
-export const OPS_REV = 145
+export const OPS_REV = 148
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

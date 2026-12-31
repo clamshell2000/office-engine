@@ -28,7 +28,7 @@ describe('a full date with dashes', () => {
 
   test('is no date where the month or the year comes first, and none without a full year', () => {
     for (const locale of ['en-US', 'zh-CN', 'ja-JP', 'hu-HU']) expect([locale, read('05-12-2026', locale)]).toEqual([locale, undefined])
-    for (const locale of [undefined, 'vi-VN', 'de-DE', 'fr-FR']) for (const t of ['5-12', '10-11-12', '12-2026', '12/2026', '5-12/2026', '5/12-2026', '05-12-2026-01', '05--12-2026', '555-1234']) expect([locale, t, read(t, locale)]).toEqual([locale, t, undefined])
+    for (const locale of [undefined, 'vi-VN', 'de-DE', 'fr-FR']) for (const t of ['5-12', '10-11-12', '12-2026', '5-12/2026', '5/12-2026', '05-12-2026-01', '05--12-2026', '555-1234']) expect([locale, t, read(t, locale)]).toEqual([locale, t, undefined])
     // (Dutch writes its dates so, short ones too)
     expect(read('5-12-26', 'nl-NL')?.serial).toBe(DAY)
   })

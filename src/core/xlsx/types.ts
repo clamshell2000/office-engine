@@ -830,10 +830,11 @@ export type SheetOp =
   /**
    * Fills `range` from its first row / column. `mode: 'series'`: continue the source values in `src` (the linear trend
    * of numbers and dates, dates whole months apart by months, names of days and months, quarters, ordinals, text that
-   * ends in a number counted up) instead of repeating them; the part of `range` inside `src` is left as it is.
+   * ends in a number, or begins with one, counted up) instead of repeating them; the part of `range` inside `src` is left as it is.
    * `mode: 'auto'` (also with `src`): the drag of the fill handle, which decides per column (row) as Excel does: two or
-   * more numbers or dates continue, one number is copied, one date, name, quarter, ordinal or text with a number goes
-   * on, anything else repeats the source block (`XlsxEditResult.filled` says what it amounted to).
+   * more numbers or dates continue (dates at uneven steps are repeated), one number is copied, or counted up where `src`
+   * holds a text, a date or TRUE beside it, one date, name, quarter, ordinal or text with a number goes on, anything else repeats the
+   * source block (`XlsxEditResult.filled` says what it amounted to).
    * `names`: lists of names that go on beside the English days and months, the first after the last (see `seriesNames`):
    * said with the fill, so that every copy of a room knows them.
    * Without a mode `src` says that the first row / column is not one of the cells selected: the edit's own range (what
@@ -1002,6 +1003,9 @@ export const FAULT_MESSAGE = {
   rc: 'C and R mean a column and a row: they cannot be names.',
   big: 'The number is larger than Excel takes (9.99999999999999E+307).',
   small: 'The number is closer to 0 than Excel takes (1E-309).',
+  error: 'This error cannot be written in a formula.',
+  spill: 'The # has to follow a cell, a name or a function that gives cells.',
+  link: 'This file has no link to that workbook.',
 }
 
 /** what is said of a filter put over the cells of a table (the view says it in its language) */
