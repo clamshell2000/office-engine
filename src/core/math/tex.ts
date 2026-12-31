@@ -201,9 +201,9 @@ const BOX: Side[] = ['top', 'bottom', 'left', 'right']
 const ENCLOSE: Record<string, [Side[], Strike[]]> = dict({ boxed: [BOX, []], fbox: [BOX, []], cancel: [[], ['bltr']], bcancel: [[], ['tlbr']], xcancel: [[], ['bltr', 'tlbr']], sout: [[], ['h']] })
 /** what of a text only says how it looks: its words are shown as they are */
 const TEXT_LOOK = new Set([
-  ...Object.keys(TEXT_CMD), 'textmd', 'textsc', 'textsl', 'underline', 'uline', ...Object.keys(FONT_SWITCH), 'em', 'sl', 'sc', 'bfseries', 'mdseries', 'itshape', 'slshape', 'scshape', 'upshape',
+  ...Object.keys(TEXT_CMD), 'textmd', 'textsc', 'textsl', 'uline', ...Object.keys(STYLE_SWITCH), ...Object.keys(FONT_SWITCH), 'em', 'sl', 'sc', 'bfseries', 'mdseries', 'itshape', 'slshape', 'scshape', 'upshape',
   'rmfamily', 'sffamily', 'ttfamily', 'normalfont', 'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge', 'relax', 'protect', 'strut', 'null', 'allowbreak', 'nobreak',
-  '-', '/', '@', '!',
+  '-', '/', '@',
 ])
 /** the accents of a text: the mark put on the next letter, and what stands where there is none */
 const TEXT_ACCENT: Record<string, [string, string]> = dict({
@@ -224,6 +224,21 @@ const TEXT_SPACE: Record<string, string> = dict({ ' ': ' ', ',': '\u2009', ';': 
 /** escapes that are their character */
 const ESCAPED: Record<string, string> = dict({ '%': '%', $: '$', '#': '#', '&': '&', _: '_', '{': '{', '}': '}' })
 
+/** commands of a text whose inside is math, also where their arguments would be words */
+const MATH_INSIDE = new Set(['left', 'begin', 'substack', 'not'])
+
+/** where math in a text that began before `from` ends, or its group: at the first `close` that is in no {…} */
+function endOf(src: string, from: number, close: '$' | '\\)' | '}'): number {
+  let depth = 0
+  for (let j = from; j < src.length; j++) {
+    if (!depth && src.startsWith(close, j)) return j
+    if (src[j] === '\\') j++
+    else if (src[j] === '{') depth++
+    else if (src[j] === '}') depth--
+  }
+  return -1
+}
+
 const isLetter = (c: string) => /^\p{L}$/u.test(c)
 const isDigit = (c: string | undefined) => c !== undefined && c >= '0' && c <= '9'
 
@@ -236,6 +251,8 @@ class Parser {
   private dstyle: boolean
   /** \tag{…} */
   tag?: string
+  /** the arguments are words: of a command in a text (\text{\fbox{two words}}), of this look */
+  private words?: { variant?: string }
   /** commands not known, for the error message */
   readonly unknown: string[] = []
 
@@ -529,6 +546,7 @@ class Parser {
 
   /** an argument: a {group} or one token */
   private arg(): MNode {
+    if (this.words) return this.text(this.raw(), this.words.variant)
     const t = this.peek()
     if (t === null || t === '}' || t === '&' || t === '^' || t === '_' || t === '\\\\' || t === '\\end' || t === '\\right') throw new TexError('Missing argument')
     // one digit is one token: \frac12, x^23 (the 3 is not in the script)
@@ -860,15 +878,23 @@ class Parser {
       accents = []
       buf += text
     }
-    const math = (from: number, to: number) => {
+    /** what `read` makes of the text from `from` on, as a parser of its own; where it stopped */
+    const part = (from: number, to: number, words: boolean, read: (p: Parser) => MNode | null) => {
+      put('', false)
       flush()
-      const inner = new Parser(src.slice(from, to), false)
+      const inner = new Parser(to < src.length ? src.slice(0, to) : src, words && this.dstyle)
+      inner.i = from
       inner.depth = this.depth + 1
       if (inner.depth > MAX_DEPTH) throw new TexError('Nested too deeply')
-      parts.push(inner.top())
+      if (words) inner.words = { variant }
+      const n = read(inner)
+      if (n) parts.push(n)
       this.unknown.push(...inner.unknown)
+      this.tag ??= inner.tag
       this.made += inner.made
+      return inner.i
     }
+    const math = (from: number, to: number) => part(from, to, false, (p) => p.top())
     /** past the white space at `j`, which ends a command */
     const spaces = (j: number) => {
       while (/\s/.test(src[j] ?? '')) j++
@@ -890,22 +916,29 @@ class Parser {
           put(TEXT_SIGN[cmd], isLetter(TEXT_SIGN[cmd]))
           j = spaces(j)
         } else if (cmd === '(') {
-          const e = src.indexOf('\\)', j)
+          const e = endOf(src, j, '\\)')
           if (e < 0) throw new TexError('Unclosed \\( in \\text')
-          put('', false)
           math(j, e)
           j = e + 2
+        } else if (cmd === 'color') {
+          // (what follows it in its group)
+          const e = endOf(src, j, '}')
+          j = part(j, e < 0 ? src.length : e, false, (p) => {
+            const model = p.rawOpt()
+            const c = colorOf(p.raw(), model)
+            const rest = p.text(p.s.slice(p.i), variant)
+            p.i = p.s.length
+            return c ? p.node(el('mstyle', [rest], { mathcolor: c })) : rest
+          })
         } else if (!TEXT_LOOK.has(cmd)) {
-          // not known: shown as written, as anywhere in a formula
-          put('', false)
-          flush()
-          this.unknown.push('\\' + cmd)
-          parts.push(this.node(el('merror', [mtext('\\' + cmd)])))
+          // as anywhere in a formula: a gap, a frame, a sign; one that is not known is shown as written
+          const [at, unknown] = [j, this.unknown.length]
+          j = part(j, src.length, !MATH_INSIDE.has(cmd), (p) => p.command(cmd))
+          if (j === at && this.unknown.length === unknown && isLetter(cmd[0] ?? '')) j = spaces(j)
         }
       } else if (c === '$') {
-        const e = src.indexOf('$', j + 1)
+        const e = endOf(src, j + 1, '$')
         if (e < 0) throw new TexError('Unclosed $ in \\text')
-        put('', false)
         math(j + 1, e)
         j = e + 1
       } else {

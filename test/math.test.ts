@@ -178,6 +178,14 @@ describe('TeX → MathML: text, fonts, spaces, color, environments', () => {
     expect(words(String.raw`\textbf{\'e} \small a\-b \(x\)`)).toEqual(['é  ab x', undefined])
     expect(body(String.raw`\text{a \foo b}`)).toBe(`<mrow><mtext>a${NBSP}</mtext><merror><mtext>\\foo</mtext></merror><mtext>${NBSP}b</mtext></mrow>`)
     expect(words(String.raw`a \foo $\baz$`)[1]).toBe('Not supported: \\foo, \\baz')
+    // math in a text that is itself in math in a text
+    expect(words(String.raw`a \(\text{b \(y\)}\) c $\text{d $z$}$`)).toEqual(['a b y c d z', undefined])
+    // what a formula knows, its arguments as words
+    expect(body(String.raw`\text{a\hspace{1em}b \alpha c}`)).toBe(`<mrow><mtext>a</mtext><mspace width="1em"/><mtext>b${NBSP}</mtext><mi>α</mi><mtext>c</mtext></mrow>`)
+    expect(body(String.raw`\text{\textcolor{red}{two \'e}, {\color{blue}b c} d}`)).toBe(
+      `<mrow><mstyle mathcolor="red"><mtext>two é</mtext></mstyle><mtext>,${NBSP}</mtext><mstyle mathcolor="blue"><mtext>b c</mtext></mstyle><mtext>${NBSP}d</mtext></mrow>`,
+    )
+    expect(words(String.raw`\fbox{two words} \mbox{x y} \small z`)).toEqual(['two words x y  z', undefined])
   })
 
   test('font commands: the letters of the math alphabets', () => {
