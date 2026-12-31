@@ -762,6 +762,8 @@ export class Converter {
   /** points (bookmarks, ranges…) met so far: the text either side of one is not one run (see `rp`) */
   private pointSeq = 0
   private tableDepth = 0
+  /** what is read is the text of a table cell, not of a text box in it: Word breaks no page and no column there */
+  private inCell = false
   /** the shapes the groups of this part's drawings may still hold together (see `PART_SHAPES`) */
   private shapesLeft = { shapes: PART_SHAPES }
   /** about how wide (pt) the text is where a table is read: in a cell of one with a grid, the cell */
@@ -931,6 +933,8 @@ export class Converter {
     if (cmOf) this.paraMarks = { start: new Set(), end: new Set() }
     const saved = this.cur
     this.cur = { pid, runs: collectRuns(el), forced, rec }
+    // (one converted again by itself: only a cell gives its text a layer)
+    if (forced) this.inCell = !!layer
     const savedField = this.inField
     const savedMarks = this.fieldMarks
     const scan = pageFieldRuns(this.cur.runs.keys(), !!this.hooks.fieldsCut)
@@ -1255,7 +1259,12 @@ export class Converter {
     // several objects in one run, or text next to one: each object is told which it is, or saving would write the whole run once per object
     const objs = src && src.length === 2 ? r.c.filter((c) => RUN_OBJECTS.has(c.n)) : []
     // (a comment's reference too: the writer writes it with its range, so no object of the run may carry it along)
-    const shared = objs.length > 1 || (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n) || (this.readsMarks && c.n === 'commentReference')))
+    // (a page or column break in a table cell does nothing: the text around it goes on, and the break is kept as a piece of its own)
+    const idle = (c: XEl) => this.inCell && c.n === 'br' && (c.a.type === 'page' || c.a.type === 'column')
+    const shared =
+      objs.length > 1 ||
+      (objs.length === 1 && r.c.some((c) => RUN_TEXT.has(c.n) || (this.readsMarks && c.n === 'commentReference'))) ||
+      (src?.length === 2 && r.c.some(idle) && r.c.filter((c) => RUN_TEXT.has(c.n) || RUN_OBJECTS.has(c.n)).length > 1)
     const texts = shared ? r.c.filter((c) => RUN_TEXT.has(c.n)) : []
     const marks = objs.some((c) => c.n === 'fldChar' || c.n === 'instrText' || c.n === 'delInstrText')
     const absTab = (pt: XEl): PTab => {
@@ -1292,11 +1301,11 @@ export class Converter {
       sink.push({ t: 'ref', text, s, ...(rt ? { ruby: { text: rt, s: { ...look, ...own, sz, szCs: own.szCs ?? sz } } } : {}), ...(src ? { src } : {}), ...(d ? { d } : {}), ...(tc ? { tc } : {}) })
       return
     }
-    // a column break where text is in no column of the page (a table cell, a header), a break that clears a float, an
+    // a column break where text is in no column of the page (a header, a text box), a break that clears a float, an
     // absolute position tab: the run is kept whole (the text model has only '\n' and '\t')
     // (not an absolute tab beside a field's mark, which has a piece of its own, below)
     const inColumns = this.columns && !this.cur?.rec.layer && !this.tableDepth && !this.boxDepth
-    const special = r.c.some((c) => c.n === 'br' && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
+    const special = r.c.some((c) => c.n === 'br' && !idle(c) && (c.a.type === 'column' ? !inColumns : c.a.clear !== undefined))
     if (src && !this.fields.length && (special || (!marks && r.c.some((c) => c.n === 'ptab')))) {
       const pt = r.c.find((c) => c.n === 'ptab')
       const ptab = pt && absTab(pt)
@@ -1325,8 +1334,8 @@ export class Converter {
       if (shared && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: objSrc(c), ...(tc ? { tc } : {}), ...(fc ? { fc } : {}), ...linkOf(fc) })
     }
     /** what else of a shared run is in an instruction: not shown, and kept as a piece of its own */
-    const unseen = (c: XEl) => {
-      if (shared && src && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, src: [src[0], src[1], objs.length + texts.indexOf(c)], ...(tc ? { tc } : {}) })
+    const unseen = (c: XEl, idle = false) => {
+      if (shared && src && !this.inField.has(r)) sink.push({ t: 'shape', w: 0, h: 0, ...(idle ? { idle } : {}), src: [src[0], src[1], objs.length + texts.indexOf(c)], ...(tc ? { tc } : {}) })
     }
     /** a tab, a break or a hyphen: part of the result of a field worked out on each page where it is in one */
     const pageText = (t: string) => {
@@ -1437,7 +1446,10 @@ export class Converter {
         case 'cr':
         case 'noBreakHyphen':
         case 'softHyphen':
-          if (c.n === 'br' && (c.a.type === 'page' || (c.a.type === 'column' && inColumns))) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
+          if (idle(c)) {
+            if (shared) unseen(c, true)
+            else if (src) sink.push({ t: 'shape', w: 0, h: 0, idle: true, src, ...(tc ? { tc } : {}) })
+          } else if (c.n === 'br' && (c.a.type === 'page' || (c.a.type === 'column' && inColumns))) sink.pageBreak({ ...(c.a.type === 'column' ? { col: true } : {}), ...pick({ src }, 'src'), ...(tc ? { tc } : {}), ...(this.lk ? { lk: this.lk } : {}), ...(cm ? { cm } : {}) })
           else if (hidden) unseen(c)
           else pageText(runText(c.n, () => '')!)
           break
@@ -1522,9 +1534,12 @@ export class Converter {
     // (a link around the box is not one around what is written in it)
     const link = this.lk
     this.lk = undefined
+    const { inCell } = this
+    this.inCell = false
     this.boxDepth++
     for (const t of roots) for (const c of t.c) this.blocks(c, blocks)
     this.boxDepth--
+    this.inCell = inCell
     this.lk = link
     this.cur = saved
     return blocks
@@ -1811,10 +1826,12 @@ export class Converter {
         const prev = this.tableLayer
         this.tableLayer = this.styles.tableLayer(styleId, partsAt(look, ri, col, span, rowEls.length, wide, heads).map((p) => p[0]))
         const blocks: Block[] = []
-        const { room } = this
+        const { room, inCell } = this
+        this.inCell = true
         if (hasGrid) this.room = cols.slice(col, col + span).reduce((a, b) => a + b, 0) || room
         for (const c of tc.c) if (c.n !== 'tcPr') this.blocks(c, blocks)
         this.room = room
+        this.inCell = inCell
         this.tableLayer = prev
         // (the tables it holds are found again in the XML by their place, when the table around them is written)
         let nested = 0

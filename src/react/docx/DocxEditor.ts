@@ -5028,6 +5028,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (nor is a table of which only hidden rows were copied)
     clip = { ...clip, blocks: clip.blocks.filter((b) => b.t !== 'tbl' || b.rows.length) }
     const inCell = sel.a.pa.includes('.') || sel.f.pa.includes('.')
+    // (a page or column break that does nothing in the table cell it was copied from would begin a page here once saved)
+    if (!inCell) clip = { ...clip, blocks: clip.blocks.map((b) => (b.t === 'p' && b.runs.some((r) => r.t === 'shape' && r.idle) ? { ...b, runs: b.runs.filter((r) => r.t !== 'shape' || !r.idle) } : b)) }
     // cells into cells, each into the one at its place
     const [table] = clip.blocks
     if (inCell && table.t === 'tbl' && clip.blocks.length === 2 && !plen((clip.blocks[1] as Paragraph).runs as RRun[]) && table.rows.flatMap((r) => r.cells).length > 1) {

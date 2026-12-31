@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { cellDecimal } from '../../core/docx/cell-decimal'
-import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
+import { gone, goneBlock, goneParagraph, goneRow, drawsNothing } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
@@ -1197,7 +1197,7 @@ interface ParaProps {
 function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: ParaProps) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
   const floats = p.runs.filter((x) => lifted(x, ctx))
-  const onlyFloats = floats.length > 0 && floats.length === p.runs.length
+  const onlyFloats = p.runs.length > 0 && p.runs.every((x) => drawsNothing(x) || lifted(x, ctx))
   const visible = p.runs.length > 0 && !onlyFloats
   const style = { ...paraCss(p.ps, space, !!ctx.flow), ...inkOver(p.ps.shd) }
   if (!visible) {

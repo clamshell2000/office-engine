@@ -1221,10 +1221,10 @@ describe('column breaks, and columns of different widths (#323)', () => {
     for (const body of [para('one') + `<w:p>${COL}${r('two')}</w:p>`, `<w:p>${r('one')}${COL}</w:p>${para('two')}`, para('one') + `<w:p>${COL}</w:p>${para('two')}`]) expect(at(await layout(body, { sectPr: two }))[0]).toEqual([`96${y}:one`, `432${y}:two`])
     // one column: the next page
     expect(at(await layout(`<w:p>${r('one')}${COL}${r('two')}</w:p>`))).toEqual([[`96${y}:one`], [`96${y}:two`]])
-    // a break in a table's cell stays a line's
+    // a break in a table's cell does nothing
     const cell = texts((await layout(table([['a']]).replace('</w:p>', `${COL}${r('c')}</w:p>`), { sectPr: two }))[0].items)
     expect(cell.map((t) => t.text)).toEqual(['a', 'c'])
-    expect(cell[0].x).toBe(cell[1].x)
+    expect(cell[0].y).toBe(cell[1].y)
   })
 
   test('columns with a column break in them are not balanced', async () => {
@@ -2888,14 +2888,14 @@ test('a long paragraph with page fields in a cell cut over pages: every word onc
   expect(seen).toEqual(words)
 })
 
-test('the mark behind a page break takes no line in the body, and keeps it in a table cell (#671)', async () => {
+test('the mark behind a page break takes no line in the body; in a table cell the break does nothing (#671, #1735)', async () => {
   const br = '<w:r><w:br w:type="page"/></w:r>'
   const y = (pages: Page[], word: string) => pages.flatMap((p) => texts(p.items)).find((t) => t.text === word)!.y
   const body = await layout(`${para('one')}<w:p>${br}</w:p>${para('two')}`)
   expect(y(body, 'two')).toBeCloseTo(y(body, 'one'), 1)
   const cell = await layout(tbl(tr(tc(`<w:p><w:r><w:t>one</w:t></w:r>${br}</w:p>${para('two')}`))))
   const plain = await layout(tbl(tr(tc(para('one') + para('two')))))
-  expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(2 * (y(plain, 'two') - y(plain, 'one')), 1)
+  expect(y(cell, 'two') - y(cell, 'one')).toBeCloseTo(y(plain, 'two') - y(plain, 'one'), 1)
 })
 
 describe('a picture wider than its table cell (#777)', () => {
