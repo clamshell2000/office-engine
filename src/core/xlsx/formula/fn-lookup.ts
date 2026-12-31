@@ -324,7 +324,7 @@ function indirect(a: Val[], ev: Ev, top: boolean): Val {
 function rowcol(a: Val[], ev: Ev, top: boolean, isRow: boolean): Val {
   if (!a.length || a[0] === null) return (isRow ? ev.r : ev.c) + 1
   const v = a[0]
-  if (!(v instanceof RangeV)) throw ERR.VALUE
+  if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.VALUE
   const start = isRow ? v.r0 : v.c0
   const n = isRow ? v.h : v.w
   if (n === 1 || top) return start + 1

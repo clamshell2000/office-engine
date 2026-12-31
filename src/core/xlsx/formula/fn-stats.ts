@@ -325,7 +325,7 @@ export const STATS: Record<string, FnDef> = {
       return blanks + (x.h * x.w - seen)
     }
     if (x instanceof ArrayV) return flat(x.data).filter((v) => v === null || v === '').length
-    throw ERR.VALUE
+    throw x instanceof FormulaError ? x : ERR.VALUE
   }),
   MEDIAN: A(1, INF, (a, ev) => (a.length === 1 && a[0] instanceof RangeV ? middle(sortedNums(a[0], ev)) : median(nums(a, ev)))),
   MODE: A(1, INF, (a, ev) => mode(nums(a, ev))),

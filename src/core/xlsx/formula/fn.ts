@@ -150,6 +150,12 @@ export function A(min: number, max: number, fn: EagerFn, omittedAsTrue?: readonl
   return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single, omittedAsTrue } : { kind: 'eager', min, max, scalarArgs: false, fn, omittedAsTrue }
 }
 
+/** `fn`, whose first `n` arguments are ranges: one that is itself an error (the cells were deleted) is its result, not an array of one error */
+export const ofRanges = (n: number, fn: EagerFn): EagerFn => (args, ev, top) => {
+  for (let i = 0; i < n && i < args.length; i++) if (args[i] instanceof FormulaError) throw args[i]
+  return fn(args, ev, top)
+}
+
 type Lifted = EagerFn & { single?: (i: number, n: number) => boolean }
 
 /**

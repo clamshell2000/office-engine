@@ -1,5 +1,5 @@
 /** Dynamic array functions: sequences, filtering, sorting, reshaping, stacking, grouping, the LAMBDA helpers, matrices. */
-import { A, INF, L, type Ev, type FnDef } from './fn'
+import { A, INF, L, ofRanges, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, LambdaV, num, RangeV, RefsV, UnionV, whole, type Val } from './values'
 
@@ -619,9 +619,9 @@ export const ARRAY: Record<string, FnDef> = {
     return out(Array.from({ length: h }, () => Array.from({ length: w }, () => (int ? lo + Math.floor(Math.random() * (hi - lo + 1)) : lo + Math.random() * (hi - lo)))))
   }),
   TRANSPOSE: A(1, 1, ([v], ev) => out(transpose(grid(v, ev)))),
-  FILTER: A(2, 3, filter),
+  FILTER: A(2, 3, ofRanges(2, filter)),
   SORT: A(1, 4, sort),
-  SORTBY: A(2, INF, sortBy),
+  SORTBY: A(2, INF, ofRanges(INF, sortBy)),
   UNIQUE: A(1, 3, unique),
   CHOOSECOLS: A(2, INF, (a, ev) => {
     const d = grid(a[0], ev)
@@ -639,15 +639,15 @@ export const ARRAY: Record<string, FnDef> = {
   WRAPCOLS: A(2, 3, (a, ev) => wrap(a, ev, false)),
   WRAPROWS: A(2, 3, (a, ev) => wrap(a, ev, true)),
   TAKE: A(2, 3, (a, ev) => takeDrop(a, ev, false)),
-  DROP: A(2, 3, (a, ev) => takeDrop(a, ev, true)),
+  DROP: A(2, 3, ofRanges(1, (a, ev) => takeDrop(a, ev, true))),
   EXPAND: A(2, 4, expand),
   TRIMRANGE: A(1, 3, trimRange),
   // `A1:.A10`, `A.:.A` as a file writes them (`withTrims`)
   _TRO_ALL: A(1, 1, (a, ev) => trimRange([a[0], 3, 3], ev)),
   _TRO_LEADING: A(1, 1, (a, ev) => trimRange([a[0], 1, 1], ev)),
   _TRO_TRAILING: A(1, 1, (a, ev) => trimRange([a[0], 2, 2], ev)),
-  GROUPBY: A(3, 8, groupBy),
-  PIVOTBY: A(4, 11, pivotBy),
+  GROUPBY: A(3, 8, ofRanges(2, groupBy)),
+  PIVOTBY: A(4, 11, ofRanges(3, pivotBy)),
 
   MAP: A(2, INF, map),
   REDUCE: A(3, 3, (a, ev) => reduce(a, ev, false)),

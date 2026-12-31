@@ -855,6 +855,15 @@ describe('range functions and errors', () => {
     // An error inside a real range still just does not match.
     expect(ev('COUNTIF(E1:E4,"x")')).toBe(0)
   })
+
+  test('a function of a deleted cell gives the error of the reference, not one of its own', () => {
+    const of = ['ROW(#REF!)', 'COLUMN(#REF!)', 'ROWS(#REF!)', 'COLUMNS(#REF!)', 'COUNTBLANK(#REF!)', 'CELL("row",#REF!)', 'CELL("contents",#REF!)', 'ISFORMULA(#REF!)', 'FORMULATEXT(#REF!)', 'SHEETS(#REF!)', 'AREAS(#REF!)', 'PHONETIC(#REF!)', 'GETPIVOTDATA("Salary",#REF!)', 'FILTER(#REF!,C2:C5)', 'FILTER(C2:C5,#REF!)', 'SORTBY(#REF!,C2:C5)', 'SORTBY(C2:C5,#REF!)', 'DROP(#REF!,1)', 'GROUPBY(#REF!,C2:C5,SUM)', 'PIVOTBY(C2:C5,#REF!,C2:C5,SUM)', 'SUMXMY2(#REF!,C2:C5)', 'CHISQ.TEST(C2:C5,#REF!)', 'QUERY(#REF!,"select A")']
+    for (const f of of) expect([f, ev(f)]).toEqual([f, E('#REF!')])
+    // (what is no reference, and no error, is still a wrong value)
+    expect(ev('ROW(1)')).toEqual(E('#VALUE!'))
+    expect(ev('COUNTBLANK("")')).toEqual(E('#VALUE!'))
+    expect(ev('CELL("row",1)')).toEqual(E('#VALUE!'))
+  })
 })
 
 describe('array results', () => {

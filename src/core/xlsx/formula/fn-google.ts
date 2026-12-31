@@ -1,6 +1,6 @@
 /** Functions Google Sheets has and Excel does not: the operators as functions, the format converters, QUERY. */
 import { dateToSerial, parseDateText, serialSeconds, serialToYmd } from './dates'
-import { A, S, type Ev, type FnDef } from './fn'
+import { A, ofRanges, S, type Ev, type FnDef } from './fn'
 import { binop } from './ops'
 import type { BinOp } from './parser'
 import { colIndex } from './refs'
@@ -537,5 +537,5 @@ export const GOOGLE: Record<string, FnDef> = {
   TO_PERCENT: asNumber,
   TO_PURE_NUMBER: asNumber,
   TO_TEXT: S(1, 1, ([x]) => (typeof x === 'number' ? numToText(x) : typeof x === 'boolean' ? (x ? 'TRUE' : 'FALSE') : x)),
-  QUERY: A(2, 3, query),
+  QUERY: A(2, 3, ofRanges(1, query)),
 }

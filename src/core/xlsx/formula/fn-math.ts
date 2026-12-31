@@ -1,5 +1,5 @@
 /** Math functions. */
-import { A, eachNum, INF, nums, opt, S, total, visit, type Ev, type FnDef } from './fn'
+import { A, eachNum, INF, nums, ofRanges, opt, S, total, visit, type Ev, type FnDef } from './fn'
 import { roundHalf } from './format'
 import { ERR, FormulaError, type Value } from './types'
 import { decimals, int, num, str, toNum, whole, type Val } from './values'
@@ -306,9 +306,9 @@ export const MATH: Record<string, FnDef> = {
     eachNum(a, ev, (n) => (s += n * n))
     return finite(s)
   }),
-  SUMX2MY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => x * x - y * y)),
-  SUMX2PY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => x * x + y * y)),
-  SUMXMY2: A(2, 2, (a, ev) => pairs(a, ev, (x, y) => (x - y) * (x - y))),
+  SUMX2MY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => x * x - y * y))),
+  SUMX2PY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => x * x + y * y))),
+  SUMXMY2: A(2, 2, ofRanges(2, (a, ev) => pairs(a, ev, (x, y) => (x - y) * (x - y)))),
   SERIESSUM: A(4, 4, (a, ev) => {
     const x = num(ev.scalar(a[0]))
     const n = num(ev.scalar(a[1]))

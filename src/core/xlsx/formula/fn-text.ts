@@ -208,7 +208,7 @@ export const TEXT: Record<string, FnDef> = {
   JIS: S(1, 1, ([x]) => toFullWidth(str(x))),
   // the reading of a text is kept by the file for Japanese only: any other text reads as itself
   PHONETIC: A(1, 1, ([v], ev) => {
-    if (!(v instanceof RangeV)) throw ERR.NA
+    if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.NA
     return str(ev.cell(v.sheet, v.r0, v.c0))
   }),
 

@@ -1,5 +1,5 @@
 /** Statistical distributions and their tests: normal, t, chi-square, F, beta, gamma, and the discrete ones. */
-import { A, flat, grid, INF, nums, opt, S, type Ev, type FnDef } from './fn'
+import { A, flat, grid, INF, nums, ofRanges, opt, S, type Ev, type FnDef } from './fn'
 import { pairs } from './fn-describe'
 import { betaI, betaPower, choose, erf, factorial, gamma, gammaln, gammaP, gammaPower, gammaQ, invert, lnBeta, normCdf, normInv, normPdf } from './special'
 import { ERR, FormulaError, type Value } from './types'
@@ -535,7 +535,7 @@ const chiDistRT = N(2, 2, ([x, d]) => {
   return chiSf(v, k)
 })
 const chiInvRT = N(2, 2, ([p, d]) => chiInv(num(p), df(d), true))
-const chiTestF = A(2, 2, (a, ev) => fin(chiTest(a, ev)))
+const chiTestF = A(2, 2, ofRanges(2, (a, ev) => fin(chiTest(a, ev))))
 
 const fDistRT = N(3, 3, ([x, d1, d2]) => {
   const a = df(d1)

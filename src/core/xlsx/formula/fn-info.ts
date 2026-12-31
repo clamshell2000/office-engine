@@ -9,7 +9,7 @@ import { ArrayV, bool, LambdaV, RangeV, str, UnionV, whole, type Val } from './v
 /** the one cell a reference argument names (its first, as Excel takes it) */
 function cellOf(v: Val): RangeV {
   if (v instanceof UnionV && v.areas.length) return v.areas[0]
-  if (!(v instanceof RangeV)) throw ERR.VALUE
+  if (!(v instanceof RangeV)) throw v instanceof FormulaError ? v : ERR.VALUE
   return v
 }
 
@@ -203,7 +203,7 @@ export const INFO: Record<string, FnDef> = {
     const v = a[0]
     if (v instanceof RangeV) return 1
     if (v instanceof UnionV) return new Set(v.areas.map((x) => (x.sheet ?? '').toLowerCase())).size
-    throw ERR.VALUE
+    throw v instanceof FormulaError ? v : ERR.VALUE
   }),
   AREAS: A(1, 1, ([v]) => {
     if (v instanceof UnionV) return v.areas.length
