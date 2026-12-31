@@ -106,6 +106,9 @@ export function copyText(within: HTMLElement, data: DataTransfer, carry: boolean
   const boxes = [...within.querySelectorAll('.de-txt, [data-cols], .de-txt > div')].filter((e) => shownText.has(e) && range.intersectsNode(e))
   const parts = boxes.flatMap((box) => {
     const text = shownText.get(box)!
+    const cell = box.closest('td')
+    // (an empty cell is drawn for its height: there is nothing in it to copy)
+    if (cell && text.empty) return []
     let from: TextPoint | undefined
     let to: TextPoint | undefined
     Array.from(box.children).forEach((el, para) => {
@@ -118,7 +121,7 @@ export function copyText(within: HTMLElement, data: DataTransfer, carry: boolean
     })
     if (!from || !to) return []
     const { plain, paras } = copyShown(text, from, to)
-    return [{ plain, html: clipHtml(paras), cell: box.closest('td'), box }]
+    return [{ plain, html: clipHtml(paras), cell, box }]
   })
   if (!parts.some((p) => p.plain)) return false
   const drawn = pictures(within, range, carry)

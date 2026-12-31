@@ -2107,7 +2107,8 @@ class SlideRenderer {
     if (!txBody) return undefined
     const paras = kids(txBody, 'p')
     const empty = !paras.some((p) => readItems(p).some((c) => c.n !== 'br'))
-    if (empty && sid === undefined) return undefined
+    // (an empty cell is as high as a line of its size, in a table that is not edited too)
+    if (empty && sid === undefined && !cell) return undefined
     const gm = sid !== undefined ? this.pres.genMap(this.slide.path, sid, cell) : undefined
     const m = this.master
     let base: XEl | undefined
@@ -2537,8 +2538,10 @@ class SlideRenderer {
     return out
   }
 
-  private table(tbl: XEl, box: Box, part: Part, sid?: number): SlideEl {
+  private table(tbl: XEl, frame: Box, part: Part, sid?: number): SlideEl {
     const cols = kids(kid(tbl, 'tblGrid'), 'gridCol').map((g) => emuToPx(num(g.a.w, 0)))
+    // (PowerPoint lays a table out from its columns, whatever its frame says)
+    const w = cols.reduce((a, b) => a + b, 0) || frame.w
     const tblPr = kid(tbl, 'tblPr')
     const flag = (k: string) => tblPr?.a[k] === '1' || tblPr?.a[k] === 'true'
     const styleId = kid(tblPr, 'tableStyleId')?.t.trim()
@@ -2622,14 +2625,15 @@ class SlideRenderer {
         const own = this.fill(tcPr, part.rels)
         if (own) fill = own
         const textEl = kid(tc, 'txBody')
-        // the text of a cell of the slide's own table is editable, so an empty one has a body too
+        // an empty cell has a body too: it is edited in the slide's own table, and makes its row as high as a line
         let text = this.textBody(textEl, textEl ? [tc] : [], undefined, look, part, sid, [ri, ci])
-        if (!text && sid !== undefined && !hidden) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
+        if (!text && !hidden) text = this.textBody({ n: 'txBody', a: {}, c: [{ n: 'p', a: {}, c: [], t: '' }], t: '' }, [tc], undefined, look, part, sid, [ri, ci])
         if (text) {
           const [l, r] = [emuToPx(num(tcPr?.a.marL, 91440)), emuToPx(num(tcPr?.a.marR, 91440))]
           text.ins = [rtl ? r : l, emuToPx(num(tcPr?.a.marT, 45720)), rtl ? l : r, emuToPx(num(tcPr?.a.marB, 45720))]
           text.anchor = tcPr?.a.anchor === 'ctr' ? 'ctr' : tcPr?.a.anchor === 'b' ? 'b' : 't'
-          if (tcPr?.a.vert) text.vert = tcPr.a.vert !== 'horz' ? tcPr.a.vert : undefined
+          // (the cell alone says it: what its text body says is not asked)
+          text.vert = tcPr?.a.vert && tcPr.a.vert !== 'horz' ? tcPr.a.vert : undefined
         } else text = undefined
         const diagonal = (tag: string, side: string) => (kid(tcPr, tag) ? this.stroke(kid(tcPr, tag), undefined) : bord[side])
         // (of a right-to-left table the cells are mirrored, their lines too)
@@ -2655,7 +2659,7 @@ class SlideRenderer {
       })
       return { h: emuToPx(num(tr.a.h, 0)), cells }
     })
-    return { t: 'table', box, cols, rows, sid, ...(rtl ? { rtl } : {}) }
+    return { t: 'table', box: { ...frame, w }, ...(w !== frame.w ? { frameW: frame.w } : {}), cols, rows, sid, ...(rtl ? { rtl } : {}) }
   }
 }
 
