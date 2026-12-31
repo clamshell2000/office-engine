@@ -9,7 +9,7 @@
  */
 import { getDayFirst } from './dates'
 import { FormulaError, type Value } from './types'
-import { compare, compareText, fold, numEq, plain, valueEq, type Equality } from './values'
+import { compare, compareText, digits15, fold, latin, near, numEq, plain, valueEq, type Equality } from './values'
 
 /** ranges of fewer cells are read as they are: nothing made of them would pay */
 const SMALL = 32
@@ -20,9 +20,9 @@ const MARK_CELLS = 64
 /**
  * The work done, counted, for the tests of its cost (a time says little on a busy machine): cells read by ranges,
  * cells walked to make something of them, answers taken from what was made, the running ranges, what they hold and
- * how many of them a value stored looked at.
+ * how many of them a value stored looked at, and texts compared to put them in order or to find one.
  */
-export const work = { read: 0, walked: 0, served: 0, runs: 0, met: 0, listed: 0, marks: 0, charged: 0 }
+export const work = { read: 0, walked: 0, served: 0, runs: 0, met: 0, listed: 0, marks: 0, charged: 0, compared: 0 }
 
 /** where a value is: one position, or several (most values of a list of keys are there once) */
 type Where = number | number[]
@@ -47,6 +47,8 @@ function merge(a: number[], b: number[]): number[] {
 /** what the aggregates of one range need of it */
 export interface Tally {
   sum: number
+  /** the number added last (see `settled`) */
+  last: number
   /** the numbers, and the cells that hold anything */
   count: number
   filled: number
@@ -56,7 +58,7 @@ export interface Tally {
   error?: FormulaError
 }
 
-export const newTally = (): Tally => ({ sum: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
+export const newTally = (): Tally => ({ sum: 0, last: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
 
 function tallyValue(t: Tally, v: Value) {
   if (v === null) return
@@ -64,6 +66,7 @@ function tallyValue(t: Tally, v: Value) {
   if (typeof v === 'number') {
     t.count++
     t.sum += v
+    t.last = v
     t.min = Math.min(t.min, v)
     t.max = Math.max(t.max, v)
   } else if (v instanceof FormulaError) t.error ??= v
@@ -95,6 +98,23 @@ function firstWhere(n: number, after: (i: number) => boolean): number {
     else lo = mid + 1
   }
   return lo
+}
+
+/** the order of texts, counted: beyond plain ASCII it is by far the most of the work */
+const order = (a: string, b: string): number => {
+  work.compared++
+  return compareText(a, b)
+}
+
+/** puts texts in order into a list in order, from the last on: each finds its place, and what is behind it moves once */
+function insert(list: string[], more: string[]) {
+  let end = list.length
+  for (const t of more) list.push(t)
+  for (let i = more.length - 1; i >= 0; i--) {
+    const at = firstWhere(end, (k) => order(list[k], more[i]) > 0)
+    while (end > at) list[end + i] = list[--end]
+    list[at + i] = more[i]
+  }
 }
 
 /** more than any row or column there is */
@@ -156,12 +176,21 @@ export class Cells {
   /** by value, up to `indexed` of the list */
   private indexed = 0
   private numbers!: Map<number, Where>
+  /** the numbers with more than 15 digits, by what they are to the 15th */
+  private longer!: Map<number, Set<number>>
   private texts!: Map<string, Where>
   private others!: Map<boolean | string | null, Where>
   private errors!: Map<string, Where>
   /** a text beyond plain ASCII (the collator says what it equals), a number that is not finite (it "equals" every other) */
   private odd = false
   private wild = false
+  /** a text that may equal another than `fold` makes one with it (see `latin`) */
+  private mixed = false
+  /** the texts there are, one of each that `fold` makes one: those met since it was last asked, the others in order (see `equalTexts`) */
+  private met: string[] = []
+  private inOrder: string[] = []
+  /** and the newer of them, in order too */
+  private newer: string[] = []
   /** the numbers that texts read as, for the formulas that read a date with the month first and for those with the day first */
   private asNumber: Partial<Record<'month' | 'day', { upTo: number; where: Map<number, Where> }>> = {}
   private sortedBy?: Map<string, Groups | null>
@@ -197,31 +226,39 @@ export class Cells {
 
   private index() {
     // (made when first asked: most running ranges are only added up)
-    if (!this.numbers) [this.numbers, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map()]
+    if (!this.numbers) [this.numbers, this.longer, this.texts, this.others, this.errors] = [new Map(), new Map(), new Map(), new Map(), new Map()]
     work.walked += this.list.length - this.indexed
     for (let i = this.indexed; i < this.list.length; i++) {
       const v = this.list[i]
       if (typeof v === 'number') {
         if (!Number.isFinite(v)) this.wild = true
         put(this.numbers, v, i)
+        const short = digits15(v)
+        if (short !== v) this.longer.set(short, (this.longer.get(short) ?? new Set()).add(v))
       } else if (typeof v === 'string') {
         if (!plain(v)) this.odd = true
-        put(this.texts, fold(v), i)
+        const key = fold(v)
+        if (!this.texts.has(key)) {
+          this.met.push(v)
+          if (!latin(v)) this.mixed = true
+        }
+        put(this.texts, key, i)
       } else if (v instanceof FormulaError) put(this.errors, v.code, i)
       else put(this.others, v, i)
     }
     this.indexed = this.list.length
   }
 
-  /** the cells holding a number equal to `x` as `numEq` has it: the number itself and the doubles within reach of it */
+  /** the cells holding a number equal to `x` as `numEq` has it: the number, the doubles next to it, those with its 15 digits */
   private equalNumbers(x: number): number[] {
-    const found = [this.numbers.get(x)]
+    const short = digits15(x)
+    const found = new Set([x, short, ...(this.longer.get(short) ?? [])])
     if (x !== 0) {
       for (const away of [true, false]) {
-        for (let y = beside(x, away); y !== x && numEq(y, x); y = beside(y, away)) found.push(this.numbers.get(y))
+        for (let y = beside(x, away); y !== x && near(y, x); y = beside(y, away)) found.add(y)
       }
     }
-    return found.reduce<number[]>((at, w) => (w === undefined ? at : merge(at, all(w))), [])
+    return [...found].reduce<number[]>((at, y) => merge(at, all(this.numbers.get(y))), [])
   }
 
   /** the first cell equal to `x` as a lookup has it (`valueEq`), or the last one; -1 if none; undefined: read them */
@@ -242,6 +279,29 @@ export class Cells {
       return last ? g.last[i] : g.first[i]
     }
     return where.length ? where[last ? where.length - 1 : 0] : -1
+  }
+
+  /**
+   * The cells holding a text equal to `x` as `compareText` has it. More texts may be equal than `fold` makes one (`é`
+   * written as two characters, and as one): they stand side by side among the texts in order.
+   */
+  private equalTexts(x: string): number[] {
+    if (!this.mixed && latin(x)) return all(this.texts.get(fold(x)))
+    // (of a range that grows some are new each time: they join a short list, and that one the long one when it has
+    // grown, so that neither is put in order again or moved for each of them)
+    if (this.met.length) {
+      insert(this.newer, this.met.sort(order))
+      this.met = []
+      if (this.newer.length ** 2 > this.inOrder.length) {
+        insert(this.inOrder, this.newer)
+        this.newer = []
+      }
+    }
+    let at: number[] = []
+    for (const list of [this.inOrder, this.newer]) {
+      for (let k = firstWhere(list.length, (i) => order(list[i], x) >= 0); k < list.length && order(list[k], x) === 0; k++) at = merge(at, all(this.texts.get(fold(list[k]))))
+    }
+    return at
   }
 
   /** the values of a type in order (null: they cannot be put in one, or two numbers are so close as to be equal) */
@@ -300,9 +360,9 @@ export class Cells {
   }
 
   /**
-   * The approximate match of data in descending order: of the cells of the type of `x`, the last one not below it
-   * before the first one that is; -1 if none. (The data need not be in order: the answer is the one a walk from the
-   * start gives. The first cell below `x` is where the smallest so far first is.)
+   * The approximate match of data in descending order: of the cells of the type of `x`, the first one equal to it, else
+   * the last one before the first that is below it; -1 if none. (The data need not be in order: the answer is the one a
+   * walk from the start gives. The first cell not above `x` is where the smallest so far first is not.)
    */
   downTo(x: Value): number | undefined {
     if (!ordered(x)) return -1
@@ -329,7 +389,8 @@ export class Cells {
       this.runs!.set(typeof x, run)
     }
     if (!run) return undefined
-    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) < 0)
+    const k = firstWhere(run.at.length, (i) => compare(run!.best[i], x) <= 0)
+    if (k < run.at.length && compare(run.best[k], x) === 0) return run.at[k]
     return k ? run.at[k - 1] : -1
   }
 
@@ -347,7 +408,7 @@ export class Cells {
   /** the cells a condition that is an equality holds of, in order; undefined: read them */
   where(eq: Equality): number[] | undefined {
     this.index()
-    if (eq.type === 'text') return all(this.texts.get(eq.text))
+    if (eq.type === 'text') return this.equalTexts(eq.text)
     if (eq.type === 'boolean') return all(this.others.get(eq.value))
     if (eq.type === 'error') return all(this.errors.get(eq.code))
     if (eq.type === 'blank') {
@@ -388,22 +449,22 @@ export class Cells {
       }
       return this.total
     }
-    // five numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
+    // six numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
     // the cells themselves, over the many ranges that each start at a row of their own
     const stride = Math.max(1, Math.ceil(MARK_CELLS / this.w))
-    const marked = () => this.marks.length / 5
+    const marked = () => this.marks.length / 6
     const upTo = (mark: number, rows: number): Tally => {
       const m = this.marks
-      const at = mark * 5 - 5
-      const t = mark ? { sum: m[at], count: m[at + 1], filled: m[at + 2], min: m[at + 3], max: m[at + 4] } : newTally()
+      const at = mark * 6 - 6
+      const t = mark ? { sum: m[at], last: m[at + 1], count: m[at + 2], filled: m[at + 3], min: m[at + 4], max: m[at + 5] } : newTally()
       for (let i = mark * stride * this.w; i < rows * this.w; i++) tallyValue(t, this.list[i])
       work.walked += (rows - mark * stride) * this.w
       return t
     }
     while ((marked() + 1) * stride <= h) {
       const t = upTo(marked(), (marked() + 1) * stride)
-      this.marks.push(t.sum, t.count, t.filled, t.min, t.max)
-      work.marks += 5
+      this.marks.push(t.sum, t.last, t.count, t.filled, t.min, t.max)
+      work.marks += 6
     }
     return upTo(Math.floor(h / stride), h)
   }

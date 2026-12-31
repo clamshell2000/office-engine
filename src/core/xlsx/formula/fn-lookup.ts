@@ -5,7 +5,7 @@ import { INTERSECT } from './parser'
 import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, wildcard, type Val } from './values'
+import { ArrayV, bool, compare, hasWildcard, int, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -50,8 +50,8 @@ function findRegex({ list }: Line, x: Value, last: boolean): number {
 }
 
 /**
- * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: last
- * value >= x (descending). Values of another type are skipped, as Excel does.
+ * Approximate match on sorted data. dir=1: last value <= x (ascending), `n` cells in all (see `halves`); dir=-1: the
+ * first value equal to x, else the last one above it (descending). Values of another type are skipped, as Excel does.
  */
 function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): number {
   if (dir === 1) return kept?.ready() ? kept.upTo(x, n) : halves(list, x, n)
@@ -61,7 +61,9 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    if (compare(v, x) < 0) break
+    const c = compare(v, x)
+    if (c === 0) return i
+    if (c < 0) break
     best = i
   }
   return best
@@ -102,14 +104,14 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
   const x = lookupValue(a[0], ev) ?? 0
   const d = grid(a[1], ev)
-  const idx = int(ev.scalar(a[2]))
+  const idx = whole(ev.scalar(a[2]))
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
-  const size = vertical ? d[0].length : d.length
   if (idx < 1) throw ERR.VALUE
-  if (idx > size) throw ERR.REF
   const keys = line(d, vertical ? 'col' : 'row')
   const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
   if (i < 0) throw ERR.NA
+  // (only now, as Excel: a value that is not in the list is #N/A whatever the column, and IFNA catches it)
+  if (idx > (vertical ? d[0].length : d.length)) throw ERR.REF
   return vertical ? d[i][idx - 1] : d[idx - 1][i]
 }
 
@@ -140,8 +142,8 @@ function xlookup(a: Val[], ev: Ev): Val {
   if (!vertical && look.length !== 1) throw ERR.VALUE
   if (vertical ? ret.length !== look.length : ret[0].length !== look[0].length) throw ERR.VALUE
   const notFound = a.length > 3 && a[3] !== null ? a[3] : undefined
-  const mode = a.length > 4 ? int(ev.scalar(a[4])) : 0
-  const search = a.length > 5 ? int(ev.scalar(a[5])) : 1
+  const mode = a.length > 4 ? whole(ev.scalar(a[4])) : 0
+  const search = a.length > 5 ? whole(ev.scalar(a[5])) : 1
   const list = line(look, 'all')
   const last = search < 0
   let i = -1
@@ -161,8 +163,8 @@ function xmatch(a: Val[], ev: Ev): number {
   const x = lookupValue(a[0], ev)
   const d = grid(a[1], ev)
   if (d.length > 1 && d[0].length > 1) throw ERR.VALUE
-  const mode = a.length > 2 && a[2] !== null ? int(ev.scalar(a[2])) : 0
-  const search = a.length > 3 && a[3] !== null ? int(ev.scalar(a[3])) : 1
+  const mode = a.length > 2 && a[2] !== null ? whole(ev.scalar(a[2])) : 0
+  const search = a.length > 3 && a[3] !== null ? whole(ev.scalar(a[3])) : 1
   if (search !== 1 && search !== -1 && search !== 2 && search !== -2) throw ERR.VALUE
   const list = line(d, 'all')
   const last = search === -1
@@ -205,9 +207,9 @@ function index(a: Val[], ev: Ev): Val {
   }
   const h = src instanceof RangeV || src instanceof ArrayV ? src.h : 1
   const w = src instanceof RangeV || src instanceof ArrayV ? src.w : 1
-  let r = int(ev.scalar(a[1]))
+  let r = whole(ev.scalar(a[1]))
   let c: number
-  if (a.length > 2) c = int(ev.scalar(a[2]))
+  if (a.length > 2) c = whole(ev.scalar(a[2]))
   else if (h === 1) [r, c] = [1, r]
   else if (w === 1) c = 1
   else c = 0

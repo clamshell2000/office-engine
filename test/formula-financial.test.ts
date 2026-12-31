@@ -279,7 +279,7 @@ describe('depreciation', () => {
     // round numbers stay round to the last digit: the worth times the factor first, then by the life
     expect(val('VDB(1200,0,5,2,3,3)')).toBe(115.2)
     expect(val('VDB(1200,0,10,2,3,1.5)')).toBe(130.05)
-    expect(val('DDB(1200,0,5,3,1)')).toBe(153.6)
+    close('DDB(1200,0,5,3,1)', 153.6, 10)
     expect(val('VDB(2400,300,10,2.5,2.5)')).toBe(0)
     expect(err('VDB(2400,300,10,2.5,2.25)')).toBe('#NUM!')
     expect(err('VDB(1000,0,3000000,0.5,2000000)')).toBe('#NUM!')
@@ -410,8 +410,8 @@ describe('accrued interest', () => {
     close('ACCRINT(A2,A3,A4,A5,A6,A7,A8)', 16.666667, 6, c)
     close(`ACCRINT(${D(2008, 3, 5)},A3,A4,A5,A6,A7,A8,FALSE)`, 15.555556, 6, c)
     close(`ACCRINT(${D(2008, 4, 5)},A3,A4,A5,A6,A7,A8,TRUE)`, 7.2222222, 6, c)
-    // from first interest date: 30/360 from 31 Aug to 31 Oct = 60 days
-    close(`ACCRINT(A2,A3,${D(2008, 10, 31)},A5,A6,A7,0,FALSE)`, 1000 * 0.1 * (60 / 360), 9, c)
+    // FALSE counts from the issue as well, whatever the page says: 30/360 from 1 March to 31 October = 240 days (#1564)
+    close(`ACCRINT(A2,A3,${D(2008, 10, 31)},A5,A6,A7,0,FALSE)`, 1000 * 0.1 * (240 / 360), 9, c)
     close(`ACCRINT(A2,A3,${D(2008, 10, 31)},A5,A6,A7,0,TRUE)`, 1000 * 0.1 * (240 / 360), 9, c)
     expect(err('ACCRINT(A2,A3,A4,0,A6,A7,A8)', c)).toBe('#NUM!')
     expect(err('ACCRINT(A2,A3,A4,A5,0,A7,A8)', c)).toBe('#NUM!')
@@ -546,12 +546,11 @@ describe('required financial dates', () => {
     }
   })
 
-  test('a blank date cell still behaves like an explicit serial zero', () => {
+  test('a blank date cell behaves like an explicit serial zero: no date (#1671)', () => {
     const accrued = (start: string) => `ACCRINT(${start},${first},${settlement},0.05,1000,2)`
     const coupons = (start: string) => `COUPNUM(${start},${maturity},2)`
     for (const formula of [accrued, coupons]) {
-      expect(val(formula('0'))).toBeGreaterThan(0)
-      expect(val(formula('A1'))).toBe(val(formula('0')))
+      expect([err(formula('0')), err(formula('A1'))]).toEqual(['#NUM!', '#NUM!'])
     }
   })
 

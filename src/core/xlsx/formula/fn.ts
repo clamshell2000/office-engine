@@ -3,7 +3,7 @@ import { type Cells, type Tally } from './kept'
 import type { Ast } from './parser'
 import { ERR, FormulaError, type Value } from './types'
 import type { CellProvider } from './types'
-import { ArrayV, LambdaV, RangeV, RefsV, UnionV, toNum, type Val } from './values'
+import { ArrayV, LambdaV, RangeV, RefsV, UnionV, settled, toNum, type Val } from './values'
 
 /** What a function implementation may ask of the evaluator. */
 export interface Ev {
@@ -39,6 +39,12 @@ export interface Ev {
   single(v: Val, top: boolean): Value | Value[][]
   /** INDIRECT: the reference a text is (A1 text only when `a1`); #REF! when it is none */
   reference(text: string, a1: boolean): Val
+  /**
+   * The formula of a cell worked out for the record at `i` of a list, as the database functions work out a criterion:
+   * `records` are the rows of the list below its header, `labels` its column of a name. Undefined when the cell holds
+   * no formula, or one that gives the same for each record: its value says it.
+   */
+  perRecord(cell: RangeV, records: RangeV, labels: (name: string) => number | undefined): ((i: number) => Value) | undefined
   hasSheet(name: string): boolean
   now(): Date
   /** what the cells come from: the optional parts of it (sheet names, formulas, tables…) are asked by the functions that need them */
@@ -58,6 +64,8 @@ export interface Ev {
   blanks: boolean
   /** the cells of the formula are asked for, not its values */
   readonly naming: boolean
+  /** as `evaluate`, but 0 for an argument left out, also one that IF and the like hand on */
+  filled(ast: Ast, top: boolean): Val
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
@@ -67,9 +75,9 @@ export type FnDef =
   /**
    * args evaluated first; `scalarArgs` => args inherit the caller's top-level (implicit intersection) context.
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
-   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value.
+   * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value; `omittedAsTrue`: where it is TRUE.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[] }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAsTrue?: readonly number[] }
   /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
   | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
 
@@ -137,9 +145,9 @@ export function S(min: number, max: number, f: (a: Value[], ev: Ev) => Value, om
 }
 
 /** Function taking ranges/arrays as-is (args evaluated in array context). */
-export function A(min: number, max: number, fn: EagerFn): FnDef {
+export function A(min: number, max: number, fn: EagerFn, omittedAsTrue?: readonly number[]): FnDef {
   const single = (fn as Lifted).single
-  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single } : { kind: 'eager', min, max, scalarArgs: false, fn }
+  return single ? { kind: 'eager', min, max, scalarArgs: false, fn, single, omittedAsTrue } : { kind: 'eager', min, max, scalarArgs: false, fn, omittedAsTrue }
 }
 
 type Lifted = EagerFn & { single?: (i: number, n: number) => boolean }
@@ -293,15 +301,22 @@ export function sum(xs: number[]): number {
   return s
 }
 
-export function mean(xs: number[]): number {
+/** the sum as SUM, AVERAGE and SUBTOTAL have it: nothing is left of numbers that balance (SUMIF, SUMPRODUCT, DSUM keep it) */
+export function total(xs: number[]): number {
+  const s = sum(xs)
+  // (the sum less its last number is the sum before that one, to the last digit where the two nearly balance)
+  return xs.length ? settled(s - xs[xs.length - 1], s) : s
+}
+
+export function mean(xs: number[], add = sum): number {
   if (!xs.length) throw ERR.DIV0
-  return sum(xs) / xs.length
+  return add(xs) / xs.length
 }
 
 export function variance(xs: number[], sample: boolean): number {
   const n = xs.length
   if (n < (sample ? 2 : 1)) throw ERR.DIV0
-  const m = sum(xs) / n
+  const m = total(xs) / n
   let ss = 0
   for (const x of xs) ss += (x - m) * (x - m)
   return ss / (sample ? n - 1 : n)
@@ -331,6 +346,12 @@ export function sortedNums(a: Val, ev: Ev): number[] {
   if (sorted) return sorted
   kept?.list.forEach(add)
   return out.sort((x, y) => x - y)
+}
+
+/** where the k-th smallest or largest of `n` numbers in order is. A `k` that is not whole: 2.5 is the 2nd smallest, and the 3rd largest */
+export function place(k: number, n: number, largest: boolean): number {
+  if (!(k >= 1 && k <= n)) throw ERR.NUM
+  return Math.trunc(largest ? n + 1 - k : k) - 1
 }
 
 /** how many of the numbers, in order, are below `x` (`upTo`: below it or it) */

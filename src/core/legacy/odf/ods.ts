@@ -11,7 +11,7 @@
  * and a row's last run of empty formatted cells is cut at the sheet's used width (its look kept as the row's).
  */
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
-import { escAttr, escText } from '../../raw'
+import { escAttr, escText, xText } from '../../raw'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
 import { child, children, descendants, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
@@ -301,8 +301,8 @@ class OdsConverter {
 
   private value(k: ONode): Val {
     const out = this.read(k)
-    if (out.f !== undefined) out.fx = escText(out.f)
-    if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(out.v)
+    if (out.f !== undefined) out.fx = escText(xText(out.f))
+    if (out.v !== undefined) out.vx = out.t === 's' || out.t === 'b' || out.t === undefined ? out.v : escText(xText(out.v))
     return out
   }
 
@@ -482,6 +482,8 @@ class OdsConverter {
     let rowsXml: string[] = []
     let held = 0
     const merges: string[] = []
+    /** the merged cells that reach into the rows to come, or stand in this one: their last row and columns, and their style */
+    let over: { r1: number; c0: number; c1: number; style: string }[] = []
     const links: SheetOut['links'] = []
     const notes: SheetOut['notes'] = []
     const breaks: number[] = []
@@ -506,6 +508,7 @@ class OdsConverter {
       if (rec.level) attrs += ` outlineLevel="${Math.min(rec.level, 7)}"`
       const cells: Cell[] = []
       let rowXf = 0
+      if (over.length) over = over.filter((m) => m.r1 >= rec.start)
       rec.runs.forEach((run, i) => {
         if (run.content) {
           const val = this.value(run.node)
@@ -516,6 +519,7 @@ class OdsConverter {
             const n = val.t === undefined && val.v !== undefined ? Number(val.v) : NaN
             const s = fmts.xf(st, val.fallback, val.lines, Number.isFinite(n) ? { n, date1904: this.date1904, currency: run.node.attrs['office:currency'] } : undefined)
             if (val.v !== undefined || val.f || span || val.note || val.link || s !== colXf(c)) cells.push({ c, s, val, merge: span })
+            if (span) over.push({ r1: rec.start + span[1] - 1, c0: c, c1: c + span[0] - 1, style: st })
           }
           return
         }
@@ -527,7 +531,12 @@ class OdsConverter {
           rowXf = s
           end = Math.min(end, Math.max(used, run.start))
         }
-        for (let c = run.start; c < end; c++) if (s !== colXf(c)) cells.push({ c, s, val: EMPTY })
+        const covered = over.length > 0 && run.node.name === 'table:covered-table-cell'
+        for (let c = run.start; c < end; c++) {
+          if (s === colXf(c)) continue
+          const m = covered ? over.find((x) => x.c0 <= c && c <= x.c1) : undefined
+          cells.push({ c, s: m ? fmts.coveredXf(run.style, m.style, c === m.c1, rec.start + rec.count > m.r1) : s, val: EMPTY })
+        }
       })
       if (rowXf) attrs += ` s="${rowXf}" customFormat="1"`
       if (!rec.content && !cells.length && !attrs && !rs.pageBreak) continue
@@ -693,7 +702,7 @@ class OdsConverter {
       const base = /^\$?([A-Z]+)\$?(\d+)$/.exec(rangeOnSheet(n.attrs['table:base-cell-address'] ?? '')?.range ?? '')
       if (base) v = nameFrom(v, Number(base[2]) - 1, colIndex(base[1]))
       used.add(name.toLowerCase())
-      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(v)}</definedName>`)
+      this.defined.push(`<definedName name="${escAttr(name)}"${local !== undefined ? ` localSheetId="${local}"` : ''}>${escText(xText(v))}</definedName>`)
     }
   }
 

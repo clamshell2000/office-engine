@@ -1,9 +1,10 @@
 /** Aggregate, statistical and criteria (*IF/*IFS) functions. */
-import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, sortedNums, sum, variance, visit, type Ev, type FnDef } from './fn'
+import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, place, sortedNums, sum, total, variance, visit, type Ev, type FnDef } from './fn'
 import { getDayFirst } from './dates'
+import { distinct } from './fn-math'
 import { blockId, cellsOf, type Tally } from './kept'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, criteria, num, parseNumberText, RangeV, type Matcher, type Val } from './values'
+import { ArrayV, criteria, num, parseNumberText, RangeV, settled, type Matcher, type Val } from './values'
 
 function mode(xs: number[]): number {
   const counts = new Map<number, number>()
@@ -45,11 +46,12 @@ function numbersIn(t: Tally): Tally {
   return t
 }
 
+/** the sum of the numbers of a range (see `settled`) */
+const sumOf = (t: Tally) => settled(t.sum - t.last, t.sum)
+
 function kth(a: Val[], ev: Ev, largest: boolean): number {
   const xs = sortedNums(a[0], ev)
-  const k = Math.ceil(num(ev.scalar(a[1])))
-  if (k < 1 || k > xs.length) throw ERR.NUM
-  return xs[largest ? xs.length - k : k - 1]
+  return xs[place(num(ev.scalar(a[1])), xs.length, largest)]
 }
 
 function rank(a: Val[], ev: Ev): number {
@@ -250,10 +252,14 @@ const criteriaOfMany = (i: number) => i >= 2 && i % 2 === 0
 export const STATS: Record<string, FnDef> = {
   SUM: A(0, INF, (a, ev) => {
     let s = 0
-    const add = (n: number) => (s += n)
+    let last = 0
+    const add = (n: number) => {
+      s += n
+      last = n
+    }
     const t = tally(a, ev, numbersTo(add))
     if (t === undefined) eachNum(a, ev, add)
-    return t ? numbersIn(t).sum : s
+    return t ? sumOf(numbersIn(t)) : settled(s - last, s)
   }),
   PRODUCT: A(0, INF, (a, ev) => {
     const xs = nums(a, ev)
@@ -264,9 +270,9 @@ export const STATS: Record<string, FnDef> = {
     const add = (n: number) => xs.push(n)
     const t = tally(a, ev, numbersTo(add))
     if (t === undefined) eachNum(a, ev, add)
-    if (!t) return mean(xs)
+    if (!t) return mean(xs, total)
     if (!numbersIn(t).count) throw ERR.DIV0
-    return t.sum / t.count
+    return sumOf(t) / t.count
   }),
   MIN: A(1, INF, (a, ev) => {
     let m = INF
@@ -345,6 +351,15 @@ export const STATS: Record<string, FnDef> = {
   COUNTIFS: A(2, INF, lift((i) => i % 2 === 1, (a, ev) => {
     if (a.length % 2) throw ERR.VALUE
     return count(a, ev)
+  })),
+  // Google Sheets: how many different values the rows have that match
+  COUNTUNIQUEIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => {
+    if (a.length % 2 === 0) throw ERR.VALUE
+    return aggregate(conditions(grid(a[0], ev), a.slice(1), ev), 'unique', (vs) => {
+      const all = distinct()
+      for (const v of vs) all.add(v)
+      return all.count()
+    })
   })),
   MINIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => ifMany(a, ev, 'min', (xs) => minmax(xs, false)))),
   MAXIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => ifMany(a, ev, 'max', (xs) => minmax(xs, true)))),

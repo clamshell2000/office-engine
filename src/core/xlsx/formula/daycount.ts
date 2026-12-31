@@ -35,9 +35,10 @@ export function days360(start: number, end: number, european: boolean): number {
 
 /**
  * Days between two dates under `basis` (0 US 30/360, 1 actual/actual, 2 actual/360, 3 actual/365, 4 European 30/360):
- * the numerator of YEARFRAC, and what the financial functions count between a settlement and a maturity. start ≤ end.
+ * the numerator of YEARFRAC, and what the financial functions count between a settlement and a maturity. `both`: with basis
+ * 0, an end on the last of February or on a 31st is a 30th whatever the start (the length of a coupon period).
  */
-export function basisDays(start: number, end: number, basis: number): number {
+export function basisDays(start: number, end: number, basis: number, both = false): number {
   if (basis === 1 || basis === 2 || basis === 3) return end - start
   const a = serialToYmd(start)
   const b = serialToYmd(end)
@@ -47,11 +48,12 @@ export function basisDays(start: number, end: number, basis: number): number {
     d1 = Math.min(d1, 30)
     d2 = Math.min(d2, 30)
   } else {
-    // the 30/360 of YEARFRAC: the ends of February count as 30ths
-    if (lastOfFeb(a.y, a.m, a.d) && lastOfFeb(b.y, b.m, b.d)) d2 = 30
-    if (lastOfFeb(a.y, a.m, a.d)) d1 = 30
-    if (d2 === 31 && d1 >= 30) d2 = 30
-    if (d1 === 31) d1 = 30
+    // the 30/360 of YEARFRAC: the ends of February count as 30ths (but an end on the 31st stays one after such a start:
+    // 29 February to 31 August are 181 days, #1670)
+    const feb = lastOfFeb(a.y, a.m, a.d)
+    if ((feb || both) && lastOfFeb(b.y, b.m, b.d)) d2 = 30
+    if (d2 === 31 && (d1 >= 30 || both)) d2 = 30
+    if (feb || d1 === 31) d1 = 30
   }
   return (b.y - a.y) * 360 + (b.m - a.m) * 30 + (d2 - d1)
 }

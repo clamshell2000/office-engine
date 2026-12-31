@@ -12,6 +12,7 @@ import { kid, kids, onOff, parseXml, type XEl } from '../xml'
 import { isNode, local, serialize, type RChild } from '../raw'
 import { dict } from '../dict'
 import { INTERSECT } from './formula/parser'
+import { SIDE_BIT, type Side } from './borders'
 import { Area, originOf, within } from './cond-area'
 import { ICON_SETS } from './cond-icons'
 import { getDate1904, hasOrder, isoToSerial, setDate1904, setDayFirst } from './formula/dates'
@@ -26,6 +27,8 @@ import { MAX_COL, stylesPartOf, T_BOOL, T_DATE, T_ERR, T_NUM, T_SST, T_STR, type
 
 /** columns past the last one a sheet uses that are still looked at for a rule whose formula reads differently in each */
 export const EMPTY_COLS = 256
+
+const SIDES = Object.keys(SIDE_BIT) as Side[]
 
 // ---------------------------------------------------------------- reading
 
@@ -461,10 +464,14 @@ export function readRules(nodes: RChild[], dxfs: XEl[], col: ColorOf): Rule[] {
       const more = id ? byId.get(id)?.el : undefined
       if (more) paired.add(more)
       const rule = attempt(() => readRule(el, ranges, false, dxfs, col))
-      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays)
+      // (what the extension says of a bar or an icon set stands for what the sheet does; unread, the sheet's stays. The
+      // number is hidden where either says so: XlsxWriter writes it in the sheet's rule alone)
       if (rule && more) {
+        const hide = !!(rule.bar ?? rule.icons)?.hide
         if (rule.bar && kid(more, 'dataBar')) rule.bar = attempt(() => barOf(more, true, col, rule.bar!.color)) ?? rule.bar
         if (rule.icons && kid(more, 'iconSet')) rule.icons = attempt(() => iconsOf(more)) ?? rule.icons
+        const shown = rule.bar ?? rule.icons
+        if (shown && hide) shown.hide = true
       }
       rules.push(rule)
     }
@@ -806,6 +813,10 @@ class Pass {
     }
     if (!any) return undefined
     const css: CellCss = { ...merged.borders }
+    // (marked as a rule's: the border of the cell beside it gives way, see `borders.ts`)
+    let sides = 0
+    for (const side of SIDES) if (css[side] !== undefined) sides |= SIDE_BIT[side]
+    if (sides) css.ruleSides = sides
     if (merged.background !== undefined) css.background = merged.background
     if (merged.color !== undefined) css.color = merged.color
     if (merged.b !== undefined) css.fontWeight = merged.b ? 700 : 400

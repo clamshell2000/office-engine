@@ -1,28 +1,28 @@
 /** Financial functions: time value of money, depreciation, securities (day-count bases 0..4 from daycount.ts). */
-import { basisDays, yearfrac } from './daycount'
-import { daysInMonth, serialToYmd, ymdToSerial } from './dates'
-import { A, guard, INF, nums, S, type Ev, type FnDef } from './fn'
+import { basisDays, basisYear, yearfrac } from './daycount'
+import { type DateParts, daysInMonth, serialToYmd, ymdToSerial } from './dates'
+import { A, guard, INF, nums, opt, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { roundHalf } from './format'
-import { bool, int, num, str, type Val } from './values'
+import { bool, int, NEARLY, num, str, type Val } from './values'
 
 // ---------------------------------------------------------------- argument helpers
 
 /**
- * a date argument: whole serial; negative, or past 31/12/9999 => #NUM!. (A `Date` past its own last day is NaN, and what
- * walks from one coupon date to the next until it meets it would never end.)
+ * a date argument: whole serial; before `least`, or past 31/12/9999 => #NUM!. (A `Date` past its own last day is NaN, and
+ * what walks from one coupon date to the next until it meets it would never end.)
  */
-const date = (v: Value): number => {
+const dateFrom = (v: Value, least: number): number => {
   const n = Math.floor(num(v))
-  if (n < 0 || n > ymdToSerial(9999, 12, 31)) throw ERR.NUM
+  if (n < least || n > ymdToSerial(9999, 12, 31)) throw ERR.NUM
   return n
 }
 
-/** optional number: absent or empty argument => d */
-const od = (a: Value[], i: number, d: number): number => (a.length > i && a[i] !== null ? num(a[i]) : d)
+/** a date of a security or a purchase: an empty cell is none, not the first day of the calendar */
+const date = (v: Value): number => dateFrom(v, 1)
 
 /** `type` of annuities: any non-zero value counts as 1 */
-const typ = (a: Value[], i: number): number => (od(a, i, 0) !== 0 ? 1 : 0)
+const typ = (a: Value[], i: number): number => (opt(a, i, 0) !== 0 ? 1 : 0)
 
 const need = (ok: boolean): void => {
   if (!ok) throw ERR.NUM
@@ -104,28 +104,56 @@ function solve(f: (x: number) => number, guess: number, lo: number): number {
 
 // ---------------------------------------------------------------- annuities
 
+/** (1 + r)^n - 1 to its last digit: of a tiny rate, 1 + r keeps few */
+const growth = (r: number, n: number): number => (r > -1 ? Math.expm1(n * Math.log1p(r)) : Math.pow(1 + r, n) - 1)
+
+/** what a payment of 1 for each of `n` periods is worth at their end, over what it is worth at their start: `n` without a rate */
+const saved = (r: number, n: number, t: number): number => ((1 + r * t) * growth(r, n)) / r
+
 function fv(r: number, n: number, pmt: number, pv: number, t: number): number {
   if (r === 0) return -(pv + pmt * n)
-  const g = Math.pow(1 + r, n)
-  return -(pv * g + (pmt * (1 + r * t) * (g - 1)) / r)
+  // (no payments: 0 times a sum that may be infinite)
+  return -(pv * Math.pow(1 + r, n) + (pmt === 0 ? 0 : pmt * saved(r, n, t)))
+}
+
+/*
+ * The parts of a loan are written with what the amounts are worth at its start, (1 + r)^-n, where the rate is above 0:
+ * (1 + r)^n is past any number after some periods, and long before that the difference of two such numbers says nothing
+ * (IPMT(0.25,252,480,-25000,0,1) was -1250 in one browser and -2199023256802 in another, #1563). Below 0 it is the other
+ * way round.
+ */
+
+function pvOf(r: number, n: number, pmt: number, f: number, t: number): number {
+  if (r === 0) return -(f + pmt * n)
+  if (r > 0) return -(f * Math.pow(1 + r, -n) - (pmt * (1 + r * t) * growth(r, -n)) / r)
+  return -(f + pmt * saved(r, n, t)) / Math.pow(1 + r, n)
 }
 
 function pmtOf(r: number, n: number, pv: number, f: number, t: number): number {
   if (n === 0) throw ERR.NUM
   if (r === 0) return -(pv + f) / n
-  const g = Math.pow(1 + r, n)
-  return -((f + pv * g) * r) / ((1 + r * t) * (g - 1))
+  if (r > 0) return ((pv + f * Math.pow(1 + r, -n)) * r) / ((1 + r * t) * growth(r, -n))
+  return -((f + pv * Math.pow(1 + r, n)) * r) / ((1 + r * t) * growth(r, n))
 }
 
 /** interest part of payment `per` (Excel's convention: with payments at the start, period 1 carries none) */
 function ipmtOf(r: number, per: number, n: number, pv: number, f: number, t: number): number {
-  const p = pmtOf(r, n, pv, f, t)
-  if (t === 1) return per <= 1 ? 0 : (fv(r, per - 2, p, pv, 1) - p) * r
-  return fv(r, per - 1, p, pv, 0) * r
+  if (r === 0 || (t === 1 && per <= 1)) return 0
+  // what is owed after `k` payments
+  const k = per - 1
+  const owed =
+    r > 0
+      ? (pv * growth(r, k - n) - f * Math.pow(1 + r, k - n) * growth(r, -k)) / growth(r, -n)
+      : (pv * Math.pow(1 + r, k) * growth(r, n - k) - f * growth(r, k)) / growth(r, n)
+  return (-owed * r) / (1 + r * t)
 }
 
-const ppmtOf = (r: number, per: number, n: number, pv: number, f: number, t: number) =>
-  pmtOf(r, n, pv, f, t) - ipmtOf(r, per, n, pv, f, t)
+/** the rest of payment `per`, what pays the loan off: it grows with the rate from one payment to the next */
+function ppmtOf(r: number, per: number, n: number, pv: number, f: number, t: number): number {
+  if (r === 0 || (t === 1 && per <= 1)) return pmtOf(r, n, pv, f, t)
+  const part = r > 0 ? Math.pow(1 + r, per - 1 - n) / growth(r, -n) : -Math.pow(1 + r, per - 1) / growth(r, n)
+  return ((pv + f) * r * part) / (1 + r * t)
+}
 
 /**
  * Periods one call may walk through (a schedule of payments, a depreciation): past it the result is #NUM!. The count
@@ -134,16 +162,13 @@ const ppmtOf = (r: number, per: number, n: number, pv: number, f: number, t: num
 const MAX_PERIODS = 1_000_000
 
 function cum(a: Value[], principal: boolean): number {
-  const r = num(a[0])
-  const n = int(a[1])
-  const pv = num(a[2])
-  const s = int(a[3])
-  const e = int(a[4])
+  const [r, n, pv, s, e] = [num(a[0]), num(a[1]), num(a[2]), num(a[3]), num(a[4])]
   const t = int(a[5])
   need(r > 0 && n > 0 && pv > 0 && s >= 1 && e >= s && e <= n && (t === 0 || t === 1))
   need(e - s < MAX_PERIODS)
   let sum = 0
-  for (let i = s; i <= e; i++) sum += principal ? ppmtOf(r, i, n, pv, 0, t) : ipmtOf(r, i, n, pv, 0, t)
+  // (the payments between the two, where these are not whole)
+  for (let i = Math.ceil(s); i <= e; i++) sum += principal ? ppmtOf(r, i, n, pv, 0, t) : ipmtOf(r, i, n, pv, 0, t)
   return fin(sum)
 }
 
@@ -156,7 +181,7 @@ function irr(vs: number[], guess: number): number {
 /** values and dates of XNPV / XIRR: same count, none before the first date */
 function dated(a: Val[], ev: Ev, vi: number, di: number): [number[], number[]] {
   const vs = ev.toArray(a[vi]).flat().map(num)
-  const ds = ev.toArray(a[di]).flat().map(date)
+  const ds = ev.toArray(a[di]).flat().map((v) => dateFrom(v, 0))
   need(vs.length === ds.length)
   need(ds.every((d) => d >= ds[0]))
   return [vs, ds]
@@ -202,7 +227,7 @@ function declining(bal: number, salv: number, left: number, f: number, life: num
   return [total, bal]
 }
 
-/** VDB / DDB core: the depreciation over [s, e] */
+/** VDB: the depreciation over [s, e] */
 function vdb(cost: number, salv: number, life: number, s: number, e: number, f: number, noSwitch: boolean): number {
   need(e <= MAX_PERIODS)
   const part = s % 1
@@ -219,17 +244,25 @@ function vdb(cost: number, salv: number, life: number, s: number, e: number, f: 
   return lose(e - s, life - s)
 }
 
-/** shared checks of AMORLINC / AMORDEGRC; `yf` is the first period's year fraction */
+/**
+ * shared checks of AMORLINC / AMORDEGRC; `yf` is the first period's part of a year: with actual days over the length of
+ * the year of the purchase or over 365, 29 February being the 28th
+ */
 function amorArgs(a: Value[]) {
   const cost = num(a[0])
   const bought = date(a[1])
   const first = date(a[2])
   const salv = num(a[3])
-  const period = int(a[4])
+  const period = num(a[4])
   const rate = num(a[5])
   const basis = basisOf(a, 6)
   need(basis !== 2 && cost > 0 && salv >= 0 && salv <= cost && period >= 0 && rate > 0 && bought <= first)
-  return { cost, salv, period, rate, yf: bought === first ? 0 : yearfrac(bought, first, basis) }
+  const day = (d: number) => {
+    const p = serialToYmd(d)
+    return p.m === 2 && p.d === 29 ? d - 1 : d
+  }
+  const actual = () => (day(first) - day(bought)) / (basis === 1 && daysInMonth(serialToYmd(bought).y, 2) === 29 ? 366 : 365)
+  return { cost, salv, period, rate, yf: bought === first ? 0 : basis === 1 || basis === 3 ? actual() : yearfrac(bought, first, basis) }
 }
 
 // ---------------------------------------------------------------- coupons
@@ -260,6 +293,20 @@ interface Coup {
   E: number
   /** days from settlement to the next coupon */
   DSC: number
+  /** the part of the period that is still to come, as prices count it: what `A` leaves of `E`, with every basis (#1558) */
+  rest: number
+}
+
+/**
+ * COUPDAYSNC with the US 30/360: the settlement counts as the day it is as an end of the days since the last coupon date,
+ * the next coupon date as a 30th on the last of February or on a 31st. For most dates this is what `A` leaves of `E`, but
+ * not where a maturity on 28 February of a leap year brings coupon dates to the last of February in other years.
+ */
+function toCoupon(pcd: number, s: number, ncd: number): number {
+  const [p, a, b] = [serialToYmd(pcd), serialToYmd(s), serialToYmd(ncd)]
+  const end = (d: DateParts) => d.d === 31 || (d.m === 2 && d.d === daysInMonth(d.y, 2))
+  const from = end(a) && (a.m === 2 ? end(p) && p.m === 2 : p.d >= 30) ? 30 : a.d
+  return (b.y - a.y) * 360 + (b.m - a.m) * 30 + (end(b) ? 30 : b.d) - from
 }
 
 /** coupon dates around settlement counted back from maturity */
@@ -274,9 +321,8 @@ function coup(s: number, m: number, f: number, basis: number): Coup {
   const ncd = addM(m, -(k - 1), months)
   const E = normLen(pcd, ncd, f, basis)
   const A = basisDays(pcd, s, basis)
-  // 30/360 counts the rest of the period from its length, the others by the calendar
-  const DSC = basis === 0 || basis === 4 ? E - A : ncd - s
-  return { pcd, ncd, n: k, A, E, DSC }
+  const DSC = basis === 0 ? toCoupon(pcd, s, ncd) : basisDays(s, ncd, basis)
+  return { pcd, ncd, n: k, A, E, DSC, rest: (E - A) / E }
 }
 
 /** common head of the COUP* functions */
@@ -292,7 +338,7 @@ function coupArgs(a: Value[]): Coup {
 /** PRICE per 100 for a security with regular coupons */
 function priceOf(c: Coup, rate: number, yld: number, red: number, f: number): number {
   const cpn = (100 * rate) / f
-  const frac = c.DSC / c.E
+  const frac = c.rest
   if (c.n === 1) return (red + cpn) / (1 + (frac * yld) / f) - (cpn * c.A) / c.E
   const g = 1 + yld / f
   let p = red / Math.pow(g, c.n - 1 + frac)
@@ -303,7 +349,7 @@ function priceOf(c: Coup, rate: number, yld: number, red: number, f: number): nu
 function durationOf(c: Coup, coupon: number, yld: number, f: number): number {
   const cpn = (100 * coupon) / f
   const g = 1 + yld / f
-  const frac = c.DSC / c.E
+  const frac = c.rest
   let pv = 0
   let w = 0
   for (let k = 1; k <= c.n; k++) {
@@ -315,28 +361,19 @@ function durationOf(c: Coup, coupon: number, yld: number, f: number): number {
   return w / pv
 }
 
-/**
- * Sum over the regular coupon periods (a lattice through `anchor`) of the days of [a, b] inside each, over that
- * period's normal length: the A/NL, DC/NL terms of the odd-period formulas.
- */
-function quasi(a: number, b: number, anchor: number, f: number, basis: number): number {
-  if (b <= a) return 0
-  const months = 12 / f
-  const ya = serialToYmd(a)
-  const yn = serialToYmd(anchor)
-  let k = Math.floor(((ya.y - yn.y) * 12 + ya.m - yn.m) / months) - 1
-  while (addM(anchor, k + 1, months) <= a) k++
-  while (addM(anchor, k, months) > a) k--
-  let tot = 0
-  for (;; k++) {
-    const ps = addM(anchor, k, months)
-    const pe = addM(anchor, k + 1, months)
-    const lo = Math.max(ps, a)
-    const hi = Math.min(pe, b)
-    if (hi > lo) tot += basisDays(lo, hi, basis) / normLen(ps, pe, f, basis)
-    if (pe >= b) break
-  }
-  return tot
+/** the date `months` from `d`, on the same day or the last one of a shorter month: a row of them stays there (31 August, 28 February, 28 August) */
+function step(d: number, months: number): number {
+  const p = serialToYmd(d)
+  const tot = p.y * 12 + p.m - 1 + months
+  const [y, m] = [Math.floor(tot / 12), (tot % 12) + 1]
+  return ymdToSerial(y, m, Math.min(p.d, daysInMonth(y, m)))
+}
+
+/** how many coupon periods, counted back from `end`, it takes to reach `start` or pass it */
+function periodsTo(start: number, end: number, months: number): number {
+  let n = 0
+  while (addM(end, -n, months) > start) n++
+  return n
 }
 
 interface OddF {
@@ -361,16 +398,38 @@ function oddfPrice(o: OddF): (yld: number) => number {
   const ym = serialToYmd(o.m)
   // regular coupons after the first one
   const N = Math.max(1, Math.ceil(((ym.y - yf.y) * 12 + ym.m - yf.m) / months - 1e-9))
-  let js = 1
-  while (addM(o.fc, -js, months) > o.s) js++
+  const js = periodsTo(o.s, o.fc, months)
   const qs = addM(o.fc, -js, months)
   const qn = addM(o.fc, -(js - 1), months)
   const E = normLen(qs, qn, o.f, o.b)
-  const As = basisDays(qs, o.s, o.b)
-  const DSC = o.b === 0 || o.b === 4 ? E - As : qn - o.s
-  const t1 = js - 1 + DSC / E
-  const first = cpn * quasi(o.iss, o.fc, o.fc, o.f, o.b)
-  const accrued = cpn * quasi(o.iss, o.s, o.fc, o.f, o.b)
+  const DSC = o.b === 2 || o.b === 3 ? qn - o.s : E - basisDays(qs, o.s, o.b)
+  const long = o.iss < addM(o.fc, -1, months)
+  // the parts of the first period lie between dates walked back one from the other
+  let first = 0
+  let accrued = 0
+  let late = o.fc
+  for (let i = periodsTo(o.iss, o.fc, months); i >= 1; i--) {
+    const early = step(late, -months)
+    const nl = normLen(early, late, o.f, o.b)
+    first += i > 1 || (!long && early === o.iss) ? 1 : basisDays(o.iss, late, o.b) / nl
+    const [lo, hi] = [Math.max(o.iss, early), Math.min(o.s, late)]
+    if (hi > lo) accrued += basisDays(lo, hi, o.b) / nl
+    late = early
+  }
+  first *= cpn
+  accrued *= cpn
+  // Of a long first period Excel counts the whole periods from the settlement on. Where the first coupon ends its month, it
+  // counts them from the end of the month of the settlement, and takes the way there for a period of its own (#1567)
+  let whole = 0
+  if (long) {
+    const last = (p: { y: number; m: number; d: number }) => p.d === daysInMonth(p.y, p.m)
+    const p = serialToYmd(o.s)
+    const eom = last(yf) || (yf.m !== 2 && yf.d > 28 && last(p))
+    const start = eom ? ymdToSerial(p.y, p.m, daysInMonth(p.y, p.m)) : o.s
+    if (o.s < start) whole++
+    for (let d = start; (d = eom ? addM(d, 1, months) : step(d, months)) < o.fc; ) whole++
+  }
+  const t1 = whole + DSC / E
   return (yld) => {
     const g = 1 + yld / o.f
     let p = o.red / Math.pow(g, N + t1) + first / Math.pow(g, t1)
@@ -394,19 +453,66 @@ function oddfArgs(a: Value[]) {
   return { o, y }
 }
 
-/** ODDLPRICE / ODDLYIELD pieces: the last coupon period is paid in proportion, all discounted at once */
+/**
+ * ODDLPRICE / ODDLYIELD pieces: the last coupon period is paid in proportion, all discounted at once. Its regular periods
+ * are counted back from maturity and walked from the last interest date: what is over is in the last of them. Each is
+ * measured by its own length, not by a normal one (#1566).
+ */
 function oddlParts(s: number, m: number, li: number, f: number, b: number) {
-  return {
-    full: quasi(li, m, li, f, b),
-    toSettle: quasi(li, s, li, f, b),
-    rest: quasi(s, m, li, f, b),
+  const months = 12 / f
+  let [full, toSettle, rest] = [0, 0, 0]
+  let early = li
+  for (let i = periodsTo(li, m, months); i >= 1; i--) {
+    const late = step(early, months)
+    const len = basisDays(early, late, b, true)
+    const paid = i > 1 ? 1 : basisDays(early, m, b, true) / len
+    full += paid
+    if (late < s) toSettle += paid
+    else if (early < s) toSettle += basisDays(early, s, b) / len
+    const [lo, hi] = [Math.max(s, early), Math.min(m, late)]
+    if (hi > lo) rest += basisDays(lo, hi, b) / len
+    early = late
   }
+  return { full, toSettle, rest }
 }
 
 // ---------------------------------------------------------------- security helpers
 
-/** year fraction with a sign (an issue date may follow the settlement) */
-const yf = (x: number, y: number, b: number) => (x <= y ? yearfrac(x, y, b) : -yearfrac(y, x, b))
+/**
+ * The years from issue to maturity (`whole`), to settlement (`past`) and from there on (`rest`): two are counted and the
+ * third is their difference, all by the length of a year from issue to settlement (#1568). An issue date may follow the
+ * settlement: `past` is negative then.
+ */
+function matSpans(iss: number, s: number, m: number, b: number): { whole: number; past: number; rest: number } {
+  const days = (x: number, y: number) => (x <= y ? basisDays(x, y, b) : -basisDays(y, x, b))
+  const year = iss <= s ? basisYear(iss, s, b) : basisYear(s, iss, b)
+  const whole = days(iss, m) / year
+  const past = days(iss, s) / year
+  return { whole, past, rest: whole - past }
+}
+
+/**
+ * The coupon periods ACCRINT pays from issue to settlement (#1565): the days since the last interest date (before the first
+ * one: since a period before it, less than none if the settlement is earlier still) over the length of the period that ends
+ * at the first interest date, and the periods before: a whole one is 1, the one the issue date is in goes by its days.
+ *
+ * With `calc` FALSE, Excel's page speaks of the interest since the first interest date. What Excel does (#1564): it counts
+ * the days since a period before the first interest date, in one, and leaves out the whole periods before that.
+ */
+function accrued(iss: number, first: number, s: number, f: number, b: number, calc: boolean): number {
+  const months = 12 / f
+  let k = -1
+  if (calc) while (addM(first, k + 1, months) <= s) k++
+  let from = addM(first, k, months)
+  let n = basisDays(Math.max(iss, from), s, b) / normLen(addM(first, -1, months), first, f, b)
+  while (from > iss) {
+    const before = addM(first, --k, months)
+    if (iss > before) n += basisDays(iss, from, b) / normLen(before, from, f, b)
+    else if (calc) n++
+    from = before
+  }
+  return n
+}
 
 /** head of the discount-security functions: settlement < maturity, basis */
 function discArgs(a: Value[]) {
@@ -430,45 +536,50 @@ function tbill(a: Value[]): number {
 
 export const FINANCIAL: Record<string, FnDef> = {
   // ---- annuities
-  FV: S(3, 5, (a) => fin(fv(num(a[0]), num(a[1]), num(a[2]), od(a, 3, 0), typ(a, 4)))),
-  PV: S(3, 5, (a) => {
-    const [r, n, p] = [num(a[0]), num(a[1]), num(a[2])]
-    const f = od(a, 3, 0)
-    const t = typ(a, 4)
-    if (r === 0) return fin(-(f + p * n))
-    const g = Math.pow(1 + r, n)
-    return fin(-(f + (p * (1 + r * t) * (g - 1)) / r) / g)
-  }),
-  PMT: S(3, 5, (a) => fin(pmtOf(num(a[0]), num(a[1]), num(a[2]), od(a, 3, 0), typ(a, 4)))),
+  FV: S(3, 5, (a) => fin(fv(num(a[0]), num(a[1]), num(a[2]), opt(a, 3, 0), typ(a, 4)))),
+  PV: S(3, 5, (a) => fin(pvOf(num(a[0]), num(a[1]), num(a[2]), opt(a, 3, 0), typ(a, 4)))),
+  PMT: S(3, 5, (a) => fin(pmtOf(num(a[0]), num(a[1]), num(a[2]), opt(a, 3, 0), typ(a, 4)))),
   NPER: S(3, 5, (a) => {
     const [r, p, pv] = [num(a[0]), num(a[1]), num(a[2])]
-    const f = od(a, 3, 0)
+    const f = opt(a, 3, 0)
     const t = typ(a, 4)
     if (r === 0) {
       need(p !== 0)
       return fin(-(pv + f) / p)
     }
     const z = (p * (1 + r * t)) / r
-    return fin(Math.log((z - f) / (z + pv)) / Math.log(1 + r))
+    return fin(Math.log1p(-(f + pv) / (z + pv)) / Math.log1p(r))
   }),
   RATE: S(3, 6, (a) => {
     const [n, p, pv] = [num(a[0]), num(a[1]), num(a[2])]
-    const f = od(a, 3, 0)
+    const f = opt(a, 3, 0)
     const t = typ(a, 4)
     need(n > 0)
-    const g = (r: number) =>
-      r === 0 ? pv + p * n + f : pv * Math.pow(1 + r, n) + (p * (1 + r * t) * (Math.pow(1 + r, n) - 1)) / r + f
-    return fin(solve(g, od(a, 5, 0.1), -1))
+    // By what the amounts are worth at the start, not at the end: there all that was lent comes to 0 near -100 %, which is
+    // no rate but was taken for one (#1562)
+    const off = (r: number) => pv - pvOf(r, n, p, f, t)
+    const guess = opt(a, 5, 0.1)
+    // (what is paid all one way has no rate; nor is there one to tell when all is paid back at once: every rate fits)
+    need([pv, p, f].some((x) => x > 0) && [pv, p, f].some((x) => x < 0))
+    const none = 1e-12 * (Math.abs(p) + Math.abs(pv) + Math.abs(f))
+    need(Math.abs(off(guess)) > none || Math.abs(off(guess + 0.5)) > none)
+    const found = guard(() => solve(off, guess, -1))
+    if (typeof found === 'number') return fin(found)
+    // two rates close to each other (money comes at both ends): the search from the other end sees them, but there -100 %
+    // looks like a rate as well
+    const r = solve((x) => off(x) * Math.pow(1 + x, n), guess, -1)
+    need(Math.abs(off(r)) <= 1e-9 * (n * Math.abs(p) + Math.abs(pv) + Math.abs(f)))
+    return fin(r)
   }),
   IPMT: S(4, 6, (a) => {
     const [r, per, n] = [num(a[0]), num(a[1]), num(a[2])]
     need(per >= 1 && per <= n)
-    return fin(ipmtOf(r, per, n, num(a[3]), od(a, 4, 0), typ(a, 5)))
+    return fin(ipmtOf(r, per, n, num(a[3]), opt(a, 4, 0), typ(a, 5)))
   }),
   PPMT: S(4, 6, (a) => {
     const [r, per, n] = [num(a[0]), num(a[1]), num(a[2])]
     need(per >= 1 && per <= n)
-    return fin(ppmtOf(r, per, n, num(a[3]), od(a, 4, 0), typ(a, 5)))
+    return fin(ppmtOf(r, per, n, num(a[3]), opt(a, 4, 0), typ(a, 5)))
   }),
   ISPMT: S(4, 4, (a) => {
     const [r, per, n, pv] = [num(a[0]), num(a[1]), num(a[2]), num(a[3])]
@@ -527,12 +638,12 @@ export const FINANCIAL: Record<string, FnDef> = {
   EFFECT: S(2, 2, ([r, n]) => {
     const [nom, p] = [num(r), int(n)]
     need(nom > 0 && p >= 1)
-    return fin(Math.pow(1 + nom / p, p) - 1)
+    return fin(growth(nom / p, p))
   }),
   NOMINAL: S(2, 2, ([r, n]) => {
     const [eff, p] = [num(r), int(n)]
     need(eff > 0 && p >= 1)
-    return fin(p * (Math.pow(1 + eff, 1 / p) - 1))
+    return fin(p * growth(eff, 1 / p))
   }),
   RRI: S(3, 3, ([n, pv, f]) => {
     const [np, p, fu] = [num(n), num(pv), num(f)]
@@ -542,7 +653,7 @@ export const FINANCIAL: Record<string, FnDef> = {
   PDURATION: S(3, 3, ([r, pv, f]) => {
     const [rate, p, fu] = [num(r), num(pv), num(f)]
     need(rate > 0 && p > 0 && fu > 0)
-    return fin((Math.log(fu) - Math.log(p)) / Math.log(1 + rate))
+    return fin((Math.log(fu) - Math.log(p)) / Math.log1p(rate))
   }),
   DOLLARDE: S(2, 2, ([d, f]) => {
     const x = num(d)
@@ -574,16 +685,23 @@ export const FINANCIAL: Record<string, FnDef> = {
     need(life > 0 && per > 0 && per <= life)
     return fin(((cost - salv) * (life - per + 1) * 2) / (life * (life + 1)))
   }),
-  DB: S(4, 5, (a) => fin(db(num(a[0]), num(a[1]), num(a[2]), Math.trunc(num(a[3])), Math.trunc(od(a, 4, 12))))),
+  DB: S(4, 5, (a) => {
+    // (a period below 1 is the first)
+    const per = num(a[3])
+    return fin(db(num(a[0]), num(a[1]), num(a[2]), per > 0 ? Math.max(1, Math.trunc(per)) : 0, Math.floor(opt(a, 4, 12) + NEARLY)))
+  }),
   DDB: S(4, 5, (a) => {
     const [cost, salv, life, per] = [num(a[0]), num(a[1]), num(a[2]), num(a[3])]
-    const f = od(a, 4, 2)
+    const f = opt(a, 4, 2)
     need(cost >= 0 && salv >= 0 && life > 0 && per > 0 && per <= life && f > 0)
-    return fin(vdb(cost, salv, life, per - 1, per, f, true))
+    // Excel puts a period that is not whole into its formula as it is; one below 1 is the first (#1674)
+    const rate = Math.min(f / life, 1)
+    const worth = cost * Math.pow(1 - rate, Math.max(per, 1) - 1)
+    return fin(Math.max(Math.min(worth * rate, worth - salv), 0))
   }),
   VDB: S(5, 7, (a) => {
     const [cost, salv, life, s, e] = [num(a[0]), num(a[1]), num(a[2]), num(a[3]), num(a[4])]
-    const f = od(a, 5, 2)
+    const f = opt(a, 5, 2)
     const ns = a.length > 6 && a[6] !== null ? bool(a[6]) : false
     need(cost >= 0 && salv >= 0 && life > 0 && s >= 0 && e >= s && e <= life && f >= 0)
     return fin(vdb(cost, salv, life, s, e, f, ns))
@@ -591,12 +709,11 @@ export const FINANCIAL: Record<string, FnDef> = {
   AMORLINC: S(6, 7, (a) => {
     const { cost, salv, period, rate, yf: y0 } = amorArgs(a)
     const one = cost * rate
-    const first = y0 * rate * cost
-    const full = Math.floor((cost - salv - first) / one)
+    const first = Math.min(y0 * one, cost - salv)
     if (period === 0) return first
-    if (period <= full) return one
-    if (period === full + 1) return cost - salv - one * full - first
-    return 0
+    // (between the first period and the next Excel gives a whole one, even where nothing is left)
+    if (period < 1) return one
+    return Math.min(one, Math.max(0, cost - salv - first - one * (Math.trunc(period) - 1)))
   }, [1, 2]),
   AMORDEGRC: S(6, 7, (a) => {
     const { cost, salv, period, rate, yf: y0 } = amorArgs(a)
@@ -605,17 +722,18 @@ export const FINANCIAL: Record<string, FnDef> = {
     need(life >= 3 && !(life > 4 && life < 5) && period <= MAX_PERIODS)
     const k = life <= 4 ? 1.5 : life <= 6 ? 2 : 2.5
     const r = rate * k
-    let c = cost
-    let dep = Math.floor(y0 * r * c + 0.5)
-    c -= dep
-    let rest = c - salv
-    for (let n = 0; n < period; n++) {
-      dep = Math.floor(r * c + 0.5)
-      rest -= dep
-      if (rest < 0) return period - n <= 1 ? Math.floor(c * 0.5 + 0.5) : 0
+    // the last two periods of the life share what is left before them, then there is nothing (#1675); a thing worth less than
+    // its salvage value loses no more
+    const end = Math.ceil(life - 1e-9)
+    if (cost === salv || period >= end || (period > 0 && period < 1)) return 0
+    const whole = (x: number) => Math.floor(Number(x.toPrecision(13)) + 0.5)
+    let dep = whole(Math.min(y0 * r * cost, cost - salv))
+    let c = cost - dep
+    for (let n = 1; n <= period; n++) {
+      dep = c < salv ? 0 : n >= end - 2 ? (n === end - 2 ? c / 2 : c) : r * c
       c -= dep
     }
-    return dep
+    return whole(dep)
   }, [1, 2]),
 
   // ---- coupons
@@ -642,7 +760,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     const c = coup(s, m, f, b)
     if (c.n === 1) {
       const acc = pr / 100 + ((c.A / c.E) * rate) / f
-      return fin((((red / 100 + rate / f - acc) / acc) * f * c.E) / c.DSC)
+      return fin((((red / 100 + rate / f - acc) / acc) * f) / c.rest)
     }
     return fin(solve((y) => priceOf(c, rate, y, red, f) - pr, rate > 0 ? rate : 0.05, -f))
   }, [0, 1]),
@@ -699,11 +817,9 @@ export const FINANCIAL: Record<string, FnDef> = {
     const par = a[4] === null ? 1000 : num(a[4])
     const f = freqOf(a[5])
     const b = basisOf(a, 6)
-    const calc = a.length > 7 && a[7] !== null ? bool(a[7]) : true
+    const calc = a.length > 7 ? bool(a[7]) : true
     need(rate > 0 && par > 0 && iss < s)
-    // FALSE counts from the first interest date, once settlement is past it
-    const from = !calc && s > first ? first : iss
-    return fin(((par * rate) / f) * quasi(from, s, first, f, b))
+    return fin(((par * rate) / f) * accrued(iss, first, s, f, b, calc || s <= first))
   }, [0, 1, 2]),
   ACCRINTM: S(4, 5, (a) => {
     const [iss, s, rate] = [date(a[0]), date(a[1]), num(a[2])]
@@ -736,14 +852,16 @@ export const FINANCIAL: Record<string, FnDef> = {
     const [s, m, iss, rate, yld] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4])]
     const b = basisOf(a, 5)
     need(rate >= 0 && yld >= 0 && s < m)
-    return fin((100 + yf(iss, m, b) * rate * 100) / (1 + yearfrac(s, m, b) * yld) - yf(iss, s, b) * rate * 100)
+    const y = matSpans(iss, s, m, b)
+    return fin((100 + y.whole * rate * 100) / (1 + y.rest * yld) - y.past * rate * 100)
   }, [0, 1, 2]),
   YIELDMAT: S(5, 6, (a) => {
     const [s, m, iss, rate, pr] = [date(a[0]), date(a[1]), date(a[2]), num(a[3]), num(a[4])]
     const b = basisOf(a, 5)
     need(rate >= 0 && pr > 0 && s < m)
-    const dirty = pr / 100 + yf(iss, s, b) * rate
-    return fin((1 + yf(iss, m, b) * rate - dirty) / dirty / yearfrac(s, m, b))
+    const y = matSpans(iss, s, m, b)
+    const dirty = pr / 100 + y.past * rate
+    return fin((1 + y.whole * rate - dirty) / dirty / y.rest)
   }, [0, 1, 2]),
   TBILLPRICE: S(3, 3, (a) => {
     const d = num(a[2])

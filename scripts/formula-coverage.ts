@@ -69,6 +69,7 @@ const OUT_OF_REACH = new Set(
 const UNLISTED: Record<string, string> = {
   SINGLE: 'how a file writes the `@` operator',
   ANCHORARRAY: 'how a file writes the `#` operator: `A1#`',
+  COUNTUNIQUEIFS: 'of Google Sheets, which has a help page for it',
 }
 
 /** the row of LIMITS that names no function */
@@ -78,10 +79,13 @@ const EVERY = 'every formula'
 const LIMITS: [string, string][] = [
   ['FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY FORECAST.ETS.STAT', 'the model Excel names (exponential triple smoothing, additive), fitted by least squares: Excel does not publish how it fits its own, so a forecast may differ from Excel\'s in its last digits'],
   ['GROUPBY PIVOTBY', 'one function at a time (not an array of functions side by side); PIVOTBY takes one column of values'],
-  ['QUERY', 'select, where, group by, order by, limit, offset, label; no `pivot`; `format` and `options` are read and left aside; a column is of the kind most of its cells are, cells of another kind count as empty; an empty cell is found by `is null` only, by no comparison, and stays empty in the result; `matches` is a regular expression as below'],
+  ['QUERY', 'select, where, group by, order by, skipping, limit, offset, label; no `pivot`; `format` and `options` are read and left aside; a column is of the kind most of its cells are, cells of another kind count as empty; an empty cell is found by `is null` only, by no comparison, and stays empty in the result; `matches` is a regular expression as below'],
+  ['AND OR XOR', 'a text among the conditions is left out (`OR(A1="done","closed")`), as in Excel, and is `#VALUE!` when nothing else is there; in Google Sheets it is `#VALUE!` always'],
+  ['IF CHOOSE IFERROR IFNA', 'an argument left out is an empty value to `&`, to comparisons and to functions that take text, as in Excel: `IF(TRUE,,1)&"x"` is `x`; alone in a cell and to all others it is 0. `IFS` and `SWITCH` give the number 0 for it; `SWITCH(A1,"",…)` is not of an empty cell, which is 0 to it'],
   ['FILTERXML', 'paths with `/`, `//`, `*`, `@attribute`, `text()` and predicates on position, attributes and children: not the whole of XPath'],
   ['REGEXTEST REGEXEXTRACT REGEXREPLACE REGEXMATCH', 'the regular expressions of PCRE2, as in Excel: `\\w` is a letter of any language, named classes (`[[:digit:]]`), possessive counts, atomic groups, look around, `\\K`, conditions, recursion, options anywhere (`(?i)`); in the text put in `$1`, `${name}`, `\\1`, `$0`, `\\U`…`\\E`, `${1:+yes:no}`. `REGEXMATCH` and the `matches` of `QUERY` read them too, with `\\w`, `\\d`, `\\s` and `\\b` of ASCII, as in Google Sheets. Not read, so `#VALUE!`: `\\X`, `\\C`, `(*ACCEPT)`, `(*THEN)`, callouts; and one that asks for a group again (`\\1`, `(?1)`) in so many ways that it would take too long'],
   ['XLOOKUP XMATCH', 'the match mode 3 searches the texts with such an expression, small and capital letters apart (`(?i)` for both); numbers are not searched'],
+  ['TEXTJOIN', 'with the second argument left out (`TEXTJOIN(", ",,A1:A9)`) empty texts are left out, as in Excel; Google Sheets keeps them'],
   ['ASC DBCS JIS FINDB LEFTB LENB MIDB REPLACEB RIGHTB SEARCHB', 'as Excel without a double-byte language set: the byte functions count characters'],
   ['PHONETIC', 'the text itself: the phonetic reading a file keeps for Japanese text is not read'],
   ['TO_DATE TO_DOLLARS TO_PERCENT TO_PURE_NUMBER', 'give the number as it is: how a cell shows it is the cell\'s format'],
@@ -91,7 +95,9 @@ const LIMITS: [string, string][] = [
   ['GETPIVOTDATA', 'reads the values a pivot table of the file shows (the engine does not compute pivot tables)'],
   ['SUBTOTAL AGGREGATE', 'a row hidden inside the range of a filter (the sheet\'s or a table\'s) counts as filtered out'],
   ['BESSELI BESSELJ BESSELK BESSELY', 'computed to full precision: the examples of the help center show the fewer digits of older versions of Excel'],
-  ['DB DDB VDB CUMIPMT CUMPRINC AMORDEGRC HYPGEOM.DIST BESSELK BESSELY', 'walk through periods, terms or orders one by one: `#NUM!` past 1,000,000 periods or terms (a cumulative `HYPGEOM.DIST`), and past an order of 4,000,000, where Excel goes on'],
+  ['ACCRINT ODDFPRICE ODDFYIELD ODDLPRICE ODDLYIELD', 'what Excel gives, where that is not what its page says (Google Sheets and LibreOffice follow the page). The rules were found from results of Excel'],
+  ['RATE', 'gives the rate where there is one, also where Excel\'s search gives up with `#NUM!`: `RATE(12,-1000,100)` is 1000 %'],
+  ['DB VDB CUMIPMT CUMPRINC AMORDEGRC BESSELK BESSELY', 'walk through periods, terms or orders one by one: `#NUM!` past 1,000,000 periods, and past an order of 4,000,000, where Excel goes on'],
   [EVERY, 'up to 256 expressions inside one another and 4,096 operators (Excel: 64 functions inside one another, 8,192 characters); a longer one is not computed and shows the value the file has for it. A formula typed over a limit of Excel is refused (8,192 characters, 64 functions inside one another, 255 arguments in a call, 255 characters of a text in it)'],
 ]
 

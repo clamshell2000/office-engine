@@ -137,6 +137,15 @@ describe('what a criterion asks', () => {
     const both = (and: boolean) => criterionTest({ custom: [{ op: 'greaterThan', val: '5' }, { op: 'lessThan', val: '9' }], and }, false)
     expect([both(true)('10', 10), both(true)('7', 7), both(false)('10', 10)]).toEqual([false, true, true])
   })
+  test('`~` and a number kept as text, as COUNTIF reads them (#1689, #1700)', () => {
+    const codes = ['D~1', 'D1', 'D~~1', 'D~1x']
+    const of = (op: string, val: string) => codes.filter((t) => custom(op, val)(t, NaN))
+    expect([of('equal', 'D~1'), of('equal', 'D~~1'), of('equal', 'D~1*'), of('equal', 'D~~1*')]).toEqual([['D~1'], ['D~~1'], ['D1'], ['D~1', 'D~1x']])
+    expect([of('notEqual', 'D~~1'), of('notEqual', 'D~~1*')]).toEqual([['D~1', 'D1', 'D~1x'], ['D1', 'D~~1']])
+    // the text 1, the number 1, the number 2
+    const ones = (op: string) => [custom(op, '1')('1', NaN), custom(op, '1')('1.00', 1), custom(op, '1')('2', 2)]
+    expect([ones('equal'), ones('notEqual')]).toEqual([[true, true, false], [true, false, true]])
+  })
   test('dates, averages, tops, months; what cannot be told is said so', () => {
     const at = (c: Criterion | undefined, n: number, text = 'd') => c && criterionTest(c, false)(text, n)
     const day = { dates: [dateGroup({ year: '2026', month: '1', day: '1', dateTimeGrouping: 'day' })!, dateGroup({ year: '2025', dateTimeGrouping: 'year' })!], shown: [''] }

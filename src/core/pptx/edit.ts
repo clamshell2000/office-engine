@@ -14,7 +14,7 @@ import {
 } from '../raw'
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
-import { applyPPr, applyPRunSet, findCell, slideHead, type PartPatch, type PptxPresentation } from './parser'
+import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation } from './parser'
 import { onSide, throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
@@ -196,7 +196,13 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
     for (const [k, v] of Object.entries(attrs)) setAttr(n, k, v)
   }
   put('off', { x: emu(box.x), y: emu(box.y) })
-  put('ext', { cx: emu(Math.max(1, box.w)), cy: emu(Math.max(1, box.h)) })
+  // (no side is made shorter than a pixel, but one that is stays as it is: a level line has no height, an upright one no width)
+  const ext = kidOf(x, 'ext')
+  const side = (v: number, attr: string) => {
+    const was = ext ? Number(getAttr(ext, attr)) / EMU_PER_PX : 1
+    return emu(Math.max(was >= 0 && was < 1 ? was : 1, v))
+  }
+  put('ext', { cx: side(box.w, 'cx'), cy: side(box.h, 'cy') })
   // a table, a chart or a diagram is not turned or flipped
   if (l !== 'graphicFrame') {
     // (whole 60000ths of a degree, under a full turn)
@@ -507,6 +513,19 @@ async function pasteShapes(pres: PptxPresentation, path: string, nodes: RChild[]
   if (!(await pasteAnimations(pres, path, nodes, clip, now, taken, bring, there))) whole = false
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(-1e5, Math.min(1e5, v)) : 0)
   for (const s of shapes) for (const b of branches(s)) shift(b, num(op.dx), num(op.dy))
+  // (one that holds something takes the place of an empty one of its kind, as it does in PowerPoint: that of the
+  // placeholder it was cut from)
+  const filled = shapes.flatMap((s) => (branches(s).every(emptyShape) ? [] : [branches(s)[0] && phElement(branches(s)[0])])).filter((ph) => !!ph)
+  if (filled.length) {
+    const key = (ph: RNode) => `${getAttr(ph, 'type')} ${getAttr(ph, 'idx')}`
+    const kinds = new Set(filled.map(key))
+    for (const c of [...tree.c]) {
+      const ph = isNode(c) && local(c.q) === 'sp' && emptyShape(c) ? phElement(c) : undefined
+      if (!ph || !kinds.delete(key(ph))) continue
+      pres.note(path, `#${idOf(c as RNode)}`)
+      tree.c.splice(tree.c.indexOf(c), 1)
+    }
+  }
   const ext = tree.c.findIndex((c) => isNode(c) && local(c.q) === 'extLst')
   tree.c.splice(ext < 0 ? tree.c.length : ext, 0, ...shapes)
   tree.self = false
@@ -960,6 +979,15 @@ function textsOf(model: SlideModel): Map<string, TextBody> {
   return out
 }
 
+/** the text of the shape `sp`; an empty placeholder PowerPoint wrote without one gets an empty one, to hold what is set on it */
+function textOf(sp: RNode, A: string): RNode | undefined {
+  const had = kidOf(sp, 'txBody')
+  if (had || !kidOf(kidOf(kidOf(sp, 'nvSpPr'), 'nvPr'), 'ph')) return had
+  const body = el(prefixOf(sp.q) + 'txBody', {}, [el(A + 'bodyPr'), el(A + 'lstStyle'), el(A + 'p')])
+  setOrdered(sp, body, 'txBody', SP_ORDER)
+  return body
+}
+
 /**
  * Formats every text in `shape` (see the `format` operation). `read`: the slide as read before it, which says how large
  * a run without a size of its own is, and which paragraphs are in a list.
@@ -1018,7 +1046,7 @@ function formatTexts(shape: RNode, op: ShapeOp & { op: 'format' }, read: Map<str
   const visit = (n: RNode, sid: number | undefined) => {
     const l = local(n.q)
     if (l === 'sp') {
-      const body = kidOf(n, 'txBody')
+      const body = textOf(n, A)
       if (body) format(body, read.get(String(idOf(n))))
       return
     }
@@ -1063,6 +1091,8 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
   // the copies the duplications of this call made, all copied together, and the new ids of what they were made of
   const copies: RNode[] = []
   const copied: IdMap = new Map()
+  // the empty placeholders that stay where a filled one was deleted
+  const left: number[] = []
   // the shapes moved or resized, and those of them that stand otherwise than they did
   const moved = new Set<RNode>()
   const changed = new Set<RNode>()
@@ -1070,6 +1100,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
     const path = pres.meta.slides[index].path
     const rels = await pres.pkg.rels(path)
     let prefixes: Set<string> | undefined
+    let places: (Placeholder & { name?: string })[] | undefined
     const taken = () => deletedIds(pres.deleted.get(path))
     const find = (top: number) => {
       // (an operation that names no shape names nothing: not the group's header, which has no id of its own either)
@@ -1106,7 +1137,7 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
         let body: RNode | undefined
         walkOoxml(tree, (c) => {
           if (body) return true
-          if (local(c.q) === 'sp' && Number(getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')) === op.sid) body = kidOf(kidOf(c, 'txBody'), 'bodyPr')
+          if (local(c.q) === 'sp' && Number(getAttr(kidOf(kidOf(c, 'nvSpPr'), 'cNvPr') ?? c, 'id')) === op.sid) body = kidOf(textOf(c, A), 'bodyPr')
         })
         if (body && getAttr(body, 'anchor') !== op.anchor) {
           setAttr(body, 'anchor', op.anchor)
@@ -1137,10 +1168,16 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
           break
         }
         case 'delete': {
+          const ph = holderFor(tree, node)
+          const empty = ph && placeIn((places ??= await layoutHolders(pres, relOfType(rels, 'slideLayout')?.target)), holderOf(ph))
           let noted = pres.deleted.get(path)
           if (!noted) pres.deleted.set(path, (noted = new Set()))
           noteDeleted(node, (prefixes ??= relPrefixes(serialize(nodes))), rels, noted)
           tree.c.splice(i, 1)
+          if (!empty) break
+          const [id] = allocIds(nodes, op.id, 1, taken())
+          tree.c.splice(i, 0, emptied(node, ph, empty.name, id, A, P, await textLang(pres, relOfType(rels, 'slideLayout')?.target)))
+          left.push(id)
           break
         }
         case 'order': {
@@ -1215,8 +1252,8 @@ export async function shapeOps(pres: PptxPresentation, index: number, ops: Shape
     }
     letGo([...moved], (s) => changed.has(s))
   }, written)
-  // (said to who pasted: what they copied is not all there)
-  return partly ? { ...model, pasteLeft: true } : model
+  // (said to who pasted: what they copied is not all there; and to who deleted: what the next Delete takes)
+  return partly || left.length ? { ...model, ...(partly ? { pasteLeft: true } : {}), ...(left.length ? { left } : {}) } : model
 }
 
 // ---------------------------------------------------------------- slides
@@ -1312,7 +1349,8 @@ const holderOf = (ph: RNode): Placeholder => ({ type: getAttr(ph, 'type'), idx: 
 const FOOTERS = ['dt', 'ftr', 'sldNum']
 
 /** the placeholders a layout has, with their names */
-async function layoutHolders(pres: PptxPresentation, layoutPath: string): Promise<(Placeholder & { name?: string })[]> {
+async function layoutHolders(pres: PptxPresentation, layoutPath: string | undefined): Promise<(Placeholder & { name?: string })[]> {
+  if (!layoutPath || !pres.pkg.has(layoutPath)) return []
   const nodes = parseRaw(await pres.pkg.text(layoutPath))
   const tree = kidOf(kidOf(rootEl(nodes), 'cSld'), 'spTree')
   return kidsOf(tree, 'sp').flatMap((sp) => {
@@ -1341,6 +1379,94 @@ const emptyHolder = (ph: Placeholder & { name?: string }, id: number, A: string,
   `<${P}sp><${P}nvSpPr><${P}cNvPr id="${id}" name="${escAttr(ph.name ?? `Placeholder ${id}`)}"/><${P}cNvSpPr><${A}spLocks noGrp="1"/></${P}cNvSpPr>` +
   `<${P}nvPr><${P}ph${ph.type ? ` type="${escAttr(ph.type)}"` : ''}${ph.idx ? ` idx="${escAttr(ph.idx)}"` : ''}/></${P}nvPr></${P}nvSpPr>` +
   `<${P}spPr/><${P}txBody><${A}bodyPr/><${A}lstStyle/><${A}p><${A}endParaRPr lang="${lang}" dirty="0"/></${A}p></${P}txBody></${P}sp>`
+
+/** the place of a layout that a placeholder of its slide is in, as the slide is drawn (`inheritChain`, parser.ts) */
+function placeIn<F extends Placeholder>(places: F[], ph: Placeholder): F | undefined {
+  if (ph.idx === NO_PLACE) return undefined
+  const kind = (p: Placeholder) => (p.type === 'ctrTitle' ? 'title' : p.type ?? 'obj')
+  return (ph.idx === undefined ? undefined : places.find((p) => p.idx === ph.idx)) ?? places.find((p) => kind(p) === kind(ph))
+}
+
+/**
+ * The `p:ph` of `shape` when an empty placeholder is to stay where it is deleted, as in PowerPoint: the shape holds
+ * something, and no other shape of the slide has that place (a copy of it does). A footer, date or number just goes.
+ */
+function holderFor(tree: RNode, shape: RNode): RNode | undefined {
+  const all = branches(shape)
+  const ph = all[0] && phElement(all[0])
+  if (!ph || all.every(emptyShape)) return undefined
+  const of = holderOf(ph)
+  if ([...FOOTERS, 'hdr'].includes(of.type ?? '')) return undefined
+  const same = (c: RNode | undefined) => {
+    const other = c && phElement(c)
+    return !!other && getAttr(other, 'type') === of.type && getAttr(other, 'idx') === of.idx
+  }
+  return tree.c.some((c) => isNode(c) && c !== shape && same(branches(c)[0])) ? undefined : ph
+}
+
+/**
+ * A copy of `part` to stand outside of `top`, which it is in: it says itself what its prefixes mean that `top`, or what
+ * is between the two, declares (a shape pasted from another deck does: `declareAs`)
+ */
+function apart(top: RNode, part: RNode): RNode {
+  const way = (n: RNode): RNode[] | undefined => {
+    if (n === part) return []
+    for (const c of n.c) {
+      const below = isNode(c) ? way(c) : undefined
+      if (below) return [n, ...below]
+    }
+    return undefined
+  }
+  const out = clone(part)
+  const ns: Record<string, string> = Object.assign({}, ...(way(top) ?? []).map((n) => declared([n])))
+  declareAs(out, serialize([out]), ns, {})
+  return out
+}
+
+/**
+ * The empty placeholder that stays of `shape`: of a text with its place, look and settings (of one written in two
+ * versions, as with an equation, its place); of a picture, table or chart the layout's, which that was put into
+ */
+function emptied(top: RNode, ph: RNode, name: string | undefined, id: number, A: string, P: string, lang: string): RNode {
+  const [shape] = branches(top)
+  const own = kidOf(kidOf(shape, 'nvSpPr'), 'cNvPr')
+  const out = parseRaw(emptyHolder({ name: (own && getAttr(own, 'name')) ?? name }, id, A, P, lang))[0] as RNode
+  const nv = kidOf(kidOf(out, 'nvSpPr'), 'nvPr')!
+  nv.c = [apart(top, ph)]
+  if (local(shape.q) !== 'sp') return out
+  // (written in two versions: the look may be one that only readers of its version know)
+  if (shape !== top) {
+    const at = emuBox(shape)
+    if (at) setXfrm(out, { ...at, x: at.x / EMU_PER_PX, y: at.y / EMU_PER_PX, w: at.w / EMU_PER_PX, h: at.h / EMU_PER_PX }, A, P)
+    return out
+  }
+  const put = (into: RNode, was: RNode | undefined) => {
+    const at = was ? into.c.findIndex((c) => isNode(c) && local(c.q) === local(was.q)) : -1
+    if (at >= 0) into.c[at] = was!
+  }
+  const pr = kidOf(shape, 'spPr')
+  // (a picture that fills it is what it held; behind a text it is a part of the look, which goes too: with it the
+  // placeholder would not be an empty one)
+  if (pr && !(pictureFill(shape) && holdsOf(shape, holderOf(ph)) === 'picture')) {
+    const look = apart(top, pr)
+    removeKids(look, 'blipFill')
+    put(out, look)
+  }
+  const style = kidOf(shape, 'style')
+  if (style) out.c.splice(2, 0, apart(top, style))
+  const [body, was] = [kidOf(out, 'txBody')!, kidOf(shape, 'txBody')]
+  const bodyPr = kidOf(was, 'bodyPr')
+  if (bodyPr) {
+    const next = apart(top, bodyPr)
+    // (what the text was shrunk by to fit)
+    const fit = kidOf(next, 'normAutofit')
+    if (fit) for (const k of ['fontScale', 'lnSpcReduction']) setAttr(fit, k, undefined)
+    put(body, next)
+  }
+  const styles = kidOf(was, 'lstStyle')
+  if (styles) put(body, apart(top, styles))
+  return out
+}
 
 async function newSlideXml(pres: PptxPresentation, layoutPath: string | undefined): Promise<string> {
   let shapes = ''

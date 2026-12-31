@@ -18,6 +18,7 @@ export async function load(blob: Blob) {
   await client.call('docx.start')
   const ed = new DocxEditor(client, st, () => {})
   ed.movesRead(meta)
+  ed.listPara = meta?.listPara
   /** every write answered and taken in */
   const settle = async () => {
     for (let i = 0; i < 500; i++) {

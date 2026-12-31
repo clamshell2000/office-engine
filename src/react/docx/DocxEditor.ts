@@ -623,6 +623,10 @@ export class DocxEditor implements RichHost<Paragraph> {
   styles: StyleInfo[] = []
   /** see `DocxMeta.marks`; not known until the document has said */
   marks?: Record<string, string>
+  /** see `DocxMeta.listPara` */
+  listPara?: string
+  /** the paragraphs that style was taken from with their number (by the one of the file they are from): they get it back with the next one */
+  private readonly unlisted = new Set<number>()
   private history: Entry[] = []
   private future: Entry[] = []
   /** the last command, for F4 (see edit/repeat.ts) */
@@ -764,10 +768,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     return x.length - y.length
   }
 
-  /** where typing starts in a document just opened: the first paragraph outside tables, else the first in one */
+  /** where typing starts in a document just opened: its first paragraph, also in a table, or a long table at its start would be scrolled past */
   textStart(): Pos | undefined {
-    const i = this.st.blocks.findIndex((_, i) => this.takesCaret(String(i)))
-    const pa = i >= 0 ? String(i) : this.endPa(1)
+    const pa = this.endPa(1)
     return pa === undefined ? undefined : { pa, o: 0 }
   }
 
@@ -3385,12 +3388,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     }
   }
 
-  setPara(patch: ParaDirty, optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
+  /** `of`: what is set, or what to set for each paragraph */
+  setPara(of: ParaDirty | ((p: Paragraph, pa: string) => ParaDirty), optimistic: Partial<ParaStyle> = {}, sel = this.input.sel()) {
     if (!sel || this.untracked()) return
     const pas = this.commandParas(sel)
     if (!pas) return
     const next = pas.map((pa) => {
       const p = this.para(pa)!
+      const patch = typeof of === 'function' ? of(p, pa) : of
       const pd = { ...(patch.style !== undefined ? restyled(p, patch.style) : p.pd), ...patch }
       // (a multiple of the line height: a height in points given before is gone)
       if (patch.line !== undefined && !patch.lineRule) delete pd.lineRule
@@ -3462,7 +3467,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       const p = this.lead(pa)
       return (p?.pd?.list ?? p?.lst ?? 'none') === (kind ?? 'none')
     })) return
-    this.setPara({ list: kind ?? 'none', ilvl: kind ? 0 : undefined }, {}, sel)
+    this.setPara(this.listed(kind), {}, sel)
   }
 
   toggleList(kind: 'bullet' | 'number') {
@@ -3471,7 +3476,28 @@ export class DocxEditor implements RichHost<Paragraph> {
     const pas = this.commandParas(sel)
     if (!pas) return
     const all = pas.every((pa) => listOf(this.lead(pa)) === kind)
-    this.setPara({ list: all ? 'none' : kind, ilvl: all ? undefined : 0 }, {}, sel)
+    this.setPara(this.listed(all ? null : kind), {}, sel)
+  }
+
+  /**
+   * What makes a paragraph an item, or (null) none. Of the style List Paragraph it goes back to the default style with its
+   * number, as in Word: the indent is that style's. Made an item again, it is what it was. (Not in a Markdown or HTML file:
+   * there an indented paragraph below an item is one more of the item, and is saved so.)
+   */
+  private listed(kind: 'bullet' | 'number' | null): (p: Paragraph, pa: string) => ParaDirty {
+    const listPara = this.client.info?.imported ? undefined : this.listPara
+    return (p, pa) => {
+      // (what was split off one of them is one too)
+      const id = p.from ?? p.pid
+      const had = id !== undefined && this.unlisted.has(id)
+      let style: string | undefined
+      if (kind) style = had && p.pd?.style === '' ? listPara : undefined
+      else if (listPara !== undefined && p.sid === listPara && listOf(this.lead(pa))) {
+        style = ''
+        if (id !== undefined) this.unlisted.add(id)
+      }
+      return { list: kind ?? 'none', ilvl: kind ? 0 : undefined, ...(style !== undefined ? { style } : {}) }
+    }
   }
 
   indent(dir: 1 | -1, sel = this.input.sel()) {
@@ -3680,8 +3706,11 @@ export class DocxEditor implements RichHost<Paragraph> {
     const end = { pa, o: plen(p.runs as RRun[]) }
     // (a task item with nothing but its box keeps it on the way out, and loses it with the list)
     if (levelOf(p) > 0) this.indent(-1, { a: end, f: end })
-    else if (p.runs.length) this.replace([pa], [{ ...this.withRuns(p, []), pd: { ...p.pd, list: 'none' }, caret: p.runs[0] }], at, { label: 'para', want: true })
-    else this.setPara({ list: 'none' }, {}, at)
+    else if (p.runs.length) {
+      const set = this.listed(null)(p, pa)
+      this.replace([pa], [{ ...this.withRuns(p, []), pd: { ...(set.style !== undefined ? restyled(p, set.style) : p.pd), ...set }, sid: set.style ?? p.sid, caret: p.runs[0] }], at, { label: 'para', want: true })
+    }
+    else this.setPara(this.listed(null), {}, at)
     return true
   }
 

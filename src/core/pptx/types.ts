@@ -199,6 +199,13 @@ export interface Bullet {
   color?: string
   font?: string
   sz: number
+  /** `sz` is said in points: it stays as the text shrinks to fit */
+  pts?: true
+  /** what it takes from the first text of its paragraph (see `markLook`) */
+  b?: boolean
+  i?: boolean
+  strike?: boolean
+  spc?: number
   /** a picture bullet: the picture's part. It is drawn in the text's place, which shows where it cannot be */
   img?: string
 }
@@ -210,6 +217,8 @@ export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
   algn: 'left' | 'center' | 'right' | 'justify'
+  /** the paragraph says how it is aligned itself, not its style or layout (editor state) */
+  algnOwn?: true
   /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
   rtl?: boolean
   marL: number
@@ -376,6 +385,7 @@ export interface LayoutInfo {
 export type ShapeOp =
   /** `rows`: of a table given another size, how high each row's text is (px) as laid out where it was resized */
   | { op: 'xfrm'; top: number; box: Box; rows?: number[] }
+  /** of a placeholder that holds something an empty one stays, which the next deletion takes */
   | { op: 'delete'; top: number }
   | { op: 'fill'; top: number; color: string | null }
   | { op: 'line'; top: number; color?: string | null; w?: number; dash?: string }
@@ -460,6 +470,8 @@ export interface SlideModel {
   title?: string
   /** in the answer to a paste that could not bring all of what was copied */
   pasteLeft?: true
+  /** in the answer to a deletion: the empty placeholders that stay of those it took what they held from */
+  left?: number[]
   /** of the slide read after a text was written in a room: the text holds what others changed besides */
   merged?: true
 }
@@ -507,6 +519,10 @@ export interface PParaSpec {
   /** outline level 0-8 */
   lvl?: number
   bullet?: 'none' | 'bullet' | 'number'
+  /** with `bullet: 'bullet'`: its character (•) */
+  mark?: string
+  /** with `bullet: 'number'`: the scheme of the number and where the list starts (1., from 1) */
+  auto?: { type: string; startAt: number }
   /** line spacing multiplier */
   lnPct?: number
   runs: PRunSpec[]
