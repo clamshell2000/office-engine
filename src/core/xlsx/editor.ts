@@ -2577,6 +2577,12 @@ export class XlsxEditor {
    */
   private later?: { more: boolean; owed: boolean }
 
+  /** computes the array formulas that a merge is in the way of now, or not any more, where no cell changed with it; the sheets that changed */
+  private recalcMerged(): number[] {
+    if (this.wb.calc.remerged) this.lastRecalc = [...new Set([...this.lastRecalc, ...this.wb.calc.recalc([])])]
+    return this.lastRecalc
+  }
+
   /** after rows/columns moved: rebuild the dependency graph and recompute every formula */
   private recalcAll(): number[] {
     this.wb.calc.invalidate()
@@ -4604,12 +4610,15 @@ export class XlsxEditor {
       }
     }
     if (ch.restyle) this.restyle(d, ch.restyle, which)
+    // (before the cells: whether an array formula put back fits is asked when it is computed)
+    if (ch.lay?.merges) applyDelta(d, { merges: ch.lay.merges }, which)
     const headed = () => ch.headers?.forEach((h) => this.apply(this.sheet(h.sheet), h.cells, which))
     if (which === 'prev') headed()
     this.apply(d, ch.cells, which)
     if (ch.restyle) this.reshow(d, ch.sheet, ch.restyle.keys)
     if (which === 'next') headed()
     if (ch.lay) applyDelta(d, ch.lay, which)
+    this.recalcMerged()
     const all = ch.full || ch.others?.length || ch.sort || (ch.book && !ch.grown) || ch.follow
     const recalc = all || (this.later?.owed && !this.later.more) ? this.recalcAll() : ch.grown ? this.recalcResized(tables) : ch.filtered || rehid(ch.lay) ? [...new Set([...this.lastRecalc, ...this.recalcFiltered()])] : this.lastRecalc
     const moved: Relocation | undefined =
@@ -5554,7 +5563,8 @@ export class XlsxEditor {
       fn()
       const ch: Change = { sheet, cells: [], range, ...(range === all ? { sheetwide: true } : {}), lay: layoutDelta(before, layoutState(d)) }
       this.newStep(ch)
-      const recalc = rehid(ch.lay) ? this.recalcFiltered() : undefined
+      this.lastRecalc = []
+      const recalc = rehid(ch.lay) ? this.recalcFiltered() : ch.lay?.merges && this.recalcMerged()
       return { sheet, range, ...(range === all ? { sheetwide: true } : {}), layout: this.layout(sheet), ...(recalc?.length ? { recalc } : {}) }
     }
     switch (op.op) {
@@ -6818,6 +6828,7 @@ export class XlsxEditor {
     }
     if (others.length) ch.others = others
     if (others.length || book) res.recalc = this.recalcAll()
+    else if (unmerged && this.wb.calc.remerged) res.recalc = this.recalcMerged()
     // (the tables are drawn where they are now)
     if (tables) {
       res.layout = this.layout(sheet)

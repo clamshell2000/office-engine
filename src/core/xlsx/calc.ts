@@ -440,6 +440,8 @@ export class Calc {
    * just read): they are computed again at the next change, which finds those cells again.
    */
   private respill = true
+  /** the merged cells of each sheet as they were when its formulas were computed last (each change of them makes a new list) */
+  private mergedThen = new WeakMap<SheetData, Merge[]>()
   /** cells a spill filled or emptied: what reads them is computed (again) after the formulas of the pass */
   private spilt: { sheet: number; key: number }[] = []
   /** the defined names, parsed (null: text that is not a formula) */
@@ -912,6 +914,36 @@ export class Calc {
       }
     }
     return out.sort(inOrder)
+  }
+
+  /** whether cells of a sheet with dynamic array formulas were merged or unmerged since the last pass: one is needed */
+  get remerged(): boolean {
+    for (const d of this.wb.sheetsData.values()) if (d.dynamic.size && this.mergedThen.get(d) !== d.merges) return true
+    return false
+  }
+
+  /**
+   * The dynamic array formulas that fill, or wait for, cells merged or unmerged since they were computed: a merge is in
+   * the way of a spill as a value is, but no cell of it need change. Asked of the lists themselves, at each pass, so that
+   * it holds for whatever changes them: a merge, its Undo, a paste, an operation of somebody else.
+   */
+  private remergedOver(): { sheet: number; key: number }[] {
+    const out: { sheet: number; key: number }[] = []
+    for (const [sheet, d] of this.wb.sheetsData) {
+      const was = this.mergedThen.get(d) ?? []
+      if (was === d.merges) continue
+      this.mergedThen.set(d, d.merges)
+      if (!d.dynamic.size) continue
+      const id = (m: Merge) => `${m.r0}:${m.c0}:${m.r1}:${m.c1}`
+      const [had, have] = [new Set(was.map(id)), new Set(d.merges.map(id))]
+      const areas = [...was.filter((m) => !have.has(id(m))), ...d.merges.filter((m) => !had.has(id(m)))]
+      if (!areas.length) continue
+      for (const key of d.dynamic) {
+        const g = d.arrays.get(key) ?? this.blockedAt.get(sheet)?.get(key)
+        if (g && areas.some((m) => m.r1 >= g.r0 && m.r0 <= g.r1 && m.c1 >= g.c0 && m.c0 <= g.c1)) out.push({ sheet, key })
+      }
+    }
+    return out
   }
 
   /** whether a dynamic array formula cannot fill `want`: a cell there holds something that is not its own, a formula, or is merged */
@@ -3039,7 +3071,7 @@ export class Calc {
     this.index()
     // the cells a formula gave back when it stopped being a dynamic array changed too
     const emptied = this.spilt.splice(0)
-    const again = this.disturbed(changed, formulas)
+    const again = [...this.disturbed(changed, formulas), ...this.remergedOver()]
     if (this.respill) {
       this.respill = false
       for (const [sheet, d] of this.wb.sheetsData) {
