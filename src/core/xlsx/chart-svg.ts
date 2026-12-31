@@ -20,6 +20,7 @@ import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
 import { dateTicks, ellipsis, levelSpans, MAX_DAYS, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang, type TimeUnit } from './chart-axes'
 import { formatValue } from './numfmt'
 import { patternTile } from '../pattern'
+import { cased } from './chart-caps'
 
 export const PX = 96 / 72
 const PAD = 8
@@ -53,7 +54,7 @@ export const linePaint = (l: LineLook): Paint => ({ stroke: l.color, sw: Math.ma
 export const fmt = (v: number, f: string | undefined, date1904: boolean) => (Number.isFinite(v) ? formatValue(v, f || 'General', date1904).text : '')
 
 /** a value axis' tick labels: in its format, divided by its display units */
-export const tickLabels = (ticks: number[], a: ChartAxis | undefined, f: string | undefined, date1904: boolean) => ticks.map((t) => fmt(a?.units ? t / a.units : t, f, date1904))
+export const tickLabels = (ticks: number[], a: ChartAxis | undefined, f: string | undefined, date1904: boolean) => ticks.map((t) => cased(fmt(a?.units ? t / a.units : t, f, date1904), a?.text?.cap))
 
 /**
  * The most characters a chart's picture may hold. A browser lays a picture out on the main thread, for about a quarter
@@ -101,60 +102,108 @@ export function highest(xs: readonly number[]): number {
   return m
 }
 
+export interface ScaleOptions {
+  /** the ends and the step the file fixes */
+  min?: number
+  max?: number
+  major?: number
+  /** the most intervals there is room for */
+  ticks?: number
+  /**
+   * What is left past the values. `lines` (columns and areas too): half their spread on the side toward zero where they
+   * are close together far from it, and a twentieth past the others. `points` (a scatter chart, whose points are not
+   * read from a floor): a twentieth on both sides. `none`: as `lines`, with nothing past the largest value: a radar chart,
+   * 100 % stacks and 3D charts end on it. A number (bubbles): this share of what is in view on both sides, past zero too.
+   */
+  room?: 'lines' | 'points' | 'none' | number
+}
+
 /**
- * Excel's automatic bounds: zero kept in view unless the values sit close together far from it, 5 % of the span left
- * past the values, and the smallest step of 1, 2 or 5 × 10ⁿ that keeps the axis to `ticks` intervals (at most 10)
+ * A value axis as Excel lays it out: zero is in view unless the values are within a sixth of the one farthest from it,
+ * there is some room past them (`room`), and the step is the smallest of 1, 2 or 5 × 10ⁿ with which what is to be seen
+ * takes `ticks` intervals at most, ten at most. The ends left to Excel are on the steps, counted from an end that is fixed.
  */
-export function niceScale(lo: number, hi: number, opts: { min?: number; max?: number; major?: number; zero?: boolean; ticks?: number } = {}): Scale {
+export function niceScale(lo: number, hi: number, opts: ScaleOptions = {}): Scale {
   if (!Number.isFinite(lo) || !Number.isFinite(hi)) (lo = 0), (hi = 1)
   if (lo > hi) [lo, hi] = [hi, lo]
-  // bounds and a step that are not numbers, or fixed bounds the wrong way round (Excel keeps the minimum then)
-  opts = { ...opts }
-  if (opts.min !== undefined && !Number.isFinite(opts.min)) opts.min = undefined
-  if (opts.max !== undefined && !Number.isFinite(opts.max)) opts.max = undefined
-  if (opts.major !== undefined && !(Number.isFinite(opts.major) && opts.major > 0)) opts.major = undefined
-  if (opts.min !== undefined && opts.max !== undefined && opts.max <= opts.min) opts.max = undefined
-  if (opts.zero !== false) {
-    // values close together far from zero: the axis starts half their spread below them; values all alike keep zero
-    // in view, so bars of them have a height
-    if (lo > 0 && lo > (hi * 5) / 6 && lo !== hi) lo -= (hi - lo) / 2
-    else if (lo > 0) lo = 0
-    if (hi < 0 && hi < (lo * 5) / 6 && lo !== hi) hi += (hi - lo) / 2
-    else if (hi < 0) hi = 0
-  }
-  // room past the values, on the sides that are not zero: the largest value is not left on the top line
-  const span = hi - lo || Math.abs(hi) * 0.1 || 1
-  if (opts.max === undefined && hi !== 0) hi += span * 0.05
-  if (opts.min === undefined && lo !== 0) lo -= span * 0.05
-  if (opts.min !== undefined) lo = opts.min
-  if (opts.max !== undefined) hi = opts.max
-  // one bound fixed past all the values: the other one moves to give the axis a span
-  if (hi < lo) {
-    if (opts.max === undefined) hi = lo
-    else if (opts.min === undefined) lo = hi
+  // bounds and a step that are not numbers say nothing, nor does a maximum at the minimum
+  const given = (v: number | undefined) => (v !== undefined && Number.isFinite(v) ? v : undefined)
+  const fixedMin = given(opts.min)
+  let fixedMax = given(opts.max)
+  if (fixedMin !== undefined && fixedMax !== undefined && fixedMax <= fixedMin) fixedMax = undefined
+  const room = opts.room ?? 'lines'
+  // One end fixed past all the values: the axis goes from there to zero, or as far again away from it. Else a fixed end
+  // stands for the values it cuts off: they take no room at the other one.
+  const past = (end: number, away: number) => (end * away < 0 ? 0 : 2 * end)
+  const empty = fixedMin !== undefined ? fixedMax === undefined && hi <= fixedMin : fixedMax !== undefined && lo >= fixedMax
+  if (empty) (lo = fixedMin ?? past(fixedMax!, -1)), (hi = fixedMax ?? past(fixedMin!, 1))
+  else (lo = fixedMin ?? lo), (hi = fixedMax ?? hi)
+  if (!empty) {
+    // (values all alike keep zero in view, so bars of them have a height)
+    const close = lo !== hi && (lo > 0 ? lo >= (hi * 5) / 6 : hi < 0 && hi <= (lo * 5) / 6)
+    const free = { lo: fixedMin === undefined, hi: fixedMax === undefined }
+    if (typeof room === 'number') {
+      const from = close ? lo : Math.min(0, lo)
+      const to = close ? hi : Math.max(0, hi) || (lo === 0 ? 1 : 0)
+      const pad = (to - from) * room
+      if (free.lo) lo = Math.min(from, lo - pad)
+      if (free.hi) hi = Math.max(to, hi + pad)
+    } else {
+      const half = close && room !== 'points' ? (hi - lo) / 2 : 0
+      const floor = lo > 0 ? 'lo' : hi < 0 ? 'hi' : undefined // the side toward zero
+      if (floor === 'lo' && free.lo) lo = close ? lo - half : 0
+      if (floor === 'hi' && free.hi) hi = close ? hi + half : 0
+      const span = room === 'none' ? 0 : (hi - lo) * 0.05
+      if (free.hi && hi !== 0 && !(half && floor === 'hi')) hi += span
+      if (free.lo && lo !== 0 && !(half && floor === 'lo')) lo -= span
+    }
   }
   if (lo === hi) hi = lo === 0 ? 1 : lo + Math.abs(lo) * 0.1
   const most = Math.min(10, Math.max(1, Math.floor(opts.ticks ?? 6)))
-  let step = opts.major
-  if (!step || step <= 0) {
+  let step = given(opts.major) ?? 0
+  if (step <= 0) {
     const rough = (hi - lo) / most
     const mag = 10 ** Math.floor(Math.log10(rough))
-    step = ([1, 2, 5, 10].find((m) => m * mag >= rough * 0.995) ?? 10) * mag
+    step = ([1, 2, 5, 10].find((m) => m * mag >= rough * (1 - 1e-9)) ?? 10) * mag
   }
-  const min = opts.min ?? Math.floor(lo / step + 1e-9) * step
-  let max = opts.max ?? Math.ceil(hi / step - 1e-9) * step
+  const steps = Math.ceil((hi - lo) / step - 1e-9) * step
+  const min = fixedMin ?? (fixedMax !== undefined ? fixedMax - steps : Math.floor(lo / step + 1e-9) * step)
+  let max = fixedMax ?? (fixedMin !== undefined ? fixedMin + steps : Math.ceil(hi / step - 1e-9) * step)
   if (max <= min) max = min + step
   const ticks: number[] = []
   for (let k = 0, v = min; v <= max + step * 1e-6 && k < 200; k++, v = min + k * step) ticks.push(Math.abs(v) < step * 1e-9 ? 0 : v)
   return { min, max, ticks }
 }
 
+/** the scale of a value axis over values from `lo` to `hi`, `len` px long up the side or `across` */
+export function axisScale(m: ChartModel, a: ChartAxis | undefined, [lo, hi]: [number, number], len: number, across: boolean, room: ScaleOptions['room']): Scale {
+  const { size } = textOf(m, a?.text)
+  const opts = { ...fixedOf(a), ticks: intervals(len, size, across), room }
+  const scale = niceScale(lo, hi, opts)
+  if (!across) return scale
+  // Long numbers need more room side by side. (Excel goes by the bare number, not by how it is written, nor by bold.)
+  const widest = highest(scale.ticks.map((v) => textWidth(String(Number(v.toPrecision(10))), size))) + size * 0.7
+  return niceScale(lo, hi, { ...opts, ticks: Math.min(opts.ticks, len / widest) })
+}
+
+/** what the file fixes of a value axis */
+const fixedOf = (a: ChartAxis | undefined): ScaleOptions => ({ min: a?.min, max: a?.max, major: a?.major })
+
+/** the room an axis has past the values of the groups on it */
+export function roomFor(on: ChartGroup[]): ScaleOptions['room'] {
+  // (by the size bubbles may have, whatever these have)
+  const bubbles = on.find((g) => g.type === 'bubble')
+  if (bubbles) return (bubbles.bubbleScale ?? 100) / 600
+  if (on.every((g) => g.type === 'scatter')) return 'points'
+  return on.some((g) => g.grouping === 'percentStacked') ? 'none' : 'lines'
+}
+
 /**
- * How many intervals an automatic value axis of `len` px may have, as Excel allows them: labels of `size` px about
- * 1.6 times their size apart up the side, a label's width or so apart along the bottom
+ * How many intervals an automatic value axis of `len` px may have, as Excel allows them: labels of `size` px a line
+ * apart up the side, a label's width or so apart along the bottom
  */
 export function intervals(len: number, size: number, across: boolean): number {
-  return Math.max(1, Math.floor(len / (across ? Math.max(40, size * 4.5) : size * 1.6)))
+  return across ? (len - size * 1.5) / (size * 3.75) : (len - 11) / (size * 1.22)
 }
 
 function logScale(lo: number, hi: number, base: number, opts: { min?: number; max?: number }): Scale {
@@ -168,8 +217,9 @@ function logScale(lo: number, hi: number, base: number, opts: { min?: number; ma
 
 /** a log axis over `values`: its bounds from the positive ones alone (a log axis has no place for zero or less) */
 function logFor(values: readonly (number | null)[], base: number, opts: { min?: number; max?: number }): Scale {
-  const pos = values.filter((v): v is number => v !== null && v > 0)
-  return logScale(pos.length ? lowest(pos) : 1, pos.length ? highest(pos) : base, base, opts)
+  // (one is always on it, as zero is on a linear one)
+  const pos = values.filter((v): v is number => v !== null && v > 0).concat(1)
+  return logScale(lowest(pos), highest(pos), base, opts)
 }
 
 /** a value a scale can place: anything on a linear one, only positive values on a log one */
@@ -653,43 +703,57 @@ interface AxisPlan {
 
 export const isStacked = (g: ChartGroup) => g.grouping === 'stacked' || g.grouping === 'percentStacked'
 const xValued = (g: ChartGroup) => g.type === 'scatter' || g.type === 'bubble'
+/** a scatter group on the category axis of columns or lines: its X values count the categories from 1 (or are dates). Bubbles make it one of numbers */
+const onCategories = (g: ChartGroup, groups: ChartGroup[]) =>
+  g.type === 'scatter' && !groups.some((o) => (o.dir === 'bar' && o.type === 'bar') || (o.type === 'bubble' && o.axIds[0] === g.axIds[0])) && groups.some((o) => !xValued(o) && o.axIds[0] === g.axIds[0])
 
-/** the extent of a group's values on its value axis (sums when stacked, 0…1 when 100%) */
+/** the extent of a group's values on its value axis: of the ends of all the parts, when stacked (shares, when 100%) */
 export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [number, number] {
-  if (g.grouping === 'percentStacked') {
-    const neg = g.series.some((s) => s.values.some((v) => v !== null && v < 0))
-    return [neg ? -1 : 0, 1]
-  }
-  if (isStacked(g) && g.type !== 'line') {
-    let lo = 0
-    let hi = 0
-    const n = Math.max(0, highest(g.series.map((s) => s.values.length)))
-    for (let k = 0; k < n; k++) {
-      let p = 0
-      let q = 0
-      for (const s of g.series) {
-        const v = s.values[k] ?? 0
-        if (v >= 0) p += v
-        else q += v
-      }
-      hi = Math.max(hi, p)
-      lo = Math.min(lo, q)
-    }
-    return [lo, hi]
-  }
-  // lines and scatter plot an empty cell as zero where the chart says so: the axis takes it in too
-  const zero = blanks === 'zero' && (g.type === 'line' || g.type === 'scatter')
-  const all = g.series.flatMap((s) => (isStacked(g) ? cumulative(g, s) : s.values)).map((v) => (v === null && zero ? 0 : v)).filter((v): v is number => v !== null)
-  if (!all.length) return [0, 1]
-  const lo = lowest(all)
-  const hi = highest(all)
-  return g.type === 'bubble' ? bubbleRoom(lo, hi) : [lo, hi]
+  // an empty cell is zero in surfaces and in stacked columns and areas, and in the others where the chart says so: the
+  // axis takes it in too (not in stacked lines, stock charts and bubbles, where nothing is drawn for one)
+  const filled = isStacked(g) ? g.type !== 'line' : g.type === 'surface' || (blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble')
+  if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v) => v ?? 0) })) }
+  const all = isStacked(g) && g.type === 'bar' ? barEnds(g) : g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
+  const known = all.filter((v): v is number => v !== null)
+  return known.length ? [lowest(known), highest(known)] : [0, 1]
 }
 
-/** bubbles reach past their centers: the axes leave them room, as Excel's do, without crossing zero for it */
-function bubbleRoom(lo: number, hi: number): [number, number] {
-  const pad = (hi - lo || Math.abs(hi) || 1) * 0.15
-  return [lo >= 0 ? Math.max(0, lo - pad) : lo - pad, hi <= 0 ? Math.min(0, hi + pad) : hi + pad]
+/** whether a series is drawn as a smooth line: its own word, over the chart's style */
+const isSmooth = (g: ChartGroup, s: ChartSeries) => !g.three && (s.smooth ?? (g.type === 'scatter' && (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')))
+
+/** `values`, and the highest and lowest of the smooth line through them where it turns past them (`linePath`) */
+function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (number | null)[] {
+  const v = isSmooth(g, s) ? values.filter((x): x is number => x !== null) : []
+  if (v.length < 3) return values
+  const turns: number[] = []
+  for (let k = 0; k < v.length - 1; k++) {
+    const [p1, p2] = [v[k], v[k + 1]]
+    // the control points, from p1 on, and where the curve's slope a·t² + b·t + c is zero
+    const c = (p2 - v[Math.max(0, k - 1)]) / 6
+    const d = p2 - p1 - (v[Math.min(v.length - 1, k + 2)] - p1) / 6
+    const a = p2 - p1 + 3 * (c - d)
+    const b = 2 * (d - 2 * c)
+    const root = Math.sqrt(b * b - 4 * a * c)
+    for (const t of a ? [(-b + root) / (2 * a), (-b - root) / (2 * a)] : [-c / b])
+      if (t > 0 && t < 1) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
+  }
+  return values.concat(turns)
+}
+
+/** where the parts of stacked bars end: those above zero on top of each other, those below it downward */
+function barEnds(g: ChartGroup): number[] {
+  const ends: number[] = []
+  const n = Math.max(0, highest(g.series.map((s) => s.values.length)))
+  for (let k = 0; k < n; k++) {
+    const total = g.grouping === 'percentStacked' ? g.series.reduce((a, s) => a + Math.abs(s.values[k] ?? 0), 0) : 1
+    let p = 0
+    let q = 0
+    for (const s of g.series) {
+      const v = (s.values[k] ?? 0) / total // (a share of nothing is no number, and is not looked at)
+      ends.push(v >= 0 ? (p += v) : (q += v))
+    }
+  }
+  return ends
 }
 
 /** a stacked line's points: each series on top of those before it */
@@ -734,7 +798,7 @@ export function renderChart(m: ChartModel, W: number, H: number, max = MAX_CHART
   let area: Box = { x: PAD, y: top, w: W - PAD * 2, h: H - top - PAD }
 
   // legend: its own strip beside the plot, unless it lies over it
-  const entries = m.legend ? legendEntries(m) : []
+  const entries = m.legend ? legendEntries(m).map((e) => ({ ...e, label: cased(e.label, m.legend!.text?.cap) })) : []
   if (m.legend && entries.length) {
     const lt = textOf(m, m.legend.text)
     const pos = m.legend.pos
@@ -829,7 +893,7 @@ export function gridPaint(m: ChartModel, a: ChartAxis): Paint | null {
 /** `measure`: draws nothing, and returns the room that the labels and titles take around the plot `fixed` */
 function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, size: number, measure = false): Room | void {
   const axis = (id: string) => m.axes.find((a) => a.id === id)
-  const groups = m.groups.filter((g) => g.series.length)
+  let groups = m.groups.filter((g) => g.series.length)
   const horizontal = groups.some((g) => g.type === 'bar' && g.dir === 'bar')
   // value axes and the groups on them
   const valIds = [...new Set(groups.map((g) => g.axIds[1]).filter(Boolean))]
@@ -838,8 +902,23 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const catGroups = groups.filter((g) => !xValued(g))
   const catAxis = catGroups.map((g) => axis(g.axIds[0])).find((a) => a && !a.deleted) ?? axis(catGroups[0]?.axIds[0] ?? '')
   const cats = catLabels(catGroups[0]?.series[0], catAxis, m.date1904)
-  const n = Math.max(1, highest(groups.filter((g) => !xValued(g)).flatMap((g) => g.series.map((s) => s.values.length))))
-  const valLen = horizontal ? area.w : area.h
+  // (points without X values are numbered on past the last category; one with an X value can stand at a name that the
+  // columns or lines have no value for)
+  const points = groups.filter((g) => onCategories(g, groups))
+  const numbered = catAxis?.kind === 'date' ? [] : points.flatMap((g) => g.series.filter((s) => !s.xs))
+  const named = points.length ? cats.reduce((last, c, k) => (c ? k + 1 : last), 0) : 0
+  const n = Math.max(1, named, highest(catGroups.flatMap((g) => g.series.map((s) => s.values.length))), highest([0, ...numbered.map((s) => s.values.reduce<number>((last, v, k) => (v === null ? last : k + 1), 0))]))
+  // The length of the plot along a value axis, as Excel takes it to find the steps: less the title of the other axis and,
+  // up the side, a line of labels below it (in the size of this axis' own, and there or not) and half of its first and
+  // last label. The room for the names beside bars is in how many steps there may be.
+  const numbers = groups.find((g) => xValued(g) && !points.includes(g))
+  const under = numbers ? axis(numbers.axIds[0]) : catAxis
+  const titleOf = (x: ChartAxis | undefined) => (x?.title ? lineHeight(x.title.size * PX) + 4 : 0)
+  const lengthFor = (a: ChartAxis | undefined) => {
+    if (horizontal) return area.w - titleOf(catAxis)
+    const { size } = textOf(m, a?.text)
+    return area.h - titleOf(under) - lineHeight(size) - 4 - size
+  }
   // a date axis places each point at its date, a band to its base unit (a day, a month or a year): days a week
   // apart are seven bands apart, the firsts of months a band
   const dates = catAxis?.kind === 'date' ? groups.find((g) => !xValued(g))?.series[0]?.catValues : undefined
@@ -863,8 +942,24 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // serials (forecasting in base units), one on a text axis over the categories counted 1, 2, 3
   const period = byDate ? { days: 1, months: 365.25 / 12, years: 365.25 }[unit] : 1
   const position = (k: number) => (byDate ? (dates![k] ?? null) : bandOf(k) - before + 1)
+  // where the middle of band `i` is, in parts of the axis from its start: on tick marks the first and the last one are at
+  // its ends. A group of a value axis of its own stands as that one says. The values under the plot have columns of one
+  // width each, with the point over its middle.
+  const onTicks = (g: ChartGroup | undefined) => units > 1 && (!m.table || horizontal || !!numbers) && !!g && !!axis(g.axIds[1])?.onTicks
+  const share = (i: number, ticks: boolean) => (ticks ? i / (units - 1) : (i + 0.5) / units)
+  // (the labels go with the group whose category axis is drawn)
+  const labelTicks = onTicks(catGroups.find((g) => g.axIds[0] === catAxis?.id) ?? catGroups[0])
   // the band (and the part of one) at which such an x is drawn: a date at its unit's, as the points are
   const bandAt = (x: number) => before + (byDate ? unitsAt(x, known[0], unit, m.date1904) - u0 : x - 1)
+  // scatter points among the categories: each has a place on their axis, the ones without X values those of the categories
+  const among = new Set<ChartGroup>()
+  groups = groups.map((g) => {
+    if (!onCategories(g, groups)) return g
+    const own = { ...g, series: g.series.map((s) => (s.xs ? s : { ...s, xs: s.values.map((_, k) => position(k)) })) }
+    among.add(own)
+    return own
+  })
+  const onX = (g: ChartGroup) => xValued(g) && !among.has(g)
   const derived = new Map<ChartGroup, Derived>()
   for (const g of groups) if (g.series.some((s) => s.trends || s.errors)) derived.set(g, derive(g, position, period))
   for (const id of valIds) {
@@ -874,31 +969,26 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     const lo = lowest(ext.map((e) => e[0]))
     const hi = highest(ext.map((e) => e[1]))
     const pct = on.some((g) => g.grouping === 'percentStacked')
-    // an axis of 100% stacks alone ends at 100% (and -100%), with no headroom above
-    const whole = on.every((g) => g.grouping === 'percentStacked')
     const scale = a?.logBase
       ? logFor(on.flatMap((g) => g.series.flatMap((s) => s.values)), a.logBase, a)
-      : niceScale(lo, hi, { min: a?.min ?? (whole ? lo : undefined), max: a?.max ?? (whole ? hi : undefined), major: a?.major, ticks: intervals(valLen, textOf(m, a?.text).size, horizontal) })
+      : axisScale(m, a, [lo, hi], lengthFor(a), horizontal || Math.abs(a?.rot ?? 0) > 45, roomFor(on))
     const f = a?.format ?? (pct ? '0%' : on[0]?.series.find((s) => s.format)?.format)
     plans.set(id, { axis: a ?? fallbackAxis(id, horizontal ? 'b' : 'l'), scale: { ...scale, format: f }, labels: tickLabels(scale.ticks, a, f, m.date1904) })
   }
   // scatter and bubbles: their x axis is a value axis too, a scale per axis (a secondary group can have its own)
-  const scatter = groups.find(xValued)
+  const scatter = groups.find(onX)
   const xPlans = new Map<string, AxisPlan>()
-  for (const g of groups.filter(xValued)) {
+  for (const g of groups.filter(onX)) {
     const id = g.axIds[0]
     if (xPlans.has(id)) continue
-    const on = groups.filter((x) => xValued(x) && x.axIds[0] === id)
+    const on = groups.filter((x) => onX(x) && x.axIds[0] === id)
     const a = axis(id)
     // a series without X values is numbered 1, 2, 3, ...
     const xs = on.flatMap((x) => x.series.flatMap((s) => s.xs ?? s.values.map((_, k) => k + 1))).filter((v): v is number => v !== null)
     for (const x of on) for (const v of derived.get(x)?.xs ?? []) xs.push(v)
     let sc: Scale
     if (a?.logBase) sc = logFor(xs, a.logBase, a)
-    else {
-      const [lo, hi] = on.some((x) => x.type === 'bubble') ? bubbleRoom(lowest(xs), highest(xs)) : [lowest(xs), highest(xs)]
-      sc = niceScale(lo, hi, { min: a?.min, max: a?.max, major: a?.major, ticks: intervals(area.w, textOf(m, a?.text).size, true) })
-    }
+    else sc = axisScale(m, a, [lowest(xs), highest(xs)], area.w - titleOf(axis(g.axIds[1])), true, roomFor(on))
     // linked to its source: the format of the X values, never the Y values'
     const f = a?.format ?? on.flatMap((x) => x.series).find((s) => s.xFormat)?.xFormat
     xPlans.set(id, { axis: a ?? fallbackAxis(id, 'b'), scale: { ...sc, format: f }, labels: tickLabels(sc.ticks, a, f, m.date1904) })
@@ -934,13 +1024,45 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
 
   // room for labels and axis titles
   const shows = (p: AxisPlan | undefined) => !!p && !p.axis.deleted && p.axis.labels
-  const valW = (p: AxisPlan | undefined) => (shows(p) ? highest(p!.labels.map((l) => textWidth(l, look(p!.axis).size, look(p!.axis).bold))) + 6 : 0)
+  const widestOf = (p: AxisPlan) => highest(p.labels.map((l) => textWidth(l, look(p.axis).size, look(p.axis).bold)))
+  const turns = new Map<AxisPlan, number>()
+  /**
+   * The angle a value axis' labels are turned by, in radians: 0 where the file gives none, or where they are so long that
+   * the plot would have too little room beside them (a number is never cut: it would read as another one).
+   */
+  const turn = (p: AxisPlan) => {
+    const known = turns.get(p)
+    if (known !== undefined) return known
+    let a = ((p.axis.rot ?? 0) * Math.PI) / 180
+    if (a && shows(p)) {
+      const [sin, cos, lh, long] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(look(p.axis).size), widestOf(p)]
+      // (the other axis of two has its own labels on the other side. Level ones under bars would lie over each other: turned
+      // they may take more of the chart)
+      const [high, wide] = !pp || !sp || p === xPlan ? [horizontal ? 0.7 : 0.5, 0.5] : horizontal ? [0.35, 0.5] : [0.5, 0.35]
+      if (long * sin + lh * cos > area.h * high || long * cos + lh * sin > area.w * wide) a = 0
+    }
+    turns.set(p, a)
+    return a
+  }
+  /** every how many turned labels, `apart` px from each other along their axis, are written so that none lies over the next */
+  const everyNth = (p: AxisPlan, apart: number, across: boolean) => {
+    const [sin, cos] = [Math.abs(Math.sin(turn(p))), Math.cos(turn(p))]
+    // (they are clear of each other a line apart, or one after the other)
+    const [aside, along] = across ? [apart * sin, apart * cos] : [apart * cos, apart * sin]
+    const n = Math.min(look(p.axis).size / Math.max(1e-6, aside), (widestOf(p) + 2) / Math.max(1e-6, along))
+    return Number.isFinite(n) ? Math.max(1, Math.ceil(n)) : 1
+  }
+  /** beside its axis, a label that stands (nearly) upright is centered on its tick; another one has its end there */
+  const centered = (p: AxisPlan) => Math.cos(turn(p)) < 0.02
+  // the room they take beside an upright axis, and below or above one that lies
+  const valW = (p: AxisPlan | undefined) => (shows(p) ? widestOf(p!) * Math.cos(turn(p!)) + lineHeight(look(p!.axis).size) * Math.abs(Math.sin(turn(p!))) + 6 : 0)
+  const rowH = (p: AxisPlan) => (turn(p) ? widestOf(p) * Math.abs(Math.sin(turn(p))) : 0) + lineHeight(look(p.axis).size) * Math.cos(turn(p)) + 4
   // the table of values under the plot takes the place of the category labels: its first row is them
   const table = m.table && !horizontal && !scatter && cats.length ? tableLayout(m, groups, cats.length, area) : undefined
   const levels = showCats && !table && !catAxis?.oneLevel ? (catGroups[0]?.series[0]?.catLevels ?? []) : []
   // (beside horizontal bars a date axis has names of dates between the points too)
   const dateFormat = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
-  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => fmt(t.date, dateFormat, m.date1904)) : []
+  const between = showCats && horizontal && byDate ? dateTicks(d0, span, unit, Math.ceil(span / 400), unit, m.date1904).map((t) => cased(fmt(t.date, dateFormat, m.date1904), catAxis?.text?.cap)) : []
   const catTextW = showCats ? highest([...cats, ...between].map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
   const catW = showCats ? Math.min(area.w * 0.35, catTextW) + 6 : 0
   const levelW = levels.map((l) => Math.min(area.w * 0.2, highest(l.map((c) => textWidth(c.slice(0, 200), catT.size, catT.bold)))) + 8)
@@ -966,7 +1088,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     }
     const ticks = dateTicks(d0, span, unit, step, stepUnit, m.date1904)
     const k = major && ticks.length > 1 ? every(space, (ticks[1].i - ticks[0].i) * band) : 1
-    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: fmt(t.date, dateFormat, m.date1904) }))
+    return ticks.filter((_, at) => at % k === 0).map((t) => ({ i: before + t.i, text: cased(fmt(t.date, dateFormat, m.date1904), catAxis?.text?.cap) }))
   }
   const wide = (lines: string[]) => highest(lines.map((l) => textWidth(l, catT.size, catT.bold)))
   // (two that touch by less than half a pixel are two still)
@@ -1045,16 +1167,15 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (!t) return
     hang[across ? (side.dir < 0 ? 'bottom' : 'top') : side.dir < 0 ? 'left' : 'right'].push({ t, d: side.dir < 0 ? side.lab : 1 - side.lab })
   }
-  const rowH = (a: ChartAxis) => lineHeight(look(a).size) + 4
   if (horizontal) {
     add(false, catSide, catThick)
-    for (const p of [pp, sp]) if (p && shows(p)) add(true, valSide(p), rowH(p.axis))
+    for (const p of [pp, sp]) if (p && shows(p)) add(true, valSide(p), rowH(p))
   } else {
     for (const p of [pp, sp]) if (p && shows(p)) add(false, valSide(p), valW(p))
     if (table) {
       hang.bottom.push({ t: table.height, d: 0 })
       hang.left.push({ t: table.names, d: 0 })
-    } else if (xPlan) add(true, catSide, shows(xPlan) ? rowH(xPlan.axis) : 0)
+    } else if (xPlan) add(true, catSide, shows(xPlan) ? rowH(xPlan) : 0)
     else add(true, catSide, catThick)
     if (!sp) hang.right.push({ t: textWidth(cats.at(-1)?.slice(0, 200) ?? '', catT.size) / 3, d: 0 })
   }
@@ -1064,20 +1185,38 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const chartSize = chartSizes.get(svg)!
   const margin: Record<Edge, number> = { left: area.x, right: chartSize.w - area.x - area.w, top: area.y, bottom: chartSize.h - area.y - area.h }
   const ends = (p: AxisPlan, across: boolean) => {
+    const up = (p === xPlan ? catSide : valSide(p)).dir > 0
     const t = look(p.axis)
-    for (const k of new Set([0, p.scale.ticks.length - 1])) {
+    const a = turn(p)
+    // (a longer label beside the first or the last one may reach further than it, where they are turned)
+    for (const k of a ? p.scale.ticks.keys() : new Set([0, p.scale.ticks.length - 1])) {
       if (k < 0) continue
       const f = p.axis.reverse ? 1 - frac(p.scale, p.scale.ticks[k]) : frac(p.scale, p.scale.ticks[k])
       // (bounds past what a double can tell apart give no place)
       if (!Number.isFinite(f)) continue
-      const half = across ? textWidth(p.labels[k], t.size, t.bold) / 2 : lineHeight(t.size) / 2
+      const long = textWidth(p.labels[k], t.size, t.bold)
+      const [sin, cos, lh] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(t.size)]
+      const half = across ? (a ? (lh / 2) * sin : long / 2) : (lh * cos + (a && centered(p) ? long * sin : 0)) / 2
+      // (a turned one ends at its tick, and reaches to one side: `turnedLabel`)
+      const reach = !a ? half : across ? half + long * cos : centered(p) ? half : half + long * sin
+      const far = a < 0 !== up
       for (const [e, d] of across ? ([['left', f], ['right', 1 - f]] as const) : ([['bottom', f], ['top', 1 - f]] as const)) {
-        const need = half - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
+        const need = (e === (across ? (far ? 'left' : 'right') : far ? 'bottom' : 'top') ? reach : half) - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
         if (need > 0) hang[e].push({ t: need, d })
       }
     }
   }
   for (const p of [pp, sp]) if (p && shows(p)) ends(p, horizontal)
+  // on tick marks so do those of the first and the last category
+  if (showCats && labelTicks && !angle) {
+    // (a name beside the plot has as many lines as are drawn below, where they fit its bar)
+    const lines = (c: string) => wrap([c.slice(0, 1000)], catW - 6, catT.size, catT.bold).length
+    const half = (c: string | undefined) => (horizontal ? (Math.max(1, Math.min(lines(c ?? ''), Math.floor(area.h / (units - 1) / catLh))) * catLh) / 2 : (wrapped ? Math.min(catTextW, room) : textWidth((c ?? '').slice(0, 1000), catT.size, catT.bold)) / 2)
+    for (const [e, c] of flipEnds(horizontal, catReverse, cats)) {
+      const need = half(c) - (titleRoom(e) ? 0 : Math.min(PAD, Math.max(0, margin[e])))
+      if (need > 0) hang[e].push({ t: need, d: 0 })
+    }
+  }
   if (xPlan && shows(xPlan)) ends(xPlan, true)
 
   if (fixed && measure) {
@@ -1086,7 +1225,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       cats.forEach((c, k) => {
         const i = bandOf(k)
         const t = Math.min(turnedMax, textWidth(c.slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
-        hang[angle < 0 ? 'left' : 'right'].push({ t, d: ((catReverse === angle < 0 ? units - 1 - i : i) + 0.5) / units })
+        hang[angle < 0 ? 'left' : 'right'].push({ t, d: share(catReverse === angle < 0 ? units - 1 - i : i, labelTicks) })
       })
     for (const { text: t, edge: e } of titles)
       for (const side of e === 'top' || e === 'bottom' ? (['left', 'right'] as const) : (['top', 'bottom'] as const)) hang[side].push({ t: textWidth(t.text.slice(0, 1000), t.size * PX, t.bold) / 2, d: 0.5 })
@@ -1112,8 +1251,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // horizontal bars run from the bottom up, as Excel draws them
   const flip = horizontal !== catReverse
   // the middle of band `i`
-  const unitMid = (i: number) => (horizontal ? inner.y : inner.x) + ((flip ? units - 1 - i : i) + 0.5) * ((horizontal ? inner.h : inner.w) / units)
-  const catMid = (k: number) => unitMid(bandOf(k))
+  const unitMid = (i: number, ticks = labelTicks) => (horizontal ? inner.y : inner.x) + share(flip ? units - 1 - i : i, ticks) * (horizontal ? inner.h : inner.w)
   // points are joined in the order of their dates, not of their rows
   const seq = byDate ? Array.from({ length: n }, (_, k) => k).sort((a, b) => bandOf(a) - bandOf(b) || a - b) : undefined
 
@@ -1124,7 +1262,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     for (let k = 0; k < cats.length; k++) {
       // how far from that side the label's end is, in parts of the axis
       const i = bandOf(k)
-      const j = ((flip === angle < 0 ? units - 1 - i : i) + 0.5) / units
+      const j = share(flip === angle < 0 ? units - 1 - i : i, labelTicks)
       if (j > 0.6) continue
       const run = Math.min(turnedMax, textWidth(cats[k].slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
       more = Math.max(more, (run - have - j * inner.w) / (1 - j))
@@ -1133,7 +1271,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (more > 0) inner = { ...inner, x: angle < 0 ? inner.x + more : inner.x, w: inner.w - more }
   }
   plotArea(svg, m, inner)
-  const band = (horizontal ? inner.h : inner.w) / units
+  // from the middle of one band to that of the next
+  const bandOn = (ticks: boolean) => (horizontal ? inner.h : inner.w) / (ticks ? units - 1 : units)
+  const band = bandOn(labelTicks)
   const xPosOf = (pl: AxisPlan) => (v: number) => inner.x + (pl.axis.reverse ? 1 - frac(pl.scale, v) : frac(pl.scale, v)) * inner.w
   const xPos = xPlan ? xPosOf(xPlan) : () => inner.x
   // a place across the plot, `u` of the way from its left (or bottom) edge
@@ -1148,17 +1288,30 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the axes' labels go on a layer over the series: an axis in the middle of the plot has its labels among them
   const words = new Svg(svg.max)
   words.font = svg.font
+  // a value label turned about its end next to the axis `side`, which is at its tick; about its middle where it stands upright
+  // beside the axis
+  const turnedLabel = (p: AxisPlan, text: string, at: number, side: ReturnType<typeof placeAxis>, across: boolean) => {
+    const t = look(p.axis)
+    const a = turn(p)
+    const [sin, cos, lh] = [Math.abs(Math.sin(a)), Math.cos(a), lineHeight(t.size)]
+    const up = side.dir > 0
+    const [x, y] = across ? [at, acrossY(side.lab) - side.dir * (4 + (lh / 2) * cos)] : [acrossX(side.lab) + side.dir * (4 + (lh / 2) * sin), at]
+    const anchor = across ? (a < 0 !== up ? 'end' : 'start') : centered(p) ? 'middle' : up ? 'start' : 'end'
+    words.raw(`<g transform="rotate(${Math.round(p.axis.rot! * 100) / 100} ${Math.round(x)} ${Math.round(y)})">`).text(x, y, text, { ...t, anchor }).raw('</g>')
+  }
   // gridlines and value labels
   for (const id of valIds) {
     const p = plans.get(id)!
     const side = valSide(p)
     const t = look(p.axis)
     const grid = gridPaint(m, p.axis)
+    const nth = turn(p) ? everyNth(p, Math.abs(valPos(p, p.scale.ticks[1] ?? 0) - valPos(p, p.scale.ticks[0] ?? 0)), horizontal) : 1
     for (let k = 0; k < p.scale.ticks.length; k++) {
       const pos = valPos(p, p.scale.ticks[k])
       if (grid) horizontal ? svg.line(pos, inner.y, pos, inner.y + inner.h, grid) : svg.line(inner.x, pos, inner.x + inner.w, pos, grid)
       if (!shows(p)) continue
-      if (horizontal) words.text(acrossLabel(pos, p.labels[k], t), rowY(side, lineHeight(t.size)), p.labels[k], { ...t, anchor: 'middle' })
+      if (turn(p)) k % nth || turnedLabel(p, p.labels[k], pos, side, horizontal)
+      else if (horizontal) words.text(acrossLabel(pos, p.labels[k], t), rowY(side, lineHeight(t.size)), p.labels[k], { ...t, anchor: 'middle' })
       else {
         const wide = textWidth(p.labels[k], t.size, t.bold)
         const x = acrossX(side.lab) + side.dir * 4
@@ -1176,10 +1329,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   if (xPlan) {
     const t = look(xPlan.axis)
     const grid = gridPaint(m, xPlan.axis)
+    const nth = turn(xPlan) ? everyNth(xPlan, Math.abs(xPos(xPlan.scale.ticks[1] ?? 0) - xPos(xPlan.scale.ticks[0] ?? 0)), true) : 1
     for (let k = 0; k < xPlan.scale.ticks.length; k++) {
       const x = xPos(xPlan.scale.ticks[k])
       if (grid) svg.line(x, inner.y, x, inner.y + inner.h, grid)
-      if (shows(xPlan)) words.text(acrossLabel(x, xPlan.labels[k], t), rowY(catSide, lineHeight(t.size)), xPlan.labels[k], { ...t, anchor: 'middle' })
+      if (shows(xPlan) && turn(xPlan)) k % nth || turnedLabel(xPlan, xPlan.labels[k], x, catSide, true)
+      else if (shows(xPlan)) words.text(acrossLabel(x, xPlan.labels[k], t), rowY(catSide, lineHeight(t.size)), xPlan.labels[k], { ...t, anchor: 'middle' })
     }
   }
   // category labels: flat, wrapped or turned, and every k-th where they overlap even so
@@ -1251,7 +1406,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
         const at = (Math.min(a, b) + Math.max(a, b)) / 2
         if (band >= 2) {
           const start = Math.min(a, b) - band / 2
-          for (const p of [start, start + length])
+          // (on tick marks half a band at either end is past the plot)
+          const [o0, o1] = horizontal ? [inner.y, inner.y + inner.h] : [inner.x, inner.x + inner.w]
+          for (const p of [start, start + length].map((p) => (labelTicks ? Math.min(o1, Math.max(o0, p)) : p)))
             if (horizontal) svg.line(axisX, p, axisX + catSide.dir * (off + thick), p, rule)
             else svg.line(p, axisY, p, axisY - catSide.dir * (off + thick), rule)
         }
@@ -1299,24 +1456,39 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   for (const g of [...groups].sort((a, b) => order(a) - order(b))) {
     const p = plans.get(g.axIds[1]) ?? plans.get(primary)
     if (!p) continue
-    if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks })
+    const ticks = onTicks(g)
+    const catMid = (k: number) => unitMid(bandOf(k), ticks)
+    const band = bandOn(ticks)
+    // (the labels of points on the plot's edges stay in the chart: see `drawLabel`)
+    const bounds = { ...chartSize, whole: ticks }
+    chartSizes.set(svg, bounds)
+    // (half of the first and of the last bar is past the plot there: it is not drawn)
+    const halves = ticks && (g.type === 'bar' || g.upDown)
+    if (halves) svg.raw(`<defs><clipPath id="de-ticks-${groups.indexOf(g)}"><rect x="${Math.round(inner.x)}" y="${Math.round(inner.y)}" width="${Math.round(inner.w)}" height="${Math.round(inner.h)}"/></clipPath></defs><g clip-path="url(#de-ticks-${groups.indexOf(g)})">`)
+    if (g.type === 'bar') drawBars(svg, m, g, p, { valPos, catMid, band, horizontal, flip, size, base: crossOf(p), marks, cut: ticks ? inner : undefined })
     else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq, plot: inner })
     else if (g.type === 'line' || g.type === 'stock') drawStock(svg, m, g, p, { valPos, catMid, band, size, seq, base: crossOf(p) })
+    else if (among.has(g)) {
+      const xPos = (x: number) => unitMid(bandAt(x), ticks)
+      drawScatter(svg, m, g, p, { valPos, xPos, xLog: false, size, shown: (x) => xPos(x) >= inner.x - 0.01 && xPos(x) <= inner.x + inner.w + 0.01 })
+    }
     else if (xValued(g) && xPlans.has(g.axIds[0])) {
       const xp = xPlans.get(g.axIds[0])!
       if (g.type === 'scatter') drawScatter(svg, m, g, p, { valPos, xPos: xPosOf(xp), xLog: !!xp.scale.log, size })
       else drawBubbles(svg, m, g, p, { valPos, xPos: xPosOf(xp), xLog: !!xp.scale.log, size, plot: inner })
     }
+    if (halves) svg.raw('</g>')
   }
+  chartSizes.set(svg, chartSize)
   // error bars and trend lines over every series
   const written: Box[] = []
   for (const [g, d] of derived) {
     const p = plans.get(g.axIds[1]) ?? plans.get(primary)
     if (!p) continue
-    const xp = xValued(g) ? xPlans.get(g.axIds[0]) : undefined
+    const xp = onX(g) ? xPlans.get(g.axIds[0]) : undefined
     // where a value `v` at `x` (the X value, the date, or the category counted from 1) is drawn
     const at = (x: number, v: number): Pt => {
-      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x))
+      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x), onTicks(g))
       return horizontal ? { x: valPos(p, v), y: along } : { x: along, y: valPos(p, v) }
     }
     drawDerived(svg, m, g, d, { at, p, xp, horizontal, marks, plot: inner, position, written })
@@ -1326,6 +1498,12 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   if (table) drawTable(words, m, table, { inner, area, cats, unitMid: (k) => unitMid(bandOf(k)), band })
   svg.raw(`<g>${words.body()}</g>`)
   svg.raw(labels.body())
+}
+
+/** the two edges of the plot that the first and the last category stand at, with their names */
+function flipEnds(horizontal: boolean, reverse: boolean, cats: string[]): [Edge, string | undefined][] {
+  const [first, last]: [Edge, Edge] = horizontal ? ['bottom', 'top'] : ['left', 'right']
+  return reverse ? [[last, cats[0]], [first, cats.at(-1)]] : [[first, cats[0]], [last, cats.at(-1)]]
 }
 
 const CLIP_MARGIN = 6
@@ -1372,8 +1550,8 @@ const labelLayers = new WeakMap<Svg, Svg>()
 export function catLabels(s: ChartSeries | undefined, a: ChartAxis | undefined, date1904: boolean): string[] {
   if (!s) return []
   const f = a?.format
-  if (!f || !s.catValues) return s.cats
-  return s.cats.map((c, k) => (s.catValues![k] !== null && s.catValues![k] !== undefined ? fmt(s.catValues![k]!, f, date1904) : c))
+  const cats = !f || !s.catValues ? s.cats : s.cats.map((c, k) => (s.catValues![k] !== null && s.catValues![k] !== undefined ? fmt(s.catValues![k]!, f, date1904) : c))
+  return a?.text?.cap ? cats.map((c) => cased(c, a.text!.cap)) : cats
 }
 
 /** where the category axis crosses the value axis: as the file says (`crosses`, `crossesAt`), else zero or the bound nearest it */
@@ -1423,7 +1601,13 @@ function baseline(s: Scale): number {
 /** where each bar of a series ends: its middle across the categories and its value */
 type BarMarks = Map<ChartSeries, ({ mid: number; v: number } | undefined)[]>
 
-function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { band: number; horizontal: boolean; flip: boolean; size: number; base: number; marks: BarMarks }) {
+/** the part of a bar from `c0`, `w` wide, that is in the plot from `from`, `size` wide */
+function shared(c0: number, w: number, [from, size]: [number, number]) {
+  const start = Math.max(c0, from)
+  return { c0: start, w: Math.min(c0 + w, from + size) - start }
+}
+
+function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { band: number; horizontal: boolean; flip: boolean; size: number; base: number; marks: BarMarks; cut?: Box }) {
   const { valPos, catMid, band, horizontal } = geo
   const stacked = isStacked(g)
   const n = stacked ? 1 : g.series.length
@@ -1432,6 +1616,8 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   const total = n * w - (n - 1) * w * ov
   // bars grow from where the category axis crosses
   const base = geo.base
+  // the side of it that the names of the categories are on: that of lower values, but where they cross at the highest one
+  const names = (Math.sign(valPos(p, p.scale.min) - valPos(p, p.scale.max)) || (horizontal ? -1 : 1)) * (m.axes.find((a) => a.id === g.axIds[0])?.crosses === 'max' ? -1 : 1)
   const len = highest(g.series.map((s) => s.values.length))
   // one gradient or pattern per series (and per point with its own), shared by its bars
   const paints = g.series.map((s) => fillPaint(svg, s.fill, s.look))
@@ -1471,22 +1657,45 @@ function drawBars(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
       const paint: Paint = { fill, ...(edge ? linePaint(edge) : inverted && !chosen ? { stroke: s.invertLine ?? s.fill ?? undefined } : {}) }
       if (horizontal) svg.rect(Math.min(a, b), c0, Math.abs(b - a), w, paint)
       else svg.rect(c0, Math.min(a, b), w, Math.abs(b - a), paint)
-      const l = labelShown(s, k) ? pointLabel(m, s, k) : undefined
+      // (on tick marks the first and the last bars are cut at the plot's edge: a label stands at what is seen of its bar)
+      const part = geo.cut ? shared(c0, w, horizontal ? [geo.cut.y, geo.cut.h] : [geo.cut.x, geo.cut.w]) : { c0, w }
+      const l = labelShown(s, k) && part.w > 0.5 ? pointLabel(m, s, k) : undefined
       if (l) {
+        const { c0, w } = part
         // a clustered bar's label sits past its end unless the file places it; a stacked one's in its middle
         const pos = l.settings.pos ?? (stacked ? 'ctr' : 'outEnd')
         // along the bar: a and b are its base and end; dir points from the base to the end
-        const dir = Math.sign(b - a) || (horizontal ? 1 : -1)
+        const dir = Math.sign(b - a) || -names
         const pad = 4
         const box = labelSize(l)
         const half = horizontal ? box.w / 2 : box.h / 2
-        const at = pos === 'outEnd' ? b + dir * (pad + half) : pos === 'inEnd' ? b - dir * (pad + half) : pos === 'inBase' ? a + dir * (pad + half) : (a + b) / 2
+        // (inside the end, one longer than its bar begins at the axis: it would cover the names there. Where the names are on
+        // the bar's own side, as those of negative values, it reaches past the axis)
+        const least = dir === names ? -Infinity : dir * valPos(p, base) + pad + half
+        const at = pos === 'outEnd' ? b + dir * (pad + half) : pos === 'inEnd' ? dir * Math.max(dir * b - pad - half, least) : pos === 'inBase' ? a + dir * (pad + half) : (a + b) / 2
         const on = pos === 'outEnd' ? undefined : { ...(inverted ? { fill: turned } : own), plot: true, w: horizontal ? Math.abs(b - a) : w, h: horizontal ? w : Math.abs(b - a) }
         const place = horizontal ? { x: at, y: c0 + w / 2, on } : { x: c0 + w / 2, y: at, on }
         drawLabel(labelLayers.get(svg) ?? svg, m, l, place, chartSizes.get(svg)!)
       }
     })
   }
+}
+
+/**
+ * Whether an area ends at an empty cell, straight down to the axis, as the file says of it (*Gaps*). In a stack an empty
+ * cell adds nothing to those above it, and the area goes on.
+ */
+export const gapsAt = (m: ChartModel, g: ChartGroup) => m.blanks === 'gap' && !isStacked(g)
+
+/** the first and last places of each run of values */
+export function stretches(values: (number | null)[]): [number, number][] {
+  const out: [number, number][] = []
+  values.forEach((v, k) => {
+    if (v === null) return
+    if (k && values[k - 1] !== null) out[out.length - 1][1] = k
+    else out.push([k, k])
+  })
+  return out
 }
 
 function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { base: number; plot: Box }) {
@@ -1509,11 +1718,17 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
   for (const s of g.series) {
     const vals = isStacked(g) ? cumulative(g, s).map((v) => v ?? 0) : s.values.map((v) => v ?? 0)
     const at = ([v, k]: [number, number]) => [catMid(k), valPos(p, v)] as [number, number]
-    const top = joined(vals, geo.seq).map(at)
-    const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq).map(at).reverse()
+    const top = joined(vals, geo.seq)
+    const floor = joined(below && isStacked(g) ? below : vals.map(() => base), geo.seq)
     const fill = fillPaint(svg, s.fill, s.look)
+    const paint: Paint = { fill, ...(s.line ? linePaint(s.line) : {}) }
     if (cut) svg.raw(`<g clip-path="url(#${clip})">`)
-    svg.poly([...top, ...floor], { fill, ...(s.line ? linePaint(s.line) : {}) })
+    for (const [from, to] of gapsAt(m, g) ? stretches(top.map(([, k]) => s.values[k] ?? null)) : [[0, top.length - 1]]) {
+      const outline = [...top.slice(from, to + 1).map(at), ...floor.slice(from, to + 1).map(at).reverse()]
+      // (one value between two empty cells has no width: a line shows it is there)
+      if (from === to && !s.line && fill !== 'none') svg.line(...outline[0], ...outline[1], { stroke: s.fill ?? fill, sw: 1 })
+      else svg.poly(outline, paint)
+    }
     if (cut) svg.raw('</g>')
     below = vals
     // a label at the top of each point's value
@@ -1582,8 +1797,8 @@ function drawStock(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo
   drawLines(svg, m, g, p, geo)
 }
 
-function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: { valPos: Geo['valPos']; xPos: (v: number) => number; xLog: boolean; size: number }) {
-  const { valPos, xPos, xLog } = geo
+function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: { valPos: Geo['valPos']; xPos: (v: number) => number; xLog: boolean; size: number; shown?: (x: number) => boolean }) {
+  const { valPos, xPos, xLog, shown } = geo
   const lines = g.scatterStyle !== 'marker' && g.scatterStyle !== 'none'
   for (const s of g.series) {
     const pts: (Pt & { k: number })[] = []
@@ -1600,12 +1815,11 @@ function drawScatter(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: {
       // a log axis has no place for zero or less
       if (!placeable(p.scale, v) || (xLog && xv <= 0)) return
       const pt = { x: xPos(xv), y: valPos(p, v), k }
-      pts.push(pt)
+      // (one past the categories has no place: the line goes there, and ends with the plot)
+      if (!shown || shown(xv)) pts.push(pt)
       runs[runs.length - 1].push(pt)
     })
-    // the series' own word, over the chart's style
-    const smooth = s.smooth ?? (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')
-    if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, smooth), linePaint(s.line))
+    if (lines && s.line) for (const run of runs) if (run.length > 1) svg.path(linePath(run, isSmooth(g, s)), linePaint(s.line))
     pts.forEach((pt) => {
       if (s.marker && markerShown(pt.k)) marker(svg, pt.x, pt.y, s.marker)
       if (s.labels) pointLabelAt(svg, m, s, pt.k, pt.x, pt.y)
@@ -1741,7 +1955,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     const every = Math.ceil(bars.length / MAX_LABELS)
     bars.forEach((b, k) => {
       if (!b || !(b.minus || b.plus) || k % every) return
-      const x = xp ? (s.xs ? s.xs[k] : k + 1) : geo.position(k)
+      const x = xValued(g) ? (s.xs ? s.xs[k] : k + 1) : geo.position(k)
       const mark = marks.get(s)?.[k]
       const v = mark?.v ?? (stacked ? stacked[k] : s.values[k])
       if (x === null || x === undefined || v === null || v === undefined) return
@@ -1772,7 +1986,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
     if (t.line && drawn.length > 1) svg.path(linePath(drawn, false), linePaint(t.line))
     if (!fit || !drawn.length || !(t.equation || t.rSquared)) continue
     const num = (v: number) => (t.format ? fmt(v, t.format, m.date1904) : String(Number(v.toPrecision(5))))
-    const lines = [...(t.equation ? [fit.equation(num)] : []), ...(t.rSquared ? [`R² = ${t.format ? num(fit.r2) : Number(fit.r2.toFixed(4))}`] : [])]
+    const lines = [...(t.equation ? [fit.equation(num)] : []), ...(t.rSquared ? [`R² = ${t.format ? num(fit.r2) : Number(fit.r2.toFixed(4))}`] : [])].map((line) => cased(line, t.text?.cap))
     const look = textOf(m, t.text)
     const end = drawn[drawn.length - 1]
     // by the line's end, kept inside the plot
@@ -1825,7 +2039,7 @@ function tableLayout(m: ChartModel, groups: ChartGroup[], columns: number, area:
   const row = lineHeight(look.size) + 4
   const height = (rows.length + 1) * row
   if ((rows.length + 1) * columns > MAX_TABLE_CELLS || height > area.h * 0.7) return undefined
-  const names = Math.min(area.w * 0.3, highest(rows.map((s) => textWidth(s.name.slice(0, 200), look.size, look.bold))) + (m.table!.keys ? look.size + 6 : 0) + 8)
+  const names = Math.min(area.w * 0.3, highest(rows.map((s) => textWidth(cased(s.name.slice(0, 200), m.table!.text?.cap), look.size, look.bold))) + (m.table!.keys ? look.size + 6 : 0) + 8)
   return { rows, row, height, names }
 }
 
@@ -1836,7 +2050,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
   const top = inner.y + inner.h
   const left = inner.x - t.names
   const right = inner.x + inner.w
-  const cell = (text: string, x: number, y: number, width: number) => svg.text(x, y, ellipsis(text, Math.max(4, width - 4), look.size, look.bold), { ...look, anchor: 'middle' })
+  const cell = (text: string, x: number, y: number, width: number) => svg.text(x, y, ellipsis(cased(text, spec.text?.cap), Math.max(4, width - 4), look.size, look.bold), { ...look, anchor: 'middle' })
   cats.forEach((c, k) => cell(c, unitMid(k), top + t.row / 2, band))
   t.rows.forEach((s, i) => {
     const y = top + (i + 1.5) * t.row
@@ -1847,7 +2061,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
       else svg.rect(x, y - sw / 2, sw, sw, { fill: fillPaint(svg, s.fill, s.look) })
       x += look.size + 6
     }
-    svg.text(x, y, ellipsis(s.name, Math.max(4, inner.x - x - 2), look.size, look.bold), look)
+    svg.text(x, y, ellipsis(cased(s.name, spec.text?.cap), Math.max(4, inner.x - x - 2), look.size, look.bold), look)
     cats.forEach((_, k) => {
       const v = s.values[k]
       if (v !== null && v !== undefined) cell(fmt(v, s.format, m.date1904), unitMid(k), y, band)
@@ -1871,7 +2085,7 @@ function drawTable(svg: Svg, m: ChartModel, t: TableLayout, geo: { inner: Box; a
 function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: number) {
   const a = m.axes.find((x) => x.id === g.axIds[1])
   const catAxis = m.axes.find((x) => x.id === g.axIds[0])
-  const cats = g.series[0]?.cats ?? []
+  const cats = (g.series[0]?.cats ?? []).map((c) => cased(c, catAxis?.text?.cap))
   const n = Math.max(3, highest(g.series.map((s) => s.values.length)))
   const catT = textOf(m, catAxis?.text)
   const valT = textOf(m, a?.text)
@@ -1881,7 +2095,7 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
   const cx = box.x + box.w / 2
   const cy = box.y + box.h / 2
   const all = g.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const scale = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { min: a?.min, max: a?.max, major: a?.major, ticks: Math.max(2, Math.round(R / 30)) })
+  const scale = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { ...fixedOf(a), ticks: (R + valT.size * 1.5) / (valT.size * 1.32), room: 'none' })
   const f = a?.format ?? g.series.find((s) => s.format)?.format
   const ang = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / n
   const at = (k: number, v: number): [number, number] => {
@@ -1936,11 +2150,13 @@ export interface Band {
   look?: FillLook
 }
 
+/** the value axis of a surface, whose steps are its bands: six at most, five in one seen from above, whatever its size */
+export const surfaceScale = (g: ChartGroup, m: ChartModel, a: ChartAxis | undefined) => niceScale(...extent(g, m.blanks), { ...fixedOf(a), ticks: g.three ? 6 : 5, room: 'none' })
+
 /** a surface's value bands: one per step of its value axis, in the style's colors unless the file gives a band its own */
 export function surfaceBands(g: ChartGroup, m: ChartModel): Band[] {
   const a = m.axes.find((x) => x.kind === 'val' && g.axIds.includes(x.id))
-  const all = g.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
-  const s = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { min: a?.min, max: a?.max, major: a?.major, ticks: 6 })
+  const s = surfaceScale(g, m, a)
   const f = a?.format ?? g.series.find((x) => x.format)?.format
   const out: Band[] = []
   for (let k = 0; k + 1 < s.ticks.length && out.length < SURFACE_BANDS; k++) {
@@ -1971,8 +2187,8 @@ function drawSurface(svg: Svg, m: ChartModel, g: ChartGroup, area: Box, fixed: B
   const serT = textOf(m, serAxis?.text)
   const showCats = !(catAxis?.deleted ?? false) && (catAxis?.labels ?? true)
   const showSer = !(serAxis?.deleted ?? false) && (serAxis?.labels ?? true)
-  const names = g.series.map((s) => s.name)
-  const cats = g.series[0]?.cats ?? []
+  const names = g.series.map((s) => cased(s.name, serAxis?.text?.cap))
+  const cats = (g.series[0]?.cats ?? []).map((c) => cased(c, catAxis?.text?.cap))
   const left = showSer ? Math.max(0, highest(names.map((x) => textWidth(x, serT.size, serT.bold)))) + 8 : 0
   const bottom = showCats ? lineHeight(catT.size) + 6 : 0
   if (measure) return { left, right: 0, top: 0, bottom }
