@@ -813,6 +813,8 @@ const ETA = /^(?:_xlfn\.|_xlws\.)*_xleta\.(?:_xlfn\.|_xlws\.)*/i
 const MARKED = /(?<![\p{L}\p{N}_.\\])(?:(?:_xl(?:fn|ws)\.)*_xleta\.(?:_xl(?:fn|ws)\.)*([A-Za-z][A-Za-z\d.]*)|([\p{L}_\\][\p{L}\p{M}\p{N}_.\\?]*)\[\s*\])/giu
 /** a sheet that may need quotes and has none (see `quotePrefix`) */
 const BARE_SHEET = /(?<![\p{L}\p{N}_.$'\u00a1-\uffff])(?:R\d*(?:C\d*)?|C\d*|TRUE|FALSE|[\p{L}\p{N}_.]+:[\p{L}\p{N}_.]+)!/iu
+/** the line ends between the parts of a formula as line feeds: Excel opens no file with a return there (those of a text or of a column's name are its own) */
+const withLineFeeds = (text: string): string => (text.includes('\r') ? text.replace(/"[^"]*"|\[(?:'[\s\S]|[^\]'])*\]|\r\n?/g, (x) => (x[0] === '\r' ? '\n' : x)) : text)
 
 /**
  * What programs write in more than one way, in the one way a sheet holds it. A table named alone and a function named
@@ -871,7 +873,7 @@ function plainForms(text: string, names: { has(name: string): boolean } | undefi
  * `stripFunctionPrefixes` of it.
  */
 export function withFunctionPrefixes(text: string, table?: string, names?: { has(name: string): boolean }): string {
-  text = plainForms(withParameterPrefixes(withoutAt(withThisRow(text, table))), names)
+  text = plainForms(withParameterPrefixes(withoutAt(withThisRow(withLineFeeds(text), table))), names)
   if (!callsNew(text)) return text
   return rewrite(text, (t) => {
     if (t.t !== 'func') return undefined

@@ -3,10 +3,10 @@
  * (a calculated column). Here: what an edit about to be made asks of the tables (`tableGrowth`, decided once, where the
  * user typed) and what the growth says in a table's part. `XlsxEditor` applies it, the same in every copy of a room.
  */
-import { el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
+import { el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, type RNode, xText } from '../raw'
 import { ANY_NAME, parseFormula, parseStructured, type Ast, type TableInfo } from './formula'
 import type { Range, SheetOp } from './types'
-import { colName, decodeColumn, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
+import { colName, decodeColumn, decodeX, encodeColumn, MAX_COL, MAX_ROWS, parseRef } from './workbook'
 
 /** a cell an edit is about to write. `filled`: it gets a value or a formula. `formula`: the one typed (without `=`) */
 export interface Written {
@@ -169,7 +169,7 @@ export function obstacles(t: TableInfo, others: Range[], tables: TableInfo[]): R
 export function calculatedColumns(xml: string): (string | undefined)[] {
   return kidsOf(kidOf(rootEl(parseRaw(xml)), 'tableColumns'), 'tableColumn').map((c) => {
     const f = kidOf(c, 'calculatedColumnFormula')
-    return f ? textContent(f) : undefined
+    return f ? decodeX(textContent(f)) : undefined
   })
 }
 
@@ -206,7 +206,7 @@ export function reshapeTable(xml: string, to: Range, totals: number, added: stri
     col.c = col.c.filter((c) => !(isNode(c) && local(c.q) === 'calculatedColumnFormula'))
     if (f === null) continue
     // (the schema has it before the totals row formula and what else a column holds)
-    const node = el(P + 'calculatedColumnFormula', {}, [escText(f)])
+    const node = el(P + 'calculatedColumnFormula', {}, [escText(xText(f))])
     col.c.unshift(node)
     col.self = false
   }
@@ -259,7 +259,7 @@ export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell
   let changed = false
   kidsOf(kidOf(table, 'tableColumns'), 'tableColumn').forEach((col, i) => {
     const own = kidOf(col, 'totalsRowFormula')
-    const was = { label: getAttr(col, 'totalsRowLabel'), fn: getAttr(col, 'totalsRowFunction'), f: own && textContent(own), array: own && getAttr(own, 'array') }
+    const was = { label: getAttr(col, 'totalsRowLabel'), fn: getAttr(col, 'totalsRowFunction'), f: own && decodeX(textContent(own)), array: own && getAttr(own, 'array') }
     if (was.label === undefined && was.fn === undefined && !own) return
     const now = cell(r, c0 + i)
     if (!now) return
@@ -276,7 +276,7 @@ export function fitTotals(xml: string, cell: (r: number, c: number) => TotalCell
     setAttr(col, 'totalsRowLabel', label)
     setAttr(col, 'totalsRowFunction', fn)
     const at = own ? col.c.indexOf(own) : col.c.findIndex((k) => isNode(k) && local(k.q) !== 'calculatedColumnFormula')
-    const made = formula === undefined ? [] : [el(prefixOf(table.q) + 'totalsRowFormula', { array }, [escText(formula)])]
+    const made = formula === undefined ? [] : [el(prefixOf(table.q) + 'totalsRowFormula', { array }, [escText(xText(formula))])]
     col.c.splice(at < 0 ? col.c.length : at, own ? 1 : 0, ...made)
     col.self = !col.c.length
   })

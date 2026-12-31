@@ -8,6 +8,7 @@
  */
 import { relOfType, relsOfType, type OpcPackage, type Rels } from '../opc'
 import { clone, el, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, removeKids, rootEl, serialize, setAttr, textContent, type RNode } from '../raw'
+import { lineEnds } from '../xml'
 import { plainXml } from '../xmlform'
 import { formOf, kindOf, type Form, type Kind } from './bound-values'
 import { textContentXml } from './run-text'
@@ -51,7 +52,7 @@ const STEP = /^(?:([^:@[\]()*]+):)?([^:@[\]()]+)(?:\[(\d{1,6})\])?$/
 /** the text of an element that holds nothing but text */
 function textOf(n: RNode): string | undefined {
   if (n.c.some(isNode)) return undefined
-  return n.c.map((c) => (typeof c === 'string' && c.startsWith('<![CDATA[') ? c.slice(9, -3) : textContent(c))).join('')
+  return n.c.map((c) => (typeof c === 'string' && c.startsWith('<![CDATA[') ? lineEnds(c.slice(9, -3)) : textContent(c))).join('')
 }
 
 /** the children of the elements passed through, by namespace and name: many controls name places side by side */

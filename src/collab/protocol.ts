@@ -399,8 +399,11 @@
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
  *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
+ *   a copy of before computes other values
+ * - 150: the text of a part has a line feed for each CR LF, and a formula of a workbook the returns written `_x000D_` in
+ *   it: a copy of before holds other texts, and gives such formulas other values
  */
-export const OPS_REV = 149
+export const OPS_REV = 150
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
