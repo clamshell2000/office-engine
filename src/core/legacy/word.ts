@@ -97,6 +97,28 @@ export function tblHeadXml(pos: TablePos | undefined, bidi: boolean): string {
   return bidi ? x + '<w:bidiVisual/>' : x
 }
 
+/**
+ * Whether a table row is a tracked change: the mark at its end says so. Word marks that end alone where a whole row was
+ * put in or taken out. Where some of its cells are marked and others are not, the row is not one: rejecting it would take
+ * text away that was never tracked.
+ */
+export class RowMarks {
+  private cells = 0
+  private marked = { ins: 0, del: 0 }
+
+  /** the mark at the end of the next cell */
+  cell(end: { ins?: boolean; del?: boolean }) {
+    this.cells++
+    if (end.ins) this.marked.ins++
+    if (end.del) this.marked.del++
+  }
+
+  /** whether a row whose own end has the mark is a tracked one */
+  whole(kind: 'ins' | 'del'): boolean {
+    return !this.marked[kind] || this.marked[kind] === this.cells
+  }
+}
+
 /** `w:textDirection` of a table cell, by the binary formats' TextFlow number (RTF names its directions) */
 export const CELL_FLOW: Record<number, string | undefined> = { 1: 'tbRl', 3: 'btLr', 4: 'lrTbV', 5: 'tbRlV' }
 

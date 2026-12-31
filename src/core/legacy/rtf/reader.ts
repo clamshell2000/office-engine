@@ -14,7 +14,7 @@ import { directed, Story, type DocSetup, type Field, type Item, type Sect, type 
 import { Media, type Image, type Pict } from './pictures'
 import { pPrDiff, rPrDiff, type Border, type Chp, type Font, type Pap, type Pn, type Side, type Tables } from './props'
 import { RtfStyles, type StyleDef } from './styles'
-import { noteProps, SECTION_FLOW, type CommentOut } from '../word'
+import { noteProps, RowMarks, SECTION_FLOW, type CommentOut } from '../word'
 import { newCell, newRow, TableLevel, tableXml, type CellDef, type RowDef } from './tables'
 import { D_COLOR, D_FONT, D_PICT, D_SHEET, D_STORY, D_STYLE, D_TEXT, D_UPR, RunBuf, runXml, TextAcc } from './text'
 import { WORDS } from './words'
@@ -825,7 +825,7 @@ export class RtfReader {
     if (story.items.length || !last?.startsWith('<w:p>')) this.endPara(story, st.pp, st.ch, depth)
     const lvl = story.tbl[depth - 1]
     lvl.cells.push(lvl.cur.join(''))
-    lvl.marked = { ins: lvl.marked.ins && !!st.ch.ins, del: lvl.marked.del && !!st.ch.del }
+    lvl.marked.cell(st.ch)
     lvl.cur = []
     lvl.loose = undefined
   }
@@ -850,11 +850,10 @@ export class RtfReader {
     }
     lvl.loose = undefined
     lvl.def = def
-    // (rejecting a row's mark takes all of it away: the row is a tracked one only where each of its cells says so too)
-    const marks = this.revMarks({ ...st.ch, ins: st.ch.ins && lvl.marked.ins, del: st.ch.del && lvl.marked.del })
+    const marks = this.revMarks({ ...st.ch, ins: st.ch.ins && lvl.marked.whole('ins'), del: st.ch.del && lvl.marked.whole('del') })
     if (lvl.cells.length) lvl.rows.push({ def, cells: lvl.cells, marks })
     lvl.cells = []
-    lvl.marked = { ins: true, del: true }
+    lvl.marked = new RowMarks()
   }
 
   /** the end of a story: its last paragraph and tables; the XML of its blocks */

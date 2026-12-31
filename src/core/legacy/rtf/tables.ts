@@ -1,5 +1,5 @@
 /** RTF table rows (`\trowd … \cellx … \row`) → w:tbl: a column grid from every row's cell boundaries, merges, borders, shading. */
-import { tblHeadXml, type TablePos } from '../word'
+import { RowMarks, tblHeadXml, type TablePos } from '../word'
 import { borderXml, shadeFill, shdXml, type Border, type Shade, type Side, type Tables } from './props'
 
 export interface Pad {
@@ -62,8 +62,8 @@ export class TableLevel {
   cells: string[] = []
   /** blocks of the current cell */
   cur: string[] = []
-  /** whether every finished cell of the current row is put in, and whether each is taken out, by tracked changes */
-  marked = { ins: true, del: true }
+  /** the tracked changes the finished cells of the current row are */
+  marked = new RowMarks()
   /** where in `cur` the paragraphs without \intbl begin that nothing of the row has followed yet */
   loose?: number
   /** the last row definition seen (rows without one of their own repeat it) */
