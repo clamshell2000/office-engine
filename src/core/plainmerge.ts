@@ -1247,9 +1247,9 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
     const where = slot >= 0 ? slot : br >= 0 ? br : out.length
     merged.push(...out.slice(0, where), ...lead, ...out.slice(where))
   }
-  // (white space of the source that shows nothing, as after another space, or beside a comment there)
+  // (white space of the source that shows nothing, as after another space or a line break, or beside a comment there)
   const gap = (l: Kept) => !pre && !l.t && l.raw === undefined && l.s >= 0 && /^[ \t\r\n\f]+$/.test(w.file.src.slice(l.s, l.e))
-  /** typed after a space that such white space follows: it goes after that too, which would show behind it */
+  /** typed after a space or a line break that such white space follows: it goes after that too, which would show behind it */
   let waiting: Kept[] = []
   let spaced = false
   for (const l of merged.length ? merged.splice(0) : out) {
@@ -1259,7 +1259,7 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       waiting = []
     }
     merged.push(l)
-    if (l.t) spaced = l.t === ' '
+    if (l.t) spaced = l.t === ' ' || l.t === '\n'
     const typed = before.get(l)
     if (!typed) continue
     const next = out.indexOf(l) + 1
