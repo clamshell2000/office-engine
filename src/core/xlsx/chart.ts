@@ -1480,8 +1480,8 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     title.color ??= textColor
   }
   // An automatic axis is one of dates where the categories of its first series are dates, be they another's that it
-  // shares. (A table of values under the
-  // plot has a column for each category, not for each day; a label on every n-th category says nothing of days.)
+  // shares. (A table of values under the plot has a column for each category, not for each day; a label on every n-th
+  // category says nothing of days.)
   if (!kid(plot, 'dTable'))
     for (const a of axes.filter((a) => a.auto)) {
       const on = groups.filter((g) => g.axIds[0] === a.id && TIMED.has(g.type)).flatMap((g) => g.series)

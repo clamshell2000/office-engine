@@ -421,6 +421,13 @@ describe('an automatic axis of categories (#1611)', () => {
     expect(await part([46753, 47118])).toBe(12)
   })
 
+  test('beside horizontal bars the dates between the points have room for their names', async () => {
+    const svg = await draw(chart(bar(S(ranged(STOCK, 'mmm yy')), { dir: 'bar' }) + axis('catAx', 1, 2, 'l', AUTO) + axis('valAx', 2, 1, 'b')))
+    const names = texts(svg).map((t) => t.text).filter((t) => /[A-Z]/.test(t))
+    expect(names.length).toBeGreaterThan(6)
+    expect(names.filter((t) => !/^[A-Z][a-z]{2} 2[67]$/.test(t))).toEqual([])
+  })
+
   test('other categories, and an axis of text, are one step apart', async () => {
     const same = async (cats: string, extra = AUTO) => {
       const [auto, text] = await pair(line, cats, extra)
