@@ -306,6 +306,32 @@ describe('line breaking', () => {
     expect(text).toEqual(['xx abcd ', 'well-', 'known'])
   })
 
+  test('a line does not end after a slash; it ends after any hyphen or dash, but not between one and the sign that closes what it is in', async () => {
+    // (11 characters a line, 9 after "xx ")
+    const lines = async (runs: Paragraph['runs']) => (await broken(p0(runs), 184)).text
+    const cut = (text: string) => lines([run(`xx ${text}`)])
+    for (const whole of ['north/south', 'north\\south', 'north|south', 'north\u2011south', 'north_south', 'north.south', '12/31/2026']) expect(await cut(whole)).toEqual(['xx ', whole])
+    // whatever stands before it: a letter of any script, with a mark or without, a digit, a sign, a space
+    for (const dash of ['-', '\u05be', '\u2010', '\u2012', '\u2013', '\u2014', '\u058a']) {
+      for (const first of ['north', 'caf\u00e9', 'cafe\u0301', '\u03b1\u03b2\u03b3', '\u043c\u0438\u0440', '2026', '(ab)', '"ab"', 'ab%', 'ab ']) expect([dash, await cut(`${first}${dash}southern`)]).toEqual([dash, [`xx ${first}${dash}`, 'southern']])
+    }
+    expect(await cut('ab--southern')).toEqual(['xx ab--', 'southern'])
+    // what goes on after it is not torn from it where it closes something, or is a no-break space
+    for (const next of [')', ']', '}', '\u201d', '\u2019', '.', ',', ':', ';', '!', '?', '%', '\u2030', '\u00b0', '\u2032', '\u2033', '\u00a2', '\u2103', '\u00a0']) expect(await cut(`north-${next}sout`)).toEqual(['xx ', `north-${next}sout`])
+    for (const next of ['(', '\u201c', '\u2018', '"', '/', '$', '7']) expect(await cut(`north-${next}sout`)).toEqual(['xx north-', `${next}sout`])
+    // (the sign after it in a run of another look)
+    const bold = (text: string) => ({ ...run(text), s: { font: '"Test Em"', sz: 12, b: true } })
+    expect(await lines([run('xx north-'), bold(')sout')])).toEqual(['xx ', 'north-)sout'])
+    expect(await lines([run('xx north'), bold('-'), run('south')])).toEqual(['xx north-', 'south'])
+  })
+
+  test('a line can end at a zero-width space', async () => {
+    expect((await broken(p0([run('xx abc\u200bdefghij')]), 184)).text).toEqual(['xx abc\u200b', 'defghij'])
+    expect((await broken(p0([run('xx abc\u200bdefghi')]), 184)).text).toEqual(['xx abc\u200bdefghi'])
+    // (none before the first letter of a line)
+    expect((await broken(p0([run('\u200babcdefghijklmn')]), 184)).text).toEqual(['\u200babcdefghijk', 'lmn'])
+  })
+
   describe('soft hyphens (#871)', () => {
     /** the lines, a hyphen a line ends with as `-` */
     const cut = async (runs: Paragraph['runs'], width: number, ps: Paragraph['ps'] = {}) => {

@@ -331,6 +331,10 @@ const isCjk = (cp: number) => (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 &&
 /** characters a CJK line does not start with (kinsoku), and does not end with */
 const NO_START = new Set([...'、。，．・：；？！ー’”）〕］｝〉》」』】々ぁぃぅぇぉっゃゅょァィゥェォッャュョ…‥,.:;?!)]}%'])
 const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
+/** the hyphens and dashes a line can end after, whatever stands before them (Word): not the slash, nor the no-break hyphen */
+const DASHES = new Set('-\u05be\u2010\u2012\u2013\u2014\u058a')
+/** what stays beside the hyphen or dash before it (Word) */
+const WITH_DASH = new Set(')]}”’.,:;!?%‰°′″¢℃\u00a0')
 
 /** a RunStyle's look as drawn: the size, the font, the colors (px) */
 export function runLook(env: Env, s: RunStyle) {
@@ -1386,7 +1390,11 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       const cp = t.codePointAt(i)!
       const w = s.adv[i]
       // (after the spaces a full line ends with, a direction mark is no text that needs a line)
-      if (!w && isHidden(cp)) continue
+      if (!w && isHidden(cp)) {
+        // (a zero-width space is where a line can end)
+        if (c === '\u200b' && any) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        continue
+      }
       if (isSpace(c)) {
         x += w
         any = true
@@ -1414,7 +1422,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: inked + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
       }
       // after hyphens and dashes, and after ideographs, a line can end
-      if ((c === '-' || c === '\u2010' || c === '\u2013' || c === '\u2014' || c === '/') && /\w/.test(prevChar(segs, k, i))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+      if (DASHES.has(c) && !WITH_DASH.has(t[i + 1] ?? nextChar(segs, k + 1))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
       else if (isCjk(cp) && !NO_END.has(c)) {
         const nx = t[i + 1] ?? nextChar(segs, k + 1)
         if (!NO_START.has(nx)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
