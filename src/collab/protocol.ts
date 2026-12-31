@@ -460,8 +460,13 @@
  *   fills, which a formula may read, are brought up to date when the workbook is opened and by each operation that
  *   changes or moves the table, no more as it is saved: one with none of those columns left takes in what is typed
  *   beside it. The name goes to another sheet with a table cut to it, where a copy of before leaves it
+ * - 162: some PlantUML and Mermaid texts are drawn as other pictures: messages without `participant` lines, `create` and
+ *   `destroy`, static and abstract members, the side of a box of a work breakdown (each copy reads the upload itself, and
+ *   the picture is part of the document that copies compare). Some texts that were not drawn are now, and one that was
+ *   is not. A text not drawn is another number of paragraphs than a picture, so older operations do not apply to the
+ *   document of a file with such diagrams: see `DRAWN_REV`
  */
-export const OPS_REV = 161
+export const OPS_REV = 162
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -484,7 +489,7 @@ export const MARKDOWN_HTML_REV = 138
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 138
+export const DRAWN_REV = 162
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77

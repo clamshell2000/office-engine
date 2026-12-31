@@ -3,9 +3,9 @@
  * https://mermaid.js.org/intro/syntax-reference.html
  */
 import type { GanttTask, TreeNode } from './charts'
-import { GraphBuilder, type Dir, type GEdge, type GNode, type Graph, type Head, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
+import { GraphBuilder, memberSection, type Dir, type GEdge, type GNode, type Graph, type Head, type Member, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
-import { SequenceBuilder, type MsgHead, type PKind } from './sequence'
+import { SequenceBuilder, type MsgHead, type PKind, type SeqEvent } from './sequence'
 import { color, DiagramError, labelText, replaceBetween, unMarkdown } from './svg'
 import { Undrawn } from './undrawn'
 import { dict } from '../dict'
@@ -566,6 +566,8 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
   const BLOCK = word('loop|alt|opt|par|par_over|critical|break|rect')
   const ELSE = word('else|and|option')
   const keyed = keyword(['participant', 'actor', 'create', 'destroy', 'autonumber', 'title', 'activate', 'deactivate', 'note', 'box', 'loop', 'alt', 'opt', 'par_over', 'par', 'critical', 'break', 'rect', 'else', 'and', 'option', 'end', 'links', 'link', 'properties', 'details'])
+  /** `destroy X`, told before the message that ends X: held back until that message is drawn */
+  const ending = new Map<string, { line: number; l: string }>()
   for (const { l: written, line } of statements(body, nums, left)) {
     let m: RegExpExecArray | null
     const l = arrowRe.test(written) ? written : keyed(written)
@@ -573,14 +575,20 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
     if (l.startsWith('#')) continue
     // links of an actor's menu and the like: nothing a picture shows
     if (/^(?:links?|properties|details)\s+[^:>]+:/.test(l)) continue
-    if ((m = /^(?:create\s+)?(participant|actor)\s+(.+?)(?:@\{(.*)\})?(?:\s+as\s+(.+))?$/.exec(l))) {
-      const id = m[2].trim()
-      const typ = m[3] ? /"type"\s*:\s*"(\w+)"/.exec(m[3])?.[1] : undefined
-      b.participant(id, { kind: P_KIND[typ ?? m[1]] ?? 'participant', label: m[4] ? mText(m[4]) : id })
+    if ((m = /^(create\s+)?(participant|actor)\s+(.+?)(?:@\{(.*)\})?(?:\s+as\s+(.+))?$/.exec(l))) {
+      const id = m[3].trim()
+      const typ = m[4] ? /"type"\s*:\s*"(\w+)"/.exec(m[4])?.[1] : undefined
+      // (mermaid refuses to create what is there: it stays as it is, and the line is named)
+      if (m[1] && b.has(id)) {
+        left.add(line, written)
+        continue
+      }
+      b.participant(id, { kind: P_KIND[typ ?? m[2]] ?? 'participant', label: m[5] ? mText(m[5]) : id })
+      if (m[1]) b.create(id, () => left.add(line, written))
       continue
     }
     if ((m = /^destroy\s+(.+)$/.exec(l))) {
-      b.push({ t: 'destroy', who: m[1].trim() })
+      ending.set(m[1].trim(), { line, l: written })
       continue
     }
     if ((m = /^autonumber(?:\s+(off)|(?:\s+(\d+(?:\.\d+)?))?(?:\s+(\d+(?:\.\d+)?))?)$/.exec(l))) {
@@ -637,7 +645,7 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
       const colon = rest.indexOf(':')
       const to = (colon < 0 ? rest : rest.slice(0, colon)).trim()
       if (to && to[0] !== '>') {
-        b.push({
+        const e: SeqEvent = {
           t: 'msg',
           from: m[1].trim(),
           to,
@@ -647,12 +655,24 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
           both: arrow[3],
           activate: sign === '+',
           deactivate: sign === '-',
-        })
+        }
+        b.push(e)
+        // The next message is the one that creates or destroys: mermaid refuses a text where it is another's. (Between
+        // `destroy X` and its message there may be one that creates.)
+        b.settle()
+        for (const [who, at] of ending) {
+          if (who === e.from || who === to) b.push({ t: 'destroy', who })
+          else if (e.creates) continue
+          else left.add(at.line, at.l)
+          ending.delete(who)
+        }
         continue
       }
     }
     left.add(line, written)
   }
+  b.settle()
+  for (const x of ending.values()) left.add(x.line, x.l)
   for (const x of blocks) left.unclosed(x.line, x.l)
   return b.s
 }
@@ -662,8 +682,8 @@ function sequence(body: string[], nums: number[], left: Undrawn, title?: string)
 interface ClassInfo {
   label?: string
   stereo?: string
-  attrs: string[]
-  methods: string[]
+  attrs: Member[]
+  methods: Member[]
 }
 
 /** `List~int~` → `List<int>`, `Map~String, List~int~~` → `Map<String, List<int>>`; a `~` with no pair stays */
@@ -717,8 +737,15 @@ function classDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     if (!t) return
     const st = /^<<(.+)>>$/.exec(t)
     if (st) c.stereo = st[1]
-    else if (t.includes('(')) c.methods.push(t.replace(/[$*]$/, ''))
-    else c.attrs.push(t.replace(/[$*]$/, ''))
+    else {
+      // `$` says static, `*` abstract: at the end of the line, of a method also right after its brackets (others are
+      // of a type or a name)
+      const method = t.includes('(')
+      const after = method ? t.lastIndexOf(')') + 1 : 0
+      const at = after && /[$*]/.test(t[after] ?? '') ? after : /[$*]$/.test(t) ? t.length - 1 : -1
+      const text = at < 0 ? t : (t.slice(0, at) + t.slice(at + 1)).trim()
+      ;(method ? c.methods : c.attrs).push({ text, italic: t[at] === '*', underline: t[at] === '$' })
+    }
   }
   let inBody: ClassInfo | null = null
   let notes = 0
@@ -803,7 +830,7 @@ function classDiagram(body: string[], nums: number[], left: Undrawn, title?: str
     if (c.stereo) header.push([`«${c.stereo}»`])
     header.push([c.label ?? n.id])
     const sections: Section[] = [{ rows: header, bold: true, center: true }]
-    if (c.attrs.length || c.methods.length) sections.push({ rows: c.attrs.map((a) => [a]) }, { rows: c.methods.map((a) => [a]) })
+    if (c.attrs.length || c.methods.length) sections.push(memberSection(c.attrs), memberSection(c.methods))
     n.sections = sections
   }
   b.g.title = title
