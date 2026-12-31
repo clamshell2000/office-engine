@@ -727,13 +727,13 @@ export function drawPie3D(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, char
       const center = mean([...lo, ...hi])
       solids.push({ faces, center, ring: { lo: rimLo, hi: rimHi, closed: false }, fill: fill ?? 'none', ...(face ? { face } : {}), ref: TOP, line, key: [-view.depth(point((b0 + b1) / 2, R * 0.7, t / 2, o))] })
     }
-    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, outside || s.labels?.pos === 'outEnd' ? '; ' : '\n') : undefined
+    const label = labelShown(s, k) ? pointLabel(m, s, k, { share: v / total }, '\n') : undefined
     if (label) {
       const out = outside || label.settings.pos === 'outEnd'
       const p = view.at(point(mid, out ? R * 1.18 : R * 0.65, t, o))
       const anchor = out ? (Math.sin(mid) >= 0 ? 'start' : 'end') : 'middle'
       const on = out ? undefined : { fill, look, w: 1.3 * R * Math.sin(Math.min(sweep, Math.PI) / 2), h: R * Math.sin(f) }
-      labels.push({ label, place: { x: p.x, y: p.y, anchor, on } })
+      labels.push({ label, place: { x: p.x, y: p.y, anchor, on, ...(out ? { edge: -Math.cos(mid) } : {}) } })
     }
     a += sweep
   })

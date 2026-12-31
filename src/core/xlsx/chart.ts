@@ -90,6 +90,10 @@ export interface DataLabels {
   format?: string
   sep?: string
   text?: TextLook
+  /** its shape (`c:spPr`): the fill and outline of a box round the text; null: none */
+  shape?: { fill: Fill; line: LineLook | null }
+  /** its text is turned, degrees clockwise */
+  rot?: number
   /** points with labels of their own (`c:dLbl`), by index; null: that point shows none */
   points?: Record<number, DataLabels | null>
 }
@@ -664,6 +668,9 @@ async function labelsOf(el: XEl | undefined, ctx: ColorCtx, src: Sources, date19
 function labelOf(el: XEl, ctx: ColorCtx, under: DataLabels | undefined): DataLabels {
   const flag = (n: string, def: boolean) => (kid(el, n) ? on(kid(el, n)) : def)
   const text = textLookOf(el, ctx) ?? under?.text
+  const spPr = kid(el, 'spPr')
+  const shape = spPr ? { fill: fullFill(spPr, ctx, null), line: ownLine(spPr, ctx, 0.75) ?? null } : under?.shape
+  const rot = turnOf(kid(kid(el, 'txPr') ?? kid(kid(el, 'tx'), 'rich'), 'bodyPr')) ?? under?.rot
   const numFmt = kid(el, 'numFmt')
   // (a format linked to the source is the values' own)
   const format = numFmt ? (numFmt.a.sourceLinked === '1' || numFmt.a.sourceLinked === 'true' ? undefined : numFmt.a.formatCode) : under?.format
@@ -686,7 +693,18 @@ function labelOf(el: XEl, ctx: ColorCtx, under: DataLabels | undefined): DataLab
     ...(format ? { format } : {}),
     ...(sep ? { sep } : {}),
     ...(text ? { text } : {}),
+    ...(shape ? { shape } : {}),
+    ...(rot ? { rot } : {}),
   }
+}
+
+/** how far the text of a body is turned, degrees clockwise; undefined where the file leaves it to Excel */
+function turnOf(body: XEl | undefined): number | undefined {
+  // -60000000 is the file's word for that
+  const raw = num(body?.a.rot)
+  const own = raw !== undefined && Number.isFinite(raw) && raw !== -60000000 ? raw / 60000 : undefined
+  const lines = body?.a.vert === 'vert' ? 90 : body?.a.vert === 'vert270' ? -90 : undefined
+  return own === undefined && lines === undefined ? undefined : ((own ?? 0) + (lines ?? 0)) % 360
 }
 
 /**
