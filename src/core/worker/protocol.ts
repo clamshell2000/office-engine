@@ -378,8 +378,9 @@ export interface Methods {
   'pptx.titles'(): string[]
   /** `cell`: [row, column] of a table cell (`sid` is then the table's graphic frame) */
   /** `step`: the edit is an undo step of its own (the text was just entered), not one with the edit before it of the same text */
-  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize, was?: PParaSpec[], back?: boolean): SlideModel
-  'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel
+  /** (here and of `pptx.shapes`, undefined: in a room, the shape or its slide is gone by now, and nothing was changed) */
+  'pptx.setText'(index: number, sid: number, paras: PParaSpec[], cell?: [number, number], step?: boolean, size?: TextSize, was?: PParaSpec[], back?: boolean): SlideModel | undefined
+  'pptx.shapes'(index: number, ops: ShapeOp[]): SlideModel | undefined
   /** the layouts a slide can have (those of its master), and the one it has */
   'pptx.layouts'(index: number): { layouts: LayoutInfo[]; current?: string }
   /** the shapes `tops` of a slide as they go on the clipboard (null: too much for one) */

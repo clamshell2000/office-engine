@@ -472,7 +472,12 @@ export function lookOver(host: RichHost, sel: Sel, within = linkIn(host, sel)): 
   const first = saysLook(host, p, s.o, b)
   if (!first) {
     // (a prompt replaced: not its look, nor that of what is left of it beside the new text)
-    if (!sliceRuns(runs, s.o, b).some((r) => r.ph)) return undefined
+    if (!sliceRuns(runs, s.o, b).some((r) => r.ph)) {
+      // (no text in what stays of that paragraph either: its own look, not that of the text of another one that comes to
+      // stand beside the new one, which may be in a content control)
+      const alone = e.pa !== s.pa && !splitRuns(runs, s.o)[0].some((r) => r.t === 'text')
+      return p && alone ? plainRun(host, p) : undefined
+    }
     const answered = runs.filter((r) => !r.ph)
     const near = lookAt(answered, plen(splitRuns(runs, s.o)[0].filter((r) => !r.ph)))
     return near && { ...near, tc: undefined, cm: undefined }

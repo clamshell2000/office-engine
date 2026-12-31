@@ -351,7 +351,7 @@ describe('an SVG is written beside its raster (#757, #634)', () => {
       expect(to.get(raster!)).toEndWith('.png')
       expect(to.get(svg!)).toEndWith('.svg')
     }
-    await a.client.call('pptx.shapes', 0, [{ op: 'delete', top: model.els.at(-1)!.top! }])
+    await a.client.call('pptx.shapes', 0, [{ op: 'delete', top: model!.els.at(-1)!.top! }])
     await sync()
     for (const d of [a, b]) expect((await saved(d)).media).toEqual(had)
   })

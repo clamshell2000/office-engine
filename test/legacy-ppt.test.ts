@@ -468,6 +468,33 @@ describe('PowerPoint 97-2003', () => {
     ])
   })
 
+  test('the color of a picture that is made transparent is (#830)', async () => {
+    const looks: [number, number][][] = [
+      [[0x0107, oa('FFFFFF')]],
+      [[0x0107, oa('12AB34')], [0x013f, 0x00040004]],
+      // a color of the scheme, and one with a value of its own for newer programs: the flattened one is here
+      [[0x0107, oaScheme(4)]],
+      [[0x0107, oa('0000FF')], [0x0115, oaScheme(5)]],
+      // none: the default, said
+      [[0x0107, 0xffffffff]],
+      [],
+    ]
+    const b = oneSlide((b) => {
+      const pib = b.picture(png(1, 1, [255, 255, 255]))
+      return looks.map((l, i) => shape({ spt: 75, at: [100 + 300 * i, 100, 200, 200], props: [[P.pib | 0x4000, pib], ...l] }))
+    })
+    const { slides } = await openPpt(b.build())
+    const change = (hex: string) => ({ from: `#${hex}`, to: expect.stringMatching(/^rgba\(.*, ?0\)$/) })
+    expect(slides[0].els.map((e) => (e.t === 'pic' ? e.fx : null))).toEqual([
+      { change: change('ffffff') },
+      { change: change('12ab34'), gray: true },
+      { change: change('2563eb') },
+      { change: change('0000ff') },
+      undefined,
+      undefined,
+    ])
+  })
+
   test("a master's date, footer and number boxes without a text: the slide's values are shown in them", async () => {
     const b = new PptBuilder()
     const m = defaultMaster()

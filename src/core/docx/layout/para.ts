@@ -212,6 +212,8 @@ export interface MPara {
   decimal?: string
   /** a justified line that ends with a line break is not stretched (`Env.breakShort`) */
   breakShort?: boolean
+  /** the lines under and through text go on under the spaces a line ends with (`Env.ulTrail`) */
+  ulTrail?: boolean
   /** the spaces of a justified line may be made narrower for one more word (`Env.tighten`) */
   tighten?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
@@ -962,6 +964,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     tabs: (ps.tabs ?? []).filter((t) => t.a !== 'clear').map((t) => ({ pos: t.pos * PX, a: t.a, ...(t.ld ? { ld: t.ld } : {}) })),
     decimal: env.decimal,
     breakShort: env.breakShort,
+    ulTrail: env.ulTrail,
     tighten: env.tighten,
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
@@ -1428,6 +1431,8 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     // (in a right-to-left paragraph they hang out at the left)
     if (rtl) x -= trail
   }
+  // (where the document says so, those spaces have their lines too, as far as the line goes)
+  const trail = m.ulTrail ? { from: x0 + ln.x, to: x0 + ln.x + ln.w } : undefined
   /** the box being drawn around text (w:bdr): the parts beside each other that have the same are in one */
   let box: { b: Border; x: number; top: number; bottom: number } | undefined
   const close = (end: number) => {
@@ -1453,7 +1458,7 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       continue
     }
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
-    x = emit(out, s, a, b, x, baseline, (i) => ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0), ln, si, si < inkEnd.s || si < lastTab.s)
+    x = emit(out, s, a, b, x, baseline, (i) => ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0), ln, si, si < inkEnd.s || si < lastTab.s, trail)
     if (tags) Tagger.mark(tags, out, from, s)
   }
   close(x)
@@ -1542,12 +1547,15 @@ function glyphIndices(p: Piece, a: number, b: number): number[] {
   return out
 }
 
-/** draws `s.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends */
-function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number, more = false): number {
+/**
+ * Draws `s.text[a, b)` from the pen at `x` on `baseline`; returns where the pen ends. `more`: more of the line's text
+ * comes after it. `trail`: the room in which the spaces that end the line have their lines too.
+ */
+function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, baseline: number, extraAt: (i: number) => number, ln: Line, si: number, more = false, trail?: { from: number; to: number }): number {
   const mark = out.length
   const y = baseline - s.rise
   const startX = x
-  // where the run's ink ends on the line (the spaces that end a line are not underlined)
+  // where the run's ink ends on the line (the spaces that end a line are not underlined, but for `trail`)
   let inkEnd = x
   // the pieces follow one another through the text: the first in [a, b) found by halving (a run of many pieces is
   // not walked whole for each of its lines)
@@ -1635,20 +1643,22 @@ function emit(out: DrawItem[], s: TextSeg, a: number, b: number, x: number, base
     flush()
   }
   const w = x - startX
-  const wInk = (more ? x : inkEnd) - startX
+  // (spaces alone can begin left of the room: those that end a line of a right-to-left paragraph)
+  const from = trail && !more && inkEnd === startX ? Math.max(startX, trail.from) : startX
+  const wInk = (more ? x : trail ? Math.max(inkEnd, Math.min(x, trail.to)) : inkEnd) - from
   if (w > 0) {
     const top = y - s.asc
     const h = s.asc + s.desc
     if (s.highlight) out.splice(mark, 0, { t: 'path', d: rectPath(startX, baseline - s.asc - Math.max(0, s.rise), w, h), fill: { t: 'color', color: s.highlight } })
     // (an underline of words only has none under spaces alone)
     const wUl = s.underline?.kind === 'words' ? inkEnd - startX : wInk
-    if (s.underline && wUl > 0) out.push(...underline(s, startX, y, wUl))
+    if (s.underline && wUl > 0) out.push(...underline(s, from, y, wUl))
     if (s.strike && wInk > 0) {
       const st = s.strike
       if (st.n === 2) {
-        out.push({ t: 'path', d: rectPath(startX, y - st.pos - st.th * 1.5, wInk, st.th), fill: { t: 'color', color: s.color } })
-        out.push({ t: 'path', d: rectPath(startX, y - st.pos + st.th * 0.5, wInk, st.th), fill: { t: 'color', color: s.color } })
-      } else out.push({ t: 'path', d: rectPath(startX, y - st.pos - st.th / 2, wInk, st.th), fill: { t: 'color', color: s.color } })
+        out.push({ t: 'path', d: rectPath(from, y - st.pos - st.th * 1.5, wInk, st.th), fill: { t: 'color', color: s.color } })
+        out.push({ t: 'path', d: rectPath(from, y - st.pos + st.th * 0.5, wInk, st.th), fill: { t: 'color', color: s.color } })
+      } else out.push({ t: 'path', d: rectPath(from, y - st.pos - st.th / 2, wInk, st.th), fill: { t: 'color', color: s.color } })
     }
     if (s.href) out.push({ t: 'link', x: startX, y: top, w, h, url: s.href })
   }

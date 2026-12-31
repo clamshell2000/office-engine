@@ -494,7 +494,11 @@ function applyRunSet(rPr: RNode, set: RunSet, W: string) {
       put('highlight', undefined)
       put('shd', undefined)
     } else if (name) put('highlight', el(W + 'highlight', { [val]: name }))
-    else put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
+    else {
+      // (one of its own, or of its style, would hide the shading)
+      put('highlight', el(W + 'highlight', { [val]: 'none' }))
+      put('shd', el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: fill! }))
+    }
   }
   if ('va' in set) put('vertAlign', set.va ? el(W + 'vertAlign', { [val]: set.va === 'sup' ? 'superscript' : set.va === 'sub' ? 'subscript' : 'baseline' }) : undefined)
 }
@@ -1224,6 +1228,11 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
     const marked = new Set<string>()
     const point = (id: string, q: string) => list.push({ at: runs, xml: markStart(prefixOf(q), id) + markEnd(prefixOf(q), id), start: true })
     const threadOf = (c: RNode) => doc.comments.rootOfNum(getAttr(c, prefixOf(c.q) + 'id'))
+    /** the paragraphs of a range the file has nothing in: marks of paragraphs alone, runs of nothing; undefined: it has */
+    const overNothing = (id: string) => {
+      const on = doc.cmParas.get(id)
+      return on?.some((x) => doc.cmFile.get(x)?.text?.includes(id)) ? undefined : on
+    }
     /** a paragraph of nothing but comment references: a comment without a range then has no text to cover */
     const bare = runsOfPara(op).every((r) => local(r.q) === 'r' && kidsOf(r).every((c) => local(c.q) === 'rPr' || local(c.q) === 'commentReference'))
     // also those inside a link, a content control or a tracked insertion
@@ -1234,8 +1243,11 @@ function pointMarks(doc: DocxDocument, spec: ParaSpec) {
         if (id === undefined) return true
         marked.add(id)
         // (nothing between its start and here: no run says it is covered, so it stands as a point)
-        if (l === 'commentRangeStart') open.set(id, covered)
-        else if (open.get(id) === covered) point(id, c.q)
+        // (one that ends in a later paragraph is a point at both its ends: saved, it goes from the first to the last)
+        const none = overNothing(id)
+        if (none && none.length > 1) point(id, c.q)
+        else if (l === 'commentRangeStart') open.set(id, covered)
+        else if (open.get(id) === covered || (none && open.has(id))) point(id, c.q)
         return true
       }
       if (l === 'r' && bare)

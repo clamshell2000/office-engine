@@ -207,6 +207,21 @@ describe('xlsx editing', () => {
     expect(v.errors).toEqual([])
   })
 
+  test('double-click, text typed before the cell is known, then Enter: the text is entered in that cell (#1487)', async () => {
+    const { v, hold, release } = await openHeld()
+    await v.typeCell('J10', 'West')
+    await v.clickCell('J11')
+    await hold()
+    const pt = await v.cellPoint('J10')
+    await v.page.mouse.dblclick(pt.x, pt.y)
+    await v.page.keyboard.type('ab')
+    expect(await v.page.locator('textarea.de-cell-edit').count()).toBe(0)
+    await v.page.keyboard.press('Enter')
+    await release()
+    await v.waitShown('J10', 'Westab')
+    expect(v.errors).toEqual([])
+  })
+
   test('Escape discards the edit: a new value, a changed value, and a formula', async () => {
     const v = await open()
     await v.typeCell('J10', 'keep')

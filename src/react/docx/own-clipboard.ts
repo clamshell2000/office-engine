@@ -9,6 +9,7 @@
  */
 import type { Block, Inline } from '../../core/docx/types'
 import { noteKey } from '../../core/docx/types'
+import type { SlideEl } from '../../core/pptx/types'
 
 export interface Clip {
   /** whole blocks, and last the text of a paragraph whose mark is not copied (empty when the copy ends with a mark) */
@@ -62,15 +63,18 @@ export function eachRun(blocks: Block[], fn: (r: Inline) => void) {
   }
 }
 
+/** a member of a group that is in a part of its own: a chart, a diagram, or the box shown for one that is not drawn */
+const ofPart = (el: SlideEl): boolean => el.t === 'chart' || el.t === 'diagram' || el.t === 'placeholder'
+
 /**
  * What names a thing a document can have only once; undefined: it can have it any number of times. `marks`: a footnote
  * may have several marks (a Markdown document)
  */
 export function onceKey(r: Inline, marks = false): string | undefined {
   if (r.t === 'ref' && r.note) return marks ? undefined : noteKey(r.note)
-  // (a chart, a diagram, an embedded object: parts of their own. A shape with no size and no name is a piece of a run
-  // that is written back as it is, a field's instruction for one, which every copy of the field needs)
-  if (r.t === 'shape' && r.src && !r.fc && !r.rule && (r.chart || r.diagram || r.label)) return `obj:${r.src.join('.')}`
+  // (a chart, a diagram, a group with one: parts of their own. Any other shape is all in its run, and a second one is
+  // written with ids of its own)
+  if (r.t === 'shape' && r.src && (r.chart || r.label || r.diagram?.els.some(ofPart))) return `obj:${r.src.join('.')}`
   return undefined
 }
 

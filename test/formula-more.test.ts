@@ -352,6 +352,8 @@ describe('dates', () => {
     expect(ev('WORKDAY.INTL(DATE(2012,1,1),30,0)')).toEqual(E('#NUM!'))
     expect(ev('WORKDAY.INTL(DATE(2012,1,1),90,11)')).toBe(41013)
     expect(ev('WORKDAY.INTL(DATE(2012,1,1),30,17)')).toBe(40944)
+    expect(ev('NETWORKDAYS.INTL(DATE(2006,1,1),DATE(2006,1,31),,"2006/1/2")')).toBe(21)
+    expect(ev('WORKDAY.INTL(DATE(2008,10,1),151,,{39778,39786,39834})')).toBe(39938)
   })
 })
 

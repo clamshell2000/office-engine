@@ -231,7 +231,7 @@ describe('in a room', () => {
       b.client.call('pptx.shapes', 0, [{ op: 'insert', kind: 'rect', box: { x: 0, y: 0, w: 10, h: 10 } }]),
     ])
     await settle()
-    const added = topsOf(mine).filter((t) => !before.includes(t))
+    const added = topsOf(mine!).filter((t) => !before.includes(t))
     expect(added.length).toBeGreaterThan(0)
     // (the ids are not the next ones after the largest: those the other's shape would have had)
     expect(Math.min(...added)).toBeGreaterThan(1000)

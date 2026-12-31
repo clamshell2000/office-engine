@@ -1884,6 +1884,33 @@ describe('lines under and through spaces', () => {
       expect([Math.min(...xs), Math.max(...xs)]).toEqual([96 + 16, 96 + 16 + 80])
     }
   })
+
+  test('at the end of a line they have it where the document says so, as far as the line goes (#673)', async () => {
+    const U = '<w:u w:val="single"/>'
+    const r = (n: number, rPr: string, t = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${t + ' '.repeat(n)}</w:t></w:r>`
+    /** from where to where the lines under or through the text go */
+    const bars = async (runs: string, pPr = '', settings = '<w:compat><w:ulTrailSpace/></w:compat>') => {
+      const [page] = await layout(`<w:p><w:pPr>${pPr}</w:pPr>${runs}</w:p>`, { settings })
+      return page.items.slice(1).flatMap((i) => {
+        if (i.t !== 'path') return []
+        const xs = i.d.flatMap((g) => (g.k === 'Z' ? [] : [g.x]))
+        return [[Math.min(...xs), Math.max(...xs)]]
+      })
+    }
+    const ab = r(0, '', 'ab')
+    for (const rPr of [U, '<w:strike/>']) {
+      expect(await bars(ab + r(10, rPr))).toEqual([[128, 208]])
+      expect(await bars(r(10, rPr, 'ab'))).toEqual([[96, 208]])
+      // the text's room ends at 720 px, whatever number of spaces hang past it
+      expect(await bars(ab + r(100, rPr))).toEqual([[128, 720]])
+      expect(await bars(ab + r(10, rPr), '<w:jc w:val="right"/>')).toEqual([])
+      expect(await bars(ab + r(10, rPr), '', '')).toEqual([])
+    }
+    // (a line under words only has none there; in a right-to-left paragraph they end the line at its left)
+    expect(await bars(ab + r(10, '<w:u w:val="words"/>'))).toEqual([])
+    expect(await bars(ab + r(10, U), '<w:bidi/>')).toEqual([[720 - 32 - 80, 720 - 32]])
+    expect(await bars(ab + r(100, U), '<w:bidi/>')).toEqual([[96, 720 - 32]])
+  })
 })
 
 describe('headers, footers and fields', () => {

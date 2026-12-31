@@ -1,5 +1,6 @@
 /** Content controls bound to a document property or to custom XML: the value counts, and what is typed is written there (#602) */
 import { afterEach, describe, expect, test } from 'bun:test'
+import { opInsert } from '../src/react/edit/input'
 import { docxToText } from '../src/react/file/text'
 import type { Block, HeaderFooters, Table } from '../src/core/docx/types'
 import { DocxDocument } from '../src/core/docx/parser'
@@ -343,3 +344,63 @@ test('thousands of controls without a content are gone through once, not once ea
   expect(performance.now() - t).toBeLessThan(5000)
   expect(docxToText(x.st.blocks)).toContain('North Ltd')
 }, 60_000)
+
+describe('text typed over a selection that ends right before a control is not in it (#602)', () => {
+  const PLAIN = '<w:sdt><w:sdtPr><w:id w:val="8"/><w:text/></w:sdtPr><w:sdtContent>'
+  const CONTROLS = { bound: (text: string) => control(CLIENT, text), 'not bound': (text: string) => `${PLAIN}${text}</w:sdtContent></w:sdt>` }
+  /** `text` put over [`a` of block `i`, `b` of block `j`), and what the control and the paragraph hold then */
+  const over = async (body: string, text: string, [i, a]: number[], [j, b]: number[]) => {
+    const x = await open(body)
+    const was = (await x.saved()).body
+    const sel = { a: { pa: String(i), o: a }, f: { pa: String(j), o: b } }
+    x.ed.input.lastSel = sel
+    opInsert(x.ed, sel, text)
+    await x.settle()
+    const now = await x.saved()
+    const words = (xml = '') => [...xml.matchAll(/<w:t(?: [^>]*)?>([^<]*)</g)].map((m) => m[1]).join('')
+    const undone = async () => {
+      x.ed.undo()
+      await x.settle()
+      expect((await x.saved()).body).toBe(was)
+    }
+    return { x, item: now.item, inside: words(/<w:sdtContent>([^]*?)<\/w:sdtContent>/.exec(now.body)?.[1]), text: x.text(i), body: now.body, undone }
+  }
+  const EMPTY = p()
+
+  for (const [kind, ctl] of Object.entries(CONTROLS)) {
+    test(`${kind}: from an empty paragraph above, or several`, async () => {
+      for (const above of [1, 3])
+        for (const text of ['T', 'To ']) {
+          const d = await over(EMPTY.repeat(above) + p(run('For '), ctl(run('North Ltd', '<w:b/>'))) + p(run('End')), text, [0, 0], [above, 4])
+          expect([d.text, d.inside]).toEqual([`${text}North Ltd`, 'North Ltd'])
+          expect(d.item).toBe('<data><client>North Ltd</client></data>')
+          // (the look of the empty paragraph, not that of the control)
+          expect(d.x.para().runs.map((r) => (r.t === 'text' ? [r.text, !!r.s.b] : r.t))).toEqual([[text, false], ['North Ltd', true]])
+          await d.undone()
+        }
+    })
+
+    test(`${kind}: the control starts its paragraph`, async () => {
+      // (all of what is selected are the paragraphs above: the last one stays, as after a triple click)
+      const d = await over(EMPTY + EMPTY + p(ctl(run('North Ltd'))), 'To', [0, 0], [2, 0])
+      expect([d.text, d.x.text(1), d.inside]).toEqual(['To', 'North Ltd', 'North Ltd'])
+      await d.undone()
+      const e = await over(EMPTY + p(ctl(run('North Ltd'))), 'To ', [0, 0], [1, 6])
+      expect([e.text, e.inside]).toEqual(['To Ltd', 'Ltd'])
+      await e.undone()
+    })
+
+    test(`${kind}: begun in the control, the text is in it as before`, async () => {
+      const d = await over(p(run('For '), ctl(run('North Ltd'))) + EMPTY + p(run('End')), 'South', [0, 4], [1, 0])
+      expect([d.text, d.inside]).toEqual(['For South', 'South'])
+      const e = await over(p(run('For '), ctl(run('North Ltd'))) + p(run('End')), 'ern', [0, 9], [1, 3])
+      expect([e.text, e.inside]).toEqual(['For Northern', 'Northern'])
+    })
+  }
+
+  test('the text has the format of the empty paragraph it is typed in', async () => {
+    const d = await over('<w:p><w:pPr><w:rPr><w:i/><w:sz w:val="40"/></w:rPr></w:pPr></w:p>' + p(run('For '), control(CLIENT, run('North Ltd', '<w:b/>'))), 'To ', [0, 0], [1, 4])
+    expect(d.x.para().runs.map((r) => (r.t === 'text' ? [r.text, !!r.s.b, !!r.s.i, r.s.sz] : r.t))).toEqual([['To ', false, true, 20], ['North Ltd', true, false, expect.anything()]])
+    expect(d.body).toMatch(/<w:r><w:rPr><w:i\/><w:sz w:val="40"\/><\/w:rPr><w:t xml:space="preserve">To <\/w:t><\/w:r><w:sdt>/)
+  })
+})

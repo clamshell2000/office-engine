@@ -922,6 +922,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const were = new Set(selectNew ? modelOf(slide)?.els.map((x) => x.top) : [])
     try {
       const m = await client.call('pptx.shapes', slide, ops)
+      if (!m) return
       putSlide(client, slide, m)
       viewer.setDirty(true)
       syncHist()
@@ -1160,7 +1161,7 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
       if (typing || !text || !body || sid === undefined) return
       const [first] = body.paras
       const specs = text.split('\n').map((text) => ({ k: first?.k, runs: [{ text, src: first?.runs[0]?.src }] }))
-      await client.call('pptx.setText', at, sid, specs).then((m) => putSlide(client, at, m), (e) => console.error('[office-engine]', e))
+      await client.call('pptx.setText', at, sid, specs).then((m) => m && putSlide(client, at, m), (e) => console.error('[office-engine]', e))
       syncHist()
     }
 

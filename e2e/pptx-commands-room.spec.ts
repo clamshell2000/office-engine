@@ -180,3 +180,27 @@ test('a slide deleted and a shape of another moved before the room answered: eac
   expect(await shown(bob)).toEqual(before.slice(1))
   expect(ann.errors).toEqual([])
 })
+
+test('the shape one is typing in is deleted by another: the slide stays on screen, without it', async () => {
+  const [ann, bob] = await pair()
+  const slide = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] .de-slide')
+  const shapes = (v: typeof ann) => v.page.locator('.de-slide-frame[data-slide="1"] [data-sid]').count()
+  const [was, title] = [await shapes(ann), slide(ann).locator('[data-sid] .de-txt').first()]
+  const rest = (await slide(ann).textContent())!.replace((await title.textContent())!, '')
+  await title.click()
+  await ann.page.locator('.de-txt-edit').waitFor()
+  // Bob selects the box, not its text
+  const at = (await slide(bob).locator('[data-sid]').first().boundingBox())!
+  await bob.page.mouse.click(at.x + 20, at.y + at.height / 2)
+  await bob.page.keyboard.press('Escape')
+  await bob.page.locator('.de-shape-sel').waitFor()
+  // Ann types without a pause while the deletion arrives: something is always still to be written
+  const typing = ann.page.keyboard.type(' abcdefghijklmnop', { delay: 100 })
+  await ann.page.waitForTimeout(700)
+  await bob.page.keyboard.press('Delete')
+  await typing
+  for (const v of [ann, bob]) await v.page.waitForFunction((n) => document.querySelectorAll('.de-slide-frame[data-slide="1"] [data-sid]').length === n, was - 1)
+  await ann.page.waitForTimeout(500)
+  for (const v of [ann, bob]) expect(await slide(v).textContent()).toBe(rest)
+  expect(ann.errors).toEqual([])
+})

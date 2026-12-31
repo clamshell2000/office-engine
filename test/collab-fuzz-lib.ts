@@ -886,7 +886,7 @@ async function pptxRun(ctx: Ctx, rep: Replica, a: Action): Promise<string> {
     }
     case 'burst': {
       const m = await c.call('pptx.shapes', slide, [{ op: 'insert', kind: 'rect', box: { x: a.x as number, y: a.y as number, w: 120, h: 60 }, text: a.text as string }])
-      const top = m.els[m.els.length - 1].top
+      const top = m!.els[m!.els.length - 1].top
       const log = [`insert -> id ${top}`]
       if (top === undefined) return 'burst: no id'
       for (const s of a.steps as string[]) {

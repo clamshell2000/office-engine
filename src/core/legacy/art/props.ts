@@ -22,6 +22,7 @@ export const P = {
   cropFromLeft: 0x0102,
   cropFromRight: 0x0103,
   pib: 0x0104,
+  pictureTransparent: 0x0107,
   pictureContrast: 0x0108,
   pictureBrightness: 0x0109,
   pictureBooleans: 0x013f,

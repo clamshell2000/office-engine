@@ -14,6 +14,8 @@ export interface Env {
   addSpace?: boolean
   /** a justified line that ends with a line break is not stretched (`DocxMeta.breakShort`) */
   breakShort?: boolean
+  /** the lines under and through text go on under the spaces a line ends with (`DocxMeta.ulTrail`) */
+  ulTrail?: boolean
   /** the spaces of a justified line may be made narrower for one more word (`DocxMeta.tighten`) */
   tighten?: boolean
   /** told of text no font file serves (set in Helvetica) */

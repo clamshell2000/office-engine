@@ -1304,7 +1304,7 @@ export class PptxEditor implements RichHost<EPara> {
         this.commits.shift()
         continue
       }
-      let model: SlideModel
+      let model: SlideModel | undefined
       const heard = this.heard
       try {
         model = await this.client.call('pptx.setText', slide, c.sid, c.specs, c.cell, c.step, c.size, c.was, c.back)
@@ -1323,6 +1323,12 @@ export class PptxEditor implements RichHost<EPara> {
         throw e
       }
       this.commits.shift()
+      // (its shape was deleted in the room meanwhile: there is no slide to draw anew, and the box, if it is still that
+      // one, hears of it, see `retake`)
+      if (!model) {
+        this.waiting = true
+        continue
+      }
       const now = at()
       if (now >= 0) this.onCommitted?.(now, model)
       this.adopt(c.paras, c.sid, c.cell, model, heard === this.heard)

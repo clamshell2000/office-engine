@@ -76,6 +76,44 @@ describe('color and highlight taken off text whose style has them (#635)', () =>
     for (const x of [e, await e.reopened()]) expect([first(x.p(0)).s.color, first(x.p(1)).s.hl, first(x.p(2)).s.shd]).toEqual([undefined, undefined, undefined])
   })
 
+  test('a color of its own shows over a highlight, of the text or of its style (#635)', async () => {
+    const own = [['own', '<w:highlight w:val="yellow"/>'], ['style', '<w:rStyle w:val="Mark"/>']]
+    const e = await open(wp('', run('from', '<w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>')) + own.map(([t, rPr]) => wp('', run(t, rPr))).join('') + wp(styled('Lit'), run('para')), {
+      styles: styles + pstyle('Lit', '', '<w:highlight w:val="cyan"/>'),
+    })
+    const looks = (x: typeof e) => [1, 2, 3].map((i) => first(x.p(i)).s.hl ?? first(x.p(i)).s.shd)
+    const before = looks(e)
+    for (const paint of [true, false]) {
+      e.select('0', 0, 4)
+      if (paint) e.ed.copyFormat()
+      for (const i of [1, 2, 3]) {
+        const at = e.select(String(i), 0, first(e.p(i)).text.length)
+        e.ed.input.readSel = () => at
+        if (paint) e.ed.applyPainter()
+        // (the command `highlight` of the API)
+        else e.ed.setHighlight('#fff2cc')
+        await e.settle()
+        if (paint) {
+          e.select('0', 0, 4)
+          e.ed.copyFormat()
+        }
+      }
+      const { xml, file } = await e.saved()
+      expect(problems(xml)).toEqual([])
+      expect(xml).not.toContain('w:val="yellow"')
+      for (const x of [e, await editor(file)]) expect([paint, looks(x)]).toEqual([paint, ['#fff2cc', '#fff2cc', '#fff2cc']])
+      // a named color goes over it, and all of it is taken back
+      e.select('1', 0, 3)
+      e.ed.setHighlight('#00ff00')
+      expect(first((await e.reopened()).p(1)).s.hl).toBe('#00ff00')
+      while (e.ed.canUndo) {
+        e.ed.undo()
+        await e.settle()
+      }
+      expect(looks(e)).toEqual(before)
+    }
+  })
+
   test('Clear formatting still leaves the styles their say', async () => {
     const e = await open(wp(styled('Heading1'), run('x', '<w:color w:val="C00000"/>')), { styles })
     e.select('0', 0, 1)
@@ -357,9 +395,13 @@ describe('in a room', () => {
     b.select('1', 0)
     b.ed.setPara({ align: 'left' }, { align: 'left' })
     await settle()
+    b.select('2', 0, 4)
+    b.ed.setHighlight('#fff2cc')
+    await settle()
     const xml = (await a.saved()).xml
     expect((await b.saved()).xml).toBe(xml)
     expect(xml).toContain('<w:jc w:val="right"/>')
+    expect(xml).toContain('<w:highlight w:val="none"/><w:shd w:val="clear" w:color="auto" w:fill="FFF2CC"/>')
     expect(xml).toMatch(/<w:sz w:val="40"\/><w:szCs w:val="40"\/><\/w:rPr><w:sym /)
     for (const c of copies) expect([(c.p(0).runs[1] as Extract<Inline, { t: 'ref' }>).s.sz, c.p(1).ps.align]).toEqual([20, 'left'])
   })

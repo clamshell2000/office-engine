@@ -357,7 +357,7 @@ export class DrawingWriter {
     const ph = phXml(s.ph)
     return (
       `<p:pic>${this.nv('Pic', s, s.flags & 0x10 ? 'Object' : 'Picture', '<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>', ph ? `<p:nvPr>${ph}</p:nvPr>` : '<p:nvPr/>')}` +
-      `<p:blipFill>${blipXml(p, rid)}${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+      `<p:blipFill>${blipXml(p, rid, this.colors(p))}${src}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
       `<p:spPr>${frameXml(f)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? '<a:ln><a:noFill/></a:ln>'}${this.shadow(p)}</p:spPr></p:pic>`
     )
   }

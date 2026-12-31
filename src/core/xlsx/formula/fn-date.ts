@@ -219,6 +219,7 @@ function holidays(v: Val, ev: Ev): number[] {
  */
 function weekend(v: Value, allOff = false): boolean[] {
   const off = [false, false, false, false, false, false, false]
+  if (v === null) v = 1
   if (typeof v === 'string') {
     if (!/^[01]{7}$/.test(v) || (v === '1111111' && !allOff)) throw ERR.VALUE
     for (let i = 0; i < 7; i++) if (v[i] === '1') off[(i + 1) % 7] = true

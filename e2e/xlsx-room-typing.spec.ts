@@ -220,3 +220,65 @@ describe('what waits for the hub says so (#1253)', () => {
     expect(await saved(v, 'A1', 'A2', 'A3', 'A4')).toEqual(['a1', '', 'a2', 'a3'])
   })
 })
+
+describe('what is typed before the cell is known, as others move the cell (#1487)', () => {
+  type Held = { hold: boolean; held: (() => void)[] }
+  /** a viewer whose worker's answers about a cell are held back on demand (`hold`, until `release`) */
+  async function heldIn(id: string) {
+    const v = await viewer({ name: 'typing.xlsx', collab: `ws://localhost:${PORT}/collab`, room: id, user: 'Ann', editable: true, onSave: true }, { wait: false })
+    await v.page.waitForFunction(() => !!window.__setProps)
+    await v.page.evaluate(
+      (src) =>
+        window.__setProps({
+          src,
+          onLoad: (client) => {
+            const w = window as unknown as { __cell: Held }
+            w.__cell = { hold: false, held: [] }
+            const call = client.call.bind(client)
+            client.call = async (method, ...args) => {
+              const result = await call(method, ...args)
+              if (method === 'xlsx.cell' && w.__cell.hold) await new Promise<void>((ok) => w.__cell.held.push(ok))
+              return result
+            }
+          },
+        }),
+      `${HTTP}/rooms/${id}/file?seq=0`,
+    )
+    await v.page.locator('.de-collab-live').waitFor({ timeout: 30_000 })
+    const hold = () => v.page.evaluate(() => void ((window as unknown as { __cell: Held }).__cell.hold = true))
+    const release = () =>
+      v.page.evaluate(() => {
+        const c = (window as unknown as { __cell: Held }).__cell
+        c.hold = false
+        for (const ok of c.held.splice(0)) ok()
+      })
+    return { v, hold, release }
+  }
+  const column = (v: Viewer) => Promise.all(['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7'].map((r) => v.shown(r)))
+
+  for (const [what, left, item, during, after] of [
+    ['a row inserted above, the reader still in the cell', false, 'Insert 1 row above', ['b1', '', 'b2', 'b3', 'b4', 'b5', 'b6'], ['b1', '', 'b2', 'b3', 'b4XX', 'b5', 'b6']],
+    ['a row inserted above, the cell left with Enter', true, 'Insert 1 row above', ['b1', '', 'b2', 'b3', 'b4', 'b5', 'b6'], ['b1', '', 'b2', 'b3', 'b4XX', 'b5', 'b6']],
+    ['its own row deleted, the cell left with Enter', true, /^Delete row/, ['b1', 'b2', 'b3', 'b5', 'b6', '', ''], ['b1', 'b2', 'b3', 'b5', 'b6', '', '']],
+  ] as const)
+    test(what, async () => {
+      const id = await room()
+      const { v: a, hold, release } = await heldIn(id)
+      const b = (await join(id, 'Bob')).v
+      await a.clickCell('C1')
+      await hold()
+      const at = await a.cellPoint('B4')
+      await a.page.mouse.dblclick(at.x, at.y)
+      await a.page.keyboard.type('XX')
+      if (left) await a.page.keyboard.press('Enter')
+      await menu(b, item instanceof RegExp ? 'A4' : 'A2', item)
+      await until(() => column(a), during)
+      await release()
+      if (!left) {
+        await until(() => editor(a).inputValue(), 'b4XX')
+        await a.page.keyboard.press('Enter')
+      }
+      for (const v of [a, b]) await until(() => column(v), after)
+      expect(a.errors).toEqual([])
+    })
+})

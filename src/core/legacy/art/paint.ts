@@ -166,15 +166,20 @@ export function srcRectXml(p: Props): string {
   return t || b || l || r ? `<a:srcRect l="${l}" t="${t}" r="${r}" b="${b}"/>` : ''
 }
 
-/** a:blip of a picture, with what recolors it: grayscale or black and white, brightness and contrast */
-export function blipXml(p: Props, rid: string): string {
+/**
+ * a:blip of a picture, with what recolors it: grayscale or black and white, brightness and contrast, and with the colors
+ * `ctx` of its shape the one that is made transparent
+ */
+export function blipXml(p: Props, rid: string, ctx?: ColorCtx): string {
   // (in steps of 0.1%: the fractions of the file are not exact)
   const pct = (v: number) => Math.round(Math.max(-1, Math.min(1, v)) * 1000) * 100
   const bright = pct(p.int(P.pictureBrightness, 0) / 32768)
   const c = p.fixed(P.pictureContrast, 1)
   // (16.16: below 1 it takes contrast away, above 1 the value is the reciprocal of what is left to add)
   const contrast = pct(c <= 1 ? Math.max(0, c) - 1 : 1 - 1 / c)
+  const clear = ctx && colorRef(p.get(P.pictureTransparent), ctx)
   const look =
+    (clear ? `<a:clrChange><a:clrFrom>${srgb(clear)}</a:clrFrom><a:clrTo>${srgb(clear, 0)}</a:clrTo></a:clrChange>` : '') +
     (p.flag(P.pictureBooleans, 1, false) ? '<a:biLevel thresh="50000"/>' : p.flag(P.pictureBooleans, 2, false) ? '<a:grayscl/>' : '') +
     (bright || contrast ? `<a:lum${bright ? ` bright="${bright}"` : ''}${contrast ? ` contrast="${contrast}"` : ''}/>` : '')
   return `<a:blip r:embed="${rid}"${look ? `>${look}</a:blip>` : '/>'}`
