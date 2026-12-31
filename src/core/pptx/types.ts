@@ -193,7 +193,8 @@ export type RunLook = Omit<TRun, 'text' | 'br' | 'fld' | 'src' | 'href' | 'jump'
 export interface TPara {
   /** counts up when the editor draws the paragraph anew (editor state) */
   ver?: number
-  algn: 'left' | 'center' | 'right' | 'justify'
+  /** `dist` (Distributed): every line fills the width, the last one too, with the same space between all its letters */
+  algn: 'left' | 'center' | 'right' | 'justify' | 'dist'
   /** a right-to-left paragraph (`rtl`): `marL` and `indent` are from the right, where its bullet is */
   rtl?: boolean
   marL: number
@@ -387,7 +388,7 @@ export type ShapeOp =
 
 /** a paragraph command on all the text of a shape; `lvlBy`: a level deeper or back */
 export interface ParaSet {
-  algn?: 'left' | 'center' | 'right' | 'justify'
+  algn?: TPara['algn']
   bullet?: 'none' | 'bullet' | 'number'
   lnPct?: number
   lvlBy?: 1 | -1
@@ -490,7 +491,7 @@ export interface PRunSpec {
 
 export interface PParaSpec {
   k?: number
-  algn?: 'left' | 'center' | 'right' | 'justify'
+  algn?: TPara['algn']
   /** outline level 0-8 */
   lvl?: number
   bullet?: 'none' | 'bullet' | 'number'

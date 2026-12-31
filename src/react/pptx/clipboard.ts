@@ -6,7 +6,7 @@
 import { htmlToParas } from '../../core/html'
 import { isSymbolFont } from '../../core/symbol'
 import type { Block, Inline, RunSet, RunStyle } from '../../core/docx/types'
-import type { PRunSet } from '../../core/pptx/types'
+import type { TPara, PRunSet } from '../../core/pptx/types'
 import { docxBodyHtml } from '../file/text'
 
 /** a run as it is copied: its characters, what is set on it (sizes as the file counts them, a font by its name) and its address */
@@ -22,7 +22,7 @@ export interface ClipPara {
   lvl: number
   /** the number of a numbered paragraph */
   n?: number
-  algn?: 'left' | 'center' | 'right' | 'justify'
+  algn?: TPara['algn']
 }
 
 export function clipHtml(paras: ClipPara[]): string {
@@ -42,7 +42,7 @@ export function clipHtml(paras: ClipPara[]): string {
     })
     const list = p.list && { marker: { text: p.list === 'number' ? `${p.n ?? 1}.` : '•', s: {}, tab: true, ...(p.list === 'number' ? { num: { n: p.n ?? 1, fmt: 'decimal' } } : {}) }, lst: p.list === 'number' ? ('number' as const) : ('bullet' as const) }
     // (a list's depth is told by its indent, in the steps of a document's)
-    return { t: 'p', ps: { ...(p.list ? { indL: 36 * (p.lvl + 1) } : {}), ...(p.algn && p.algn !== 'left' ? { align: p.algn } : {}) }, runs, ...list }
+    return { t: 'p', ps: { ...(p.list ? { indL: 36 * (p.lvl + 1) } : {}), ...(p.algn && p.algn !== 'left' ? { align: p.algn === 'dist' ? 'distribute' : p.algn } : {}) }, runs, ...list }
   })
   return docxBodyHtml(blocks, undefined, 'clipboard', true) + '\n<p><br></p>'.repeat(paras.length - end)
 }

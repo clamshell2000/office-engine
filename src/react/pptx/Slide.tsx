@@ -321,11 +321,21 @@ function BulletPicture({ client, live, target, text }: { client: DocumentClient;
 const bulletStyle = (b: Bullet, hang: number): CSSProperties => ({ minInlineSize: hang || undefined, paddingInlineEnd: hang ? undefined : '0.4em', fontSize: `${b.sz}pt`, color: cssColor(b.color), fontFamily: b.font, ...(isSymbolFont(b.font?.replace(/^"([^"]*)".*$/, '$1')) ? { fontVariantEmoji: 'text' as const } : {}) })
 
 /**
+ * The mark of a distributed paragraph (`dist`) floats: a browser counts one that stands in the line as a letter of it, and
+ * puts a gap behind it. It is as far down as the first line's text (`sz`, points) is larger than the mark.
+ */
+const floated = (p: TPara, b: Bullet): { style: CSSProperties; /** px: how much higher a larger mark makes the first line */ above: number } => {
+  const line = p.lnPx ? 0.35 : 0.6 * (p.lnPct ?? 1) + 0.35
+  const down = ((p.runs[0]?.sz ?? b.sz) - b.sz) * line
+  return { style: { float: 'inline-start', marginInlineStart: p.indent, marginBlockStart: `${+(down + (b.img ? b.sz * (line - 0.7) : 0)).toFixed(2)}pt`, textAlignLast: 'start' }, above: p.lnPx ? 0 : (Math.max(0, -down) * 4) / 3 }
+}
+
+/**
  * A paragraph of the text being edited. Its bullet or number is drawn by CSS (`::before`), and is no part of the page:
  * an element before the text takes the caret (Home, a click on it, ← at the start), and what is typed there reaches
  * nothing; a copy takes its character along.
  */
-function EditPara({ bullet, hang = 0, client, live = false, style, ...rest }: { bullet?: Bullet; hang?: number; client?: DocumentClient; live?: boolean; style: CSSProperties; children: ReactNode; 'data-pa'?: string; 'data-tabs'?: string }) {
+function EditPara({ bullet, float, hang = 0, client, live = false, style, ...rest }: { bullet?: Bullet; /** see `floated` */ float?: CSSProperties; hang?: number; client?: DocumentClient; live?: boolean; style: CSSProperties; children: ReactNode; 'data-pa'?: string; 'data-tabs'?: string }) {
   const picture = bullet?.img
   const url = useMediaUrl(client!, client ? picture : undefined, live)
   const shown = picture && url && url !== 'unsupported' ? url : undefined
@@ -333,6 +343,7 @@ function EditPara({ bullet, hang = 0, client, live = false, style, ...rest }: { 
   if (bullet) {
     const look = bulletStyle(bullet, hang)
     Object.assign(vars, { '--bul-w': hang ? `${hang}px` : undefined, '--bul-pr': look.paddingInlineEnd, '--bul-size': look.fontSize, '--bul-color': look.color, '--bul-font': look.fontFamily, '--bul-emoji': look.fontVariantEmoji, '--bul-img': shown && `url("${shown}")` })
+    if (float) Object.assign(vars, { '--bul-float': float.float, '--bul-ms': `${float.marginInlineStart}px`, '--bul-mt': float.marginBlockStart, '--bul-last': float.textAlignLast })
   }
   // (what a picture mark is said to be, as the picture of a slide that is not edited says it)
   if (bullet && shown) vars['--bul-alt'] = JSON.stringify(bullet.text)
@@ -389,7 +400,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
     >
       {text.paras.map((p, i) => {
         const ps: CSSProperties = {
-          textAlign: p.algn,
+          ...(p.algn === 'dist' ? { textAlign: 'justify', textAlignLast: 'justify', textJustify: 'inter-character' } : { textAlign: p.algn }),
           // (`marL` is from the side the paragraph begins at)
           direction: p.rtl ? 'rtl' : undefined,
           paddingInlineStart: p.marL || undefined,
@@ -463,11 +474,13 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
         const end = [...p.runs].reverse().find((r) => r.fld || r.br || r.text)
         const broken = !!end && !end.fld && (end.br || end.text.endsWith('\n'))
         const bullet = !empty ? p.bullet : undefined
+        const float = bullet && p.algn === 'dist' ? floated(p, bullet) : undefined
+        if (float) Object.assign(ps, { textIndent: undefined, [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) + float.above || undefined })
         const Para = edit ? EditPara : 'div'
         return (
-          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, hang, client, live } : {})}>
+          <Para key={`${i}:${p.ver ?? 0}`} style={ps} data-pa={edit ? String(i) : undefined} data-tabs={laid ? tabStopsAttr(p.tabs) : undefined} {...(edit ? { bullet, float: float?.style, hang, client, live } : {})}>
             {bullet && !edit && (
-              <span className="de-bul" style={bulletStyle(bullet, hang)}>
+              <span className="de-bul" style={{ ...bulletStyle(bullet, hang), ...float?.style }}>
                 {bullet.img && client ? <BulletPicture client={client} live={live} target={bullet.img} text={bullet.text} /> : bullet.text}
               </span>
             )}
