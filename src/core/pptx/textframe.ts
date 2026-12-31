@@ -4,7 +4,7 @@
  * box of a shape that grows to its text on the rectangle, so the size is solved for, not worked out in one step.
  */
 import { textMargins, type Adj, type GeomDef } from './geometry'
-import type { TPara } from './types'
+import type { TextBody, TPara } from './types'
 
 /** how far in from the box's left, top, right and bottom the text stands, before its own insets (px) */
 export type Margins = [number, number, number, number]
@@ -85,10 +85,14 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
 }
 
 /**
- * The space above paragraph `i` of a text (px): none above the first one, whatever it says. PowerPoint leaves that out
- * (a box it made as high as its text is saved without it), in a shape and in a table cell.
+ * The space above paragraph `i` of the text `t` (px): none above the first one, whatever it says, unless the text says
+ * it counts (`edgeSpace`). PowerPoint leaves it out otherwise (a box it made as high as its text is saved without it),
+ * in a shape and in a table cell.
  */
-export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
+export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number, t: Pick<TextBody, 'edgeSpace'>): number => (i || t.edgeSpace ? p.spcBef : 0)
+
+/** the same below paragraph `i` of `t`, the last one */
+export const spaceBelow = (p: Pick<TPara, 'spcAft'>, i: number, t: Pick<TextBody, 'edgeSpace' | 'paras'>): number => (i < t.paras.length - 1 || t.edgeSpace ? p.spcAft : 0)
 
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {

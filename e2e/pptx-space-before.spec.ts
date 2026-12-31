@@ -169,3 +169,28 @@ test('a list in vertical text: the indent and the bullet are along its lines, al
     await v.page.close()
   }
 })
+
+test('the space after the last paragraph is left out, and both ends count where the box says so (#1648, #1782)', async () => {
+  const b = (id: number, x: number, more: string, space: number) => box(id, x, 200, space, ['one', 'two'], '', ` anchor="b"${more}`, space)
+  const v = await open(b(10, 20, '', 0) + b(11, 330, '', 30) + b(12, 640, ' spcFirstLastPara="1"', 30))
+  const [plain, spaced, counted] = [await tops(v, 10), await tops(v, 11), await tops(v, 12)]
+  near(spaced, [plain[0] - 80, plain[1]])
+  near(counted, [plain[0] - 120, plain[1] - 40])
+  // the same while it is edited; the paragraph that was the last one has its space again when one comes after it
+  const line = plain[1] - plain[0]
+  for (const [id, end] of [[11, 0], [12, 40]] as const) {
+    await v.page.locator(`.de-slide-frame [data-top="${id}"]`).getByText('two').click()
+    await v.page.locator('.de-txt-edit').waitFor()
+    near(await tops(v, id), id === 11 ? spaced : counted)
+    await v.page.keyboard.press('End')
+    await v.page.keyboard.press('Enter')
+    await v.page.keyboard.type('new')
+    near(await tops(v, id), [plain[1] - 2 * line - 160 - end, plain[1] - line - 80 - end, plain[1] - end])
+    await v.page.keyboard.press('Escape')
+    await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+  }
+  const xml = strFromU8(unzipSync(new Uint8Array((await v.save()).bytes))['ppt/slides/slide1.xml'])
+  expect(xml.match(/spcFirstLastPara="1"/g)).toHaveLength(1)
+  expect(xml.match(/<a:spcAft><a:spcPts val="3000"\/>/g)).toHaveLength(6)
+  expect(v.errors).toEqual([])
+})
