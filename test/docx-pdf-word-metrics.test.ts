@@ -351,15 +351,113 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
       return { text: ts.map((t) => t.text).join('').trimEnd(), x: ts[0].x - 96, end: Math.round((last.x + last.advances.slice(0, last.text.trimEnd().length).reduce((a, b) => a + b, 0) - 96) * 100) / 100, spaces: ts.flatMap((t) => t.advances.filter((_, i) => t.text[t.clusters[i]] === ' ').map((v) => Math.round(v * 100) / 100)) }
     })
   }
-  // "aa bb cc dd" is 152 px wide, 24 of them its spaces: a fifth of those is 4.8
+  // "aa bb cc dd" is 152 px wide, 24 of them its spaces: a quarter of those is 6
   const TEXT = 'aa bb cc dd ee ff'
 
-  test('up to a fifth of their width, where the file is laid out as Word 2013 lays it out', async () => {
-    expect((await lines(para(TEXT, both), 148)).map((l) => l.text)).toEqual(['aa bb cc dd', 'ee ff'])
-    expect((await lines(para(TEXT, both), 147)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
+  const first = async (text: string, w: number) => (await lines(para(text, both), w))[0].text
+
+  test('up to a quarter of their width, where the file is laid out as Word 2013 lays it out (#1544)', async () => {
+    expect((await lines(para(TEXT, both), 146)).map((l) => l.text)).toEqual(['aa bb cc dd', 'ee ff'])
+    expect((await lines(para(TEXT, both), 145)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
+    // (6.2 of 24 px)
+    expect(await first(TEXT, 2187 / 15)).toBe('aa bb cc')
     // (older modes, none said, and text that is not justified)
     for (const settings of [MODE(14), MODE(12), '', undefined]) expect((await lines(para(TEXT, both), 148, settings ?? '')).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
     for (const jc of ['', '<w:jc w:val="left"/>', '<w:jc w:val="center"/>', '<w:jc w:val="right"/>', '<w:jc w:val="distribute"/>']) expect((await lines(para(TEXT, jc), 148)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
+  })
+
+  const shape = (px: number) => `<w:r><w:drawing><wp:inline><wp:extent cx="${px * 9525}" cy="152400"/><wp:docPr id="2" name="S"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
+
+  // "a b c d e f g h i" is 208 px wide with 64 of spaces, "a b c d e f g h" 184 with 56
+  const LETTERS = 'a b c d e f g h i'
+
+  test('only where they would get at least twice as much wider without the word (#1544)', async () => {
+    // 8.67 / 64 narrower or 15.33 / 56 wider is 2.02 times as much, 8.8 / 64 or 15.2 / 56 is 1.97 times
+    const [taken, left] = [2990 / 15, 2988 / 15]
+    expect(await first(`${LETTERS} j k`, taken)).toBe(LETTERS)
+    expect(await first(`${LETTERS} j k`, left)).toBe('a b c d e f g h')
+    // the last word of a paragraph, with and without a space after it, and one before a line break
+    for (const end of ['', ' ', '\n', '\nx']) {
+      expect([end, await first(LETTERS + end, taken)]).toEqual([end, LETTERS])
+      expect([end, await first(LETTERS + end, left)]).toEqual([end, 'a b c d e f g h'])
+    }
+    expect((await lines(para(LETTERS, both), left)).map((l) => l.text)).toEqual(['a b c d e f g h', 'i'])
+    // a picture as wide as the "h" in its place
+    const pic = `<w:p><w:pPr>${both}</w:pPr>${r('a b c d e f g ')}${shape(16)}${r(' i j k')}</w:p>`
+    expect((await lines(pic, taken))[0].text.replace(/ +/g, ' ')).toBe('a b c d e f g i')
+    expect((await lines(pic, left))[0].text).toBe('a b c d e f g')
+  })
+
+  test('the spaces that count are those before the word: not the ones after it, and not only the last (#1544)', async () => {
+    // 104 px with one space: 2 / 8 (three spaces after it would make 3 / 32 of the next pixel)
+    expect(await first('aaaa bb cc', 102)).toBe('aaaa bb')
+    expect(await first('aaaa bb   cc', 101)).toBe('aaaa')
+    // two spaces between words are both made narrower
+    expect(await first('aaaa  bb cc', 108)).toBe('aaaa  bb')
+    expect(await first('aaaa  bb cc', 107)).toBe('aaaa')
+  })
+
+  test('one word, not two (#1544)', async () => {
+    // 13 letters are 304 px, 14 are 328 with 104 of spaces: 24.04 % for both
+    const n = (k: number) => 'abcdefghijklmnop'.slice(0, k).split('').join(' ')
+    expect(await first(n(16), 303)).toBe(n(13))
+  })
+
+  test('a word before a picture as well: the picture begins the next line (#1544)', async () => {
+    const body = `<w:p><w:pPr>${both}</w:pPr>${r('aa bb cc dd ')}${shape(48)}${r('ee')}</w:p>`
+    expect((await lines(body, 146)).map((l) => [l.text, l.x])).toEqual([['aa bb cc dd', 0], ['ee', 48]])
+    expect((await lines(body, 145)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee'])
+  })
+
+  test('a part of a word before a hyphen or a soft hyphen is taken as a word is (#1544)', async () => {
+    // "aa bb cc d-" is 152 px wide as "aa bb cc dd" is
+    for (const [text, line] of [['aa bb cc d-eee ff', 'aa bb cc d-'], ['aa bb cc d\u00adeee ff', 'aa bb cc d-']]) {
+      expect((await first(text, 146)).replace('\u00ad', '-')).toBe(line)
+      expect(await first(text, 145)).toBe('aa bb cc')
+    }
+    // (a space after it stays at the end of the line)
+    expect((await lines(para('aa bb cc d- eee', both), 146)).map((l) => l.text)).toEqual(['aa bb cc d-', 'eee'])
+  })
+
+  test('a word with soft hyphens: whole where it can be, else its first part that needs narrower spaces (#1544)', async () => {
+    const line = async (text: string, w: number) => (await first(text, w)).replaceAll('\u00ad', '-')
+    // "dd-" fits (168 px); "dddd" (184 px) asks for 5.47 of 24 px, and without all of it 66.53 of 16 would be added
+    expect(await line('aa bb cc dd\u00addd ee', 2678 / 15)).toBe('aa bb cc dddd')
+    // "i-" asks for 11 of 64 px, and without it 29 of 56 are added; or for 13, and 27 are: less than half of them
+    expect(await line(`${LETTERS}\u00adjklm n`, 213)).toBe('a b c d e f g h i-')
+    expect(await line(`${LETTERS}\u00adjklm n`, 211)).toBe('a b c d e f g h')
+    // (where a part fits and one more asks for narrower spaces, twice as much is enough; not two more)
+    const parts = 'a b c d e f g h i j k l m\u00adn\u00ado\u00adpqrs t'
+    expect(await line(parts, 335)).toBe('a b c d e f g h i j k l mn-')
+    expect(await line(parts, 330)).toBe('a b c d e f g h i j k l m-')
+  })
+
+  test('a word that fits is not cut at its soft hyphen for the width of the hyphen (#1544)', async () => {
+    const chars = [...'ab-i ']
+    const wide = (c: string) => (c === 'i' ? 250 : c === ' ' ? 500 : 1000)
+    const src = buildFont({ family: 'Narrow', advances: [1000, ...chars.map(wide)], chars: chars.map((c, i) => [c.codePointAt(0)!, i + 1]), hhea: [800, -200, 0], typo: [800, -200, 0], win: [800, 200] })
+    const line = async (text: string, w: number) => {
+      const [p] = await layout(para(text, both), { rPrDefault: RPR.replaceAll('Test Em', 'Narrow'), settings: MODE(15), sectPr: sect(w, 800) }, [{ family: 'Narrow', src }])
+      const drawn = texts(p.items)
+      return drawn.filter((t) => t.y === drawn[0].y).map((t) => t.text).join('').trim().replaceAll('\u00ad', '')
+    }
+    // "aa bb aa bii" is 144 px wide and "aa bb aa bi-" 156; "aaaa bii" 96 and "aaaa bi-" 108
+    expect(await line('aa bb aa bi\u00adi aa', 151)).toBe('aa bb aa bii')
+    expect(await line('aaaa bi\u00adi aa', 106)).toBe('aaaa bii')
+  })
+
+  test('text in a box: the line needs room for the end of the box only where the box ends there (#1544)', async () => {
+    // (4 px at each side of the box)
+    const box = '<w:bdr w:val="single" w:sz="24" w:space="0" w:color="auto"/>'
+    const at = async (body: string, w: number) => (await lines(`<w:p><w:pPr>${both}</w:pPr>${body}</w:p>`, w))[0]
+    const on = r(TEXT, box)
+    expect((await at(on, 150)).text).toBe('aa bb cc dd')
+    expect((await at(on, 149)).text).toBe('aa bb cc')
+    const ends = r('aa bb cc dd', box) + r(' ee ff')
+    expect((await at(ends, 154)).text).toBe('aa bb cc dd')
+    expect((await at(ends, 153)).text).toBe('aa bb cc')
+    // the text ends at the margin where the box goes on, and the box where it does not
+    expect([(await at(on, 150)).end, (await at(ends, 154)).end]).toEqual([150, 150])
   })
 
   test('the line fills its width: its spaces are narrower, all by the same part, and its letters are not', async () => {
@@ -368,8 +466,8 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     expect(first.spaces.slice(0, 3)).toEqual([6.67, 6.67, 6.67])
     expect(second.spaces[0]).toBe(8)
     // a line that is stretched is as it was
-    const [wide] = await lines(para(TEXT, both), 147)
-    expect(wide.end).toBe(147)
+    const [wide] = await lines(para(TEXT, both), 145)
+    expect(wide.end).toBe(145)
   })
 
   test('the last word of a paragraph and one before a line break as well, and a line that begins with a tab', async () => {
@@ -382,7 +480,8 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     const got = await lines(tab, 198)
     expect(got[0].text.replace(/\t/g, '')).toBe('x yaa bb cc dd')
     expect([got[0].end, ...got[0].spaces.slice(0, 4)]).toEqual([198, 8, 6.67, 6.67, 6.67])
-    expect((await lines(tab, 197))[0].text).not.toContain('dd')
+    expect((await lines(tab, 196))[0].text).toContain('dd')
+    expect((await lines(tab, 195))[0].text).not.toContain('dd')
   })
 
   test('text that needs its spaces narrower for its place ends the line before a tab whose stop is past the margin', async () => {
@@ -396,9 +495,17 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     }
   })
 
+  test('text at a right tab stop past the margin stays on its line with its spaces as they are', async () => {
+    const body = `<w:p><w:pPr><w:tabs><w:tab w:val="right" w:pos="2400"/></w:tabs>${both}</w:pPr><w:r><w:t>aa bb</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>1 2 3</w:t></w:r></w:p>`
+    const got = await lines(body, 148)
+    expect(got.map((l) => [l.text.replace(/\t/g, ''), l.end])).toEqual([['aa bb1 2 3', 160]])
+    expect(got[0].spaces).toEqual([8, 8, 8])
+  })
+
   test('a line with no spaces, ideographs and a word cut by the width are as they were', async () => {
-    for (const text of ['aaaabbbbccccdddd', '漢字 漢字 漢字 漢字 漢字']) {
-      const get = async (mode: number) => (await lines(para(text, both), 100, MODE(mode))).map((l) => [l.text, l.end])
+    // (at 110 px one more ideograph would ask for an eighth of the spaces)
+    for (const [text, w] of [['aaaabbbbccccdddd', 100], ['漢字 漢字 漢字 漢字 漢字', 100], ['漢字 漢字 漢字 漢字 漢字', 110]] as const) {
+      const get = async (mode: number) => (await lines(para(text, both), w, MODE(mode))).map((l) => [l.text, l.end])
       expect(await get(15)).toEqual(await get(14))
     }
   })

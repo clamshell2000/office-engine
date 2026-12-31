@@ -1322,11 +1322,29 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
 }
 
 /**
- * How much narrower the spaces of a justified line may get for one more word to go into it: in PDFs of Word measured for
- * LibreOffice (its bug 119908) a word that asks for 19.2 % is taken and one that asks for 20.5 % is not, in one measured
- * for us one of 16.3 % is and one of 30.2 % is not.
+ * How much narrower the spaces of a justified line may get for one more word to go into it, and how many times wider they
+ * would have to get without it (both as a share of their width) for that to be the better line. Read from 3,220 ends of
+ * lines in PDFs of Word (six fonts, 8 to 16 pt, columns of 2 to 16 cm): every one goes by these two.
  */
-const TIGHT = 0.2
+const TIGHT = 0.25
+const WIDER = 2
+/** and how much wider at least where what would go into it is only the part of a word before its soft hyphen (118 such ends of lines) */
+const LOOSE = 0.5
+
+/** where a line can end, and what is on it up to there */
+interface Opening {
+  pos: Pos
+  inked: number
+  tabs: number
+  hyphen?: TextSeg
+  marker?: boolean
+}
+
+/** the same with what its text needs of the line (see `fill`), and how wide the spaces between that are */
+interface Break extends Opening {
+  gaps: number
+  need: number
+}
 
 /**
  * Fills one line from `start`: the last break opportunity that fits, or inside a word longer than the line. Tabs are
@@ -1341,14 +1359,45 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
-  /** after the last break opportunity */
-  let brk: { pos: Pos; inked: number; tabs: number; hyphen?: TextSeg; marker?: boolean } | null = null
+  /** after the last break opportunity (`gaps`: the spaces it counts, as below) */
+  let brk = null as Break | null
   let any = false
   /** where the line ends: further out for the text at such a stop */
   let end = avail
-  /** the spaces since the last tab: what they can be made narrower by, for more text on the line */
+  /** the width of the spaces since the last tab, where they can be made narrower for one more word */
   const tighten = !!m.tighten && m.p.ps.align === 'justify'
-  let slack = 0
+  let spaces = 0
+  /** of those, the ones before the line's last text */
+  let gaps = 0
+  /** `inked`, but with the end of the box only where the box ends there: what a line has to have room for */
+  let need = 0
+  const tooWide = (to = need) => gaps > 0 && end === avail && to > avail + 0.01
+  /** the last one that is not at a soft hyphen: a word that can be taken whole is not cut */
+  let whole = null as Break | null
+  /** the first ones after text that needs narrower spaces for its place: after a word, and at a soft hyphen in it */
+  let late = null as Break | null
+  let part = null as Break | null
+  const opportunity = (at: Opening, to = need) => {
+    const b = { ...at, gaps, need: to }
+    if (tooWide(to)) {
+      if (at.hyphen) part ??= b
+      else late ??= b
+      return
+    }
+    brk = b
+    if (!at.hyphen) whole = b
+    // (the hyphen alone was too wide: the letters after it are not)
+    part = null
+  }
+  /** how much wider the spaces of a line that ends at `at` get, as a share of their width */
+  const wider = (at: Break) => (avail - at.need) / at.gaps
+  /** whether text that needs `need` is better taken into the line, over `gaps`, than left out of it */
+  const worth = (need: number, gaps: number, without: Break | null) => !without || wider(without) >= (WIDER * (need - avail)) / gaps
+  const ended = (at: Break, tight = false) => ({ to: at.pos, next: skipSpaces(segs, at.pos), inked: tight ? at.need : at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen, ...(tight ? { tight } : {}) })
+  /** the line without the word that does not go into it, or with the part of it before a soft hyphen */
+  const without = () => (part && brk && (brk.hyphen || wider(brk) >= LOOSE) && worth(part.need, part.gaps, brk) ? ended(part, true) : brk && ended(brk))
+  /** the line with the word that ends at `late`, or without it */
+  const settled = (late: Break) => (worth(late.need, late.gaps, whole) ? null : without()) ?? ended(late, true)
   /**
    * The box around the text so far, and the room of its end, which is drawn wherever the line ends. A word at the end of
    * the box needs that room; where the box goes on on the next line its end stands past the text, as a browser has it
@@ -1366,30 +1415,38 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     while (segs[n]?.k === 'text' && !(segs[n] as TextSeg).text) n++
     return !!box && turnBox(box, segs[n]?.bdr) > 0
   }
-  const tight = (inked: number) => (inked > avail + 0.01 && inked <= avail + slack + 0.01 ? { tight: true } : {})
   for (let k = start.s; k < segs.length; k++) {
     const s = segs[k]
     if (s.k === 'obj') {
-      if (any && x + turnBox(box, s.bdr) + s.w + (turnBox(s.bdr, segs[k + 1]?.bdr) && boxRoom(s.bdr)) > end + 0.01) {
-        const at = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
-        return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+      if (late) return settled(late)
+      const shut = turnBox(s.bdr, segs[k + 1]?.bdr) && boxRoom(s.bdr)
+      if (any && x + turnBox(box, s.bdr) + s.w + shut > end + 0.01) {
+        const at: Opening = brk ?? { pos: { s: k, i: 0 }, inked, tabs: tabs.length }
+        return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       enter(s.bdr)
       x += s.w
       inked = x + close
+      need = x + shut
+      gaps = spaces
       any = true
-      if (!s.text || !NO_START.has(nextChar(segs, k + 1))) brk = { pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length }
+      if (!s.text || !NO_START.has(nextChar(segs, k + 1))) opportunity({ pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length })
       continue
     }
     const t = s.text
     let ptabUsed = false
     for (let i = k === start.s ? start.i : 0; i < t.length; i++) {
       const c = t[i]
-      if (c === '\n' || c === '\r') return { to: { s: k, i }, next: { s: k, i: i + 1 }, inked, ...tight(inked), tabs: new Map(tabs), last: true }
+      if (c === '\n' || c === '\r') {
+        const short = tooWide() && !worth(need, gaps, whole) ? without() : null
+        if (short) return short
+        return { to: { s: k, i }, next: { s: k, i: i + 1 }, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
+      }
       // (inside a cluster: no break)
       if (i > 0 && !s.starts[i] && c !== '\t') {
         x += s.adv[i]
         inked = x + close
+        need += s.adv[i]
         continue
       }
       if (box !== s.bdr) enter(s.bdr)
@@ -1397,7 +1454,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         const ptab = !ptabUsed && s.ptab ? s.ptab : undefined
         ptabUsed = true
         // (only spaces after the last tab give way: text that is past the end for them ends the line before a tab)
-        if (brk && slack && end === avail && inked > avail + 0.01) return { to: brk.pos, next: brk.pos, inked: brk.inked, ...tight(brk.inked), tabs: new Map(tabs.slice(0, brk.tabs)), last: false, hyphen: brk.hyphen }
+        if (brk && tooWide()) return ended(brk)
         const pen = left + x
         const stop = tabStop(m, pen, first, avail, left, ptab)
         // (more than the spaces a full line ends with is past its end)
@@ -1413,15 +1470,16 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         if (past && end === avail) w = 0
         // a stop past the line's end: the tab ends the line's text there (Word lets a right tab stand past the margin)
         else if (stop.a === 'left' && x + w > avail + 0.01 && any) {
-          const at = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
-          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+          const at: Opening = brk ?? { pos: { s: k, i }, inked, tabs: tabs.length }
+          if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
-        slack = 0
+        spaces = gaps = 0
         x += w
         inked = x + close
+        need = x
         any = true
-        brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
       }
       const cp = t.codePointAt(i)!
@@ -1429,45 +1487,52 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       // (after the spaces a full line ends with, a direction mark is no text that needs a line)
       if (!w && isHidden(cp)) {
         // (a zero-width space is where a line can end)
-        if (c === '\u200b' && any) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        if (c === '\u200b' && any) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
       }
       if (isSpace(c)) {
         x += w
         any = true
-        if (tighten && c === ' ') slack += w * TIGHT
+        if (tighten && c === ' ') spaces += w
         const next = t[i + 1]
-        if (next === undefined || !isSpace(next)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker }
+        if (next === undefined || !isSpace(next)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
-      if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) brk = { pos: { s: k, i }, inked, tabs: tabs.length }
+      if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) opportunity({ pos: { s: k, i }, inked, tabs: tabs.length })
+      if (late) return settled(late)
       // (ideographs are not set by the width of spaces)
-      const over = end === avail && !isCjk(cp) ? slack : 0
-      if (x + w + (close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0) > end + over + 0.01 && any) {
+      const over = end === avail && !isCjk(cp) ? Math.max(0.01, spaces * TIGHT) : 0.01
+      const shut = close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0
+      if (x + w + shut > end + over && any) {
+        if (part) return without()!
         const here = inked > 0 ? { pos: { s: k, i }, inked, tabs: tabs.length, hyphen: undefined } : null
         const at = brk?.marker && !s.marker && fill(m, brk.pos, 0, own, false).cut ? here : (brk ?? here)
-        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, ...tight(at.inked), tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
+        if (at) return { ...(at === here ? { cut: true } : {}), to: at.pos, next: skipSpaces(segs, at.pos), inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
       }
       x += w
       inked = x + close
+      need = x + shut
+      gaps = spaces
       any = true
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
-      if (soft && x + soft.w <= end + over + 0.01) {
+      if (soft && x + soft.w <= end + over) {
         const to = clusterEnd(s, i, t.length)
-        if (soft.at.has(to)) brk = { pos: { s: k, i: to }, inked: inked + soft.w, tabs: tabs.length, hyphen: soft.hyphen }
+        if (soft.at.has(to)) opportunity({ pos: { s: k, i: to }, inked: inked + soft.w, tabs: tabs.length, hyphen: soft.hyphen }, x + soft.w)
       }
       // after hyphens and dashes, and after ideographs, a line can end
-      if (DASHES.has(c) && !WITH_DASH.has(t[i + 1] ?? nextChar(segs, k + 1))) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+      if (DASHES.has(c) && !WITH_DASH.has(t[i + 1] ?? nextChar(segs, k + 1))) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
       else if (isCjk(cp) && !NO_END.has(c)) {
         const nx = t[i + 1] ?? nextChar(segs, k + 1)
-        if (!NO_START.has(nx)) brk = { pos: { s: k, i: i + 1 }, inked, tabs: tabs.length }
+        if (!NO_START.has(nx)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
       }
     }
   }
   const to: Pos = { s: segs.length, i: 0 }
-  return { to, next: to, inked, ...tight(inked), tabs: new Map(tabs), last: true }
+  const short = tooWide() && !worth(need, gaps, whole) ? without() : null
+  if (short) return short
+  return { to, next: to, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
 }
 
 function prevChar(segs: PSeg[], k: number, i: number): string {
