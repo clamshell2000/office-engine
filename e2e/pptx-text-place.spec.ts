@@ -64,8 +64,9 @@ test('the letters are as far from the edge of their box as in PowerPoint, with e
   const v = await open(top.map(([line], i) => box(10 + i, [...at(i, 0).slice(0, 3), 170], 'BUDEL', { line }) + box(20 + i, [...at(i, 1).slice(0, 3), 170], 'BUDEL', { line, body: 'anchor="b"' })).join(''))
   const of = await ink(v)
   top.forEach(([line, want], i) => {
-    near(of('y', at(i, 0)).at(-1)![1], want, `${line} % at the top`, 2.5)
-    near(of('y', at(i, 1)).at(-1)![1], 156, `${line} % at the bottom`, 2.5)
+    // (to 3.5 px: the picture has whole px, the screen puts each line on one, and at 200 % that is another on Linux than on a Mac)
+    near(of('y', at(i, 0)).at(-1)![1], want, `${line} % at the top`, 3.5)
+    near(of('y', at(i, 1)).at(-1)![1], 156, `${line} % at the bottom`, 3.5)
   })
   expect(v.errors).toEqual([])
 })
