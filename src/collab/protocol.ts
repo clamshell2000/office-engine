@@ -404,8 +404,10 @@
  *   `DAY` just before midnight), and #NUM! or #VALUE! where a date is not filled in or a holiday is none: a copy of before
  *   computes other values. A fill takes a cell that only shows a result of an array formula in another cell for an
  *   empty one: a copy of before writes the value
+ * - 151: the text of a part has a line feed for each CR LF, and a formula of a workbook the returns written `_x000D_` in
+ *   it: a copy of before holds other texts, and gives such formulas other values
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

@@ -3,7 +3,7 @@
  * OPC packaging (parts, relationships, content types), WordprocessingML, SpreadsheetML, and PresentationML helpers.
  */
 import { dict } from './dict'
-import { escAttr, escText } from './raw'
+import { escAttr, escText, xText } from './raw'
 import { writeZip, type PartData } from './zipwrite'
 
 export const XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
@@ -309,7 +309,7 @@ export class StyleSheetBuilder {
 
 /** xl/sharedStrings.xml from a list of plain strings */
 export function smlSharedStringsXml(strings: Iterable<string>, count: number, ns = SML_NS): string {
-  const sst = [...strings].map((t) => `<si><t xml:space="preserve">${escText(t)}</t></si>`).join('')
+  const sst = [...strings].map((t) => `<si><t xml:space="preserve">${escText(xText(t))}</t></si>`).join('')
   return `${XML_HEAD}<sst ${ns} count="${count}" uniqueCount="${count}">${sst}</sst>`
 }
 

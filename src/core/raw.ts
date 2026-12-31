@@ -2,7 +2,7 @@
  * Byte-faithful XML tree: keeps qualified names, raw attribute text and raw
  * (still-escaped) text, so untouched parts serialize back exactly as read.
  */
-import { choiceUnderstood, MAX_XML_DEPTH, tooDeep } from './xml'
+import { choiceUnderstood, lineEnds, MAX_XML_DEPTH, tooDeep } from './xml'
 
 export interface RNode {
   q: string
@@ -206,8 +206,13 @@ export function keptNamespaces(roots: Iterable<string>, own: readonly string[] =
 }
 
 export function escText(s: string): string {
-  // strip characters that are illegal in XML 1.0
-  return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  // strip characters that are illegal in XML 1.0 (a return written as itself would be read as a line feed: `lineEnds`)
+  return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\uFFFE\uFFFF]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;')
+}
+
+/** the text of a cell or a formula as an XLSX file holds it (ST_Xstring, ECMA-376 §22.4.2.4): a literal _xHHHH_ is escaped, what XML cannot hold is written _xHHHH_ (reading decodes both) */
+export function xText(s: string): string {
+  return s.replace(/_(?=x[0-9A-Fa-f]{4}_)/g, '_x005F_').replace(/[\u0000-\u0008\u000b-\u001f\uFFFE\uFFFF]/g, (ch) => `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}_`)
 }
 
 /**
@@ -216,7 +221,7 @@ export function escText(s: string): string {
  * filter value, an alt text or a note author with a line break in it would read back with a space instead.
  */
 export function escAttr(s: string): string {
-  return escText(s).replace(/"/g, '&quot;').replace(/\t/g, '&#9;').replace(/\n/g, '&#10;').replace(/\r/g, '&#13;')
+  return escText(s).replace(/"/g, '&quot;').replace(/\t/g, '&#9;').replace(/\n/g, '&#10;')
 }
 
 /** an attribute value as written as what it stands for: tab, line feed and carriage return as written are spaces (see `attrValue` in xml.ts) */
@@ -240,7 +245,7 @@ function unescape(s: string): string {
 }
 
 export function textContent(n: RChild): string {
-  if (typeof n === 'string') return n.startsWith('<') ? '' : unescape(n)
+  if (typeof n === 'string') return n.startsWith('<') ? '' : unescape(lineEnds(n))
   return n.c.map(textContent).join('')
 }
 

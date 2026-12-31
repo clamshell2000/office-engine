@@ -19,7 +19,7 @@ import {
   escAttr, escText, type RChild, type RNode,
 } from '../raw'
 import type { Theme } from '../theme'
-import { decodeEntities, DOCX_UNDERSTOOD, kid, parseXml, type XEl } from '../xml'
+import { decodeEntities, DOCX_UNDERSTOOD, kid, lineEnds, parseXml, type XEl } from '../xml'
 import { Numbering } from './numbering'
 import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
@@ -4565,7 +4565,7 @@ export const RAW_TREE = {
   attr: (n: RChild, k: string) => (isNode(n) ? getAttr(n, k, true) : undefined),
   // (the choices as the reader takes them: its tree and this one have the same text)
   kids: (n: RChild): readonly RChild[] => (isNode(n) ? kidsRead(n, DOCX_UNDERSTOOD) : []),
-  text: (n: RChild) => (isNode(n) ? n.c.map((x) => (typeof x !== 'string' ? '' : x.startsWith('<![CDATA[') ? x.slice(9, -3) : x.startsWith('<') ? '' : decodeEntities(x))).join('') : ''),
+  text: (n: RChild) => (isNode(n) ? n.c.map((x) => (typeof x !== 'string' ? '' : x.startsWith('<![CDATA[') ? lineEnds(x.slice(9, -3)) : x.startsWith('<') ? '' : decodeEntities(x))).join('') : ''),
 }
 
 /**
