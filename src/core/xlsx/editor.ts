@@ -67,8 +67,8 @@ import { rowSays,
   withZeros,
   ROW_KEEP,
 } from './workbook'
-import { quoteSheet } from './formula/refs'
-import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
+import { ofAnotherBook, quoteSheet, THIS_BOOK } from './formula/refs'
+import { asExcel, capitalFunctions, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
 import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
@@ -602,7 +602,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   for (let closed = 0; closed <= 64; closed++) {
     try {
       parseFormula(text, undefined, book?.callable)
-      return renameCellNames(text)
+      return capitalFunctions(renameCellNames(text), book)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
       // an open text, a mistake or a token where none may be: as typed it is no formula that reads
@@ -2109,8 +2109,13 @@ export class XlsxEditor {
    * fingerprint of the workbook) is the same for both. A formula not computed yet has its text as value.
    */
   private spelled(d: SheetData, key: number, e: Entry | null, f: string): [Entry | null, string] {
-    const g = withFunctionPrefixes(f, f.includes('[') ? tableAt(this.wb, d, Math.floor(key / MAX_COL), key % MAX_COL) : undefined)
+    const g = withFunctionPrefixes(f, f.includes('[') ? tableAt(this.wb, d, Math.floor(key / MAX_COL), key % MAX_COL) : undefined, this.wb.formulaBook().names)
     return [g !== f && e?.[0] === T_STR && e[1] === '=' + f ? [T_STR, '=' + g, e[2]] : e, g]
+  }
+
+  /** a formula of a part of the file as a sheet holds one */
+  private held(f: string): string {
+    return withFunctionPrefixes(f, undefined, this.wb.formulaBook().names)
   }
 
   /** whether two cells hold the same: a formula by its text, anything else by its kind and value */
@@ -3366,7 +3371,8 @@ export class XlsxEditor {
       if (t.sheet !== sheet || !t.part || at <= t.r0 || at > t.r1 - t.totals || !this.wb.pkg.has(t.part)) continue
       for (const [i, f] of calculatedColumns(await this.wb.pkg.text(t.part)).entries()) {
         if (f === undefined) continue
-        for (let r = Math.max(at, first); r < at + n && r <= t.r1 - t.totals; r++) out.set(r * MAX_COL + t.c0 + i, translateFormula(f, r - first, 0))
+        const text = this.held(f)
+        for (let r = Math.max(at, first); r < at + n && r <= t.r1 - t.totals; r++) out.set(r * MAX_COL + t.c0 + i, translateFormula(text, r - first, 0))
       }
     }
     return out
@@ -3521,7 +3527,7 @@ export class XlsxEditor {
     for (const r of rows) {
       for (let c = t.c0; c <= to.c1; c++) {
         const f = calcs[c - t.c0]
-        if (f !== undefined && !filled(r, c)) fill(r, c, translateFormula(f, r - first, 0))
+        if (f !== undefined && !filled(r, c)) fill(r, c, this.held(translateFormula(f, r - first, 0)))
         const above = r > first ? styleAt(r - 1, c) : 0
         if (!above || styleAt(r, c)) continue
         const ch = at(r, c)
@@ -3717,10 +3723,11 @@ export class XlsxEditor {
         case 'range':
           return cells(a.left) && cells(a.right)
         case 'name': {
+          if (ofAnotherBook(a.sheet)) return true
           const own = a.sheet === undefined ? sheet : this.wb.sheets.findIndex((s) => s.name.toLowerCase() === a.sheet!.toLowerCase())
           if (this.wb.names.get(a.name.toLowerCase())?.some((n) => n.local === undefined || n.local === own)) return true
           // (a table, or a column of one: Excel has neither here as it is, the file gets it through INDIRECT, see `ruleForFile`)
-          return a.sheet === undefined && !!this.tableNamed(parseStructured(a.name)?.table ?? a.name)
+          return (a.sheet === undefined || a.sheet === THIS_BOOK) && !!this.tableNamed(parseStructured(a.name)?.table ?? a.name)
         }
         case 'call':
           return a.name === INTERSECT ? a.args.every(cells) : LIST_FUNCTIONS.has(a.name)
@@ -7629,6 +7636,7 @@ export class XlsxEditor {
     // sheets are known to the formulas by their place in the list and by their name: both changed
     this.wb.calc.invalidate()
     // (so are the names local to a sheet, and the tables: each is of a sheet)
+    const had = new Set(this.wb.tables.map((t) => t.name.toLowerCase()))
     await this.wb.loadNames().catch(() => {})
     // (last: a formula reads a name as the deletion left it)
     if (op.op === 'delete') recalc = this.recalcAll()
@@ -7648,6 +7656,13 @@ export class XlsxEditor {
       // (a text that named the sheet by its old name, INDIRECT's, names none now)
       if (op.op === 'rename') this.wb.calc.invalidate()
       recalc = [...this.wb.calc.resorted(op.op === 'duplicate' ? op.index + 1 : undefined)]
+      // a formula may have named a table of the copy before it was there
+      if (op.op === 'duplicate') {
+        const came = this.wb.tables.map((t) => t.name.toLowerCase()).filter((n) => !had.has(n))
+        const names = (f: string) => came.some((n) => f.toLowerCase().includes(n))
+        // (the formulas of the copy itself are computed already)
+        if (came.length && [...this.wb.sheetsData].some(([i, d]) => i !== op.index + 1 && [...d.formulas.values()].some(names))) recalc = this.recalcAll()
+      }
     }
     return this.recompute({ sheet: 0, range: { r0: 0, c0: 0, r1: 0, c1: 0 }, sheets: sheets.map((s) => ({ ...s })), ...(this.wb.chartSheets.length ? { chartSheets: this.wb.chartSheets } : {}), ...(added ? { added } : {}), ...(recalc?.length ? { recalc } : {}), ...(relocated ? { relocated } : {}), ...(lacks.length ? { notCopied: lacks } : {}) })
   }
@@ -8122,7 +8137,8 @@ export class XlsxEditor {
 
   /**
    * The tables of the sheet at `path` say of their totals rows what the cells of `d` hold now: typed, pasted, filled,
-   * replaced or sorted, all of it is in the cells when the file is written. `said`: a formula as the sheet at `path` has it.
+   * replaced or sorted, all of it is in the cells when the file is written. `said`: a formula of the file as the sheet at
+   * `path` has it.
    */
   private async fitTotalsRows(pkg: OpcPackage, path: string, d: SheetData, said: (formula: string) => string = (f) => f): Promise<void> {
     for (const rel of (await pkg.rels(path)).values()) {
@@ -8135,7 +8151,10 @@ export class XlsxEditor {
         const key = r * MAX_COL + c
         if (!d.structural && !d.rewrite.has(r) && !d.edited.has(key)) return undefined
         const formula = d.formulas.get(key)
-        if (formula !== undefined) return { formula: said(formula), array: d.arrays.has(key) }
+        if (formula !== undefined) {
+          const written = formulaForFile(formula, this.wb.formulaBook(), formula.includes('[') ? tableAt(this.wb, d, r, c) : undefined)
+          return 'f' in written ? { formula: said(written.f), array: d.arrays.has(key) } : { text: written.text }
+        }
         const e = getEntry(d, r, c)
         return { text: e?.[0] === T_SST ? this.wb.sst[e[1] as number] : e?.[0] === T_STR ? String(e[1]) : undefined }
       })
@@ -8597,7 +8616,7 @@ function listValidation(range: Range, rule: ListRule, had: DataValidation | unde
     } catch {
       throw new Error(LIST_SOURCE_BAD)
     }
-    f1 = withFunctionPrefixes(f1)
+    f1 = withFunctionPrefixes(f1, undefined, book.names)
   } else f1 = listFormula(rule.values ?? [])
   const a: Record<string, string> = had?.a.type === 'list' ? { ...had.a } : { type: 'list', allowBlank: '1', showInputMessage: '1', showErrorMessage: '1' }
   const strict = rule.strict ?? true

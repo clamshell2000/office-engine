@@ -383,8 +383,12 @@
  * - 146: the sheet that a chart sheet of an .xls file opens as is a whole one: a copy of before has it without its
  *   beginning, and once something is typed in it can neither save the workbook nor copy the sheet (each copy converts
  *   the upload itself)
+ * - 147: a sheet holds a formula of a file in one form, whichever way the file writes it: a table named alone without
+ *   `[]`, a function named as an argument without `_xleta.`, each part of a structured reference in brackets, a sheet
+ *   whose name reads as a cell, a number or TRUE in quotes. A copy of before holds, and compares, the text of the file
+ *   for some of these and the text typed for others. An intersection with `#REF!` is a formula, not a text.
  */
-export const OPS_REV = 146
+export const OPS_REV = 147
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

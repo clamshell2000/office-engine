@@ -7,7 +7,7 @@ import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
 import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
-import { colIndex } from './refs'
+import { colIndex, quotePrefix } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_CHARS } from '../types'
@@ -57,10 +57,11 @@ const GIVE_CELLS = new Set('_TRO_ALL _TRO_LEADING _TRO_TRAILING ANCHORARRAY CHOO
 const MAX_NUMBER = 9.99999999999999e307
 const MIN_NUMBER = 1e-309
 
-/** what a formula is read with: the workbook's sheets and defined names (lower case) */
+/** what a formula is read with: the workbook's sheets, defined names and tables (lower case) */
 export interface Book {
   sheets?: ReadonlySet<string>
   names?: { has(name: string): boolean }
+  tables?: { has(name: string): boolean }
   /** the names that can be called with their sheet before them (see `parseFormula`) */
   callable?: Callable
 }
@@ -185,7 +186,8 @@ export function plainSigns(f: string, book: Book = {}): string {
         const sheet = prefix[0].slice(0, -1)
         const parts = sheet.replace(/^\[\d+\]/, '').split(':')
         if (parts.every((p) => UNQUOTED.test(p))) {
-          out += prefix[0]
+          // (`2026!A1`: no reference our tokenizer reads without quotes; the other names that need them get them there)
+          out += /^\d/.test(parts[0]) && f[i - 1] !== '!' ? `${quotePrefix(sheet)}!` : prefix[0]
           i += prefix[0].length
           continue
         }
@@ -226,8 +228,20 @@ export function plainSigns(f: string, book: Book = {}): string {
 
 // ---------------------------------------------------------------- calls, and the names of LET and LAMBDA
 
-/** the tokens without white space, and for each `(` or `{` the place of what closes it */
-function read(f: string): { toks: Token[]; close: Int32Array } | undefined {
+interface Read {
+  toks: Token[]
+  close: Int32Array
+}
+/** the formula read last: what mends one, checks it and writes it asks for the same text, one after the other */
+let last: { f: string; read: Read | undefined } | undefined
+
+/** the tokens without white space, and for each `(` or `{` the place of what closes it (not to be changed) */
+function read(f: string): Read | undefined {
+  if (last?.f !== f) last = { f, read: readNow(f) }
+  return last.read
+}
+
+function readNow(f: string): Read | undefined {
   let toks: Token[]
   try {
     toks = tokenize(f).filter((t) => t.t !== 'ws')
@@ -312,8 +326,83 @@ export function renameCellNames(f: string): string {
   return edits.size ? splice(f, edits) : f
 }
 
+// ---------------------------------------------------------------- names that stand alone
+
+/**
+ * The names of `f` that stand alone and that nothing in the formula says the meaning of, with whether each is an
+ * argument of a call: of a function (LET too), a LAMBDA, a name of a sheet.
+ */
+function bareNames(f: string): { t: Token & { t: 'name' }; argument: boolean }[] {
+  const out: { t: Token & { t: 'name' }; argument: boolean }[] = []
+  const toks = read(f)?.toks ?? []
+  // for each bracket that is open, whether it holds the arguments of a call
+  const calls: boolean[] = []
+  const is = (i: number, v: string) => toks[i]?.t === 'punc' && (toks[i] as { v: string }).v === v
+  toks.forEach((t, i) => {
+    if (t.t === 'punc') {
+      const before = toks[i - 1]
+      if (t.v === '(') calls.push(!!before && (before.t === 'func' || (before.t === 'name' && before.sheet !== undefined) || is(i - 1, ')')))
+      else if (t.v === '{') calls.push(false)
+      else if (t.v === ')' || t.v === '}') calls.pop()
+      return
+    }
+    if (t.t !== 'name' || t.sheet !== undefined || /^_xl/i.test(f.slice(t.s, t.e))) return
+    // (in brackets of its own it is still the argument)
+    let [a, b, depth] = [i - 1, i + 1, calls.length - 1]
+    while (depth >= 0 && !calls[depth] && is(a, '(') && is(b, ')')) [a, b, depth] = [a - 1, b + 1, depth - 1]
+    out.push({ t, argument: !!calls[depth] && (is(a, '(') || is(a, ',')) && (is(b, ')') || is(b, ',')) })
+  })
+  return out
+}
+
+/** the names LET and LAMBDA give in `f` (lower case) */
+function givenNames(f: string): Set<string> {
+  const params = new Set<string>()
+  if (/\b(?:LET|LAMBDA)\s*\(/i.test(f)) callFaults(f, () => {}, params)
+  return params
+}
+
+/** a function that stands where a value goes in capitals, as a call of it: `BYROW(B2:C4,sum)` */
+export function capitalFunctions(f: string, book: Book | undefined): string {
+  if (!/[(,]\s*[A-Za-z][A-Za-z\d.]*\s*[),]/.test(f)) return f
+  const edits = new Map<Token, string>()
+  let params: Set<string> | undefined
+  for (const { t, argument } of bareNames(f)) {
+    const [low, up] = [t.v.toLowerCase(), t.v.toUpperCase()]
+    if (!argument || up === t.v || !excelArity(up) || book?.names?.has(low) || book?.tables?.has(low)) continue
+    if (!(params ??= givenNames(f)).has(low)) edits.set(t, up)
+  }
+  return edits.size ? splice(f, edits) : f
+}
+
+/**
+ * The names of a formula as a file says what each is (`withFunctionPrefixes` leaves them as they are typed): `Stock[]`
+ * for a table, `_xleta.SUM` for a function that is an argument. Excel takes either without its mark for a defined name,
+ * and shows #NAME? when it is none.
+ */
+function markedNames(f: string, book: Book): string {
+  const edits = new Map<Token, string>()
+  for (const { t, argument } of bareNames(f)) {
+    const now = marked(t.v, argument, book)
+    if (now !== undefined) edits.set(t, now)
+  }
+  return edits.size ? splice(f, edits) : f
+}
+
+function marked(written: string, argument: boolean, book: Book): string | undefined {
+  const open = written.indexOf('[')
+  if (open === 0 || (open > 0 && written.slice(open) !== '[]')) return undefined
+  const name = open < 0 ? written : written.slice(0, open)
+  const low = name.toLowerCase()
+  // (a table that is no more)
+  if (open > 0) return book.tables && !book.tables.has(low) ? name : undefined
+  if (book.names?.has(low)) return undefined
+  if (book.tables?.has(low)) return `${name}[]`
+  return argument && excelArity(name.toUpperCase()) ? `_xleta.${name}` : undefined
+}
+
 /** a formula as it is taken from typing: what was meant, written as Excel reads it */
-export const asExcel = (f: string, book?: Book): string => renameCellNames(plainSigns(f, book))
+export const asExcel = (f: string, book?: Book): string => capitalFunctions(renameCellNames(plainSigns(f, book)), book)
 
 // ---------------------------------------------------------------- what cannot be a formula of Excel
 
@@ -414,7 +503,8 @@ function grammar(a: Ast, book: Book, params: Set<string>): ExcelFault | undefine
     return undefined
   }
   const named = (name: string): ExcelFault | undefined => {
-    if (name.includes('[') || book.names?.has(name.toLowerCase()) || params.has(bare(name))) return undefined
+    const open = name.indexOf('[')
+    if (open >= 0 || book.names?.has(name.toLowerCase()) || params.has(bare(name))) return undefined
     if (/^[cr]$/i.test(name)) return { kind: 'rc', name: name.toUpperCase() }
     return NO_NAME.test(name) ? { kind: 'grammar' } : undefined
   }
@@ -493,31 +583,38 @@ export function xludf(f: string, book: Book = {}): string {
  * wrong alike, and the rows of a column are full of them.
  */
 const ROW = /(?<![\w.])(\$?[A-Z]{1,3}\$?)[1-9]\d{0,5}(?![\w.(!])/g
-/** the shapes of formulas that needed nothing, in a workbook that gives them no names to lean on */
-const right = new Set<string>()
+/**
+ * The shapes of formulas that needed nothing, in a workbook that gives them no names to lean on; what is still asked of
+ * each workbook: the names that stand alone in it (see `marked`).
+ */
+const right = new Map<string, [name: string, argument: boolean][]>()
 
 /**
- * The formula as a file holds it (`withFunctionPrefixes`), made one Excel reads where it came from elsewhere (a file of
+ * The formula as a file holds it (`withFunctionPrefixes`, `markedNames`), made one Excel reads where it came from elsewhere (a file of
  * another program, an older version, a room). `text`: nothing Excel would take is left of it, and the cell is written
  * as that text.
  */
 export function formulaForFile(f: string, book: Book = {}, table?: string): { f: string } | { text: string } {
   // (longer than Excel takes anyway: not gone through)
-  if (f.length > EXCEL_CHARS) return { f: withFunctionPrefixes(f, table) }
+  if (f.length > EXCEL_CHARS) return { f: markedNames(withFunctionPrefixes(f, table, book.names), book) }
   const shape = f.replace(ROW, '$11')
-  if (right.has(shape)) return { f: withFunctionPrefixes(f, table) }
+  const known = right.get(shape)
+  if (known) {
+    const out = withFunctionPrefixes(f, table, book.names)
+    return { f: known.some(([name, argument]) => marked(name, argument, book) !== undefined) ? markedNames(out, book) : out }
+  }
   // (names of the workbook only excuse a formula: one that is right without them is right in every workbook)
   if (asExcel(f) === f) {
-    const out = withFunctionPrefixes(f, table)
+    const out = withFunctionPrefixes(f, table, book.names)
     if (xludf(out) === out && !excelFault(out)) {
       if (right.size >= 2000) right.clear()
-      right.add(shape)
-      return { f: out }
+      right.set(shape, bareNames(out).map(({ t, argument }) => [t.v, argument]))
+      return formulaForFile(f, book, table)
     }
   }
-  const out = xludf(withFunctionPrefixes(asExcel(f, book), table), book)
+  const out = xludf(withFunctionPrefixes(asExcel(f, book), table, book.names), book)
   const fault = excelFault(out, book)
-  if (!fault || OF_ARGS.has(fault.kind)) return { f: out }
+  if (!fault || OF_ARGS.has(fault.kind)) return { f: markedNames(out, book) }
   return { text: SIGNED_TIME.test(f) ? f : `=${f}` }
 }
 

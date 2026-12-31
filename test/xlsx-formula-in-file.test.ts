@@ -1,5 +1,13 @@
-/** The text of a formula as a file holds it and as a person types it. (#1592) */
+/**
+ * The text of a formula as a file holds it and as a person types it: what a file says of a name (`Stock[]`,
+ * `_xleta.SUM`), the ways other programs write the same reference.
+ * (#1526, #1528, #1529, #1532, #1575, #1591, #1592)
+ */
 import { describe, expect, test } from 'bun:test'
+import { compact, startCollab } from '../src/collab'
+import { CollabHub } from '../src/collab/hub'
+import { MemoryTransport } from '../src/collab/transport'
+import { DocumentClient } from '../src/core/worker/client'
 import type { SheetOp } from '../src/core/xlsx/types'
 import { at, book, openBook, rows, type CellSpec, type Opened } from './xlsx-builder'
 
@@ -91,6 +99,178 @@ async function typed(spec: Spec, input: string, f: string, show: string, reads =
   return s
 }
 
+describe('a table named alone is `Stock[]` in the file (#1526)', () => {
+  for (const [input, f, show] of [
+    ['=VLOOKUP("Pen",Stock,3,FALSE)', 'VLOOKUP("Pen",Stock[],3,FALSE)', '2'],
+    ['=INDEX(Stock,2,3)', 'INDEX(Stock[],2,3)', '3.5'],
+    ['=ROWS(Stock)', 'ROWS(Stock[])', '3'],
+    ['=ROWS(stock)', 'ROWS(stock[])', '3'],
+    ['=SUM(FILTER(Stock,Stock[Qty]>15))', 'SUM(_xlfn._xlws.FILTER(Stock[],Stock[Qty]>15))', '62.5'],
+    ['=SUM(XLOOKUP("Pen",Stock[Item],Stock))', 'SUM(_xlfn.XLOOKUP("Pen",Stock[Item],Stock[]))', '12'],
+    ['=Stock', 'Stock[]', 'Pen'],
+    ['=SUM(Stock 3:3)', 'SUM(Stock[] 3:3)', '23.5'],
+  ]) test(input, async () => void (await typed({}, input, f, show)))
+
+  test('one of the file, and one typed so, reads as Excel shows it', async () => {
+    const o = await open({ cells: { F2: { f: 'ROWS(Stock[])', v: 3 } } })
+    expect(await bar(o, 'F2')).toBe('=ROWS(Stock)')
+    await o.set(0, 'F3', '=ROWS(Stock[])')
+    expect([await bar(o, 'F3'), await shown(o, 'F3')]).toEqual(['=ROWS(Stock)', '3'])
+    expect((await saved(o, 'F3')).f).toBe('ROWS(Stock[])')
+  })
+
+  test('a name of the formula or of the workbook comes before the table', async () => {
+    await typed({}, '=LET(Stock,5,Stock+1)', '_xlfn.LET(_xlpm.Stock,5,_xlpm.Stock+1)', '6')
+    // (the table can then be said with its brackets only, and goes on being)
+    await typed({}, '=LET(Stock,5,ROWS(Stock[])+Stock)', '_xlfn.LET(_xlpm.Stock,5,ROWS(Stock[])+_xlpm.Stock)', '8')
+    await typed({ names: '<definedName name="Stock" localSheetId="0">Data!$B$3</definedName>' }, '=SUM(Stock)', 'SUM(Stock)', '20')
+  })
+
+  test('the table a copy of the sheet makes is said in a formula typed before it was there', async () => {
+    const o = await open()
+    await o.set(0, 'F2', '=ROWS(Stock2)')
+    await o.set(0, 'F3', '=ROWS(Stock)')
+    expect(inFile(await (await o.save()).text(SHEET), 'F2')).toBe('ROWS(Stock2)')
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+    const { zip, f } = await saved(o)
+    expect(f).toBe('ROWS(Stock2[])')
+    expect(await shown(o, 'F2')).toBe('3')
+    expect(inFile(await zip.text('xl/worksheets/sheet2.xml'), 'F3')).toBe('ROWS(Stock2[])')
+  })
+
+  test('a table that goes, by the sheet or its columns, leaves #REF!', async () => {
+    const o = await open({ more: [['Sum', [[1]]]] })
+    await o.load(1)
+    await o.set(1, 'A2', '=ROWS(Stock)')
+    await o.engine.call('xlsx.bookOp', [{ op: 'delete', index: 0 }])
+    expect(await bar(o, 'A2')).toBe('=ROWS(#REF!)')
+  })
+})
+
+describe('a function named as an argument is `_xleta.SUM` in the file (#1528)', () => {
+  for (const [input, f, show, reads] of [
+    ['=SUM(BYROW(B2:C4,SUM))', 'SUM(_xlfn.BYROW(B2:C4,_xleta.SUM))', '74.5'],
+    ['=SUM(BYCOL(B2:C4,max))', 'SUM(_xlfn.BYCOL(B2:C4,_xleta.MAX))', '39', '=SUM(BYCOL(B2:C4,MAX))'],
+    ['=REDUCE(0,B2:B4,SUM)', '_xlfn.REDUCE(0,B2:B4,_xleta.SUM)', '60'],
+    ['=SUM(MAP(B2:B4,C2:C4,SUM))', 'SUM(_xlfn.MAP(B2:B4,C2:C4,_xleta.SUM))', '74.5'],
+    ['=INDEX(GROUPBY(A2:A4,B2:B4,SUM),4,2)', 'INDEX(_xlfn.GROUPBY(A2:A4,B2:B4,_xleta.SUM),4,2)', '60'],
+    ['=LET(f,SUM,f(B2:B4))', '_xlfn.LET(_xlpm.f,_xleta.SUM,_xlpm.f(B2:B4))', '60'],
+    ['=LAMBDA(f,f(B2:B4))(SUM)', '_xlfn.LAMBDA(_xlpm.f,_xlpm.f(B2:B4))(_xleta.SUM)', '60'],
+    ['=SUM(BYROW(B2:C4,(SUM)))', 'SUM(_xlfn.BYROW(B2:C4,(_xleta.SUM)))', '74.5'],
+  ]) test(input, async () => void (await typed({}, input, f, show, reads)))
+
+  test('one of the file follows an edit, and shows as it is typed', async () => {
+    const o = await open({ cells: { F2: { f: 'SUM(_xlfn.BYROW(B2:C4,_xleta.SUM))', v: 74.5 } } })
+    expect(await bar(o, 'F2')).toBe('=SUM(BYROW(B2:C4,SUM))')
+    await o.set(0, 'B2', '1000')
+    expect(await shown(o, 'F2')).toBe('1064.5')
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect((await saved(o, 'F3')).f).toBe('SUM(_xlfn.BYROW(B3:C5,_xleta.SUM))')
+  })
+
+  test('a name of the formula or of the workbook comes before the function', async () => {
+    await typed({}, '=LET(max,5,SUM(max,1))', '_xlfn.LET(_xlpm.max,5,SUM(_xlpm.max,1))', '6')
+    await typed({ names: '<definedName name="Rate">Data!$B$3</definedName>' }, '=SUM(Rate,1)', 'SUM(Rate,1)', '21')
+    // (a file with both: what it says is the function)
+    const o = await open({ names: '<definedName name="Max">Data!$B$3</definedName>', cells: { F2: { f: 'SUM(_xlfn.BYCOL(B2:C4,_xleta.MAX))', v: 39 } } })
+    await o.set(0, 'B2', '1000')
+    expect(await shown(o, 'F2')).toBe('1009')
+    expect((await saved(o)).f).toBe('SUM(_xlfn.BYCOL(B2:C4,_xleta.MAX))')
+  })
+})
+
+describe('parts of a structured reference without brackets of their own (#1529)', () => {
+  test('the column and the sum of a file of XlsxWriter are computed', async () => {
+    const f = '[[#This Row],Qty]*2'
+    const o = await open({ cells: { C2: { f, v: 0 }, C3: { f, v: 0 }, C4: { f, v: 0 }, F2: { f: 'SUM(Stock[[#Data],Price])', v: 0 } }, column: `<calculatedColumnFormula>${f}</calculatedColumnFormula>`, calcPr: '<calcPr calcId="124519" fullCalcOnLoad="1"/>' })
+    expect([await shown(o, 'C2'), await shown(o, 'C4'), await shown(o, 'F2')]).toEqual(['20', '60', '120'])
+    expect([await bar(o, 'C2'), await bar(o, 'F2')]).toEqual(['=[@Qty]*2', '=SUM(Stock[[#Data],[Price]])'])
+    await o.set(0, 'B2', '100')
+    expect([await shown(o, 'C2'), await shown(o, 'F2')]).toEqual(['200', '300'])
+    // a row put into the table gets the formula of the column
+    await op(o, { op: 'insertRows', at: 2, n: 1 })
+    expect(await bar(o, 'C3')).toBe('=[@Qty]*2')
+    // the column renamed: the cells and the table's own formula follow
+    await o.set(0, 'B1', 'Count')
+    expect(await bar(o, 'C2')).toBe('=[@Count]*2')
+    const zip = await o.save()
+    expect(plain(await zip.text(TABLE))).toContain('[[#This Row],[Count]]*2</calculatedColumnFormula>')
+    expect(inFile(await zip.text(SHEET), 'C3')).toBe('Stock[[#This Row],[Count]]*2')
+  })
+  for (const [f, show, reads] of [
+    ['SUM(Stock[[#All],Qty])', '60', '=SUM(Stock[[#All],[Qty]])'],
+    ['COUNTA(Stock[[#Headers],Qty:Price])', '2', '=COUNTA(Stock[[#Headers],[Qty]:[Price]])'],
+    ['SUM(Stock[[Qty]:Price])', '74.5', '=SUM(Stock[[Qty]:[Price]])'],
+    ['SUM(Stock[#Data,[Qty]])', '60', '=SUM(Stock[[#Data],[Qty]])'],
+  ]) {
+    test(f, async () => {
+      const o = await open({ cells: { F2: { f, v: 0 } }, calcPr: '<calcPr fullCalcOnLoad="1"/>' })
+      expect([await shown(o, 'F2'), await bar(o, 'F2')]).toEqual([show, reads])
+    })
+  }
+})
+
+describe('`[0]!Costs` is a name of the workbook itself (#1591)', () => {
+  const names = '<definedName name="Costs">Data!$B$2:$B$3</definedName><definedName name="Costs" localSheetId="0">Data!$B$4</definedName><definedName name="Twice">_xlfn.LAMBDA(_xlpm.x,_xlpm.x*2)</definedName>'
+  test('it follows an edit, is the one of the workbook where the sheet has one too, and stays as written', async () => {
+    const o = await open({ names, cells: { F2: { f: 'SUM([0]!Costs)', v: 30 }, F3: { f: 'SUM(Costs)', v: 30 }, F4: { f: '[0]!Twice(4)' } } })
+    expect(await shown(o, 'F4')).toBe('8')
+    await o.set(0, 'B2', '100')
+    expect([await shown(o, 'F2'), await shown(o, 'F3')]).toEqual(['120', '30'])
+    await op(o, { op: 'insertRows', at: 1, n: 1 })
+    expect((await saved(o, 'F3')).f).toBe('SUM([0]!Costs)')
+  })
+  test('without a stored result, typed, and of a table', async () => {
+    const o = await open({ names, cells: { F2: { f: 'SUM([0]!Costs)' }, F3: { f: 'SUM([0]!Stock[Qty])' }, F4: { f: 'SUM([0]!Nope)' } } })
+    expect([await shown(o, 'F2'), await shown(o, 'F3'), await shown(o, 'F4')]).toEqual(['30', '60', '#NAME?'])
+    await typed({ names }, '=SUM([0]!Costs)', 'SUM([0]!Costs)', '30')
+  })
+  test('a name of another workbook leaves the rest of its formula one that is followed', async () => {
+    const o = await open({ links: 1, cells: { F2: { f: '[1]!Rate*B2', v: 5 } } })
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect([await bar(o, 'F3'), await shown(o, 'F3')]).toEqual(['=[1]!Rate*B3', '5'])
+  })
+  test('the table of a sheet that is copied or deleted is followed with it too', async () => {
+    const o = await open({ more: [['Sum', [[1]]]], cells: { F2: { f: 'ROWS([0]!Stock)', v: 3 } } })
+    await o.load(1)
+    await o.set(1, 'A2', '=ROWS([0]!Stock)')
+    expect(await shown(o, 'A2', 1)).toBe('3')
+    await o.engine.call('xlsx.bookOp', [{ op: 'duplicate', index: 0 }])
+    expect(await bar(o, 'F2', 1)).toBe('=ROWS(Stock2)')
+    await o.engine.call('xlsx.bookOp', [{ op: 'delete', index: 0 }])
+    expect(await bar(o, 'A2', 1)).toBe('=ROWS(#REF!)')
+  })
+})
+
+describe('names of sheets that need quotes (#1575, #1532)', () => {
+  const q = (n: number): Grid => [[n], [n]]
+  const more: [string, Grid][] = [['Q1', q(100)], ['Q2', q(200)], ['Jan26', q(1)], ['Feb26', q(2)], ['TRUE', q(5)], ['RC', q(6)], ['2026', q(7)]]
+  const all = async (input: string, f: string, show: string) => {
+    const o = await open({ more })
+    for (let i = 1; i <= more.length; i++) await o.load(i)
+    await o.set(0, 'F2', input)
+    expect([await bar(o, 'F2'), await shown(o, 'F2')]).toEqual([`=${f}`, show])
+    // (filled, and moved by a row: the quotes stay)
+    await op(o, { op: 'fill', range: { r0: 1, c0: 5, r1: 2, c1: 5 }, dir: 'down' })
+    expect(await bar(o, 'F3')).toBe(`=${f.replace('A1', 'A2')}`)
+    expect((await saved(o)).f).toBe(f)
+  }
+  for (const [input, f, show] of [
+    ['=SUM(Q1:Q2!A1)', "SUM('Q1:Q2'!A1)", '300'],
+    ['=SUM(Jan26:Feb26!A1)', "SUM('Jan26:Feb26'!A1)", '3'],
+    ["=SUM('Q1:Q2'!A1)", "SUM('Q1:Q2'!A1)", '300'],
+    ['=Q1!A1', 'Q1!A1', '100'],
+    ['=TRUE!A1', "'TRUE'!A1", '5'],
+    ['=RC!A1+1', "'RC'!A1+1", '7'],
+    ['=2026!A1', "'2026'!A1", '7'],
+  ]) test(input, () => all(input, f, show))
+  test('those of a file are mended where its cell is written again', async () => {
+    const o = await open({ more, cells: { F2: { f: 'SUM(Q1:Q2!A1)', v: 300 } } })
+    await op(o, { op: 'insertRows', at: 0, n: 1 })
+    expect((await saved(o, 'F3')).f).toBe("SUM('Q1:Q2'!A1)")
+  })
+})
+
 describe('an intersection with a reference that is no more (#1592)', () => {
   test('the row deleted: #REF!, which IFERROR sees', async () => {
     const o = await open({ cells: { F2: { f: 'SUM(C:C 6:6)', v: 50 }, G2: { f: 'IFERROR(SUM(C:C 6:6),"row is gone")', v: 50 }, H2: { f: 'F2+1', v: 51 }, C6: 50 } })
@@ -104,4 +284,52 @@ describe('an intersection with a reference that is no more (#1592)', () => {
     await typed({}, '=SUM(B1:B3 #REF!)', 'SUM(B1:B3 #REF!)', '#REF!')
     await typed({}, '=IFERROR(SUM(#REF! B1:B3),7)', 'IFERROR(SUM(#REF! B1:B3),7)', '7')
   })
+})
+
+test('copies of a room hold the same, also those that join from its operations and from a file saved meanwhile', async () => {
+  const hub = new CollabHub()
+  // (as a file says them, in the original; the copies type the others)
+  const src = await workbook({ cells: { F1: { f: 'ROWS(Stock[])', v: 3 }, G1: { f: 'SUM(_xlfn.BYROW(B2:C4,_xleta.SUM))', v: 74.5 }, H1: { f: 'SUM(Stock[[#All],Qty])', v: 60 } } })
+  const join = async (from: Blob, base?: number) => {
+    const client = await DocumentClient.open(from, { worker: false })
+    await client.call('xlsx.load', 0)
+    const collab = startCollab(client, { transport: new MemoryTransport(hub, () => 1), room: 'r', user: { name: 'u' }, ...(base === undefined ? {} : { base }) })
+    for (let i = 0; i < 400 && collab.status !== 'live'; i++) await new Promise((r) => setTimeout(r, 1))
+    expect(collab.status).toBe('live')
+    return { client, collab }
+  }
+  const copies = [await join(src), await join(src)]
+  const settle = async () => {
+    for (let i = 0; i < 100; i++) await new Promise((r) => setTimeout(r, 1))
+    await Promise.all(copies.map((c) => c.collab.session.idle()))
+  }
+  const same = async () => {
+    await settle()
+    const all = await Promise.all(copies.map((c) => c.client.call('collab.digest')))
+    expect(new Set(all).size).toBe(1)
+  }
+  const typed = ['=ROWS(Stock[])', '=ROWS(Stock)', '=SUM(BYROW(B2:C4,_xleta.SUM))', '=SUM(BYROW(B2:C4,sum))', '=SUM(Stock[[#All],Qty])', '=ROWS(Stock2)', '=LET(Stock,5,Stock+ROWS(Stock[]))', '=IFERROR(SUM(B:B #REF!),1)']
+  for (const [i, input] of typed.entries()) await copies[i % 2].client.call('xlsx.set', 0, [{ r: i + 5, c: 5, input }], { validate: true })
+  await same()
+  // one copy makes the table a formula names already
+  await copies[0].client.call('xlsx.bookOp', { op: 'duplicate', index: 0 })
+  await same()
+  copies.push(await join(src))
+  await same()
+  const server = await DocumentClient.open(src, { worker: false })
+  const snap = await compact(server, { batches: hub.rooms.get('r')!.log })
+  const file = await server.call('save')
+  server.destroy()
+  expect(hub.snapshot('r', snap)).toBe(true)
+  copies.push(await join(file, snap.seq))
+  await same()
+  await copies[3].client.call('xlsx.set', 0, [{ r: 20, c: 5, input: '=INDEX(Stock,2,3)' }], { validate: true })
+  await same()
+  for (const { client, collab } of copies) {
+    const cell = async (r: number) => ((await client.call('xlsx.cell', 0, r, 5)) as { formula?: string }).formula
+    expect(await cell(10)).toBe('=ROWS(Stock2)')
+    expect(await cell(20)).toBe('=INDEX(Stock,2,3)')
+    collab.close()
+    client.destroy()
+  }
 })
