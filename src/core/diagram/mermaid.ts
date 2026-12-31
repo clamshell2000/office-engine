@@ -2,7 +2,7 @@
  * Mermaid: flowchart / graph, sequenceDiagram, classDiagram, stateDiagram, erDiagram, pie, gantt and mindmap.
  * https://mermaid.js.org/intro/syntax-reference.html
  */
-import type { GanttTask, TreeNode } from './charts'
+import { MAX_TASKS, type GanttTask, type TreeNode } from './charts'
 import { GraphBuilder, memberSection, type Dir, type GEdge, type GNode, type Graph, type Head, type Member, type NodeStyle, type Rendered, type Section, type Shape } from './graph'
 import { renderModel, type Model } from './model'
 import { SequenceBuilder, type MsgHead, type PKind, type SeqEvent } from './sequence'
@@ -153,7 +153,7 @@ export function parseMermaid(src: string): Model {
     case 'gantt':
       return { t: 'gantt', gantt: gantt(body, bodyNums, left, title), left }
     case 'mindmap':
-      return { t: 'tree', root: mindmap(body), title }
+      return { t: 'tree', root: mindmap(body, bodyNums, left), title, left }
     default:
       throw new DiagramError(`Mermaid “${kw}” diagrams are not supported yet`)
   }
@@ -1182,11 +1182,40 @@ function pie(head: string, body: string[], nums: number[], left: Undrawn, title?
 
 const UNIT: Record<string, number> = dict({ ms: 1, s: 1e3, m: 60e3, h: 3600e3, d: 864e5, w: 7 * 864e5, M: 30 * 864e5, y: 365 * 864e5 })
 
+/** `n` units after `at`: whole months and years by the calendar, the 31st to the last day of a shorter month */
+function later(at: number, n: number, unit: string): number {
+  if (!/[My]/.test(unit) || !Number.isInteger(n)) return at + n * UNIT[unit]
+  const d = new Date(at)
+  const day = d.getUTCDate()
+  d.setUTCMonth(d.getUTCMonth() + n * (unit === 'y' ? 12 : 1), 1)
+  const last = new Date(d)
+  last.setUTCMonth(d.getUTCMonth() + 1, 0)
+  return d.setUTCDate(Math.min(day, last.getUTCDate()))
+}
+
+const MONTH_NAME = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i
+
+/**
+ * A date in another form than the chart's, which mermaid leaves to the browser: `2024-01-05 10:00`, `5 Jan 2024`. One
+ * that names no time zone is UTC like all the others: read as local time, it had another place on every computer. One
+ * without a year (`Jan 5`) is in 2001, as browsers have it; a word with a number is none (Chrome takes `a1` for January).
+ */
+function otherDate(s: string): number | undefined {
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?$/.exec(s)
+  if (iso) {
+    const [y, mo, d, h, mi, sec] = iso.slice(1, 7).map((x) => Number(x ?? 0))
+    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 25 && mi < 60 && sec < 60 ? Date.UTC(y, mo - 1, d, h, mi, sec, Number((iso[7] ?? '').padEnd(3, '0'))) : undefined
+  }
+  if (!(MONTH_NAME.test(s) && /\d/.test(s)) && !/^(?:\d{4}$|\d+[-/.]\d)/.test(s)) return undefined
+  const zone = /(?:\dZ|:\d{2}(?:\.\d+)?\s*[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[ECMP][SD]T)(?:[+-]\d{1,2}(?::?\d{2})?)?)(?:\s*\([^()]*\))?$/i.test(s)
+  const t = Date.parse(zone ? s : `${s} UTC`)
+  return Number.isFinite(t) ? t : undefined
+}
+
 /** a date in `fmt` (dayjs-style tokens), UTC */
 export function parseDate(s: string, fmt: string): number | undefined {
   s = s.trim()
-  if (fmt === 'X') return Number(s) * 1000
-  if (fmt === 'x') return Number(s)
+  if (/^x$/i.test(fmt)) return /^-?\d+(\.\d+)?$/.test(s) ? Number(s) * (fmt === 'X' ? 1000 : 1) : undefined
   const order: string[] = []
   const re = fmt.replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|ss|SSS|[.*+?^${}()|[\]\\]/g, (t) => {
     if (/^[.*+?^${}()|[\]\\]$/.test(t)) return '\\' + t
@@ -1194,10 +1223,7 @@ export function parseDate(s: string, fmt: string): number | undefined {
     return t === 'YYYY' ? '(\\d{4})' : t === 'SSS' ? '(\\d{3})' : t.length === 1 ? '(\\d{1,2})' : '(\\d{2})'
   })
   const m = new RegExp(`^${re}$`).exec(s)
-  if (!m) {
-    const t = Date.parse(s.length === 10 ? s + 'T00:00:00Z' : s)
-    return Number.isFinite(t) ? t : undefined
-  }
+  if (!m) return otherDate(s)
   const v: Record<string, number> = {}
   order.forEach((t, k) => (v[t[0]] = Number(m[k + 1])))
   const year = v.Y !== undefined ? (order.includes('YY') ? 2000 + v.Y : v.Y) : 1970
@@ -1209,17 +1235,58 @@ const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'frida
 /** the days all the tasks of a chart may step over, one by one, for `excludes` */
 const MAX_EXCLUDED = 500_000
 
+/** the tasks `after a b` or `until a b` names */
+const ids = (s: string | undefined, word: string): string[] => (s?.startsWith(word) && /^\s/.test(s.slice(word.length)) ? [...new Set(s.slice(word.length).trim().split(/\s+/))] : [])
+
+/** what must be known first: a time of a task, and the id by which it is named (`after a`, `until b`) when it is */
+type Wait = { on: number; id?: string }
+
+/** the steps that may be walked round circles of tasks: one of a hundred tasks takes some hundreds */
+const MAX_CIRCLED = 2_000_000
+
+/**
+ * Calls `known` for each of `waits`, those it waits for before it. Where they wait for one another in a circle, `cut`
+ * takes out one that names a task, the first of them in the text. (Walked without calls in calls: a chart may be one
+ * chain of thousands of tasks.)
+ */
+function inOrder(waits: Wait[][], known: (n: number) => void, cut: (n: number, w: Wait) => void) {
+  const done = new Set<number>()
+  let steps = 0
+  waits.forEach((_, first) => {
+    const path = [first]
+    const at = new Map([[first, 0]])
+    while (path.length) {
+      const n = path[path.length - 1]
+      const next = done.has(n) ? undefined : waits[n].find((w) => !done.has(w.on))
+      if (!next) {
+        if (!done.has(n)) known(n)
+        done.add(n)
+        at.delete(path.pop()!)
+      } else if (at.has(next.on)) {
+        const circle = path.slice(at.get(next.on)).map((x) => ({ x, w: waits[x].find((w) => !done.has(w.on))! }))
+        if ((steps += path.length) > MAX_CIRCLED) throw new DiagramError('The Gantt chart is too large to draw (too many tasks that wait for one another)')
+        const named = circle.filter(({ w }) => w.id !== undefined).reduce((a, b) => (b.x < a.x ? b : a))
+        cut(named.x, named.w)
+        while (path[path.length - 1] !== named.x) at.delete(path.pop()!)
+      } else {
+        at.set(next.on, path.length)
+        path.push(next.on)
+      }
+    }
+  })
+}
+
 function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   left.what = 'Mermaid Gantt chart'
   let fmt = 'YYYY-MM-DD'
   let t = title
   const sections: { name: string; tasks: GanttTask[] }[] = []
-  const byId = new Map<string, GanttTask>()
-  let last: GanttTask | undefined
-  const today = (() => {
+  const read: { task: GanttTask; data: string; line: number }[] = []
+  /** the day of a task that says none; with times of day, seconds or milliseconds there is one day only, the first */
+  const today = () => {
     const d = new Date()
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())
-  })()
+    return /[YMD]/.test(fmt) ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : 0
+  }
   // `excludes` / `includes`: days of the week, `weekends`, dates
   const excluded = new Set<string>()
   const included = new Set<string>()
@@ -1271,85 +1338,158 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
     else if ((m = /^section\s+(.*)$/.exec(l))) sections.push({ name: mText(m[1]), tasks: [] })
     else if ((m = /^([^:]+?)\s*:\s*(.+)$/.exec(l))) {
       const name = mText(m[1])
-      const parts = m[2].split(',').map((x) => x.trim()).filter(Boolean)
       const task: GanttTask = { name, start: 0, end: 0 }
-      while (parts.length && /^(done|active|crit|milestone|vert)$/.test(parts[0])) {
-        const tag = parts.shift() as 'done' | 'active' | 'crit' | 'milestone' | 'vert'
-        // (a `vert` marker is drawn as a milestone)
-        task[tag === 'vert' ? 'milestone' : tag] = true
-      }
-      let id: string | undefined
-      if (parts.length >= 3) id = parts.shift()
-      let startRaw: string | undefined
-      let endRaw: string | undefined
-      if (parts.length >= 2) [startRaw, endRaw] = parts
-      else endRaw = parts[0]
-      // "id, duration": an id is a word that is not a duration, a date or a dependency
-      const startAt = (s: string | undefined): number => {
-        if (!s) return last ? last.end : today
-        const after = /^after\s+(.+)$/.exec(s)
-        if (after) {
-          const ends = after[1].split(/\s+/).map((x) => byId.get(x)?.end).filter((x): x is number => x !== undefined)
-          return ends.length ? Math.max(...ends) : last ? last.end : today
-        }
-        return parseDate(s, fmt) ?? (last ? last.end : today)
-      }
-      if (parts.length === 2 && !/^after\s/.test(startRaw!) && parseDate(startRaw!, fmt) === undefined && !/^\d/.test(startRaw!)) {
-        id = startRaw
-        startRaw = undefined
-      }
-      task.start = startAt(startRaw)
-      const dur = endRaw && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(endRaw)
-      const until = endRaw && /^until\s+(.+)$/.exec(endRaw)
-      if (dur) task.end = task.start + Number(dur[1]) * UNIT[dur[2]]
-      else if (until) task.end = byId.get(until[1].trim())?.start ?? task.start
-      else if (endRaw) {
-        const date = parseDate(endRaw, fmt)
-        task.end = date === undefined ? task.start + 864e5 : inclusive ? date + 864e5 : date
-      } else task.end = task.start + 864e5
-      if (task.milestone) task.end = task.start
-      // (a task that ends on a date written YYYY-MM-DD ends there; mermaid counts the days of any other)
-      else if (!/^\d{4}-\d{2}-\d{2}$/.test(endRaw ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
-      if (id) byId.set(id, task)
       if (!sections.length) sections.push({ name: '', tasks: [] })
       sections[sections.length - 1].tasks.push(task)
-      last = task
+      read.push({ task, data: m[2], line })
     } else left.add(line, written)
   }
-  // (times of day only: the axis names no date)
-  return { title: t ? mText(t) : undefined, sections, timesOnly: !/[YMD]/.test(fmt) }
+  if (read.length > MAX_TASKS) throw new DiagramError(`The Gantt chart is too large to draw (${read.length} tasks)`)
+  // what each task says, once all are read: it may name one that is written below it
+  const plans = read.map(({ task, data, line }) => {
+    const parts = data.split(',').map((x) => x.trim()).filter(Boolean)
+    let vert = false
+    while (parts.length && /^(done|active|crit|milestone|vert)$/.test(parts[0])) {
+      const tag = parts.shift() as 'done' | 'active' | 'crit' | 'milestone' | 'vert'
+      // (a `vert` marker is drawn as a milestone)
+      task[tag === 'vert' ? 'milestone' : tag] = true
+      vert ||= tag === 'vert'
+    }
+    let id = parts.length >= 3 ? parts.shift() : undefined
+    let [start, end]: (string | undefined)[] = parts.length >= 2 ? parts : [undefined, parts[0]]
+    // "id, duration": an id is a word that is not a duration, a date or a dependency
+    if (start && parts.length === 2 && !/^(?:after\s|\d)/.test(start) && parseDate(start, fmt) === undefined) [id, start] = [start, undefined]
+    return { task, line, vert, id, end, date: start === undefined ? undefined : parseDate(start, fmt), after: ids(start, 'after'), until: ids(end, 'until') }
+  })
+  // (of two tasks with one id the later, as in mermaid)
+  const byId = new Map(plans.flatMap((p, k) => (p.id === undefined ? [] : [[p.id, k] as const])))
+  // the start of task k is 2k, its end 2k + 1
+  const waits: Wait[][] = []
+  /** the start of a task that has no other: the end of the one before it */
+  const follow = (k: number) => {
+    if (k && plans[k].date === undefined && !waits[2 * k].length) waits[2 * k].push({ on: 2 * k - 1 })
+  }
+  plans.forEach((p, k) => {
+    // (a task cannot wait for itself)
+    const there = (x: string) => byId.has(x) && byId.get(x) !== k
+    const named = (all: string[], word: string, at: 0 | 1): Wait[] => {
+      const lost = all.filter((x) => !there(x))
+      if (lost.length) left.add(p.line, `${word} ${lost.join(' ')}`)
+      return all.filter(there).map((id) => ({ on: 2 * byId.get(id)! + at, id }))
+    }
+    waits.push(named(p.after, 'after', 1), [{ on: 2 * k }, ...named(p.until, 'until', 0)])
+    follow(k)
+  })
+  const time = ({ on }: Wait) => (on % 2 ? plans[on >> 1].task.end : plans[on >> 1].task.start)
+  const known = (n: number) => {
+    const { task, date, end, until, vert } = plans[n >> 1]
+    if (n % 2 === 0) {
+      // (the latest end of those it comes after)
+      task.start = date ?? (waits[n].length ? waits[n].map(time).reduce((a, b) => Math.max(a, b)) : today())
+      return
+    }
+    const dur = end && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(end)
+    const day = end && !until.length ? parseDate(end, fmt) : undefined
+    // (the earliest start of those it goes on until)
+    if (until.length) task.end = waits[n].length > 1 ? waits[n].slice(1).map(time).reduce((a, b) => Math.min(a, b)) : task.start
+    else if (dur) task.end = later(task.start, Number(dur[1]), dur[2])
+    else if (day !== undefined) task.end = inclusive ? day + 864e5 : day
+    else task.end = task.start + (task.milestone ? 0 : 864e5)
+    // (a task that ends on a date written YYYY-MM-DD ends there; mermaid counts the days of any other)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end ?? '') && excluded.size && Math.abs(task.end) <= 8.64e15) Object.assign(task, skip(task.start, task.end))
+    if (task.milestone) task.shown = vert ? task.start : task.end
+  }
+  inOrder(waits, known, (n, w) => {
+    waits[n] = waits[n].filter((x) => x !== w)
+    left.add(plans[n >> 1].line, `${n % 2 ? 'until' : 'after'} ${w.id}`)
+    if (n % 2 === 0) follow(n >> 1)
+  })
+  // times of day only, or seconds counted from the beginning (those of a real date are 1970 only on its first day): the
+  // axis names no date
+  const counted = /^x$/i.test(fmt)
+  const timesOnly = counted ? sections.every((s) => s.tasks.every((x) => x.start >= 0 && x.start < 864e5)) : !/[YMD]/.test(fmt)
+  return { title: t ? mText(t) : undefined, sections, timesOnly }
 }
 
 // ---------------------------------------------------------------- mindmap
 
-const TREE_SHAPES: [RegExp, TreeNode['shape']][] = [
-  [/^[\w-]*\(\((.*)\)\)$/, 'circle'],
-  [/^[\w-]*\)\)(.*)\(\($/, 'cloud'],
-  [/^[\w-]*\)(.*)\($/, 'cloud'],
-  [/^[\w-]*\{\{(.*)\}\}$/, 'hexagon'],
-  [/^[\w-]*\[(.*)\]$/, 'rect'],
-  [/^[\w-]*\((.*)\)$/, 'round'],
+/** the signs round a label: how it opens, how it closes, its shape */
+const TREE_SIGNS: [string, string, TreeNode['shape']][] = [
+  ['((', '))', 'circle'],
+  ['))', '((', 'cloud'],
+  [')', '(', 'cloud'],
+  ['{{', '}}', 'hexagon'],
+  ['[', ']', 'rect'],
+  ['(', ')', 'round'],
 ]
+/** an id, as it stands before the signs */
+const TREE_ID = /^[\p{L}\p{N}_.-]*$/u
+/** what may stand after them */
+const TREE_TAIL = /^[ \t]*(?::::[\w \t-]+|%%.*)?$/
 
-function mindmap(body: string[]): TreeNode {
+/**
+ * The label in signs that begins on line `k`, and its last line. One in quotes goes on to the next quote, over as many
+ * lines as it takes, and one without to the sign that closes it, as long as no other bracket comes first. Where the
+ * sign is missing the lines are nodes of their own, and `open` says so.
+ */
+function signed(lines: string[], k: number): { label?: string; shape?: TreeNode['shape']; last: number; open?: boolean } {
+  const line = lines[k].trim()
+  const at = line.search(/[()[{]/)
+  const signs = at < 0 ? undefined : TREE_SIGNS.find(([open]) => line.startsWith(open, at))
+  if (!signs) return { last: k }
+  const [open, close, shape] = signs
+  const begin = at + open.length
+  const named = TREE_ID.test(line.slice(0, at))
+  const quoted = /^\s*"/.exec(line.slice(begin))
+  /** the text from `begin` to the first of `stop`, and what is after it on its line */
+  const upTo = (stop: RegExp, from: number) => {
+    let text = line
+    let last = k
+    for (let look = from; ; ) {
+      const n = text.slice(look).search(stop)
+      if (n >= 0) return { text: text.slice(from, look + n), after: text.slice(look + n), last }
+      if (++last >= lines.length) return undefined
+      look = text.length
+      text += '\n' + lines[last].trim()
+    }
+  }
+  if (quoted) {
+    const from = begin + quoted[0].length
+    const m = upTo(/"/, from)
+    // (the quote and its sign may stand on two lines)
+    let after = m?.after.slice(1).trim()
+    let last = m?.last ?? k
+    if (after === '' && lines[last + 1]?.trim().startsWith(close)) after = lines[++last].trim()
+    if (m && after!.startsWith(close) && TREE_TAIL.test(after!.slice(close.length))) return { label: `"${m.text}"`, shape, last }
+  }
+  // on one line, whatever brackets stand in it
+  const one = line.replace(/:::[\w\s-]+$/, '').replace(/(?<=[\])}([])\s+%%.*$/, '').trimEnd()
+  if (named && one.endsWith(close)) {
+    const label = one.slice(begin, -close.length)
+    // (`main()` is a text: brackets with nothing in them hold no label)
+    return label.trim() || !at ? { label, shape, last: k } : { last: k }
+  }
+  // (a round bracket after a text of several words is one of the text: `Costs (see` … `below)`, `:(` … `:)`)
+  const m = named || /^[[{]/.test(open) ? upTo(/[()[\]{}]/, begin) : undefined
+  if (m && m.last > k && m.after.startsWith(close) && TREE_TAIL.test(m.after.slice(close.length))) return { label: m.text, shape, last: m.last }
+  return { last: k, open: named && open[0] !== ')' && !line.includes(close, begin) }
+}
+
+function mindmap(body: string[], nums: number[], left: Undrawn): TreeNode {
+  left.what = 'Mermaid mind map'
   const stack: { indent: number; n: TreeNode }[] = []
   let root: TreeNode | undefined
-  for (const raw of body) {
+  for (let k = 0; k < body.length; k++) {
+    const raw = body[k]
     if (!raw.trim()) continue
     const text = raw.trim().replace(/:::[\w\s-]+$/, '').trim()
     if (/^::icon\(/.test(text) || !text) continue
     const indent = raw.replace(/\t/g, '    ').search(/\S/)
-    let label = text
-    let shape: TreeNode['shape'] = undefined
-    for (const [re, sh] of TREE_SHAPES) {
-      const m = re.exec(text)
-      if (m) {
-        label = m[1]
-        shape = sh
-        break
-      }
-    }
-    const node: TreeNode = { label: mText(label), shape, children: [] }
+    const { label = text, shape, last, open } = signed(body, k)
+    if (open) left.unclosed(nums[k], text)
+    k = last
+    // (every label of a mind map is a markdown string, with backticks or without)
+    const node: TreeNode = { label: unMarkdown(mText(label)), shape, children: [] }
     if (!root) {
       root = node
       stack.push({ indent, n: node })

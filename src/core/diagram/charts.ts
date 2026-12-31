@@ -72,7 +72,7 @@ export interface GanttTask {
   active?: boolean
   crit?: boolean
   milestone?: boolean
-  /** where the bar stops, when the days left out after it are part of the task's time */
+  /** where the bar stops, when the days left out after it are part of the task's time (a milestone: twice as far as it stands) */
   shown?: number
 }
 
@@ -83,19 +83,64 @@ export interface Gantt {
   timesOnly?: boolean
 }
 
-const HOUR = 3600e3
+const SECOND = 1e3
+const MINUTE = 60 * SECOND
+const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-const MAX_TASKS = 3000
+/** from one tick of the axis to the next: a time, or months, which have no one length */
+type Step = { ms: number; months?: number }
+
+const MONTH = 30.44 * DAY
+const months = (n: number): Step => ({ ms: n * MONTH, months: n })
+const STEPS: Step[] = [
+  ...[1, 2, 5, 10, 20, 50, 100, 200, 500].map((n) => ({ ms: n })),
+  ...[1, 2, 5, 10, 15, 30].map((n) => ({ ms: n * SECOND })),
+  ...[1, 2, 5, 10, 15, 30].map((n) => ({ ms: n * MINUTE })),
+  ...[1, 3, 6, 12].map((n) => ({ ms: n * HOUR })),
+  ...[1, 2, 7, 14].map((n) => ({ ms: n * DAY })),
+  ...[1, 3, 6, 12].map(months),
+]
+
+/** the first day of a month, counted from January of the year 0 */
+const monthAt = (n: number) => new Date(0).setUTCFullYear(0, n, 1)
+
+/** the ticks of `step` from `t0` to `t1`: a step of months has them on the first of a month, one of years on 1 January */
+function ticksOf(step: Step, t0: number, t1: number): number[] {
+  const out: number[] = []
+  if (step.months) {
+    const d = new Date(t0)
+    const from = d.getUTCFullYear() * 12 + d.getUTCMonth()
+    for (let n = Math.floor(from / step.months) * step.months, t = monthAt(n); !(t > t1); t = monthAt((n += step.months))) {
+      // (the calendar of a Date ends)
+      if (Number.isNaN(t)) {
+        if (n > from) break
+      } else if (t >= t0) out.push(t)
+    }
+  } else for (let t = Math.ceil(t0 / step.ms) * step.ms; t <= t1; t += step.ms) out.push(t)
+  return out
+}
+
+export const MAX_TASKS = 3000
 /** the times a Date holds: 100 000 000 days either side of 1970 */
 const MAX_TIME = 8.64e15
 
 const pad2 = (v: number) => String(v).padStart(2, '0')
 
+/** `09:00`, with the seconds and their thousandths where the axis or the time itself has them */
+function clock(t: number, step: number): string {
+  const d = new Date(t)
+  const ms = step < SECOND || t % SECOND !== 0
+  return (
+    `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}` +
+    (ms || step < MINUTE || t % MINUTE !== 0 ? `:${pad2(d.getUTCSeconds())}` : '') +
+    (ms ? `.${String(d.getUTCMilliseconds()).padStart(3, '0')}` : '')
+  )
+}
+
 export function renderGantt(g: Gantt): Rendered {
   const tasks = g.sections.flatMap((s) => s.tasks)
   if (!tasks.length) throw new Error('The Gantt chart has no tasks')
-  if (tasks.length > MAX_TASKS) throw new DiagramError(`The Gantt chart is too large to draw (${tasks.length} tasks)`)
   let t0 = Infinity
   let t1 = -Infinity
   for (const t of tasks) {
@@ -104,45 +149,48 @@ export function renderGantt(g: Gantt): Rendered {
   }
   // (a duration of 1e300 years, a date that is not one)
   if (!(Math.abs(t0) <= MAX_TIME && Math.abs(t1) <= MAX_TIME)) throw new DiagramError('The Gantt chart has a date out of range')
-  const span = Math.max(t1 - t0, HOUR)
-  const sectW = Math.min(180, Math.max(0, ...g.sections.map((s) => textWidth(s.name, 13, true))) + 24)
+  const span = t1 - t0
+  const names = Math.min(180, Math.max(0, ...g.sections.map((s) => textWidth(s.name, 13, true))) + 24)
   const chartW = Math.max(560, Math.min(1100, tasks.length * 60))
-  const scale = chartW / span
   const titleH = g.title ? 36 : 0
   const ROW = 28
   const axisH = 24
-  const x0 = MARGIN + sectW
   const y0 = MARGIN + titleH
-  const X = (t: number) => x0 + (t - t0) * scale
   const svg = new Svg()
   const H = y0 + tasks.length * ROW + axisH + MARGIN + 6
-  // ticks: from two days on, one of a day at least, so that the axis names days
-  const steps = [HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 7 * DAY, 14 * DAY, 30 * DAY, 91 * DAY, 365 * DAY]
-  // (a dozen ticks at most, and no date over the next one)
-  const room = (st: number) => textWidth(st >= 365 * DAY ? '0000' : st >= 30 * DAY ? '0000-00' : st >= DAY || !g.timesOnly ? '0000-00-00' : '00:00', 11) + 4
-  const fits = (st: number) => span / st <= 12 && st * scale >= room(st)
-  let step = steps.find((st) => fits(st) && (g.timesOnly || span < 2 * DAY || st >= DAY)) ?? 365 * DAY
-  // past a dozen years: every 2, 5, 10, 20, 50… of them (a tick a year of a span of 100 000 years is 100 000 lines)
-  for (let k = 0; !fits(step); k++) step *= k % 3 === 1 ? 2.5 : 2
-  const first = Math.ceil(t0 / step) * step
+  // the axis: the closest ticks of which a dozen at most fill the chart, each with room for its text; from two days on
+  // they are a day apart at least, so that the axis names days
+  const AXIS = 11
   const date = (d: Date) => `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
-  const label = (t: number) => {
+  const label = (t: number, first: boolean, step: Step) => {
     const d = new Date(t)
-    if (step < DAY) {
-      const time = `${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`
-      if (g.timesOnly) return time
-      // the day, at its beginning and at the first tick
-      return t % DAY === 0 ? date(d) : t - step < t0 ? `${date(d)} ${time}` : time
-    }
-    if (step >= 365 * DAY) return String(d.getUTCFullYear())
-    if (step >= 30 * DAY) return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}`
-    return date(d)
+    if (step.months) return step.months < 12 ? `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}` : String(d.getUTCFullYear())
+    if (g.timesOnly && (step.ms < DAY || !span)) return clock(t, step.ms)
+    // the day, at its beginning and at the first tick
+    return t % DAY === 0 ? date(d) : first ? `${date(d)} ${clock(t, step.ms)}` : clock(t, step.ms)
   }
+  const tick = (t: number, text: string) => ({ t, text, w: textWidth(text, AXIS) })
+  const along = (t: number) => (span ? (t - t0) / span : 0.5) * chartW
+  const axis = (step: Step) => {
+    if (span / step.ms > 12) return undefined
+    const ticks = ticksOf(step, t0, t1).map((t, k) => tick(t, label(t, k === 0, step)))
+    return ticks.every((b, k) => !k || along(b.t) - along(ticks[k - 1].t) >= (b.w + ticks[k - 1].w) / 2 + 4) ? ticks : undefined
+  }
+  let ticks: ReturnType<typeof axis>
+  // all at one moment: that moment, in the middle
+  if (!span) ticks = [tick(t0, label(t0, true, { ms: t0 % DAY ? MINUTE : DAY }))]
+  else for (const step of STEPS) if ((step.ms >= DAY || g.timesOnly || span < 2 * DAY) && (ticks = axis(step))) break
+  // past a dozen years: every 2, 5, 10, 20, 50… of them (a tick a year of a span of 100 000 years is 100 000 lines)
+  for (let k = 0, years = 2; !ticks; years *= k++ % 3 === 0 ? 2.5 : 2) ticks = axis(months(12 * years))
+  // (the text of a tick at the very beginning stays in the picture)
+  const sectW = Math.max(names, ...ticks.map((t) => t.w / 2 - along(t.t)))
+  const x0 = MARGIN + sectW
+  const X = (t: number) => x0 + along(t)
   const bottom = y0 + tasks.length * ROW + 4
-  for (let t = first; t <= t1; t += step) {
+  for (const { t, text } of ticks) {
     const x = X(t)
     svg.line(x, y0, x, bottom, { stroke: '#e3e6ec', sw: 1 })
-    svg.text(x, bottom + 12, label(t), { anchor: 'middle', size: 11, color: THEME.muted })
+    svg.text(x, bottom + 12, text, { anchor: 'middle', size: AXIS, color: THEME.muted })
   }
   let row = 0
   g.sections.forEach((s, k) => {
@@ -153,7 +201,8 @@ export function renderGantt(g: Gantt): Rendered {
     for (const t of s.tasks) {
       const y = y0 + row * ROW + ROW / 2
       if (t.milestone) {
-        const x = X(t.start)
+        // (one with a length stands in the middle of it, as in mermaid)
+        const x = (X(t.start) + X(t.shown ?? t.end)) / 2
         svg.poly(
           [
             [x, y - 8],
@@ -177,7 +226,7 @@ export function renderGantt(g: Gantt): Rendered {
       row++
     }
   })
-  let W = x0 + chartW + MARGIN
+  let W = Math.max(x0 + chartW, ...ticks.map((t) => X(t.t) + t.w / 2)) + MARGIN
   // labels to the right of the last bars
   for (const t of tasks) W = Math.max(W, X(t.end) + 12 + textWidth(t.name, 12) + MARGIN)
   if (g.title) {
@@ -218,9 +267,15 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
     const fs = depth === 0 ? 16 : depth === 1 ? 14 : 13
     const text = wrap(n.label.split('\n'), 220, fs, depth === 0)
     const t = measure(text, fs, depth === 0)
-    const circle = n.shape === 'circle'
-    const d = Math.max(t.w, t.h) + 20
-    return { text, w: circle ? d : t.w + (n.shape === 'none' ? 8 : 24), h: circle ? d : t.h + (n.shape === 'none' ? 6 : 14), fs }
+    // (the lines above and below the middle, where a circle and a hexagon are narrower: how wide, and how far off)
+    const lines = text.map((l, k) => ({ w: textWidth(l, fs, depth === 0), off: (Math.abs(k - (text.length - 1) / 2) / text.length) * t.h + fs / 2 }))
+    if (n.shape === 'circle') {
+      const d = Math.max(t.w + 20, t.h + 20, ...lines.map((l) => 2 * Math.hypot(l.w / 2, l.off) + 8))
+      return { text, w: d, h: d, fs }
+    }
+    const h = t.h + (n.shape === 'none' ? 6 : 14)
+    const w = t.w + (n.shape === 'none' ? 8 : 24)
+    return { text, w: n.shape === 'hexagon' ? Math.max(w, ...lines.map((l) => l.w + l.off + 8)) : w, h, fs }
   }
   const build = (n: TreeNode, depth: number, color: string): Placed => {
     const s = size(n, depth)
@@ -251,7 +306,9 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
       place(c, x + dir * (p.w / 2 + GAP_X + c.w / 2), y, dir)
       y += c.span + GAP_Y
     }
-    p.y = p.kids.length ? (p.kids[0].y + p.kids[p.kids.length - 1].y) / 2 : yTop + p.span / 2
+    // (in the middle of its branches, but one of many lines stays in its own room: branches of unequal size moved it out)
+    const mid = p.kids.length ? (p.kids[0].y + p.kids[p.kids.length - 1].y) / 2 : yTop + p.span / 2
+    p.y = Math.min(Math.max(mid, yTop + p.h / 2), yTop + p.span - p.h / 2)
   }
   const sideSpan = (ks: Placed[]) => ks.reduce((a, c) => a + c.span, 0) + Math.max(0, ks.length - 1) * GAP_Y
   const spanR = sideSpan(right)
@@ -326,7 +383,7 @@ export function renderTree(root: TreeNode, title?: string): Rendered {
         ],
         { fill, stroke: p.color, sw: 1.2 },
       )
-    } else svg.rect(x, y, p.w, p.h, { fill, stroke: p.depth === 0 ? undefined : p.color, sw: 1.2 }, shape === 'rect' ? 2 : shape === 'cloud' ? p.h / 2 : 8)
+    } else svg.rect(x, y, p.w, p.h, { fill, stroke: p.depth === 0 ? undefined : p.color, sw: 1.2 }, shape === 'rect' ? 2 : shape === 'cloud' ? Math.min(28, p.h / 2) : 8)
     svg.text(c.x, c.y, p.text, { anchor: 'middle', size: fs, bold: p.depth === 0, color: ink })
   }
   let W = maxX - minX + 2 * MARGIN
