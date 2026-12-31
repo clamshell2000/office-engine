@@ -45,6 +45,21 @@ test('row 20 is frozen, the sheet goes on under it; the rows above are back once
   expect(v.errors).toEqual([])
 })
 
+test('the frozen title is deleted: the headings below it stay, scrolled down (#1711)', async () => {
+  const v = await open('<sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView>', '', [['Old title'], ['Name', 'Qty'], ...items])
+  const p = await v.cellPoint('A1')
+  await v.page.mouse.click(p.x, p.y, { button: 'right' })
+  await v.page.getByRole('menuitem', { name: /^Delete row/ }).click()
+  await v.waitShown('B1', 'Qty')
+  await v.page.locator('.de-grid').evaluate((el) => void (el.scrollTop = 400))
+  await v.page.waitForFunction(() => document.querySelector('[data-row="25"]'))
+  const at = await heads(v)
+  expect(at[0]).toBe(1)
+  expect(at[1]).toBeGreaterThan(15)
+  await v.waitShown('A1', 'Name')
+  expect(v.errors).toEqual([])
+})
+
 test('printed: the rows out of view as well', async () => {
   const v = await open('<sheetView workbookViewId="0" topLeftCell="A20"><pane ySplit="1" topLeftCell="A21" activePane="bottomLeft" state="frozen"/></sheetView>')
   await v.page.waitForFunction(() => document.querySelector('.de-fx-ref')?.textContent === 'A20')
