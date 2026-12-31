@@ -1,4 +1,4 @@
-/** what Excel makes of the last binary digits of a result (#1523, #1676): the values of the tables are those Excel gave */
+/** what Excel makes of the last binary digits of a result (#1523, #1525, #1676): the values of the tables are those Excel gave */
 import { describe, expect, test } from 'bun:test'
 import { evaluateFormula, FormulaError, type Value } from '../src/core/xlsx/formula'
 import { book, openBook, rows, type CellSpec } from './xlsx-builder'
@@ -133,5 +133,64 @@ describe('sums of numbers that balance (#1523)', () => {
     }
     const s: any = await o.engine.call('xlsx.stats', [0, { r0: 0, c0: 0, r1: 2, c1: 0 }])
     expect([s.sum, s.count]).toEqual([0, 3])
+  })
+})
+
+describe('a number cut down to a whole one (#1525)', () => {
+  test('INT', () => {
+    table([
+      ['INT(0.29*100)', 29],
+      ['INT(1.15*100)', 115],
+      ['INT(19.99*100)', 1999],
+      ['INT(8.7*100)', 870],
+      ['INT(0.57*100)', 57],
+      ['INT(4.8/0.4)', 12],
+      ['INT(0.3/0.1)', 3],
+      ['INT(-0.29*100)', -29],
+      ['INT(-2.5)', -3],
+      ['INT(28.99999999999)', 28],
+    ])
+  })
+  test('counts, places and parts of dates', () => {
+    table([
+      ['LEFT("abcdefgh",0.29*100-24)', 'abcde'],
+      ['RIGHT("abcdefgh",0.29*100-24)', 'defgh'],
+      ['LEFT("abcdefgh",4.9999)', 'abcd'],
+      ['LEFT("abc",-0.1)', '#VALUE!'],
+      ['DATE(2026,1,0.29*100)', 46051],
+      ['INDEX({1,2,3,4,5},0.29*100-24)', 5],
+      ['VLOOKUP(1,{1,2,3,4,5},0.29*100-24,FALSE)', 5],
+      ['ADDRESS(0.29*100,1)', '$A$29'],
+      ['FACT(0.29*100-24)', 120],
+      ['CHAR(0.29*100+36)', 'A'],
+      ['ROUND(1.23456789,0.29*100-24)', 1.23457],
+      // these cut it off as it is
+      ['MID("abcdefgh",0.29*100-24,1)', 'd'],
+      ['REPT("x",0.29*100-24)', 'xxxx'],
+      ['CHOOSE(0.29*100-24,1,2,3,4,5)', 4],
+      ['TRUNC(0.29*100)', 29],
+    ])
+  })
+  test('MOD, QUOTIENT, LARGE and SMALL', () => {
+    table([
+      ['MOD(0.7,0.1)', 0.09999999999999992],
+      ['MOD(-3,2)', 1],
+      ['MOD(3,-2)', -1],
+      ['MOD(-1E-20,3)', 0],
+      ['MOD(1E+15,1)', '#NUM!'],
+      ['QUOTIENT(0.3,0.1)', 2],
+      ['QUOTIENT(-7,2)', -3],
+      ['SMALL({1,2,3,4,5},2.5)', 2],
+      ['LARGE({1,2,3,4,5},2.5)', 3],
+      ['SMALL({1,2,3,4,5},0.9)', '#NUM!'],
+      ['ISODD(2.9999999)', false],
+      ['ISODD(2.99999999999)', true],
+    ])
+  })
+  test('a date and time a moment before midnight is the next day', () => {
+    table([
+      ['DAY(46051-0.4/86400)', calc('DAY(46051)')],
+      ['DAY(46051-0.6/86400)', calc('DAY(46050)')],
+    ])
   })
 })

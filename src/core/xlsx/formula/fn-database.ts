@@ -1,7 +1,7 @@
 /** Database functions (DSUM, DGET, …): a list with a header row, a field, a range of criteria. */
 import { A, grid, sum, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { criteria, maxOf, minOf, parseNumberText, toStr, wildcard, type Matcher, type Val } from './values'
+import { criteria, maxOf, minOf, parseNumberText, toStr, whole, wildcard, type Matcher, type Val } from './values'
 
 const label = (v: Value): string => {
   const s = toStr(v)
@@ -31,7 +31,7 @@ function select(a: Val[], ev: Ev, optionalField: boolean): { col: number; recs: 
   let col = -1
   if (f instanceof FormulaError) throw f
   if (typeof f === 'number') {
-    col = Math.trunc(f) - 1
+    col = whole(f) - 1
     if (col < 0 || col >= head.length) throw ERR.VALUE
   } else if (typeof f === 'string' && f !== '') {
     col = head.indexOf(f.trim().toLowerCase())

@@ -399,8 +399,12 @@
  *   SUMIF, COUNTIF, SUBTOTAL and the like work on each reference of an INDIRECT with a list of texts in the formula; and
  *   MATCH, VLOOKUP, HLOOKUP and LOOKUP without an exact match search by halves, which finds others in a list out of order:
  *   a copy of before computes other values. A row or a column inserted inside a group has the level of the group
+ *   a copy of before computes other values
+ * - 150: a formula rounds as Excel does: a SUM or AVERAGE of numbers that balance is 0 and 1E+15 less 999999999999999
+ *   is 1, INT, LEFT, DATE… take 28.999999999999996 for 29, MOD and QUOTIENT round nothing, and a number in a formula is
+ *   read to its 15th digit: a copy of before works out other values from the same edit
  */
-export const OPS_REV = 149
+export const OPS_REV = 150
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

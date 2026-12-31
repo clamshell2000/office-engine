@@ -1,5 +1,5 @@
 /** Aggregate, statistical and criteria (*IF/*IFS) functions. */
-import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, sortedNums, sum, total, variance, visit, type Ev, type FnDef } from './fn'
+import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, place, sortedNums, sum, total, variance, visit, type Ev, type FnDef } from './fn'
 import { getDayFirst } from './dates'
 import { blockId, cellsOf, type Tally } from './kept'
 import { ERR, FormulaError, type Value } from './types'
@@ -50,9 +50,7 @@ const sumOf = (t: Tally) => settled(t.sum - t.last, t.sum)
 
 function kth(a: Val[], ev: Ev, largest: boolean): number {
   const xs = sortedNums(a[0], ev)
-  const k = Math.ceil(num(ev.scalar(a[1])))
-  if (k < 1 || k > xs.length) throw ERR.NUM
-  return xs[largest ? xs.length - k : k - 1]
+  return xs[place(num(ev.scalar(a[1])), xs.length, largest)]
 }
 
 function rank(a: Val[], ev: Ev): number {

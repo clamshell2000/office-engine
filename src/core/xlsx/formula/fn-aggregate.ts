@@ -1,7 +1,7 @@
 /** SUBTOTAL and AGGREGATE: aggregates that leave out hidden rows, errors and one another. */
-import { A, INF, mean, median, total, variance, type Ev, type FnDef } from './fn'
+import { A, INF, mean, median, place, total, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
-import { num, RangeV, UnionV, type Val } from './values'
+import { num, RangeV, UnionV, whole, type Val } from './values'
 
 interface Skip {
   /** rows hidden by hand (the rows a filter hides are always left out by SUBTOTAL) */
@@ -80,9 +80,7 @@ function quartile(xs: number[], q: number, exc: boolean): number {
 }
 
 function kth(xs: number[], k: number, largest: boolean): number {
-  const n = Math.ceil(k)
-  if (n < 1 || n > xs.length) throw ERR.NUM
-  return [...xs].sort((a, b) => (largest ? b - a : a - b))[n - 1]
+  return [...xs].sort((a, b) => a - b)[place(k, xs.length, largest)]
 }
 
 /** the functions SUBTOTAL and AGGREGATE number 1 to 11 (2 and 3 count) */
@@ -112,7 +110,7 @@ function basic(code: number, xs: number[]): number {
 
 export const AGGREGATES: Record<string, FnDef> = {
   SUBTOTAL: A(2, INF, (a, ev) => {
-    const raw = Math.trunc(num(ev.scalar(a[0])))
+    const raw = whole(ev.scalar(a[0]))
     const code = raw > 100 ? raw - 100 : raw
     if (code < 1 || code > 11 || (raw > 11 && raw < 101)) throw ERR.VALUE
     // 101-111 leave out the rows hidden by hand too
@@ -123,8 +121,8 @@ export const AGGREGATES: Record<string, FnDef> = {
     return basic(code, vals as number[])
   }),
   AGGREGATE: A(3, INF, (a, ev) => {
-    const code = Math.trunc(num(ev.scalar(a[0])))
-    const opt = Math.trunc(num(ev.scalar(a[1])))
+    const code = whole(ev.scalar(a[0]))
+    const opt = whole(ev.scalar(a[1]))
     if (code < 1 || code > 19 || opt < 0 || opt > 7) throw ERR.VALUE
     const skip: Skip = { hidden: opt === 1 || opt === 3 || opt === 5 || opt === 7, filtered: false, errors: opt === 2 || opt === 3 || opt === 6 || opt === 7, nested: opt <= 3 }
     if (code >= 14) {

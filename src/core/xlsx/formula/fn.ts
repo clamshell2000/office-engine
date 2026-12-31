@@ -340,6 +340,12 @@ export function sortedNums(a: Val, ev: Ev): number[] {
   return out.sort((x, y) => x - y)
 }
 
+/** where the k-th smallest or largest of `n` numbers in order is. A `k` that is not whole: 2.5 is the 2nd smallest, and the 3rd largest */
+export function place(k: number, n: number, largest: boolean): number {
+  if (!(k >= 1 && k <= n)) throw ERR.NUM
+  return Math.trunc(largest ? n + 1 - k : k) - 1
+}
+
 /** how many of the numbers, in order, are below `x` (`upTo`: below it or it) */
 export function below(s: number[], x: number, upTo = false): number {
   let lo = 0

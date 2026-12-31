@@ -190,6 +190,23 @@ export function num(v: Value): number {
 export function int(v: Value): number {
   return Math.trunc(num(v))
 }
+
+/** how little a number may be below a whole one, and still be that one where Excel asks for a place, a count, a day */
+export const NEARLY = 2 ** -22
+
+/**
+ * The whole number of an argument, for the functions of Excel that take one all but whole for whole: 0.29*100, which is
+ * 28.999999999999996 in binary, is 29 to LEFT, DATE, INDEX… (-2.5 is -3 to them). The others cut it off as it is, see
+ * `int`: MID, REPT, CHOOSE, EDATE, OFFSET and most of the later ones.
+ */
+export function whole(v: Value): number {
+  return Math.floor(num(v) + NEARLY)
+}
+
+/** the number of decimals of ROUND, FIXED and DOLLAR: as `whole`, but -2.5 is -2 */
+export function decimals(n: number): number {
+  return Math.trunc(n < 0 ? n - NEARLY : n + NEARLY)
+}
 export function str(v: Value): string {
   const s = toStr(v)
   if (s instanceof FormulaError) throw s

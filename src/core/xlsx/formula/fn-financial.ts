@@ -4,7 +4,7 @@ import { daysInMonth, serialToYmd, ymdToSerial } from './dates'
 import { A, guard, INF, nums, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { roundHalf } from './format'
-import { bool, int, num, str, type Val } from './values'
+import { bool, int, NEARLY, num, str, type Val } from './values'
 
 // ---------------------------------------------------------------- argument helpers
 
@@ -137,10 +137,11 @@ function cum(a: Value[], principal: boolean): number {
   const r = num(a[0])
   const n = int(a[1])
   const pv = num(a[2])
-  const s = int(a[3])
+  // (a first period that is not whole is the next one: 2.5 is 3)
+  const s = Math.ceil(num(a[3]))
   const e = int(a[4])
   const t = int(a[5])
-  need(r > 0 && n > 0 && pv > 0 && s >= 1 && e >= s && e <= n && (t === 0 || t === 1))
+  need(r > 0 && n > 0 && pv > 0 && num(a[3]) >= 1 && e >= s && e <= n && (t === 0 || t === 1))
   need(e - s < MAX_PERIODS)
   let sum = 0
   for (let i = s; i <= e; i++) sum += principal ? ppmtOf(r, i, n, pv, 0, t) : ipmtOf(r, i, n, pv, 0, t)
@@ -574,7 +575,7 @@ export const FINANCIAL: Record<string, FnDef> = {
     need(life > 0 && per > 0 && per <= life)
     return fin(((cost - salv) * (life - per + 1) * 2) / (life * (life + 1)))
   }),
-  DB: S(4, 5, (a) => fin(db(num(a[0]), num(a[1]), num(a[2]), Math.trunc(num(a[3])), Math.trunc(od(a, 4, 12))))),
+  DB: S(4, 5, (a) => fin(db(num(a[0]), num(a[1]), num(a[2]), Math.trunc(num(a[3])), Math.floor(od(a, 4, 12) + NEARLY)))),
   DDB: S(4, 5, (a) => {
     const [cost, salv, life, per] = [num(a[0]), num(a[1]), num(a[2]), num(a[3])]
     const f = od(a, 4, 2)
