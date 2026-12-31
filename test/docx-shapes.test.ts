@@ -226,12 +226,12 @@ describe('pictures (#783)', () => {
     expect(image.clipped).toBe(true)
     if (image.it.t !== 'image') throw new Error('no picture')
     const [line] = paths(page.items)
-    expect(line.stroke?.width).toBe(6)
-    // (around it, as PowerPoint has it: 3 px outside of the ellipse everywhere)
+    // (6 px outside of the ellipse everywhere, as PowerPoint has it, and 1 px over the edge of the picture)
+    expect(line.stroke?.width).toBe(7)
     const at = line.d.flatMap((s) => (s.k === 'Z' ? [] : [[s.x, s.y]]))
     const [xs, ys] = [at.map((q) => q[0]), at.map((q) => q[1])]
     const [w, h] = [Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)]
-    expect([w, h].map(Math.round)).toEqual([image.it.w + 6, image.it.h + 6].map(Math.round))
+    expect([w, h].map(Math.round)).toEqual([image.it.w + 5, image.it.h + 5].map(Math.round))
     expect(at.length).toBeGreaterThan(40)
   })
 

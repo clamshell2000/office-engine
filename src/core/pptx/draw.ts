@@ -943,9 +943,11 @@ function strokeItems(d: Seg[], s: Stroke, paint: Paint | null, at: Parameters<ty
   if (!paint) return []
   const inks = outlineInks(d, s, at)
   // a see-through line and its ends are drawn whole and then made see-through: of one color where they overlap
-  // (a gradient, as see-through as each place of it is, is drawn as it is)
-  const see = ((at.head && s.head) || (at.tail && s.tail)) && paint.t === 'color' ? paint.color.a : 1
-  const color: Paint = see < 1 && paint.t === 'color' ? { t: 'color', color: { ...paint.color, a: 1 } } : paint
+  // (a gradient that is more see-through in one place than in another is drawn as it is)
+  const alphas = paint.t === 'color' ? [paint.color.a] : paint.stops.map((p) => p.color.a)
+  const see = ((at.head && s.head) || (at.tail && s.tail)) && alphas.every((a) => a === alphas[0]) ? alphas[0] : 1
+  const whole = (c: Rgba): Rgba => ({ ...c, a: 1 })
+  const color: Paint = see >= 1 ? paint : paint.t === 'color' ? { t: 'color', color: whole(paint.color) } : { ...paint, stops: paint.stops.map((p) => ({ ...p, color: whole(p.color) })) }
   const items = inks.map(({ d, line, rule }): DrawItem => {
     if (!line) return { t: 'path', d, fill: color, ...(rule ? { rule } : {}) }
     const { w: width, ...look } = line

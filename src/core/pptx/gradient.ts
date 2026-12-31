@@ -14,6 +14,17 @@ type Area = { x: number; y: number; w: number; h: number }
 /** the color stops as colors, in order; those that are no color are left out */
 export const stopsOf = (g: Gradient): Stop[] => g.stops.flatMap(({ at, c }) => ((color) => (color && Number.isFinite(at) ? [{ at, color }] : []))(parseColor(c)))
 
+/**
+ * A gradient that is as see-through everywhere: how much (`a`), and itself with nothing seen through it. What is drawn of
+ * more than one piece with it is drawn so, and made see-through as a whole. Undefined for any other.
+ */
+export function evenly(g: Gradient | undefined): { a: number; grad: Gradient } | undefined {
+  const stops = g ? stopsOf(g) : []
+  const a = stops[0]?.color.a ?? 1
+  if (a >= 1 || stops.some((s) => s.color.a !== a)) return undefined
+  return { a, grad: { ...g!, stops: stops.map(({ at, color }) => ({ at, c: cssRgb(color) })) } }
+}
+
 /** a gradient along the four sides of its box: no circles */
 export const isRect = (g: Gradient): boolean => g.path?.kind === 'rect'
 
@@ -107,13 +118,22 @@ function roundSvg(p: Extract<GradientPaint, { t: 'radial' }>, w: number, h: numb
 const made = new WeakMap<Gradient, { key: string; css: string }>()
 
 /**
+ * The box taken where the size is not known. The circles painted one over the other (`fr`) are right in a box of any form,
+ * a gradient of SVG only where the point it begins at is in its circle: a box in which it is outside, where there is one.
+ */
+function unsized(g: Gradient): [w: number, h: number] {
+  const boxes: [number, number][] = [[200, 50], [100, 100], [50, 200]]
+  return (g.path && boxes.find(([w, h]) => ((p) => p?.t === 'radial' && p.fr)(gradientPaint(g, { x: 0, y: 0, w, h })))) || boxes[0]
+}
+
+/**
  * The gradient as an image of CSS that covers its box (`background-size: 100% 100%`), of `size` px where that is known:
  * '' where it has no color. A round one that no gradient of CSS says, and one along the sides of its box, is an SVG
  * picture; under it is the nearest of CSS, for a page whose content policy lets no `data:` picture in (not under colors
  * it would show through). `round`: of text, which has no sides.
  */
 export function gradientCss(g: Gradient, size?: [w: number, h: number], round = false): string {
-  const [w, h] = size && size[0] > 0 && size[1] > 0 ? size : [200, 50]
+  const [w, h] = size && size[0] > 0 && size[1] > 0 ? size : unsized(g)
   const key = g.path ? `${w} ${h} ${round}` : ''
   const had = made.get(g)
   if (had?.key === key) return had.css

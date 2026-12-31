@@ -197,16 +197,21 @@ export interface Ink {
   line?: LineStyle & { w: number }
 }
 
+/** how far (px) the line around a picture lies over its edge: beside one another, both soft at the edge, they let the slide through between them */
+const OVER = 1
+
 /**
  * All that is drawn of the line `s` along `d`. `place`: it lies inside the outline (`algn="in"`) or, around a picture,
  * outside of it, as PowerPoint draws them: along the outline moved by half its width with its corners kept, which
  * themselves are then as round, or pointed, as the line's are. `head`, `tail`: the path is the one with that end.
  */
 export function outlineInks(d: Seg[], s: Stroke, { place, head, tail }: { place?: 'in' | 'out'; head?: boolean; tail?: boolean } = {}): Ink[] {
-  const { d: along, full } = place ? movedOutline(d, s.w / 2, place) : { d, full: [] }
+  const over = place === 'out' ? Math.min(OVER, s.w / 4) : 0
+  const w = s.w + over
+  const { d: along, full } = place ? movedOutline(d, (s.w - over) / 2, place) : { d, full: [] }
   const ended = (head && s.head) || (tail && s.tail)
   const { line, heads } = ended ? withEnds(along, { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined }) : { line: along, heads: [] }
-  const lines = !line.length ? [] : isCompound(s.cmpd) ? compoundLines(line, s.w, s.cmpd!) : [{ d: line, w: s.w }]
+  const lines = !line.length ? [] : isCompound(s.cmpd) ? compoundLines(line, w, s.cmpd!) : [{ d: line, w }]
   return [
     // (a line wider than there is room for in the shape covers it)
     ...(full.length ? [{ d: full, rule: 'evenodd' as const }] : []),

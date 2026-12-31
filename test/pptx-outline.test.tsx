@@ -173,16 +173,19 @@ describe('the outline of a picture (#1746)', () => {
   const pic = (more: object = {}): SlideEl => ({ t: 'pic', box, src: 'ppt/media/a.png', stroke: RED, ...more }) as SlideEl
 
   test('is outside of it, whatever it is cut to, and round at the corners of a rectangle', async () => {
-    const at = 'M-10 -10 L210 -10 L210 110 L-10 110 Z'
-    expect(await drawn(pic())).toEqual([[at, 20]])
-    expect(shown(pic())).toEqual([[at, 20]])
+    // (a px of it on the picture: nothing of the slide is seen between the two)
+    const at = 'M-9.5 -9.5 L209.5 -9.5 L209.5 109.5 L-9.5 109.5 Z'
+    expect(await drawn(pic())).toEqual([[at, 21]])
+    expect(shown(pic())).toEqual([[at, 21]])
+    // (of a thin one a quarter of its width)
+    expect((await drawn(pic({ stroke: { ...RED, w: 1 } })))[0][1]).toBe(1.25)
     expect(render(pic())).toContain('stroke-linejoin="round"')
     for (const geom of ['ellipse', 'roundRect', 'star5']) {
       const lines = await drawn(pic({ geom }))
       expect(shown(pic({ geom }))).toEqual(lines)
       const edge = sides(shape(geom)[0])
       const now = points(parsePath(lines[0][0] as string))
-      expect([geom, now.some((p) => within(edge, p)), Math.min(...now.map((p) => far(edge, p))) > 9.85]).toEqual([geom, false, true])
+      expect([geom, now.some((p) => within(edge, p)), Math.min(...now.map((p) => far(edge, p))) > 9.35]).toEqual([geom, false, true])
     }
   })
 
@@ -198,7 +201,11 @@ describe('the outline of a picture (#1746)', () => {
   test('of more than one line is around it on both', async () => {
     const dbl = pic({ stroke: { ...RED, w: 30, cmpd: 'dbl' } })
     const lines = await drawn(dbl)
-    expect(lines).toEqual([['M-25 -25 L225 -25 L225 125 L-25 125 Z', 10], ['M-5 -5 L205 -5 L205 105 L-5 105 Z', 10]])
+    expect(lines.map(([, w]) => +(+w).toFixed(3))).toEqual([10.333, 10.333])
+    // (the outer edge of the outer one, the inner edge of the inner one)
+    const [outer, inner] = lines.map(([d, w]) => [-corners(parsePath(d as string))[0][0], +w / 2])
+    expect(outer[0] + outer[1]).toBeCloseTo(30, 1)
+    expect(inner[0] - inner[1]).toBeCloseTo(-1, 1)
     expect(shown(dbl)).toEqual(lines)
   })
 })
@@ -238,5 +245,24 @@ describe('an open arrow at the end of a line (#1745)', () => {
     expect(html).toContain('stroke-linecap="round" stroke-linejoin="miter" stroke-miterlimit="10"')
     // see-through as a whole
     expect(html).toMatch(/<g opacity="0\.50\d*"/)
+  })
+
+  test('is of one color with its line where they overlap: a gradient as see-through everywhere, the copy a shadow is made of', async () => {
+    const ends = (stroke: object, more: object = {}) => ({ t: 'shape', geom: 'line', box: { x: 0, y: 0, w: 300, h: 0 }, stroke: { w: 10, head: 'oval', tail: 'arrow', ...stroke }, ...more }) as SlideEl
+    const grad = (a: number, b: number) => ({ c: `rgba(255,0,0,${a})`, grad: { ang: 0, stops: [{ at: 0, c: `rgba(255,0,0,${a})` }, { at: 1, c: `rgba(0,0,255,${b})` }] } })
+    /** how many paths of the page are drawn see-through each by itself */
+    const apart = async (el: SlideEl) => flat((await page(el)).items).filter((i) => i.t === 'path' && [i.fill, i.stroke?.paint].some((p) => p && p.t !== 'color' && p.stops.some((s) => s.color.a < 1))).length
+    const even = ends(grad(0.5, 0.5))
+    expect(await apart(even)).toBe(0)
+    expect(flat((await page(even)).items).some((i) => i.t === 'group' && i.opacity === 0.5)).toBe(true)
+    const html = render(even)
+    const name = /<g opacity="0\.5"><path[^>]* stroke="url\(#([^)]*)\)"/.exec(html)![1]
+    expect(new RegExp(`<linearGradient id="${name}".*?</linearGradient>`).exec(html)![0]).not.toContain('stop-opacity')
+    // (one that fades is drawn as it is)
+    expect(await apart(ends(grad(1, 0)))).toBe(3)
+    expect(render(ends(grad(1, 0)))).not.toContain('<g opacity')
+    const cast = render(ends({ c: 'rgba(255,0,0,0.5)' }, { shadow: { c: '#000000', blur: 0, dx: 9, dy: 9, sx: 1.1 } }))
+    expect(cast.match(/<g opacity="0\.5"/g)).toHaveLength(2)
+    expect(cast).not.toMatch(/(?:stroke|fill)="rgba\(0,0,0,0\.5\)"/)
   })
 })

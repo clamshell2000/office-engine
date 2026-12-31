@@ -147,6 +147,11 @@ describe('a gradient', () => {
     // (a page that lets no such picture in has the nearest CSS under it)
     expect(css).toEndWith(`, radial-gradient(circle at 0% 0%, ${two})`)
     expect(gradientCss(corner, [80, 20])).toBe(css)
+    // Around a point far above a box of a size not known (letters are): whether that is outside its circle goes by how
+    // wide the box is, and a gradient of SVG from there would be of the last color all over. Circles are right in any.
+    const above = G({ kind: 'circle', to: [0.5, -0.8, 0.5, 1.8] })
+    expect(gradientCss(above, undefined, true)).toContain(encodeURIComponent('<circle '))
+    expect(gradientCss(corner, undefined, true)).not.toContain(encodeURIComponent('<circle '))
     // nothing but numbers and colors goes in: what is no color is left out
     const bad = { stops: [{ at: 0, c: '#fff"/><script>' }, { at: '1 url(x)' as never, c: '#000000' }, { at: 1, c: 'url(x)' }], ang: 0 }
     expect(gradientCss(bad)).toBe('')

@@ -430,7 +430,9 @@
  * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
  *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
  *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
- * - 159: Ungroup of a group stretched more one way than the other gives a turned shape the size PowerPoint gives it
+ * - 159: Ungroup of a group stretched more one way than the other gives a turned shape the size PowerPoint gives it. A
+ *   picture without a resolution that fills a shape of an .odp again and again is written with another scale (each copy
+ *   converts the upload itself)
  */
 export const OPS_REV = 159
 

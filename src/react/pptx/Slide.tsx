@@ -21,7 +21,7 @@ import { langOf, useStrings } from '../strings'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from '../../core/pptx/geometry'
 import { loosened, spansOf, type GridLine } from '../../core/pptx/table-edges'
 import { gradientDef } from '../../core/draw/gradient'
-import { edgeImage, gradientCss, gradientPaint, shapeGradient } from '../../core/pptx/gradient'
+import { edgeImage, evenly, gradientCss, gradientPaint, shapeGradient } from '../../core/pptx/gradient'
 import { fitDiagram, pathFill, patternMix, pictureSteps } from '../../core/pptx/paint'
 import { patternSvg } from '../../core/pattern'
 import { usePaintedUrl } from './painted'
@@ -586,16 +586,18 @@ const strokeProps = (look: LineStyle & { w: number }, color: string | undefined)
 /**
  * The line `s` along a path where it is more than the path stroked (see `outlineInks`), in `color` (default its own). A
  * see-through line with ends is drawn solid and made see-through as a whole, so that line and ends are of one color
- * where they overlap; not one with a gradient, `color` its name, which is as see-through as each place of it is.
+ * where they overlap. With a gradient `color` is its name, and `whole`, where it is as see-through everywhere, that of
+ * it with nothing seen through (see `evenly`).
  */
-function LineInks({ d, line: s, place, head, tail, transform, color }: { d: string; line: Stroke; place?: 'in' | 'out'; head?: boolean; tail?: boolean; transform?: string; color?: string }) {
+function LineInks({ d, line: s, place, head, tail, transform, color, whole }: { d: string; line: Stroke; place?: 'in' | 'out'; head?: boolean; tail?: boolean; transform?: string; color?: string; whole?: { a: number; color: string } }) {
   // (worked out from every point of the path: not again while they are as they were)
   const inks = useMemo(() => outlineInks(parsePath(d), s, { place, head, tail }).map(({ d, ...ink }) => ({ ...ink, d: pathData(d) })), [d, s, place, head, tail])
-  const c = parseColor(s.c)
+  const c = parseColor(color ?? s.c)
   if (!color && !c) return null
-  const ended = !color && ((head && s.head) || (tail && s.tail))
-  const see = ended ? c!.a : 1
-  const ink = color ?? (ended ? `rgb(${c!.r},${c!.g},${c!.b})` : cssColor(s.c))
+  const ended = (head && s.head) || (tail && s.tail)
+  const solid = ended ? (c ? { a: c.a, color: `rgb(${c.r},${c.g},${c.b})` } : whole) : undefined
+  const see = solid?.a ?? 1
+  const ink = solid?.color ?? color ?? cssColor(s.c)
   return (
     <g transform={transform} opacity={see < 1 ? see : undefined}>
       {inks.map(({ d, line, rule }, i) => (line ? <path key={i} d={d} fill="none" {...strokeProps(line, ink)} /> : <path key={i} d={d} fill={ink} fillRule={rule} />))}
@@ -795,6 +797,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
   const h = Math.max(box.h, 1)
   // (with a gradient, what draws it in SVG by its name)
   const grad = s?.grad ? `url(#ln${id})` : undefined
+  const even = useMemo(() => (s?.grad && (s.head || s.tail) ? ((e) => e && { a: e.a, color: `url(#lw${id})`, line: { ...s, grad: e.grad } })(evenly(s.grad)) : undefined), [s, id])
   const boxed = !isLine && !el.effects ? boxShadow(el) : undefined
   const lined = parts.filter((p) => p.stroke !== false)
   // A line, and an outlined shape with neither fill nor text, takes the pointer on what is drawn of it only: a click
@@ -849,6 +852,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
                 {inked && <defs dangerouslySetInnerHTML={{ __html: inked }} />}
                 {grad && <LineGradient id={`ln${id}`} line={s!} w={box.w} h={box.h} place={s!.algn} />}
+                {even && <LineGradient id={`lw${id}`} line={even.line} w={box.w} h={box.h} place={s!.algn} />}
                 {parts.map((p, i) => {
                   const paint = p.fill === 'none' ? undefined : inked ? `url(#fg${id}${p.fill ?? ''})` : solid ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
                   const line = p.stroke === false ? undefined : s
@@ -860,7 +864,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                   return (
                     <Fragment key={i}>
                       {(paint || plain) && <path d={p.d} transform={flip} fill={paint ?? 'none'} fillRule="evenodd" {...(plain ? strokeProps({ w: line.w, ...lineStyle(line) }, grad ?? cssColor(line.c)) : { stroke: 'none' })} />}
-                      {line && !plain && <LineInks d={p.d} line={line} color={grad} place={line.algn} head={head} tail={tail} transform={flip} />}
+                      {line && !plain && <LineInks d={p.d} line={line} color={grad} whole={even} place={line.algn} head={head} tail={tail} transform={flip} />}
                     </Fragment>
                   )
                 })}

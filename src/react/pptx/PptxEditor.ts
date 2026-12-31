@@ -3,7 +3,7 @@ import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
 import { FIT_STEPS, firstFit, frameOfText, heightFor, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
-import type { ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
+import type { Gradient, ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
 import { Behind } from '../common/behind'
@@ -178,7 +178,21 @@ export function shapeText(st: PptxFormat, run: (op: TextOp) => void): TextComman
   }
 }
 
-const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line, hollow: r.hollow, grad: r.grad, uColor: r.uColor })
+/** the gradients of the texts being edited, each once: only runs that hold the same object are joined (`sameRecord`) */
+const grads = new Map<string, Gradient>()
+
+/** the one object for all gradients that say what `g` says */
+function oneGrad(g: Gradient | undefined): Gradient | undefined {
+  if (!g) return undefined
+  const key = JSON.stringify(g)
+  const had = grads.get(key)
+  if (had) return had
+  if (grads.size >= 200) grads.clear()
+  grads.set(key, g)
+  return g
+}
+
+const styleOf = (r: RunLook | TRun): RunStyle => ({ ...(r.lang ? { lang: r.lang } : {}), sz: r.sz, b: r.b, i: r.i, u: r.u, strike: r.strike, color: r.color, font: r.font, baseline: r.baseline, caps: r.caps, smallCaps: r.smallCaps, uStyle: r.uStyle, spc: r.spc, sym: r.sym, symText: r.symText, math: 'math' in r ? r.math : undefined, hl: r.hl, line: r.line?.grad ? { ...r.line, grad: oneGrad(r.line.grad) } : r.line, hollow: r.hollow, grad: oneGrad(r.grad), uColor: r.uColor })
 
 /** what of the text is on the clipboard under `CLIP` */
 interface Copied {
@@ -1066,7 +1080,7 @@ export class PptxEditor implements RichHost<EPara> {
 
   pasteRich(sel: Sel, data: DataTransfer): boolean {
     const clip = data.getData(CLIP)
-    const read = clip ? (JSON.parse(clip) as Copied) : undefined
+    const read = clip ? (JSON.parse(clip, (k, v) => (k === 'grad' ? oneGrad(v) : v)) as Copied) : undefined
     // (the paragraphs' properties, fields and equations are told by where they are in this text: another has none of them)
     const own = read?.of === this.clip ? read : undefined
     const html = own ? '' : data.getData('text/html')
