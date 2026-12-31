@@ -15,7 +15,7 @@ import {
 import { SLIDE_UNDERSTOOD } from '../xml'
 import { EMU_PER_PX } from '../units'
 import { applyPPr, applyPRunSet, findCell, slideHead, SP_ORDER, type PartPatch, type PptxPresentation } from './parser'
-import { throughGroup } from './group'
+import { onSide, throughGroup } from './group'
 import { rawItems } from './paras'
 import { addTableStyles, dropMissingShows, showsUsed, stylesUsed, tableStylesOf } from './named'
 import { idsIn, letGo, rejoin, renumber, type IdMap } from './joins'
@@ -246,8 +246,7 @@ function groupable(node: RNode): Box | undefined {
 /** the rectangle a group takes for its children: a child turned nearer to a quarter turn than not counts as turned by one */
 function groupFrame(boxes: Box[]) {
   const sides = boxes.map((b) => {
-    const t = (((b.rot ?? 0) % 180) + 180) % 180
-    const [w, h] = t >= 45 && t < 135 ? [b.h, b.w] : [b.w, b.h]
+    const [w, h] = onSide(b.rot) ? [b.h, b.w] : [b.w, b.h]
     return { l: b.x + (b.w - w) / 2, t: b.y + (b.h - h) / 2, r: b.x + (b.w + w) / 2, b: b.y + (b.h + h) / 2 }
   })
   const x = Math.round(Math.min(...sides.map((s) => s.l)))
