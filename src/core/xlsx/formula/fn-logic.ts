@@ -4,10 +4,10 @@ import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
 
-/** N and T take a reference: in the older formula language a range gives them its first cell (not the one of the formula's row). */
+/** N and T take a reference: a range gives them its first cell, not the one of the formula's row, nor one result for each cell (#1707). */
 function firstCell(def: FnDef): FnDef {
   if (def.kind !== 'eager') return def
-  return { ...def, fn: (a: Val[], ev: Ev, top: boolean) => def.fn(a[0] instanceof RangeV && ev.intersects() ? [ev.cell(a[0].sheet, a[0].r0, a[0].c0)] : a, ev, top) }
+  return { ...def, fn: (a: Val[], ev: Ev, top: boolean) => def.fn(a[0] instanceof RangeV ? [ev.cell(a[0].sheet, a[0].r0, a[0].c0)] : a, ev, top) }
 }
 
 /** Evaluate an argument that IFS, SWITCH or an array takes over (left out => 0). */

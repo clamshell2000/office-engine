@@ -17,11 +17,21 @@ function devSq(xs: number[], m = avg(xs)): number {
 
 const same = (xs: number[]) => xs.every((x) => x === xs[0])
 
-/** Numbers for the `…A` functions: text in a range counts 0, logicals 1/0, empty cells are skipped. */
-function numsA(args: Val[], ev: Ev): number[] {
+/**
+ * Numbers for the `…A` functions: text in a range counts 0, logicals 1/0, empty cells are skipped. Of an array the logicals
+ * are left out, and the texts but by AVERAGEA (`texts`), for which they are 0 (#1569).
+ */
+function numsA(args: Val[], ev: Ev, texts = false): number[] {
   const out: number[] = []
   for (const a of args)
-    visit(
+    if (a instanceof ArrayV)
+      for (const row of a.data)
+        for (const v of row) {
+          if (v instanceof FormulaError) throw v
+          if (typeof v === 'number') out.push(v)
+          else if (texts && typeof v === 'string') out.push(0)
+        }
+    else visit(
       a,
       ev,
       (v) => {
@@ -533,7 +543,7 @@ export const DESCRIBE: Record<string, FnDef> = {
     return avg(xs.map((x) => Math.abs(x - m)))
   }),
   AVERAGEA: A(1, INF, (a, ev) => {
-    const xs = numsA(a, ev)
+    const xs = numsA(a, ev, true)
     return mean(xs, total)
   }),
   'AVERAGE.WEIGHTED': A(2, INF, weighted),

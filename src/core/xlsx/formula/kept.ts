@@ -162,6 +162,8 @@ export function halves(list: Value[], x: Value, n: number, next?: (i: number) =>
 }
 
 type Ordered = number | string | boolean
+/** the types in the order of `compare` */
+const TYPES = ['number', 'string', 'boolean'] as const
 const ordered = (x: Value): x is Ordered => typeof x === 'number' || typeof x === 'string' || typeof x === 'boolean'
 
 /** the values of one type, smallest first, each with the first and the last cell it is in */
@@ -396,13 +398,16 @@ export class Cells {
 
   /** the cell holding the smallest value above `x` (`dir` 1) or the largest below it: the first such cell, or the last */
   beyond(x: Value, dir: 1 | -1, last: boolean): number | undefined {
-    if (typeof x !== 'number' && typeof x !== 'string' && typeof x !== 'boolean') return -1
-    const g = this.groups(typeof x as 'number' | 'string' | 'boolean')
-    if (!g) return undefined
-    const n = g.value.length
-    const i = dir === 1 ? firstWhere(n, (k) => compare(g.value[k], x) > 0) : firstWhere(n, (k) => compare(g.value[k], x) >= 0) - 1
-    if (i < 0 || i >= n) return -1
-    return last ? g.last[i] : g.first[i]
+    if (!ordered(x)) return -1
+    // (with none of its own type there, the nearest of the types that come after it, or before: `compare`)
+    for (let t = TYPES.indexOf(typeof x as 'number'); TYPES[t]; t += dir) {
+      const g = this.groups(TYPES[t])
+      if (!g) return undefined
+      const n = g.value.length
+      const i = dir === 1 ? firstWhere(n, (k) => compare(g.value[k], x) > 0) : firstWhere(n, (k) => compare(g.value[k], x) >= 0) - 1
+      if (i >= 0 && i < n) return last ? g.last[i] : g.first[i]
+    }
+    return -1
   }
 
   /** the cells a condition that is an equality holds of, in order; undefined: read them */

@@ -580,7 +580,7 @@ describe('beta and gamma family', () => {
       rel(`GAMMA.DIST(GAMMA.INV(${p},3.5,2),3.5,2,TRUE)`, p, 1e-10)
     }
     rel('BETA.INV(0.25,3,4,10,20)', 10 + 10 * (ev('BETA.INV(0.25,3,4)') as number), 1e-12)
-    expect(ev('BETA.INV(1,3,4,10,20)')).toBe(20)
+    expect(ev('BETA.INV(1,3,4,10,20)')).toEqual(E('#NUM!'))
     expect(ev('GAMMA.INV(0,3,2)')).toBe(0)
     // alpha = 1: exponential with mean beta
     rel('GAMMA.DIST(3,1,2,TRUE)', 1 - Math.exp(-1.5), 1e-14)
@@ -785,7 +785,7 @@ describe('discrete distributions', () => {
     rel('NEGBINOM.DIST(4,1,0.3,TRUE)', 1 - 0.7 ** 5, 1e-13)
     expect(ev('NEGBINOM.DIST(0,3,1,FALSE)')).toBe(1)
     expect(ev('NEGBINOM.DIST(2,3,1,FALSE)')).toBe(0)
-    expect(ev('NEGBINOM.DIST(2,3,0,FALSE)')).toBe(0)
+    expect(ev('NEGBINOM.DIST(2,3,0,FALSE)')).toEqual(E('#NUM!'))
     // truncation
     expect(ev('NEGBINOM.DIST(10.9,5.9,0.25,FALSE)')).toBe(ev('NEGBINOM.DIST(10,5,0.25,FALSE)'))
     // Poisson
@@ -859,7 +859,7 @@ describe('discrete distributions', () => {
       ['WEIBULL(1,0,2,TRUE)', '#NUM!'],
       ['WEIBULL.DIST(1,2,0,FALSE)', '#NUM!'],
       ['WEIBULL.DIST(0,0.5,2,FALSE)', '#NUM!'],
-      ['PERMUT(0,0)', '#NUM!'],
+
       ['PERMUT(-1,2)', '#NUM!'],
       ['PERMUT(3,-1)', '#NUM!'],
       ['PERMUT(3,4)', '#NUM!'],

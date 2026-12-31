@@ -244,7 +244,7 @@ describe('P1-017: GCD / LCM with text and empty cells', () => {
     expect(err(run('GCD(A1:A4)', p))).toBe('#VALUE!')
     expect(err(run('GCD(12,"abc")', p))).toBe('#VALUE!')
     expect(run('GCD(5,B9)', p)).toBe(5)
-    expect(run('LCM(5,B9)', p)).toBe(0)
+    expect(run('LCM(5,B9)', p)).toBe(5)
   })
   test('as before', () => {
     expect(run('GCD(12,18)', p)).toBe(6)

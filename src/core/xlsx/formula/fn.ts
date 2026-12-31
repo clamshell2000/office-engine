@@ -197,8 +197,9 @@ export function spread(ev: Ev, h: number, w: number, at: (i: number, j: number) 
  * VLOOKUP looks up): given an array where it takes one (`single` says which arguments), it computes once per
  * element and gives an array. `SUM(COUNTIF(r,{"x","y"}))` counts both, `SUMPRODUCT(1/COUNTIF(r,r))` each cell of r.
  * A range there is taken whole too, unless the formula's own cell picks one of it (the top level).
- * `whole` (INDEX, LOOKUP): an element keeps its own cell of what is many (see `spread`); and in a formula of the
- * older language they are not lifted at all, but take one value of a range or an array.
+ * Where an element gives many (a row of INDEX or XLOOKUP) the first of them is its result, as in Excel (#1579, #1705).
+ * `whole` (INDEX, LOOKUP): in a formula of the older language they are not lifted at all, but take one value of a range or
+ * an array.
  */
 export function lift(single: (i: number, n: number) => boolean, fn: EagerFn, whole = false): EagerFn {
   const lifted: Lifted = (args, ev, top) => {
@@ -216,12 +217,14 @@ export function lift(single: (i: number, n: number) => boolean, fn: EagerFn, who
       return d
     })
     if (!any) return fn(args, ev, top)
-    const at = (i: number, j: number) => guard(() => fn(args.map((a, k) => (data[k] ? pick(data[k], i, j) : a)), ev, top))
-    if (whole) return spread(ev, h, w, at)
+    const at = (i: number, j: number): Value => {
+      const v = fn(args.map((a, k) => (data[k] ? pick(data[k], i, j) : a)), ev, top)
+      return v instanceof RangeV ? ev.cell(v.sheet, v.r0, v.c0) : v instanceof ArrayV && v.h * v.w ? v.data[0][0] : ev.scalar(v)
+    }
     const out: Value[][] = []
     for (let i = 0; i < h; i++) {
       const row: Value[] = []
-      for (let j = 0; j < w; j++) row.push(guard(() => ev.scalar(at(i, j))))
+      for (let j = 0; j < w; j++) row.push(guard(() => at(i, j)))
       out.push(row)
     }
     return new ArrayV(out)

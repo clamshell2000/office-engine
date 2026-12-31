@@ -20,7 +20,7 @@ function proper(s: string): string {
   let prevLetter = false
   for (const ch of s) {
     const isLetter = ch.toLowerCase() !== ch.toUpperCase()
-    out += isLetter ? (prevLetter ? ch.toLowerCase() : ch.toUpperCase()) : ch
+    out += isLetter ? (prevLetter ? lower(ch) : upper(ch)) : ch
     prevLetter = isLetter
   }
   return out
@@ -39,6 +39,20 @@ function find(needle: string, hay: string, start: number, ci: boolean): number {
   if (i < 0) throw ERR.VALUE
   return i + start
 }
+
+/** upper or lower case as Excel writes it: a letter becomes one other letter, or stays where its other form is longer (`ß`, `ﬁ`) (#1706) */
+function cased(s: string, change: (s: string) => string): string {
+  const all = change(s)
+  if (all.length === s.length) return all
+  let out = ''
+  for (const ch of s) {
+    const other = change(ch)
+    out += other.length === ch.length ? other : ch
+  }
+  return out
+}
+const upper = (s: string) => cased(s, (x) => x.toUpperCase())
+const lower = (s: string) => cased(s, (x) => x.toLowerCase())
 
 export const TEXT: Record<string, FnDef> = {
   CONCATENATE: S(1, INF, (a) => a.map(str).join('')),
@@ -80,8 +94,8 @@ export const TEXT: Record<string, FnDef> = {
     return s.substr(start - 1, len(k))
   }),
   LEN: S(1, 1, ([x]) => str(x).length),
-  UPPER: S(1, 1, ([x]) => str(x).toUpperCase()),
-  LOWER: S(1, 1, ([x]) => str(x).toLowerCase()),
+  UPPER: S(1, 1, ([x]) => upper(str(x))),
+  LOWER: S(1, 1, ([x]) => lower(str(x))),
   PROPER: S(1, 1, ([x]) => proper(str(x))),
   TRIM: S(1, 1, ([x]) => str(x).replace(/ {2,}/g, ' ').replace(/^ | $/g, '')),
   SUBSTITUTE: S(3, 4, (a) => {
@@ -94,7 +108,8 @@ export const TEXT: Record<string, FnDef> = {
     if (nth < 1) throw ERR.VALUE
     let idx = -1
     for (let k = 0; k < nth; k++) {
-      idx = s.indexOf(from, idx + (k ? from.length : 1))
+      // (they may overlap: the second "aa" of "aaaa" begins at the second letter, #1707)
+      idx = s.indexOf(from, idx + 1)
       if (idx < 0) return s
     }
     return s.slice(0, idx) + to + s.slice(idx + from.length)
@@ -398,8 +413,8 @@ function around(a: Val[], ev: Ev, before: boolean): Value {
 const THAI_DIGITS = ['ศูนย์', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า']
 const THAI_PLACES = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน']
 
-/** a whole number below a million in Thai words */
-function thaiGroup(n: number): string {
+/** a whole number below a million in Thai words; `after`: there are millions before it */
+function thaiGroup(n: number, after = false): string {
   let out = ''
   const digits = String(n)
   for (let i = 0; i < digits.length; i++) {
@@ -409,7 +424,7 @@ function thaiGroup(n: number): string {
     if (place === 1 && d === 1) out += THAI_PLACES[1]
     else if (place === 1 && d === 2) out += 'ยี่' + THAI_PLACES[1]
     // a final one after anything else is "et"
-    else if (place === 0 && d === 1 && digits.length > 1) out += 'เอ็ด'
+    else if (place === 0 && d === 1 && (after || digits.length > 1)) out += 'เอ็ด'
     else out += THAI_DIGITS[d] + THAI_PLACES[place]
   }
   return out
@@ -418,7 +433,7 @@ function thaiGroup(n: number): string {
 function thaiNumber(n: number): string {
   if (n === 0) return ''
   const high = Math.floor(n / 1e6)
-  return (high ? thaiNumber(high) + 'ล้าน' : '') + thaiGroup(n % 1e6)
+  return (high ? thaiNumber(high) + 'ล้าน' : '') + thaiGroup(n % 1e6, high > 0)
 }
 
 function bahtText(x: number): string {

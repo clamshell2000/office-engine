@@ -11,6 +11,7 @@ import {
   FormulaError,
   isVolatile,
   movedBy,
+  readsOn,
   readsSheetOrder,
   namesIn,
   parseFormula,
@@ -600,6 +601,10 @@ export class Calc {
     if (isVolatile(a)) acc.volatile = true
     if (readsSheetOrder(a)) acc.ordered = true
     for (const ref of references(a)) acc.refs.push(ref)
+    for (const call of readsOn(a)) {
+      const more = this.readOn(call, sheet, key, depth)
+      if (more) acc.refs.push(more)
+    }
     if (depth > 8 || (!this.wb.names.size && !this.wb.tables.length)) return acc
     const r = Math.floor(key / MAX_COL)
     const c = key % MAX_COL
@@ -620,6 +625,25 @@ export class Calc {
       }
     }
     return acc
+  }
+
+  /** the cells a function reads whose range of results is shorter than the one it searches (see `readsOn`); none: it is not */
+  private readOn({ name, searched, results }: ReturnType<typeof readsOn>[number], sheet: number, key: number, depth: number): RangeRef | undefined {
+    if (depth > 8) return undefined
+    const span = (x: Ast) => this.refs(x, sheet, key, undefined, depth + 1).refs.map((r) => ('r' in r ? { sheet: r.sheet, r0: r.r, c0: r.c, r1: r.r, c1: r.c } : r))
+    const to = span(results)
+    if (to.length !== 1) return undefined
+    const [{ r0, c0, r1, c1 }] = to
+    // (a list made of a range, 1/(A1:A9="x"), is as long as that)
+    let h = 1
+    let w = 1
+    for (const r of span(searched)) [h, w] = [Math.max(h, r.r1 - r.r0 + 1), Math.max(w, r.c1 - r.c0 + 1)]
+    if (name === 'LOOKUP') {
+      const down = r1 > r0 || (c1 === c0 && h > 1)
+      ;[h, w] = down ? [h * w, 1] : [1, h * w]
+    }
+    if (h <= r1 - r0 + 1 && w <= c1 - c0 + 1) return undefined
+    return { sheet: to[0].sheet, r0, c0, r1: Math.min(MAX_ROWS - 1, Math.max(r1, r0 + h - 1)), c1: Math.min(MAX_COL - 1, Math.max(c1, c0 + w - 1)) }
   }
 
   /** the sheets a reference is on: its own, or each of a 3-D reference `First:Last` */

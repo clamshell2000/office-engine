@@ -430,6 +430,14 @@
  * - 158: each row of a block of equations in a Markdown file has its own number (`\tag`) beside it, where only the last
  *   one was shown, and a matrix with an empty cell says that Word shows no square there: a file with one opens as
  *   another document (each copy reads the upload itself). Its paragraphs are the same ones, so older operations apply
+ * - 159: in a workbook, more formulas give what Excel gives: GROUPBY and PIVOTBY (headers, subtotals, order, shares,
+ *   several functions), a number of 16 digits and more as text, an odd root of a negative number, EDATE and the like
+ *   over a range (`#VALUE!`), the first cell where one value is asked for, lookups across kinds of values, capital
+ *   letters one for one, functions of a deleted cell (`#REF!`), LINEST and LOGEST over columns that depend on each
+ *   other; QUERY has a header over a calculated column, ISURL and ISEMAIL answer as Google Sheets does. SUMIF with a
+ *   short range of sums follows the cells past it, and an array formula the cells merged over its results: a copy of
+ *   before keeps the other values. A formula typed over that of a calculated column goes to every row of the table
+ *   (`calc.over`): a copy of before puts it in the empty cells alone
  * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
  *   where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and dashes; in an
  *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and

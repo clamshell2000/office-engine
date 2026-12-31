@@ -1014,6 +1014,29 @@ export const isVolatile = (ast: Ast): boolean => callsAny(ast, VOLATILE)
 /** whether the formula calls a function that reads the order of the sheets */
 export const readsSheetOrder = (ast: Ast): boolean => callsAny(ast, SHEET_ORDER)
 
+/** functions that go on past a range of results shorter than the one they search: the arguments with the one searched and the results */
+const READS_ON: Record<string, [number, number]> = { SUMIF: [0, 2], AVERAGEIF: [0, 2], LOOKUP: [1, 2] }
+const READING_ON = new Set(Object.keys(READS_ON))
+
+/** The calls of a formula that may read more cells than it names: `SUMIF(A1:A9,">2",B1)` adds up cells of B1:B9. */
+export function readsOn(ast: Ast): { name: string; searched: Ast; results: Ast }[] {
+  if (!callsAny(ast, READING_ON)) return []
+  const out: { name: string; searched: Ast; results: Ast }[] = []
+  const walk = (n: Ast): void => {
+    if (n.type === 'call') {
+      const at = READING_ON.has(n.name) && READS_ON[n.name]
+      if (at && n.args.length > at[1]) out.push({ name: n.name, searched: n.args[at[0]], results: n.args[at[1]] })
+    }
+    if (n.type === 'invoke') walk(n.fn)
+    if (n.type === 'call' || n.type === 'invoke') n.args.forEach(walk)
+    else if (n.type === 'unary' || n.type === 'percent') walk(n.arg)
+    else if (n.type === 'binary' || n.type === 'range') [n.left, n.right].forEach(walk)
+    else if (n.type === 'union') n.items.forEach(walk)
+  }
+  walk(ast)
+  return out
+}
+
 function toRef(a: RefAddr): CellRef | RangeRef {
   const sheet = a.sheet === undefined ? {} : { sheet: a.sheet }
   if (a.kind === 'cell') return { ...sheet, r: a.r0, c: a.c0, absR: a.ar0, absC: a.ac0 }
