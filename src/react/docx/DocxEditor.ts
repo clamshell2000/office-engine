@@ -2627,7 +2627,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         return
       }
     }
-    if (this.settles(() => this.undoImmediate(), false)) return
+    this.undoStep()
+  }
+
+  private undoStep() {
+    if (this.settles(() => this.undoStep(), false)) return
     this.undoImmediate()
   }
 
@@ -2645,7 +2649,8 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   private async undoNow() {
-    if (this.settles(() => this.undoImmediate(), false)) {
+    while (this.deciding) await this.deciding
+    if (this.settles(() => this.undoStep(), false)) {
       if (this.deciding) await this.deciding
       return
     }
@@ -2687,8 +2692,12 @@ export class DocxEditor implements RichHost<Paragraph> {
         return
       }
     }
+    this.redoStep()
+  }
+
+  private redoStep() {
     const top = this.future[this.future.length - 1]
-    if (!(top?.again?.all && this.shareReview && !this.deciding) && this.settles(() => this.redoImmediate(), true)) return
+    if (!(top?.again?.all && this.shareReview && !this.deciding) && this.settles(() => this.redoStep(), true)) return
     this.redoImmediate()
   }
 
@@ -2710,8 +2719,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   private async redoNow() {
+    while (this.deciding) await this.deciding
     const top = this.future[this.future.length - 1]
-    if (!(top?.again?.all && this.shareReview && !this.deciding) && this.settles(() => this.redoImmediate(), true)) {
+    if (!(top?.again?.all && this.shareReview) && this.settles(() => this.redoStep(), true)) {
       if (this.deciding) await this.deciding
       return
     }
@@ -6818,7 +6828,11 @@ export class DocxEditor implements RichHost<Paragraph> {
         this.deciding = undefined
         if (!made) return
         this.turned = e
-        go()
+        try {
+          go()
+        } finally {
+          if (this.turned === e) this.turned = undefined
+        }
       })
     return true
   }
