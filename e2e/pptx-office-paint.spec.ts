@@ -194,3 +194,80 @@ describe('gradients', () => {
     expect(v.errors).toEqual([])
   })
 })
+
+describe('outlines', () => {
+  const [RED, YELLOW, WHITE] = [[192, 0, 0], [255, 255, 0], [255, 255, 255]]
+  const ln = (w: number, attrs = '', more = '') => `<a:ln w="${emu(w)}"${attrs}>${solid('C00000')}${more}</a:ln>`
+  const pic = (id: number, [x, y, w, h]: number[], geom: string, more: string) =>
+    `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="P${id}"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdY"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="${emu(x)}" y="${emu(y)}"/><a:ext cx="${emu(w)}" cy="${emu(h)}"/></a:xfrm><a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${more}</p:spPr></p:pic>`
+  const yellowPicture = (z: Record<string, Uint8Array<ArrayBuffer>>) => {
+    const rels = 'ppt/slides/_rels/slide1.xml.rels'
+    z[rels] = strToU8(strFromU8(z[rels]).replace('</Relationships>', '<Relationship Id="rIdY" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/y.png"/></Relationships>'))
+    z['ppt/media/y.png'] = png(8, 8, YELLOW as [number, number, number], YELLOW as [number, number, number]) as Uint8Array<ArrayBuffer>
+  }
+
+  test('an inner one lies in the shape (#1755), that of a picture around it (#1746)', async () => {
+    const { v, all } = await open(
+      sp(10, [60, 60, 200, 140], `${solid('FFFF00')}${ln(30, ' algn="in"')}`) +
+        sp(11, [340, 60, 200, 140], `${solid('FFFF00')}${ln(30, ' algn="in"')}`, { geom: 'ellipse' }) +
+        sp(12, [620, 60, 200, 140], `${solid('FFFF00')}${ln(30)}`) +
+        pic(13, [60, 300, 200, 140], 'rect', ln(30)) +
+        pic(14, [340, 300, 200, 140], 'ellipse', ln(30)) +
+        pic(15, [620, 300, 200, 140], 'roundRect', ln(30)),
+      yellowPicture,
+    )
+    for (const [k, see] of await all(process.env.EDGE_SHOT)) {
+      // (a thumbnail is a fifth as large: nothing is asked so near to an edge there)
+      const by = k === 'thumbnail' ? 8 : 2
+      const is = (x: number, y: number, want: number[]) => expect([k, x, y, off(see(x, y), want) <= 40, see(x, y)]).toEqual([k, x, y, true, see(x, y)])
+      const edge = (x: number, y: number, dx: number, dy: number, a: number[], b: number[]) => {
+        is(x - dx * by, y - dy * by, a)
+        is(x + dx * by, y + dy * by, b)
+      }
+      // from outside over the edge, and from the line to the fill
+      for (const left of [60, 340]) {
+        edge(left, 130, 1, 0, WHITE, RED)
+        edge(left + 30, 130, 1, 0, RED, YELLOW)
+        edge(left + 100, 60, 0, 1, WHITE, RED)
+        edge(left + 100, 90, 0, 1, RED, YELLOW)
+      }
+      edge(605, 130, 1, 0, WHITE, RED)
+      edge(635, 130, 1, 0, RED, YELLOW)
+      for (const left of [60, 340, 620]) {
+        edge(left - 30, 370, 1, 0, WHITE, RED)
+        edge(left, 370, 1, 0, RED, YELLOW)
+        edge(left + 100, 270, 0, 1, WHITE, RED)
+        edge(left + 100, 300, 0, 1, RED, YELLOW)
+      }
+      if (k === 'thumbnail') continue
+      // the corners: of an inner line round outside (the fill is seen in them) and pointed inside, of a picture's too
+      is(61, 61, YELLOW)
+      is(68, 68, RED)
+      is(88, 88, RED)
+      is(92, 92, YELLOW)
+      is(32, 272, WHITE)
+      is(38, 278, RED)
+      is(58, 298, RED)
+      is(62, 302, YELLOW)
+    }
+    expect(v.errors).toEqual([])
+  })
+
+  test('an open arrow has its point at the end of the line and strokes as wide as it (#1745)', async () => {
+    const arrow = (id: number, y: number, size: string) => sp(id, [100, y, 400, 0], ln(20, '', `<a:tailEnd type="arrow" w="${size}" len="${size}"/>`), { geom: 'line' })
+    const { v, all } = await open(sp(10, [700, 400, 10, 10], solid('00B050')) + arrow(11, 80, 'sm') + arrow(12, 220, 'med') + arrow(13, 400, 'lg'))
+    for (const [k, see] of await all(process.env.ARROW_SHOT)) {
+      if (k === 'thumbnail') continue
+      const inked = (x: number, y: number) => see(x, y)[1] < 128
+      for (const [y, size] of [[80, 3.5], [220, 4.5], [400, 6]]) {
+        const xs = Array.from({ length: 100 }, (_, i) => 440 + i).filter((x) => inked(x, y))
+        expect([k, size, Math.abs(xs.at(-1)! - 499) <= 1, xs.at(-1)]).toEqual([k, size, true, xs.at(-1)])
+        const ys: number[] = []
+        for (let dy = -80; dy < 80; dy++) for (let x = 360; x < 500; x += 2) if (inked(x, y + dy)) ys.push(dy)
+        const wide = Math.max(...ys) - Math.min(...ys) + 1
+        expect([k, size, Math.abs(wide - size * 20) <= 2, wide]).toEqual([k, size, true, wide])
+      }
+    }
+    expect(v.errors).toEqual([])
+  })
+})

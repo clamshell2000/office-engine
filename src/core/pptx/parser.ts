@@ -1861,6 +1861,7 @@ class SlideRenderer {
     const s: Stroke = { c: color, ...(paint?.t === 'grad' ? { grad: paint.grad } : {}), w: Math.max(0.5, emuToPx(wEmu)) }
     const cmpd = ln?.a.cmpd ?? refLn?.a.cmpd
     if (isCompound(cmpd)) s.cmpd = cmpd
+    if ((ln?.a.algn ?? refLn?.a.algn) === 'in') s.algn = 'in'
     const dash = dashOf(ln, s.w) ?? dashOf(refLn, s.w)
     if (dash) s.dash = dash
     const cap = ln?.a.cap ?? refLn?.a.cap

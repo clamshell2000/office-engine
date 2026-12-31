@@ -1,6 +1,6 @@
 import { createContext, Fragment, memo, useContext, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
 import { cssColor, LUMA } from '../../core/color'
-import { compoundLines, isCompound, lineArea, lineStyle, pathData, withEnds } from '../../core/pptx/lines'
+import { isCompound, lineArea, lineStyle, outlineInks, pathData, plainOutline, type LineStyle } from '../../core/pptx/lines'
 import type { Bullet, GroupFx, Effects, Box, ClickAction, Fill, Gradient, Shadow, SlideEl, SlideModel, Stroke, SlideTabStop, TCell, TextBody, Tiling, TPara, TRun } from '../../core/pptx/types'
 import { ALIGN, tileSize } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
@@ -567,26 +567,25 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   )
 })
 
-/** a line's stroke as SVG says it, `width` wide; `join`: what its corners are where the file says nothing */
-function strokeProps(s: Stroke, color: string | undefined, width = s.w, join?: 'miter' | 'round') {
-  const look = lineStyle(s, width, join)
-  return { stroke: color ?? 'none', strokeWidth: width, strokeDasharray: look.dash?.join(' '), strokeLinecap: look.cap, strokeLinejoin: look.join, strokeMiterlimit: look.miter }
-}
+/** a stroke as SVG says it */
+const strokeProps = (look: LineStyle & { w: number }, color: string | undefined) => ({ stroke: color ?? 'none', strokeWidth: look.w, strokeDasharray: look.dash?.join(' '), strokeLinecap: look.cap, strokeLinejoin: look.join, strokeMiterlimit: look.miter })
 
 /**
- * A path with the line `s` along it and its ends on it, the line stopped short under them (`withEnds`). A see-through
- * line is drawn solid and made see-through as a whole, so that line and ends are of one color where they overlap.
+ * The line `s` along a path where it is more than the path stroked (see `outlineInks`), in `color` (default its own). A
+ * see-through line with ends is drawn solid and made see-through as a whole, so that line and ends are of one color
+ * where they overlap; not one with a gradient, `color` its name, which is as see-through as each place of it is.
  */
-function EndedLine({ d, line: s, head, tail, transform, grad }: { d: string; line: Stroke; head: boolean; tail: boolean; transform?: string; /** its gradient, as SVG names it, which is as see-through as it is */ grad?: string }) {
-  const see = parseColor(s.c)
-  if (!see) return null
-  const c = grad ? { ...see, a: 1 } : see
-  const color = grad ?? `rgb(${c.r},${c.g},${c.b})`
-  const { line, heads } = withEnds(parsePath(d), { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
+function LineInks({ d, line: s, place, head, tail, transform, color }: { d: string; line: Stroke; place?: 'in' | 'out'; head?: boolean; tail?: boolean; transform?: string; color?: string }) {
+  // (worked out from every point of the path: not again while they are as they were)
+  const inks = useMemo(() => outlineInks(parsePath(d), s, { place, head, tail }).map(({ d, ...ink }) => ({ ...ink, d: pathData(d) })), [d, s, place, head, tail])
+  const c = parseColor(s.c)
+  if (!color && !c) return null
+  const ended = !color && ((head && s.head) || (tail && s.tail))
+  const see = ended ? c!.a : 1
+  const ink = color ?? (ended ? `rgb(${c!.r},${c!.g},${c!.b})` : cssColor(s.c))
   return (
-    <g transform={transform} opacity={c.a < 1 ? c.a : undefined}>
-      {isCompound(s.cmpd) ? <CompoundLine d={pathData(line)} line={s} color={color} /> : <path d={pathData(line)} fill="none" {...strokeProps(s, color)} />}
-      {heads.map((h, i) => (h.open ? <path key={i} d={pathData(h.d)} fill="none" stroke={color} strokeWidth={s.w} strokeLinejoin="miter" /> : <path key={i} d={pathData(h.d)} fill={color} />))}
+    <g transform={transform} opacity={see < 1 ? see : undefined}>
+      {inks.map(({ d, line, rule }, i) => (line ? <path key={i} d={d} fill="none" {...strokeProps(line, ink)} /> : <path key={i} d={d} fill={ink} fillRule={rule} />))}
     </g>
   )
 }
@@ -661,7 +660,7 @@ function boxShadow(el: Extract<SlideEl, { t: 'shape' }>): CSSProperties | undefi
   if (r === undefined) return undefined
   const f = (n: number) => +n.toFixed(2)
   // (a filter's blur is a standard deviation, a box-shadow's twice that)
-  return { borderRadius: r, boxShadow: `${f(sh.dx)}px ${f(sh.dy)}px ${f(sh.blur)}px ${f((s?.w ?? 0) / 2)}px ${c}` }
+  return { borderRadius: r, boxShadow: `${f(sh.dx)}px ${f(sh.dy)}px ${f(sh.blur)}px ${f(s?.algn ? 0 : (s?.w ?? 0) / 2)}px ${c}` }
 }
 
 export interface SlideEditing {
@@ -679,18 +678,11 @@ const flipCss = (b: Box) => (b.flipH || b.flipV ? `scale(${b.flipH ? -1 : 1}, ${
 /** the same for a path of the box's own SVG */
 const flipPath = (b: Box) => (b.flipH || b.flipV ? `translate(${b.flipH ? b.w : 0} ${b.flipV ? b.h : 0}) scale(${b.flipH ? -1 : 1} ${b.flipV ? -1 : 1})` : undefined)
 
-/** the gradient of the line `s` around a `w` × `h` box (`out`: see `lineArea`) under the name `id`, which is of this drawing of it alone */
-function LineGradient({ id, line: s, w, h, out }: { id: string; line: Stroke; w: number; h: number; out?: number }) {
+/** the gradient of the line `s` around a `w` × `h` box under the name `id`, which is of this drawing of it alone */
+function LineGradient({ id, line: s, w, h, place }: { id: string; line: Stroke; w: number; h: number; place?: 'in' | 'out' }) {
   // (worked out from numbers and colors read as such: nothing of the file's text is in it)
-  const def = useMemo(() => ((p) => p && gradientDef(p, id))(s.grad && gradientPaint(s.grad, lineArea(s, w, h, out))), [s, id, w, h, out])
+  const def = useMemo(() => ((p) => p && gradientDef(p, id))(s.grad && gradientPaint(s.grad, lineArea(s, w, h, place))), [s, id, w, h, place])
   return def ? <defs dangerouslySetInnerHTML={{ __html: def }} /> : null
-}
-
-/** the lines of a compound line along the path `d` */
-function CompoundLine({ d, line, transform, color = cssColor(line.c) }: { d: string; line: Stroke; transform?: string; color?: string }) {
-  return compoundLines(parsePath(d), line.w, line.cmpd!).map((ln, i) => (
-    <path key={i} d={pathData(ln.d)} transform={transform} fill="none" {...strokeProps(line, color, ln.w)} />
-  ))
 }
 
 /** `Effects` as an SVG filter: of the outline alone, the text over it stays as it is. `alone`: the glow without what glows */
@@ -810,10 +802,11 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
               if (!filled && !line) return null
               const head = !!line?.head && p === ends.head
               const tail = !!line?.tail && p === ends.tail
+              const plain = line && plainOutline(line, line.algn, head, tail)
               return (
                 <Fragment key={i}>
-                  <path d={p.d} transform={flip} fill={filled ? fillInk(fill!) : 'none'} fillRule="evenodd" {...(line && !head && !tail ? strokeProps(line, lineInk(line)) : { stroke: 'none' })} />
-                  {(head || tail) && <EndedLine d={p.d} line={{ ...line!, c: lineInk(line!) }} head={head} tail={tail} transform={flip} />}
+                  <path d={p.d} transform={flip} fill={filled ? fillInk(fill!) : 'none'} fillRule="evenodd" {...(plain ? strokeProps({ w: line.w, ...lineStyle(line) }, lineInk(line)) : { stroke: 'none' })} />
+                  {line && !plain && <LineInks d={p.d} line={line} color={lineInk(line)} place={line.algn} head={head} tail={tail} transform={flip} />}
                 </Fragment>
               )
             })}
@@ -840,7 +833,7 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
             {(solid || inked || s) && (
               <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
                 {inked && <defs dangerouslySetInnerHTML={{ __html: inked }} />}
-                {grad && <LineGradient id={`ln${id}`} line={s!} w={box.w} h={box.h} />}
+                {grad && <LineGradient id={`ln${id}`} line={s!} w={box.w} h={box.h} place={s!.algn} />}
                 {parts.map((p, i) => {
                   const paint = p.fill === 'none' ? undefined : inked ? `url(#fg${id}${p.fill ?? ''})` : solid ? (p.fill ? cssColor((pathFill(fill!, p.fill) as { c?: string }).c) : solid) : undefined
                   const line = p.stroke === false ? undefined : s
@@ -848,27 +841,14 @@ function ShapeView({ el, client, live, editing }: { el: Extract<SlideEl, { t: 's
                   // (a path with a line end: its line is not its outline as it is)
                   const head = !!line?.head && p === ends.head
                   const tail = !!line?.tail && p === ends.tail
-                  const outline = (stroked: Stroke | undefined) => (
-                    <path
-                      key={i}
-                      d={p.d}
-                      transform={flip}
-                      fill={paint ?? 'none'}
-                      fillRule="evenodd"
-                      // (a compound line is the paths below)
-                      {...(stroked && !isCompound(stroked.cmpd) ? strokeProps(stroked, grad ?? cssColor(stroked.c)) : { stroke: 'none' })}
-                    />
-                  )
-                  if (!head && !tail) return outline(line)
+                  const plain = line && plainOutline(line, line.algn, head, tail)
                   return (
                     <Fragment key={i}>
-                      {paint && outline(undefined)}
-                      <EndedLine d={p.d} line={line!} head={head} tail={tail} transform={flip} grad={grad} />
+                      {(paint || plain) && <path d={p.d} transform={flip} fill={paint ?? 'none'} fillRule="evenodd" {...(plain ? strokeProps({ w: line.w, ...lineStyle(line) }, grad ?? cssColor(line.c)) : { stroke: 'none' })} />}
+                      {line && !plain && <LineInks d={p.d} line={line} color={grad} place={line.algn} head={head} tail={tail} transform={flip} />}
                     </Fragment>
                   )
                 })}
-                {/* (over the fill) */}
-                {s && isCompound(s.cmpd) && lined.map((p, i) => ((s.head && p === ends.head) || (s.tail && p === ends.tail) ? null : <CompoundLine key={`c${i}`} d={p.d} line={s} transform={flip} color={grad} />))}
               </svg>
             )}
           </>
@@ -908,23 +888,23 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
   const { box } = el
   const copied = useContext(Copied)
   let outline = pictureOutline(el, box.w, box.h)
-  const plainBox = !outline
   // what the frame makes of the bitmap, for a copy of the picture as it is seen (see common/copied-pictures.ts)
   const framing: Framing = { w: box.w, h: box.h, crop: el.crop, rot: box.rot, flipH: box.flipH, flipV: box.flipV, clip: outline?.areas }
-  // Use the same SVG stroke as a cut picture: a CSS outline cannot express the dash lengths.
+  // The line is outside of the picture, as PowerPoint has it. That of a plain box, thin or with pointed corners, is a
+  // CSS outline, which costs nothing; a CSS outline has no dashes of its own lengths and no rounded corners.
   // (an effect is of what is drawn inside the outline: a plain box is cut to one too, so that its line is in it)
+  const s = el.stroke
+  const place = s?.algn ?? 'out'
   const cast = !!el.shadow && slanted(el.shadow)
-  if (!outline && (el.stroke?.dash || el.stroke?.grad || el.effects || cast)) {
+  if (!outline && ((s && (s.dash || s.grad || s.algn || isCompound(s.cmpd) || (s.w > 2 && s.join !== 'miter'))) || el.effects || cast)) {
     const rect = `M0 0H${box.w}V${box.h}H0Z`
-    // (the line around the box, outside it, as the outline of a plain one and a PDF have it)
-    const out = (el.stroke?.w ?? 0) / 2
-    outline = { areas: [rect], line: `M${-out} ${-out}H${box.w + out}V${box.h + out}H${-out}Z` }
+    outline = { areas: [rect], lines: [rect] }
   }
   const style: CSSProperties = { ...boxStyle(box), ...(outline ? {} : { overflow: 'hidden' }), ...shadowCss(el.shadow) }
   const top = el.top
   // a plain rectangle needs only a CSS outline
-  const line = el.stroke && (el.stroke.grad ? `url(#${id}l)` : cssColor(el.stroke.c))
-  if (el.stroke && !outline) style.outline = el.stroke.cmpd ? strokeCss(el.stroke) : `${el.stroke.w}px solid ${line ?? 'transparent'}`
+  const line = s && (s.grad ? `url(#${id}l)` : cssColor(s.c))
+  if (s && !outline) style.outline = `${s.w}px solid ${line ?? 'transparent'}`
   let img: CSSProperties = { position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }
   // (a cut picture is flipped with its outline, by the box that cuts it)
   const flip = outline ? undefined : flipCss(box)
@@ -985,12 +965,8 @@ export function PicView({ el, client, live, own }: { el: Extract<SlideEl, { t: '
           )}
           {outline && line && (
             <svg width={Math.max(box.w, 1)} height={Math.max(box.h, 1)} style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible' }}>
-              {el.stroke!.grad && <LineGradient id={`${id}l`} line={el.stroke!} w={box.w} h={box.h} out={plainBox ? el.stroke!.w : undefined} />}
-              {isCompound(el.stroke!.cmpd) ? (
-                <CompoundLine d={outline.line} line={el.stroke!} transform={flipPath(box)} color={line} />
-              ) : (
-                <path d={outline.line} transform={flipPath(box)} fill="none" {...strokeProps(el.stroke!, line)} />
-              )}
+              {s!.grad && <LineGradient id={`${id}l`} line={s!} w={box.w} h={box.h} place={place} />}
+              {outline.lines.map((d, i) => <LineInks key={i} d={d} line={s!} color={line} place={place} transform={flipPath(box)} />)}
             </svg>
           )}
         </>,
@@ -1032,7 +1008,7 @@ function Diagonals({ cell }: { cell: TCell }) {
   return (
     <svg className="de-diag" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden>
       {lines.map(([s, y1, y2]) => (
-        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" {...strokeProps(s!, cssColor(s!.c), Math.max(1, s!.w))} />
+        <line key={y1} x1={0} y1={y1} x2={100} y2={y2} vectorEffect="non-scaling-stroke" {...strokeProps({ w: Math.max(1, s!.w), ...lineStyle(s!, Math.max(1, s!.w)) }, cssColor(s!.c))} />
       ))}
     </svg>
   )

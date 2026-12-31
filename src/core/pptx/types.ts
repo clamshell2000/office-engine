@@ -80,6 +80,8 @@ export interface Stroke {
   miter?: number
   /** a compound line: dbl, thickThin, thinThick, tri (absent: one line) */
   cmpd?: string
+  /** it lies inside the outline, not on it */
+  algn?: 'in'
   /** line ends: triangle, stealth, diamond, oval, arrow */
   head?: string
   tail?: string

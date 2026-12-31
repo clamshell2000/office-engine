@@ -433,7 +433,7 @@ describe('the area of a preset', () => {
     expect(clips).toHaveLength(2)
     expect(clips.some((c) => insidePath(c, 100, 100)(0.5, 0.19))).toBe(true)
     // the line along the picture still draws the front edge of the lid
-    expect(pictureOutline({ geom: 'can' }, 100, 100)!.line).toContain('M100 12.5 A50 12.5 0 0 1 0 12.5')
+    expect(pictureOutline({ geom: 'can' }, 100, 100)!.lines.join(' ')).toContain('M100 12.5 A50 12.5 0 0 1 0 12.5')
   })
 
   test('a picture cut to several paths is cut to what they enclose together', async () => {

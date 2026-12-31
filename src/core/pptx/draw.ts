@@ -8,12 +8,12 @@ import { decodeGif, decodePng, imageLoader, jpegInfo, sniffImage } from '../draw
 import { svgItems } from '../draw/svg-in'
 import { layoutParagraphs, type LaidOut, type ParaSpec, type RunStyle } from '../draw/text'
 import { renderChart } from '../xlsx/chart-svg'
-import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg, StrokeStyle } from '../draw/types'
+import type { DrawItem, ImageData, Matrix, Page, Paint, Rgba, Seg } from '../draw/types'
 import { openHref } from '../url'
 import { servingFont, symbolFontOf, symbolText } from '../draw/symbol'
 import { symbolTyped } from '../symbol'
 import { LINE_GEOMS, lineEnds, pictureOutline, shapeParts } from './geometry'
-import { compoundLines, isCompound, lineArea, lineStyle, withEnds } from './lines'
+import { lineArea, outlineInks } from './lines'
 import { gradientPaint, isRect, stopsOf } from './gradient'
 import { fitDiagram, gradStops, paintPixels, pathFill, patternMix, pictureSteps, rectGradient, type PictureSteps } from './paint'
 import { boundsOf, groupRuns } from './group-fx'
@@ -395,7 +395,7 @@ class SlideDrawer {
         if (!paint.under) for (const item of await this.fill(paint, p.d, { x: 0, y: 0, w: box.w, h: box.h }, 'evenodd')) shapeItems.push(item)
         else shapeItems.push(await this.backgroundUnder(paint, p.d, box, flip))
       }
-      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, endsOf(el.stroke, own === ends.head, own === ends.tail), linePaint(el.stroke, lineArea(el.stroke, box.w, box.h)))) shapeItems.push(item)
+      if (el.stroke && p.stroke !== false) for (const item of strokeItems(p.d, el.stroke, linePaint(el.stroke, lineArea(el.stroke, box.w, box.h, el.stroke.algn)), { place: el.stroke.algn, head: own === ends.head, tail: own === ends.tail })) shapeItems.push(item)
     }
     if (shapeItems.length) items.push(box.flipH || box.flipV ? { t: 'group', transform: flip, items: shapeItems } : { t: 'group', items: shapeItems })
     // (a shape with no fill casts its text's shadow too, as in PowerPoint)
@@ -463,15 +463,12 @@ class SlideDrawer {
       items.push(faded(all))
     }
     if (el.stroke) {
-      // a rectangle's is a CSS outline: around the box, outside it. A shape's runs along it
+      // (around the picture, outside of it)
       const s = el.stroke
-      const c = linePaint(s, lineArea(s, box.w, box.h, outline ? s.w / 2 : s.w))
-      if (c) {
-        const d = outline ? parsePath(outline.line) : rectPath(-s.w / 2, -s.w / 2, box.w + s.w, box.h + s.w)
-        const line = isCompound(s.cmpd) ? strokeItems(d, { ...s, head: undefined, tail: undefined }, c) : [{ t: 'path' as const, d, stroke: strokeOf(s, c, s.w, outline ? 'round' : 'miter') }]
-        if (box.flipH || box.flipV) items.push({ t: 'group', transform: flip, items: line })
-        else items.push(...line)
-      }
+      const place = s.algn ?? 'out'
+      const paint = linePaint(s, lineArea(s, box.w, box.h, place))
+      const line = (outline ? outline.lines.map(parsePath) : [rectPath(0, 0, box.w, box.h)]).flatMap((d) => strokeItems(d, s, paint, { place }))
+      if (line.length) items.push(...(box.flipH || box.flipV ? [{ t: 'group' as const, transform: flip, items: line }] : line))
     }
     const glow = this.effects(el.effects, clips.map((d): DrawItem => ({ t: 'path', d, fill: { t: 'color', color: BLACK }, rule: 'evenodd' })), box)
     const lit = glow ? [glow] : []
@@ -546,8 +543,7 @@ class SlideDrawer {
       if (!s || !color) return
       const c: Paint = { t: 'color', color }
       const d: Seg[] = [{ k: 'M', x: x0, y: y0 }, { k: 'L', x: x1, y: y1 }]
-      if (isCompound(s.cmpd)) borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w), head: undefined, tail: undefined }, c))
-      else borders.push({ t: 'path', d, stroke: strokeOf(s, c, Math.max(1, s.w)) })
+      borders.push(...strokeItems(d, { ...s, w: Math.max(1, s.w) }, c))
     }
     for (let ri = 0; ri < rows.length; ri++) {
       for (let ci = 0; ci < rows[ri].cells.length; ci++) {
@@ -795,9 +791,6 @@ class SlideDrawer {
   }
 }
 
-/** a line's ends on the paths that have them */
-const endsOf = (s: Stroke, head: boolean, tail: boolean): Stroke => (head && tail ? s : { ...s, head: head ? s.head : undefined, tail: tail ? s.tail : undefined })
-
 async function recolorImage(image: ImageData, steps: PictureSteps, key: string | undefined): Promise<ImageData> {
   const kind = sniffImage(image.bytes)
   if (kind !== 'png' && kind !== 'gif') return image
@@ -909,30 +902,25 @@ export function gradient(css: string, box: { x: number; y: number; w: number; h:
   return { t: 'linear', x0: cx - dx * half, y0: cy - dy * half, x1: cx + dx * half, y1: cy + dy * half, stops }
 }
 
-/** `s` as a stroke of a page, `width` wide; `join`: what its corners are where the file says nothing */
-const strokeOf = (s: Stroke, paint: Paint, width = s.w, join: 'miter' | 'round' = 'round'): StrokeStyle => ({ paint, width, ...lineStyle(s, width, join) })
-
 /** what the line `s` is drawn with: its color, or its gradient over `area` (see `lineArea`) */
 function linePaint(s: Stroke, area: { x: number; y: number; w: number; h: number }): Paint | null {
   const color = parseColor(s.c)
   return (s.grad && gradientPaint(s.grad, area)) ?? (color && { t: 'color', color })
 }
 
-/** a shape's outline, drawn with `paint`, with its line ends (see `withEnds`) */
-function strokeItems(d: Seg[], s: Stroke, paint: Paint | null): DrawItem[] {
+/** the line `s` along `d`, drawn with `paint` (see `outlineInks`) */
+function strokeItems(d: Seg[], s: Stroke, paint: Paint | null, at: Parameters<typeof outlineInks>[2] = {}): DrawItem[] {
   if (!paint) return []
-  const { line, heads } = s.head || s.tail ? withEnds(d, s) : { line: d, heads: [] }
+  const inks = outlineInks(d, s, at)
   // a see-through line and its ends are drawn whole and then made see-through: of one color where they overlap
   // (a gradient, as see-through as each place of it is, is drawn as it is)
-  const see = heads.length && paint.t === 'color' ? paint.color.a : 1
+  const see = ((at.head && s.head) || (at.tail && s.tail)) && paint.t === 'color' ? paint.color.a : 1
   const color: Paint = see < 1 && paint.t === 'color' ? { t: 'color', color: { ...paint.color, a: 1 } } : paint
-  const items: DrawItem[] = isCompound(s.cmpd)
-    ? compoundLines(line, s.w, s.cmpd!).map((l): DrawItem => ({ t: 'path', d: l.d, stroke: strokeOf(s, color, l.w) }))
-    : [{ t: 'path', d: line, stroke: strokeOf(s, color) }]
-  for (const head of heads) {
-    if (head.open) items.push({ t: 'path', d: head.d, stroke: { paint: color, width: s.w, join: 'miter', cap: 'butt' } })
-    else items.push({ t: 'path', d: head.d, fill: color })
-  }
+  const items = inks.map(({ d, line, rule }): DrawItem => {
+    if (!line) return { t: 'path', d, fill: color, ...(rule ? { rule } : {}) }
+    const { w: width, ...look } = line
+    return { t: 'path', d, stroke: { paint: color, width, ...look } }
+  })
   return see < 1 ? [{ t: 'group', opacity: see, items }] : items
 }
 
