@@ -40,7 +40,7 @@ import { arraysOf, cutBy, resultsAmong, resultsLeft, wholeArrays, writtenOver, t
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
 import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, plainAt, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
-import { ANY_NAME, columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, growRanges, stripFunctionPrefixes, moveRefsInFormula, namesIn, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type GrowOp, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
+import { ANY_NAME, columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, growRanges, stripFunctionPrefixes, moveRefsInFormula, namesIn, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type GrowOp, type MoveOp, type RefAddr, wholeColumns, parseStructured, resolveStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
 import { blockSize, lineRow, tsvCell } from './clip'
@@ -3568,7 +3568,9 @@ export class XlsxEditor {
           for (const [key, a] of d.arrays) if (a.r0 <= g.r1 && a.r1 >= g.r0 && a.c0 <= g.c1 && a.c1 >= g.c0) visit(on, key)
         }
         // (a workbook in which everything reads everything is not gone through to its end: then the table takes the row)
-        for (let i = 0; i < queue.length && steps < READ_THROUGH && followed < FOLLOWED; i++, followed++) {
+        for (let i = 0; i < queue.length && steps < READ_THROUGH && followed < FOLLOWED; i++) {
+          // (the new rows themselves are all read: a total may be the last of them)
+          if (i >= made.get(column)!.size) followed++
           const { sheet: on, key, name } = queue[i]
           const home = this.wb.sheets[on].name
           const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
@@ -3590,13 +3592,8 @@ export class XlsxEditor {
           for (const n of names) {
             const s = n.call ? null : parseStructured(n.name)
             const table = s ? this.wb.tables.find((x) => x.name.toLowerCase() === (s.table ?? t.name).toLowerCase()) : undefined
-            if (s && table) {
-              const at = (name: string | undefined, none: number) => (name === undefined ? none : table.c0 + table.columns.findIndex((x) => x.toLowerCase() === name.toLowerCase()))
-              const c0 = at(s.col0, table.c0)
-              const c1 = at(s.col1 ?? s.col0, table.c1)
-              const rows = s.thisRow ? { r0: r, r1: r } : { r0: table.r0, r1: table.part === t.part ? end : table.r1 }
-              cells(index(table.sheet), { ...rows, c0: Math.min(c0, c1), c1: Math.max(c0, c1) })
-            }
+            const area = s && table && resolveStructured(s, table.part === t.part ? { ...table, r1: end } : table, r)
+            if (area && area !== 'row') cells(index(table.sheet), area)
             const scope = n.sheet === undefined ? on : index(n.sheet)
             const defs = this.wb.names.get(n.name.toLowerCase())
             const def = defs?.find((x) => x.local === scope) ?? defs?.find((x) => x.local === undefined)

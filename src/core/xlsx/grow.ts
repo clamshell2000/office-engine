@@ -39,8 +39,12 @@ export function totals(formula: string, t: TableInfo, c: number, first: number, 
     if (n.type === 'name') {
       const s = parseStructured(n.name)
       if (!s || s.thisRow || (s.table ?? t.name).toLowerCase() !== t.name.toLowerCase()) return false
-      // (no column named: all of them)
-      return !!column && (s.col0 === undefined || [s.col0, s.col1].some((name) => name?.toLowerCase() === column))
+      // (its heading or its total is not what it adds up)
+      if (s.items.length && !s.items.some((x) => x === 'all' || x === 'data')) return false
+      // (no column named: all of them; two: those between, too)
+      const at = (name: string) => t.c0 + t.columns.findIndex((x) => x.toLowerCase() === name.toLowerCase())
+      const [a, b] = s.col0 === undefined ? [t.c0, t.c1] : [at(s.col0), at(s.col1 ?? s.col0)]
+      return !!column && Math.min(a, b) >= t.c0 && Math.min(a, b) <= c && Math.max(a, b) >= c
     }
     return Object.values(x).some(reads)
   }

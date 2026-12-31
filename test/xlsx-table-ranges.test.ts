@@ -165,6 +165,17 @@ describe('a total typed right under its column that reads it by another way', ()
     expect((await texts(o))['xl/tables/table1.xml']).toContain('ref="A1:B5"')
   })
 
+  test('the heading of a column is no reading of its data; a stretch of columns reads those between, too', async () => {
+    const table = async (o: Opened) => /ref="(A1:C\d)"/.exec((await texts(o))['xl/tables/table1.xml'])![1]
+    // a calculated column that looks up its own heading, and a value typed as a formula beside it
+    const o = await open({ totals: false, share: () => 'LEN(List[[#Headers],[Share]])' })
+    await type(o, 'B6', '=2+3')
+    expect([await table(o), await v(o, 'B6'), await v(o, 'C6')]).toEqual(['A1:C6', '5', '5'])
+    const p = await open({ totals: false, cells: { F2: 'SUM(List[[Item]:[Share]])' }, share: () => '1' })
+    await type(p, 'B6', '=F2')
+    expect([await table(p), await v(p, 'B6')]).toEqual(['A1:C5', '14'])
+  })
+
   test('a cell a formula beside it spills into', async () => {
     const o = await open({ totals: false })
     await o.set(0, 'F2', '=B2:B5*2')
