@@ -501,41 +501,63 @@ function onOneLine(els: HTMLElement[]): { left: number; right: number } | undefi
  * is moved by a margin before its first element, so no line ends elsewhere for it and the text is as it was.
  */
 function layoutDecimals(root: ParentNode) {
+  const had = new Set(root.querySelectorAll<HTMLElement>('[data-decimal]'))
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-dec]')).filter((p) => p.closest('td, th, .de-tbox')?.matches('td, th'))
+  const read = paras.map((pel) => ({ pel, lines: brokenLines(pel) }))
+  const first = new Set(read.flatMap(({ lines }) => lines?.map((l) => l.els[0]) ?? []))
+  for (const el of had) if (!first.has(el)) undecimal(el)
   if (!paras.length) return
   // (the line before a line break is stretched in a justified paragraph: read as wide as its text is)
-  const stretched = paras.filter((p) => p.style.textAlign === 'justify')
+  const stretched = paras.filter((p) => p.style.textAlign === 'justify' && p.textContent!.includes('\n'))
   for (const p of stretched) p.style.textAlign = 'start'
+  // The margins of the time before stay while the lines are read, and most of them are right: a page of numbers is laid
+  // out again at every key only where one changed. (Text that grew may be on two lines for its margin: read without it.)
   const moves: { el: HTMLElement; line: HTMLElement[]; to: string }[] = []
-  for (const pel of paras) {
-    const width = pel.offsetWidth
-    const lines = width ? brokenLines(pel) : undefined
-    const cs = lines && (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
-    if (!lines || !cs || cs.writingMode !== 'horizontal-tb') continue
-    const px = (v: string) => parseFloat(v) || 0
-    const box = pel.getBoundingClientRect()
-    const scale = box.width / width || 1
-    const edge = px(cs.borderLeftWidth) - Math.min(0, px(cs.marginLeft))
-    const [indL, end] = [edge + px(cs.paddingLeft) + Math.min(0, px(cs.marginLeft)), box.width / scale - px(cs.borderRightWidth) - px(cs.paddingRight)]
-    const pos = parseFloat(pel.dataset.dec!) * PX + edge
-    // (a part of a paragraph cut by a page: whether it begins and ends where a line of the text does)
-    const [from, to] = [pel.dataset.dec!.includes('<') ? 1 : 0, lines.length - (pel.dataset.dec!.includes('>') ? 1 : 0)]
-    for (let i = from; i < to; i++) {
-      const { els, text } = lines[i]
-      const at = els.length ? onOneLine(els) : undefined
-      if (!at) continue
-      const x = (at.left - box.left) / scale
-      // (a hanging indent is a stop too: the text of the first line would go there)
-      if (pos <= x + 0.5 || (!i && x < indL - 0.5 && pos > indL + 0.5)) continue
-      const all = (at.right - at.left) / scale
-      const n = decimalAt(text, symbolOf(cs))
-      const seg = n < 0 ? all : widthOf(els, n) / scale
-      const by = Math.min(pos - x - seg, end - x - all)
-      // (never more than a line that got narrower has room for, as in a web page on a phone)
-      if (by > 0.05) moves.push({ el: els[0], line: els, to: `min(${by.toFixed(2)}px, max(0px, 100% - ${(all + x - indL + 0.05).toFixed(2)}px))` })
+  let again = read
+  for (const last of [false, true]) {
+    const wrapped = new Map<HTMLElement, (typeof read)[number]>()
+    for (const p of again) {
+      const { pel, lines } = p
+      const width = lines ? pel.offsetWidth : 0
+      const cs = width ? (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel) : undefined
+      if (!lines || !cs || cs.writingMode !== 'horizontal-tb') continue
+      const px = (v: string) => parseFloat(v) || 0
+      const box = pel.getBoundingClientRect()
+      const scale = box.width / width || 1
+      const edge = px(cs.borderLeftWidth) - Math.min(0, px(cs.marginLeft))
+      const [indL, end] = [edge + px(cs.paddingLeft) + Math.min(0, px(cs.marginLeft)), box.width / scale - px(cs.borderRightWidth) - px(cs.paddingRight)]
+      const pos = parseFloat(pel.dataset.dec!) * PX + edge
+      // (a part of a paragraph cut by a page: whether it begins and ends where a line of the text does)
+      const [from, to] = [pel.dataset.dec!.includes('<') ? 1 : 0, lines.length - (pel.dataset.dec!.includes('>') ? 1 : 0)]
+      const found: typeof moves = []
+      for (let i = from; i < to; i++) {
+        const { els, text } = lines[i]
+        const own = els.length && !last && had.has(els[0]) ? marginNow(els[0], end - indL) : 0
+        const at = els.length ? onOneLine(els) : undefined
+        if (!at) {
+          if (own) wrapped.set(pel, p)
+          continue
+        }
+        const x = (at.left - box.left) / scale - own
+        // (a hanging indent is a stop too: the text of the first line would go there)
+        if (pos <= x + 0.5 || (!i && x < indL - 0.5 && pos > indL + 0.5)) continue
+        const all = (at.right - at.left) / scale
+        const n = decimalAt(text, symbolOf(cs))
+        const seg = n < 0 ? all : widthOf(els, n) / scale
+        const by = Math.min(pos - x - seg, end - x - all)
+        // (never more than a line that got narrower has room for, as in a web page on a phone)
+        if (by > 0.05) found.push({ el: els[0], line: els, to: `min(${by.toFixed(2)}px, max(0px, 100% - ${(all + x - indL + 0.05).toFixed(2)}px))` })
+      }
+      if (!wrapped.has(pel)) moves.push(...found)
     }
+    again = [...wrapped.values()]
+    if (!again.length) break
+    for (const { lines } of again) for (const { els } of lines!) if (els.length) undecimal(els[0])
   }
+  const goes = new Set(moves.map((m) => m.el))
+  for (const el of had) if (!goes.has(el)) undecimal(el)
   for (const { el, to } of moves) {
+    if (hasMargin(el, to)) continue
     el.dataset.decimal = ''
     el.style.setProperty('--docx-decimal-at', to)
   }
@@ -543,6 +565,21 @@ function layoutDecimals(root: ParentNode) {
   // (beside a float the line has less room than the paragraph is wide: one that does not go there stays where it was)
   const beside = moves.filter((m) => m.el.closest('td, th')!.querySelector('.de-wrap, .de-flow-float') && !onOneLine(m.line))
   for (const m of beside) undecimal(m.el)
+}
+
+/** the numbers in what `layoutDecimals` writes: how far, 0, 100 (%), and what the line takes */
+const marginParts = (el: HTMLElement | string): number[] => ((typeof el === 'string' ? el : el.style.getPropertyValue('--docx-decimal-at')).match(/[\d.]+/g) ?? []).map(Number)
+
+/** the margin an element has by it in a paragraph `room` px wide (the style of an inline element does not say it in px) */
+const marginNow = (el: HTMLElement, room: number): number => {
+  const [by = 0, , , taken = 0] = marginParts(el)
+  return Math.min(by, Math.max(0, room - taken))
+}
+
+/** whether an element has this margin already, but for the rounding of what was measured */
+const hasMargin = (el: HTMLElement, to: string): boolean => {
+  const [m, n] = [marginParts(el), marginParts(to)]
+  return m.length === n.length && m.every((v, i) => Math.abs(v - n[i]) < 0.05)
 }
 
 /** the width of the first `n` characters of what is in `els`, px on screen */
@@ -581,7 +618,6 @@ export function layoutTabs(root: ParentNode | null | undefined) {
     el.style.removeProperty('--docx-held')
     if (el.style.marginLeft) el.style.marginLeft = ''
   }
-  for (const el of root.querySelectorAll<HTMLElement>('[data-decimal]')) undecimal(el)
   layoutMarkers(root)
   layoutDecimals(root)
   // (those of the page together; one in a table or a text box may move what is beside it)
