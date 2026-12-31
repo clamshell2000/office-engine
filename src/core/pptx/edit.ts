@@ -1537,10 +1537,10 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
+    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
   })
   const places = await layoutHolders(pres, layout)
-  matchHolders(slide, places).forEach((to, i) => (slide[i].to = to))
+  matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))
   const free = places.filter((f) => !slide.some((s) => s.to === f))
   // (the frames the pictures are in, before the layout is another)
   for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
@@ -1555,7 +1555,7 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
         setAttr(ph, 'type', s.to.type)
         setAttr(ph, 'idx', s.to.idx)
       }
-    } else if (s.all.every(emptyShape)) {
+    } else if (s.empty) {
       let noted = pres.deleted.get(path)
       if (!noted) pres.deleted.set(path, (noted = new Set()))
       noteDeleted(s.top, (prefixes ??= relPrefixes(before)), rels, noted)
