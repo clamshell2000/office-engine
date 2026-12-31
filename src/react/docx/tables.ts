@@ -539,6 +539,24 @@ export function tableOfCells(t: Table, r: CellRect): Table {
   return { t: 'tbl', cols: t.cols.slice(r.g0, r.g1 + 1), rows }
 }
 
+/**
+ * Rows `from` to `to` of `t` as a table of their own, as Word copies them: a merged cell covers those of its rows that are
+ * among them, and one that begins above them is an empty cell there.
+ */
+export function tableOfRows(t: Table, from: number, to: number, mk: NewPara): Table {
+  const { cells, nCols } = gridOf(t)
+  const out = tableOfCells(t, { r0: from, g0: 0, r1: to, g1: nCols - 1 })
+  const [first] = out.rows
+  const own = cells.filter((c) => c.ri === from)
+  // (from the right: the places of those before stay as they are)
+  for (const c of overRow(cells, from).sort((a, b) => b.g - a.g)) {
+    const cell = { ...c.cell, blocks: [mk(c.cell)], rowSpan: c.ri + c.cell.rowSpan - from }
+    first.cells.splice(own.filter((x) => x.g < c.g).length, 0, cell, ...fillBefore(first, c.g, cell, [], mk))
+  }
+  out.rows.forEach((row, ri) => (row.cells = row.cells.map((c) => (c.rowSpan > out.rows.length - ri ? { ...c, rowSpan: out.rows.length - ri } : c))))
+  return out
+}
+
 export const blankPara = (p: Block) => p.t === 'p' && !p.runs.some((x) => x.t !== 'text' || x.text.length > 0)
 
 /**

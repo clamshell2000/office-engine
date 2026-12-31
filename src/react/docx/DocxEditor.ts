@@ -41,7 +41,7 @@ import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
-import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
+import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { mergeTable, tableShape } from './table-merge'
 import { added, changeSpans, deletion, hasChanges, moveVerdict, resolveBreaks, resolveMarks, resolveRuns, reviewed, trackEdit, verdictOf, wholeDeleted, type Verdict } from './track'
 import { followedCells, keepCells, mergedInto } from './cells'
@@ -3619,23 +3619,21 @@ export class DocxEditor implements RichHost<Paragraph> {
       // (into or out of a table: the rows the selection takes cells of. The others of these rows are empty: they stay
       // where they are when it is cut)
       const taken = new Map(this.cellsTaken(sel).map((x) => [x.bi, x.cells]))
-      const rows = (bi: number): Block[] => {
+      const rows = (bi: number, out: boolean): Block[] => {
         const t = this.tableAt(bi)!
         const cells = taken.get(bi)
         if (!cells?.length) return []
         const own = new Set(cells.map(([ri, ci]) => t.rows[ri].cells[ci]))
         const all = { ...t, rows: t.rows.map((row) => ({ ...row, cells: row.cells.map((c) => (own.has(c) ? c : { ...c, blocks: [this.cellPara(c)] })) })) }
-        const [from, to] = [cells[0][0], cells[cells.length - 1][0]]
-        const rect = rectOf(all, [from, 0], [to, t.rows[to].cells.length - 1])
-        // (whole rows: beside merged cells the rectangle of the first and the last cell is narrower)
-        return [rect ? withoutHidden(tableOfCells(all, { ...rect, g0: 0, g1: gridOf(all).nCols - 1 })) : all]
+        const [from, to] = out ? [cells[0][0], t.rows.length - 1] : [0, cells[cells.length - 1][0]]
+        return [withoutHidden(tableOfRows(all, from, to, (c) => this.cellPara(c)))]
       }
       head = a.length === 1
       closed = b.length > 1
       blocks = [
-        ...(head ? [this.st.blocks[a[0]]] : rows(a[0])),
+        ...(head ? [this.st.blocks[a[0]]] : rows(a[0], true)),
         ...this.st.blocks.slice(a[0] + 1, b[0]).filter((x) => x.t !== 'sect'),
-        ...(closed ? [...rows(b[0]), end()] : [this.st.blocks[b[0]]]),
+        ...(closed ? [...rows(b[0], false), end()] : [this.st.blocks[b[0]]]),
       ]
     } else return undefined
     // (the runs the offsets count: those of a text box are none of its paragraph's)

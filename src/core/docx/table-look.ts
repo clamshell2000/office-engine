@@ -115,7 +115,7 @@ export const isHidden = (row: TableRow): boolean => !!row.hidden && !row.cells.s
 /** how many of the rows [from, to) are shown */
 export function shownRows(t: Table, from: number, to: number): number {
   let n = 0
-  for (let r = from; r < to; r++) if (!isHidden(t.rows[r])) n++
+  for (let r = from; r < Math.min(to, t.rows.length); r++) if (!isHidden(t.rows[r])) n++
   return n
 }
 
@@ -128,17 +128,28 @@ export function withoutHidden(t: Table): Table {
   if (have) return have
   const out: Table = {
     ...t,
-    rows: t.rows.flatMap((row, ri) => (isHidden(row) ? [] : [row.cells.some((c) => c.rowSpan > 1) ? { ...row, cells: row.cells.map((c) => (c.rowSpan > 1 ? { ...c, rowSpan: shownRows(t, ri, Math.min(t.rows.length, ri + c.rowSpan)) } : c)) } : row])),
+    rows: t.rows.flatMap((row, ri) => (isHidden(row) ? [] : [row.cells.some((c) => c.rowSpan > 1) ? { ...row, cells: row.cells.map((c) => (c.rowSpan > 1 ? { ...c, rowSpan: shownRows(t, ri, ri + c.rowSpan) } : c)) } : row])),
   }
   shownTables.set(t, out)
   return out
 }
 
+/** `t` with every merged cell ending at its last row: an operation may bring one that says it goes on below that */
+function endingInside(t: Table): Table {
+  const end = t.rows.length
+  const over = (ri: number) => (c: TableCell) => ri + c.rowSpan > end
+  if (!t.rows.some((row, ri) => row.cells.some(over(ri)))) return t
+  return { ...t, rows: t.rows.map((row, ri) => (row.cells.some(over(ri)) ? { ...row, cells: row.cells.map((c) => (over(ri)(c) ? { ...c, rowSpan: end - ri } : c)) } : row)) }
+}
+
 /**
  * The fill, the vertical alignment, the margins and the lines of every cell of `t`, worked out from its look and what each
  * cell says itself. A cell with nothing new stays the object it is, so does a table without any new cell.
+ * (Every table of the body comes into the document through here: its merged cells are made to end inside it too. For one
+ * nested in a cell, `shownRows` stops at its last row.)
  */
 export function dressTable(t: Table): Table {
+  t = endingInside(t)
   const { look } = t
   if (!look) return t
   const rows = t.rows.length
