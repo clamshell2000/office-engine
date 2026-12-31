@@ -27,7 +27,7 @@ interface Tok {
 }
 
 const AGGS = new Set(['sum', 'avg', 'count', 'max', 'min'])
-const CLAUSES = ['select', 'where', 'group', 'pivot', 'order', 'limit', 'offset', 'label', 'format', 'options']
+const CLAUSES = ['select', 'where', 'group', 'pivot', 'order', 'skipping', 'limit', 'offset', 'label', 'format', 'options']
 
 function lexQuery(q: string): Tok[] {
   const out: Tok[] = []
@@ -70,6 +70,8 @@ interface Query {
   where?: Expr
   group: Expr[]
   order: { e: Expr; desc: boolean }[]
+  /** of so many rows the first is kept (0 and 1: all are) */
+  skipping?: number
   limit?: number
   offset?: number
   labels: { e: Expr; text: string }[]
@@ -119,6 +121,7 @@ class QueryParser {
         q.order.push({ e, desc })
       } while (this.p(','))
     }
+    if (this.kw('skipping')) q.skipping = this.count()
     if (this.kw('limit')) q.limit = this.count()
     if (this.kw('offset')) q.offset = this.count()
     if (this.kw('label')) {
@@ -435,6 +438,7 @@ function query(a: Val[], ev: Ev): Val {
     })
     result = idx.map((i) => result[i])
   }
+  if (q.skipping) result = result.filter((_, i) => i % q.skipping! === 0)
   if (q.offset) result = result.slice(q.offset)
   if (q.limit !== undefined) result = result.slice(0, q.limit)
   const label = (e: Expr): string => {
