@@ -20,6 +20,8 @@ export interface Props {
   c: Record<string, string>
   /** the `style:tab-stops` of the paragraph properties */
   tabs?: ONode
+  /** the `style:columns` of the graphic properties */
+  cols?: ONode
   /** text:list-style inside the graphic properties (the bullets of presentation outline styles) */
   list?: ONode
   /** style:list-style-name of the style */
@@ -79,6 +81,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
     if (key === 'g') {
       const list = child(g, 'text:list-style')
       if (list) out.list = list
+      out.cols = child(g, 'style:columns') ?? out.cols
     }
   }
   return out
@@ -86,7 +89,7 @@ export function mergeStyle(out: Props, s: ONode): Props {
 
 /** `over` merged onto a copy of `base` */
 export function overlay(base: Props, over: Props): Props {
-  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, tabs: over.tabs ?? base.tabs, list: base.list, listName: base.listName }
+  const out: Props = { g: { ...base.g }, p: { ...base.p }, t: { ...base.t }, c: { ...base.c }, tabs: over.tabs ?? base.tabs, cols: over.cols ?? base.cols, list: base.list, listName: base.listName }
   mergeAttrs(out.g, over.g)
   mergeAttrs(out.p, over.p)
   mergeAttrs(out.t, over.t)

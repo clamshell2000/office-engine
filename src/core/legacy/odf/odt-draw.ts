@@ -6,12 +6,13 @@
 import { FIT_LEAST, svgBlipExt } from '../../ooxml'
 import { escAttr } from '../../raw'
 import type { Part } from '../../ooxml'
-import { child, children, isEl, type ONode, textContent, toHex, toPt } from './common'
+import { boxColumns, child, children, isEl, type ONode, textContent, toHex, toPt, turned } from './common'
 import { customGeom, ellipseGeom, polyGeom, RECT, rectGeom, regularGeom, type Geom } from './odp-geom'
 import { naturalSize } from './odp-media'
 import { angleDeg, fillImageOf, fillOf, lineXml, solid, type OdpStyles } from './odp-style'
 import { border, borders, emu } from './odt-props'
 import { dict } from '../../dict'
+import { pictureLook } from './picture'
 import { transformedBox } from './transform'
 
 // ---------------------------------------------------------------- media
@@ -84,6 +85,8 @@ export interface DrawHost {
   readonly graphics: OdpStyles
   /** the graphic-properties of a graphic style, with what it inherits */
   graphicProps(name: string | undefined): Record<string, string>
+  /** the columns the text of a graphic style is in */
+  graphicColumns(name: string | undefined): ONode | undefined
   /** WordprocessingML blocks of a text box's content, `width` points wide */
   boxBlocks(nodes: (ONode | string)[], width: number): string
   /** width of the text column, points */
@@ -153,6 +156,8 @@ const INSET = [7.2, 3.6, 7.2, 3.6]
 const isFontwork = (eg: ONode | undefined) => eg?.attrs['draw:text-path'] === 'true' || !!eg?.attrs['draw:type']?.startsWith('fontwork-')
 
 const A_NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+
+const NO_LINE = '<a:ln><a:noFill/></a:ln>'
 
 /** Converts drawing objects to w:drawing runs. */
 export class OdtDraw {
@@ -251,7 +256,10 @@ export class OdtDraw {
       w ||= 72
       h ||= 72
     }
-    const at = place(fr, w, h)
+    const g = this.host.graphicProps(fr.attrs['draw:style-name'])
+    const look = pictureLook(g, g['draw:image-opacity'])
+    const spot = place(fr, w, h)
+    const at = { ...spot, flipH: look.flipH, flipV: spot.flipV !== look.flipV }
     const part = this.host.part
     const rid = part.rel('image', 'media/' + pick.name)
     const svgExt =
@@ -261,13 +269,11 @@ export class OdtDraw {
     const n = ++this.id
     const title = textContent(child(fr, 'svg:title') ?? '').trim()
     const desc = textContent(child(fr, 'svg:desc') ?? '').trim() || title
-    const g = this.host.graphicProps(fr.attrs['draw:style-name'])
-    const ln = this.line(g)
     const graphic =
       '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>' +
       `<pic:nvPicPr><pic:cNvPr id="${n}" name="Image ${n}"${desc ? ` descr="${escAttr(desc)}"` : ''}/><pic:cNvPicPr/></pic:nvPicPr>` +
-      `<pic:blipFill><a:blip r:embed="${rid}">${svgExt}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-      `<pic:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${ln ?? ''}</pic:spPr>` +
+      `<pic:blipFill><a:blip r:embed="${rid}">${look.effects}${svgExt}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+      `<pic:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>${this.border(g) ?? ''}</pic:spPr>` +
       '</pic:pic></a:graphicData></a:graphic>'
     const name = fr.attrs['draw:name'] || `Image ${n}`
     return this.drawing(fr, g, { at, n, name, descr: desc, graphic, href })
@@ -288,14 +294,28 @@ export class OdtDraw {
     return this.drawing(fr, this.host.graphicProps(fr.attrs['draw:style-name']), { at, n, name: fr.attrs['draw:name'] || `${label} ${n}`, descr, graphic })
   }
 
-  /** a:ln of a frame's border (undefined: none said) */
+  /**
+   * a:ln of the border of a frame (undefined: none said). A frame has the border of its own properties: `draw:stroke` is
+   * the line of drawn shapes, which the default style of Word's files says for every graphic.
+   */
+  private border(g: Record<string, string>): string | undefined {
+    const b = border(g['fo:border'] ?? g['fo:border-top'])
+    if (b && b.val !== 'nil') return `<a:ln w="${emu(b.sz / 8)}"><a:solidFill><a:srgbClr val="${b.color}"/></a:solidFill></a:ln>`
+    return b && NO_LINE
+  }
+
+  /** a:ln of a shape: its own line, else its border (undefined: none said) */
   private line(g: Record<string, string>): string | undefined {
     const stroke = g['draw:stroke']
     if (stroke === 'solid' || stroke === 'dash') return lineXml(g, this.host.graphics, 'solid')
-    const b = border(g['fo:border'] ?? g['fo:border-top'])
-    if (b && b.val !== 'nil') return `<a:ln w="${emu(b.sz / 8)}"><a:solidFill><a:srgbClr val="${b.color}"/></a:solidFill></a:ln>`
-    if (stroke === 'none' || g['fo:border'] === 'none') return '<a:ln><a:noFill/></a:ln>'
-    return undefined
+    return this.border(g) ?? (stroke === 'none' ? NO_LINE : undefined)
+  }
+
+  /** the fill of a text box of `w` × `h` points: like its border, that of its own properties before that of drawn shapes */
+  private background(g: Record<string, string>, w: number, h: number): string | undefined {
+    const bg = g['fo:background-color']
+    if (bg === undefined || ['gradient', 'hatch', 'bitmap'].includes(g['draw:fill'])) return this.fill(g, w, h)
+    return this.fill({ 'fo:background-color': bg }, w, h)
   }
 
   /** the fill of a frame or shape of `w` × `h` points (undefined: none said) */
@@ -329,10 +349,13 @@ export class OdtDraw {
     const h = h0 || 14
     const g = this.host.graphicProps(fr.attrs['draw:style-name'])
     const { pad } = borders(g)
+    const vert = turned(g)?.vert
+    // (the lines of turned text are as long as the box is high)
+    const room = vert ? h - (pad.top ?? 0) - (pad.bottom ?? 0) : w - (pad.left ?? 0) - (pad.right ?? 0)
     this.boxDepth++
     let body: string
     try {
-      body = this.host.boxBlocks(box.kids, Math.max(12, w - (pad.left ?? 0) - (pad.right ?? 0)))
+      body = this.host.boxBlocks(box.kids, Math.max(12, room))
     } finally {
       this.boxDepth--
     }
@@ -342,7 +365,7 @@ export class OdtDraw {
     const va = g['draw:textarea-vertical-align']
     const anchor = va === 'middle' ? 'ctr' : va === 'bottom' ? 'b' : 't'
     const ins = (s: 'left' | 'top' | 'right' | 'bottom') => emu(pad[s] ?? 0)
-    const graphic = this.wsp(at, RECT, this.fill(g, w, h) ?? '<a:noFill/>', this.line(g) ?? '<a:ln><a:noFill/></a:ln>', body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}" anchor="${anchor}"`, auto)
+    const graphic = this.wsp(at, RECT, this.background(g, w, h) ?? '<a:noFill/>', this.border(g) ?? this.line(g) ?? NO_LINE, body || '<w:p/>', `lIns="${ins('left')}" tIns="${ins('top')}" rIns="${ins('right')}" bIns="${ins('bottom')}"${boxColumns(this.host.graphicColumns(fr.attrs['draw:style-name']))} anchor="${anchor}"`, auto, vert)
     return this.drawing(fr, g, { at, n, name: fr.attrs['draw:name'] || `Text Box ${n}`, graphic })
   }
 
@@ -397,11 +420,12 @@ export class OdtDraw {
     const fill = geom.open ? undefined : (this.fill(g, w, h) ?? fillOf(g, this.host.graphics, 'solid'))
     const ln = this.line(g) ?? lineXml({ 'svg:stroke-color': '#3465a4', ...g }, this.host.graphics, 'solid')
     if (!hasText && (!fill || fill === '<a:noFill/>') && ln.includes('noFill')) return ''
+    const vert = turned(g)?.vert
     let body = ''
     if (hasText) {
       this.boxDepth++
       try {
-        body = this.host.boxBlocks(el.kids.filter((k) => !isEl(k) || k.name.startsWith('text:') || k.name === 'table:table'), w)
+        body = this.host.boxBlocks(el.kids.filter((k) => !isEl(k) || k.name.startsWith('text:') || k.name === 'table:table'), vert ? h : w)
       } finally {
         this.boxDepth--
       }
@@ -417,17 +441,17 @@ export class OdtDraw {
     // the text of a shape mirrored vertically is half a turn round as well: the flip says so, a path already mirrored does not
     const upended = eg?.attrs['draw:mirror-vertical'] === 'true' && !geom.flipV
     const text = (upended ? 180 : 0) - angleDeg(eg?.attrs['draw:text-rotate-angle'])
-    const graphic = this.wsp(at, geom.xml, fill ?? '<a:noFill/>', ln, hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"${ins}`, false, text)
+    const graphic = this.wsp(at, geom.xml, fill ?? '<a:noFill/>', ln, hasText ? body || '<w:p/>' : undefined, `anchor="${anchor}"${boxColumns(this.host.graphicColumns(el.attrs['draw:style-name']))}${ins}`, false, vert, text)
     return this.drawing(el, g, { at, n, name: el.attrs['draw:name'] || `Shape ${n}`, graphic })
   }
 
-  private wsp(at: Placed, geom: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean, text = 0): string {
+  private wsp(at: Placed, geom: string, fill: string, ln: string, body: string | undefined, bodyAttrs: string, auto: boolean, vert = 'horz', text = 0): string {
     const rot = Math.round((((text % 360) + 360) % 360) * 60000) % 21600000
     return (
       `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:cNvSpPr${body !== undefined ? ' txBox="1"' : ''}/>` +
       `<wps:spPr><a:xfrm${turn(at)}><a:off x="0" y="0"/><a:ext cx="${emu(at.w)}" cy="${emu(at.h)}"/></a:xfrm>${geom}${fill}${ln}</wps:spPr>` +
       (body !== undefined ? `<wps:txbx><w:txbxContent>${body}</w:txbxContent></wps:txbx>` : '') +
-      `<wps:bodyPr rot="${rot}" vert="horz" wrap="square" ${bodyAttrs}>${auto ? FIT_LEAST : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
+      `<wps:bodyPr rot="${rot}" vert="${vert}" wrap="square" ${bodyAttrs}>${auto ? FIT_LEAST : '<a:noAutofit/>'}</wps:bodyPr></wps:wsp></a:graphicData></a:graphic>`
     )
   }
 

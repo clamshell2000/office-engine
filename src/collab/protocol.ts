@@ -438,10 +438,14 @@
  *   short range of sums follows the cells past it, and an array formula the cells merged over its results: a copy of
  *   before keeps the other values. A formula typed over that of a calculated column goes to every row of the table
  *   (`calc.over`): a copy of before puts it in the empty cells alone
- * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
- *   where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and dashes; in an
- *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
- *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
+ * - 160: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its
+ *   text where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and
+ *   dashes; in an .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a
+ *   cloud is one, and points that lie between two units are rounded one way in every browser. In an .rtf and an .odt
+ *   text that runs from right to left says so, and a Western font has the letters of the language of its text; tracked
+ *   rows, and the lines and the space of the cells of a .doc or .rtf, a field of an .rtf without a result, and the
+ *   phonetic guides, emphasis marks, turned cells and looks of the pictures of an .odt are there; a box in columns of a
+ *   .ppt is a box, not a picture, and one of an .odp or .odt has its columns: other documents than those of a copy of
  *   before (each copy converts the upload itself)
  */
 export const OPS_REV = 160

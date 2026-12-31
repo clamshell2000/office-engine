@@ -248,6 +248,14 @@ describe('the preset a newer shape names beside its outline', () => {
   // what the format says of its own type 100, and where nothing else is said
   const CIRCLE = [3163, 3163, 18437, 18437]
 
+  test('tags that do not end take no time', async () => {
+    // (each beginning was tried with each `prst` and each length: over a second for one shape)
+    const blob = await zipped('<a:prstGeom '.repeat(400) + 'prst="a" '.repeat(2000))
+    const start = performance.now()
+    for (let i = 0; i < 20; i++) expect(area(blob)).toEqual(CIRCLE)
+    expect(performance.now() - start).toBeLessThan(5000)
+  })
+
   test('says where its text stands, as Office takes it', async () => {
     // (a heart: a sixth in, a quarter down; to two thirds of its height)
     for (const name of ['drs/shapexml.xml', 'drs/e2oDoc.xml']) expect(area(await zipped(preset('heart'), name))).toEqual([3600, 5400, 18000, 14400])

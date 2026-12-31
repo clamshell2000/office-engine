@@ -14,7 +14,7 @@ import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStrings
 import { escAttr, escText, xText } from '../../raw'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
-import { child, children, descendants, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
+import { child, children, descendants, isRtl, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
 import { addLimits, autoFilterXml } from '../autofilter'
 import { addDocProps } from '../props'
 import { filterOf } from './ods-filter'
@@ -628,7 +628,7 @@ class OdsConverter {
     }
     const grid = g('ShowGrid') ?? this.view.global.get('ShowGrid')
     const zoom = n('ZoomValue')
-    const rtl = tp['style:writing-mode'] === 'rl-tb'
+    const rtl = isRtl(tp)
     const view =
       `<sheetViews><sheetView workbookViewId="0"${active ? ' tabSelected="1"' : ''}${grid === 'false' ? ' showGridLines="0"' : ''}${rtl ? ' rightToLeft="1"' : ''}` +
       `${zoom >= 10 && zoom <= 400 && zoom !== 100 ? ` zoomScale="${zoom}"` : ''}>${pane}</sheetView></sheetViews>`
