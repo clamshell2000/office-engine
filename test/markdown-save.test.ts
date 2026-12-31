@@ -1615,17 +1615,17 @@ describe('a rule is never the first line of a file that had no front matter (#12
 
 describe('a file that begins with a rule (#1662)', () => {
   const MD = '---\n\n# Weekly report\n\nThe hall is open.\n\n---\n\n# Details\n'
-  test('it is front matter only with a key right below it; else all of it shows', () => {
+  test('it is front matter only with a key right below it, and YAML below that; else all of it shows', () => {
     expect(shown(MD)).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
     expect(shown(MD.replace('---\n\n#', '---\n\n...\n\n#'))).toEqual(['rule', 'p ...', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
     expect(shown(MD.replace('\n\n---\n\n# D', '\n\n...\n\n# D'))).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'p ...', 'h1 Details'])
     // no blank line, and no key of YAML in the first line that is no comment
-    for (const text of ['Weekly report', 'Weekly report\nNote: the hall is open.', '# Weekly report', '# Weekly report\n\nIt is open.', '- time: 10 h', '* time: 10 h', '1. time: 10 h', '**Note**: open', '> note: open', '[a]: http://b.c', '`a`: b', 'http://a.b/c', '10:30 the hall opens', '![a](b): c', '| a: b |\n| - |'])
+    for (const text of ['Weekly report', 'Weekly report\nNote: the hall is open.', '# Weekly report', '# Weekly report\n\nIt is open.', '- time: 10 h', '* time: 10 h', '1. time: 10 h', '**Note**: open', '> note: open', '[a]: http://b.c', '`a`: b', 'http://a.b/c', '10:30 the hall opens', '![a](b): c', 'Note: the hall is open.\n\nCome and see.', 'Agenda:\n\n# Budget\n\nThe hall.', 'To: Ann\nFrom: Bo\n\nHi Ann,\n\nthe hall is open.', 'Open: "now', 'Hours: |\n  10 h\nand later', '| a: b |\n| - |'])
       expect([text, shown(`---\n${text}\n---\n\nEnd.\n`).length > 1]).toEqual([text, true])
   })
 
   test('front matter stays front matter', () => {
-    for (const yaml of ['title: x', 'title:', 'title: x\n\nauthor: y', 'tags:\n  - a\n  - b', 'tags:\n- a\n- b', '# a comment\ntitle: x', '# a comment\n\ntitle: x', '"my title": x', "'my title': x", 'my title: x', ' title: x', 'title:\tx', '{ title: x }', '{"title": "x"}', 'a.b-c_d: |\n  text\n\n  more', '<<: *all', 'über: x', '日付: x', '2026: x', 'title : x', '$schema: x', ''])
+    for (const yaml of ['title: x', 'title:', 'title: x\n\nauthor: y', 'tags:\n  - a\n  - b', 'tags:\n- a\n- b', '# a comment\ntitle: x', '# a comment\n\ntitle: x', '"my title": x', "'my title': x", 'my title: x', ' title: x', 'title:\tx', '{ title: x }', '{"title": "x"}', 'a.b-c_d: |\n  text\n\n  more', '<<: *all', '{\n  title: x\n}', '{\n"title": "x"\n}', 'title: "x\ny"\ntags: [a,\nb]', "title: 'it''s \n\nopen'", 'title: >-\n  "x\n  y: [\n\n  # z\ntags: [a]', 'title: x\n  "y\ntags:\n  - "a: b"', 'title: it\'s [\ntags: "a" # "b', 'über: x', '日付: x', '2026: x', 'title : x', '$schema: x', ''])
       for (const end of ['---', '...', '--- '])
         for (const eol of ['\n', '\r\n']) expect([yaml, end, shown(`---\n${yaml ? `${yaml}\n` : ''}${end}\n\n# Head\n`.replaceAll('\n', eol))]).toEqual([yaml, end, ['h1 Head']])
     expect(shown('\uFEFF---\ntitle: x\n---\n\n# Head\n')).toEqual(['h1 Head'])
