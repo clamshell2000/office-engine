@@ -1,4 +1,7 @@
-/** The marks of lists on a slide, as PowerPoint draws them: the letters of every numbering scheme (#1791) */
+/**
+ * The marks of lists on a slide, as PowerPoint draws them: the letters of every numbering scheme (#1791), where
+ * a mark stands (#1787) and that it does not move the lines (#1659)
+ */
 import { describe, expect, test } from 'bun:test'
 import { FontBook } from '../src/core/font/book'
 import { slidePage } from '../src/core/pptx/draw'
@@ -11,6 +14,7 @@ import { buildDeck } from './pptx-delete-deck'
 const emu = (px: number) => Math.round(px * 9525)
 const run = (text: string, attrs = '', kids = '') => `<a:r><a:rPr lang="en-US" sz="1500"${attrs}>${kids}<a:latin typeface="Arial"/></a:rPr><a:t>${text}</a:t></a:r>`
 const NUM = '<a:buAutoNum type="arabicPeriod"/>'
+const DOT = '<a:buFont typeface="Arial"/><a:buChar char="•"/>'
 const item = (runs: string, mark = NUM, { marL = 40, indent = -40, a = '' } = {}) => `<a:p><a:pPr marL="${emu(marL)}" indent="${emu(indent)}" ${a}>${mark}</a:pPr>${runs}</a:p>`
 
 async function slide(paras: string, lst = '') {
@@ -82,4 +86,41 @@ describe('the numbers of every scheme (#1791)', () => {
     const { text } = await drawn(item(run('x'), '<a:buAutoNum type="thaiAlphaParenBoth" startAt="43"/>') + item(run('x'), '<a:buAutoNum type="hebrew2Minus" startAt="3"/>'))
     expect(text.map((t) => t.s).filter((s) => s !== 'x')).toEqual(['(43)', '3-'])
   })
+})
+
+describe('where a mark stands (#1787) in the PDF', () => {
+  const places = async (opts: Parameters<typeof item>[2], mark = DOT) => {
+    const { text } = await drawn(item(run('text'), mark, opts))
+    const m = text.find((t) => t.s !== 'text')!
+    return { mark: m.x, text: text.find((t) => t.s === 'text')!.x }
+  }
+  test('at the start of the indent, however the text is aligned', async () => {
+    for (const algn of ['l', 'ctr', 'r', 'just', 'dist']) {
+      const p = await places({ a: `algn="${algn}"` })
+      expect([algn, p.text - p.mark]).toEqual([algn, expect.closeTo(40, 3)])
+    }
+    const width = 0.35 * 20
+    for (const algn of ['l', 'ctr', 'r']) {
+      const p = await places({ a: `algn="${algn}" rtl="1"` })
+      const end = p.text + (0.278 * 2 + 0.556 + 0.5) * 20
+      expect([algn, p.mark + width - end]).toEqual([algn, expect.closeTo(40, 0)])
+    }
+  })
+  test('no indent leaves no gap, a first line further in has the mark at its margin, and none stands outside the box', async () => {
+    const none = await places({ marL: 0, indent: 0 })
+    expect([none.mark, none.text]).toEqual([0, expect.closeTo(7, 3)])
+    expect(await places({ marL: 50, indent: 30 })).toEqual({ mark: 50, text: 80 })
+    expect(await places({ marL: 20, indent: -60 })).toEqual({ mark: 0, text: 60 })
+  })
+})
+
+test('the lines of a list are as high as those of its text, whatever the size of its marks (#1659)', async () => {
+  const lines = async (mark: string, spacing = '') => (await drawn([1, 2, 3].map((n) => item(run(`t${n}`), spacing + mark)).join(''))).text.filter((t) => t.s[0] === 't').map((t) => +t.y.toFixed(3))
+  for (const spacing of ['', '<a:lnSpc><a:spcPct val="80000"/></a:lnSpc>', '<a:lnSpc><a:spcPts val="2000"/></a:lnSpc>']) {
+    const plain = await lines('<a:buNone/>', spacing)
+    for (const size of ['<a:buSzPct val="25000"/>', '<a:buSzPct val="100000"/>', '<a:buSzPct val="400000"/>', '<a:buSzPts val="7200"/>']) for (const mark of [DOT, NUM]) expect(await lines(size + mark, spacing)).toEqual(plain)
+  }
+  // (one before a line with nothing but a break: that line is as high as the text of the break, and the mark stands in it)
+  const { text } = await drawn(item('<a:br><a:rPr lang="en-US" sz="1500"/></a:br>' + run('after'), DOT))
+  expect(text.map((t) => [t.s, Math.round(t.y)])).toEqual([['•', 19], ['after', 43]])
 })

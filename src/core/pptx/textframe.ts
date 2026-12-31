@@ -90,6 +90,13 @@ export function firstFit(n: number, fits: (i: number) => boolean): number {
  */
 export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? p.spcBef : 0)
 
+/**
+ * Where a list item's mark begins, px from the side its paragraph begins at, and how much room it has: the text begins
+ * behind that room, or behind a mark that is wider. PowerPoint puts the mark at the smaller of `marL` and the first line's
+ * indent, never outside the box, and leaves no gap where there is no indent.
+ */
+export const markPlace = (p: Pick<TPara, 'marL' | 'indent'>): { at: number; room: number } => ({ at: Math.max(0, p.marL + Math.min(0, p.indent)), room: Math.abs(p.indent) })
+
 /** paragraph `p` with its text `size` times as large and its lines `line` times as high */
 export function scalePara(p: TPara, size: number, line: number): TPara {
   if (size === 1 && line === 1) return p
