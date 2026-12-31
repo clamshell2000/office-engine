@@ -1,5 +1,6 @@
 /** Italics in the headings of a Word document that is downloaded as Markdown: those of the text are kept (#1761). */
 import { afterEach, expect, test } from 'bun:test'
+import { convert } from '../packages/convert/src/convert'
 import { markdownParas } from '../src/core/plain'
 import { docxToMarkdown } from '../src/react/file/text'
 import { bareDocx } from './docx-builder'
@@ -95,4 +96,10 @@ test('italics put in a heading, and a style changed or chosen while the document
 test('without the styles, a heading all in italics is taken to have them from its style', async () => {
   const d = await opened(p('H4', r('In '), r('italics')), p('H1', r('A '), r('name', I)), p('H1', r('No italics')))
   expect(docxToMarkdown(d.st.blocks)).toBe('#### In italics\n\n# A *name*\n\n# No italics\n')
+})
+
+test('the converter knows the styles too', async () => {
+  const doc = await bareDocx(p('H4', r('The lake')) + p('H1', r('All of it', I)), { styles: STYLES })
+  const { data } = await convert(new Uint8Array(await doc.arrayBuffer()), { to: 'md', fonts: [] })
+  expect(new TextDecoder().decode(data)).toBe('#### The lake\n\n# *All of it*\n')
 })
