@@ -1050,12 +1050,12 @@ describe('list bullets', () => {
 
   test('with no font that has them, bullets the built-in font has: never a question mark', async () => {
     // (the last is one character of two code units: one bullet, not two)
-    expect(await markers(fonts())).toEqual([['•', 'built-in'], ['o', 'built-in'], ['•', 'built-in'], ['>', 'built-in'], ['•', 'built-in']])
+    expect(await markers(fonts())).toEqual([['•', 'built-in'], ['o', 'Test Em'], ['•', 'built-in'], ['>', 'built-in'], ['•', 'built-in']])
   })
 
   test('the text\'s font serves them, and then any declared font', async () => {
-    const body = family('Test Em', ' item•◦▪')
-    expect(await markers(new FontBook([body, family('Other', '➢▪')]))).toEqual([['•', 'Test Em'], ['◦', 'Test Em'], ['▪', 'Test Em'], ['➢', 'Other'], ['•', 'built-in']])
+    const body = family('Test Em', ' item•o▪')
+    expect(await markers(new FontBook([body, family('Other', '➢▪')]))).toEqual([['•', 'Test Em'], ['o', 'Test Em'], ['▪', 'Test Em'], ['➢', 'Other'], ['•', 'built-in']])
   })
 
   test('a bullet no font has is looked for once, not again for every item of the list', async () => {
@@ -1063,13 +1063,14 @@ describe('list bullets', () => {
     let asked = 0
     const measure = book.measure.bind(book)
     book.measure = (spec) => {
-      if (spec.text === '◦') asked++
+      if (spec.text === '➢' || spec.text === '\uf0d8') asked++
       return measure(spec)
     }
-    const item = '<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>'
+    const item = '<w:p><w:pPr><w:numPr><w:ilvl w:val="3"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>'
     const { input } = await open(item.repeat(40), parts)
     await docxPages(input, { fonts: book, part: async () => null })
     // its own font, the text's fonts, each of the 30 families: once (it was all of that for each of the 40 items)
+    expect(asked).toBeGreaterThan(30)
     expect(asked).toBeLessThan(40)
   })
 })

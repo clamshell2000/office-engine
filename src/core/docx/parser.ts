@@ -24,6 +24,7 @@ import { desc, descAll, embedOf, kid, kids, num, onOff, DOCX_UNDERSTOOD, parseXm
 import { tooLarge, ZIP_LIMITS } from '../limits'
 import { formatNumber, Numbering } from './numbering'
 import { ommlText } from '../math/linear'
+import { symbolFontOf } from '../draw/symbol'
 import { isSymbolFont, symbolChar } from '../symbol'
 import { mathOf } from '../math/omml'
 import { readDocxComments, type DocxComments } from './comments'
@@ -671,8 +672,10 @@ export function markerLook(markRs: RunStyle, levelRs: RunStyle | undefined): Run
 export function markerOf(numbering: Numbering, num: NumPr, markRs: RunStyle): { marker: ListMarker; lst: 'bullet' | 'number' } | undefined {
   const listed = numbering.next(num.numId, num.ilvl)
   if (!listed) return undefined
+  const s = markerLook(markRs, listed.level.rs)
+  const font = /^[!-\xff\uf021-\uf0ff]$/.test(listed.level.text) ? symbolFontOf(s.font) : undefined
   return {
-    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, s: markerLook(markRs, listed.level.rs), tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }), list: num.numId },
+    marker: { text: listed.level.suff === 'space' ? listed.text + ' ' : listed.text, ...(font ? { sym: { font, char: (0xf000 | listed.level.text.charCodeAt(0)).toString(16).toUpperCase() } } : {}), s, tab: listed.level.suff === 'tab', ...(listed.level.jc ? { jc: listed.level.jc } : {}), ...(listed.level.fmt === 'bullet' ? {} : { num: { n: listed.n, fmt: listed.fmt } }), list: num.numId },
     lst: listed.level.fmt === 'bullet' ? 'bullet' : 'number',
   }
 }

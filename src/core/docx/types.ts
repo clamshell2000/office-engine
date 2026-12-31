@@ -534,6 +534,8 @@ export interface TexMath {
 
 export interface ListMarker {
   text: string
+  /** the glyph of a symbol font it is (a bullet of Symbol or Wingdings): `text` is what that shows as */
+  sym?: SymChar
   s: RunStyle
   /** marker followed by tab (default) */
   tab: boolean

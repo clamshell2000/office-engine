@@ -680,6 +680,25 @@ async function bullet(env: Env, p: Paragraph, marker: ListMarker): Promise<ListM
   return plain === marker.text ? marker : { ...marker, text: plain, s: { ...s, caps: false, smallCaps: false } }
 }
 
+/** how far the symbol fonts go above the baseline (of the size), for a bullet of one whose file is not given: a line is as high as that font asks for, whichever draws the bullet */
+const SYMBOL_ASCENT: Record<string, number> = { symbol: 1.0054, wingdings: 0.8989, 'wingdings 2': 0.8433, 'wingdings 3': 0.9277, webdings: 0.7998 }
+
+/** a paragraph's marker, measured. A bullet of a symbol font is that font's own glyph where its file is given; copied from a PDF it is the sign it shows as all the same */
+async function measureMarker(env: Env, p: Paragraph, extra: Parameters<typeof measureText>[3]): Promise<TextSeg[]> {
+  const marker = p.marker!
+  const set = (m: ListMarker) => measureText(env, m.text + (m.tab ? '\t' : ''), m.s, extra)
+  if (p.lst !== 'bullet') return set(marker)
+  const { sym, s } = marker
+  if (!sym) return set(await bullet(env, p, marker))
+  const shown = marker.text.trim()
+  const glyph = String.fromCharCode(parseInt(sym.char, 16))
+  const own = `"${sym.font}"`
+  if (await foundOnce(env, [glyph, own, s.b ? 'b' : '', s.i ? 'i' : ''].join('\0'), async () => ((await served(env.fonts, glyph, own, runLook(env, s))) ? own : undefined)))
+    return (await set({ ...marker, text: marker.text.replace(shown, glyph), s: { ...s, font: own } })).map((x) => ({ ...x, text: x.text.replace(glyph, shown) }))
+  const asc = SYMBOL_ASCENT[sym.font!.toLowerCase()] * (s.sz ?? env.size) * PX
+  return (await set(await bullet(env, p, marker))).map((x) => ({ ...x, asc, gap: 0 }))
+}
+
 /** the font lists bullets and symbols were found in, by layout */
 const bulletFonts = new WeakMap<Env, Map<string, Promise<string | undefined>>>()
 
@@ -817,10 +836,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   // (how far the first line starts before its place, for a number that ends there or is centred on it)
   let early = 0
   if (p.marker && p.marker.text) {
-    add(segs, await once(p.marker, async () => {
-      const m = p.lst === 'bullet' ? await bullet(env, p, p.marker!) : p.marker!
-      return measureText(env, m.text + (m.tab ? '\t' : ''), m.s, { marker: true, dirs: dirs.get(-1), around: joins.get(-1), base })
-    }))
+    add(segs, await once(p.marker, () => measureMarker(env, p, { marker: true, dirs: dirs.get(-1), around: joins.get(-1), base })))
     if (p.marker.jc) {
       for (const s of segs) if (s.k === 'text') for (let i = 0; i < s.text.length; i++) if (s.text[i] !== '\t') early += s.adv[i]
       // (the space of w:suff is after the number)
@@ -1045,12 +1061,16 @@ function linkOf(href: string | undefined): string | undefined {
 
 /**
  * the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule (`below`: what of the
- * height the spacing adds under the text)
+ * height the spacing adds under the text). As in Word, each font asks for its ascent with its line gap above the baseline
+ * and its descent below it; a list's marker only for the first, and a multiple is of the height without the marker where
+ * the line has text beside it.
  */
 function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; base: number; below?: number } {
   let asc = 0
   let desc = 0
-  let gap = 0
+  let marker = 0
+  /** whether anything but spaces and tabs stands on the line beside the marker */
+  let inked = false
   let obj = 0
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
   if (!empty) {
@@ -1059,32 +1079,38 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
       const box = exact ? 0 : boxRoom(s.bdr)
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
+        inked = true
         if (s.text) {
           const rise = exact ? 0 : s.text.pos
-          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise)), Math.max(gap, s.text.gap)]
+          ;[asc, desc] = [Math.max(asc, s.text.asc + s.text.gap + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise))]
         }
       } else if (b > a || s.text.length === 0) {
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
         const rise = exact ? 0 : (s.pos ?? 0)
-        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise + box))
+        const up = s.asc + s.gap + (exact ? 0 : (s.marks?.up ?? 0))
+        // (a lowered marker asks for that much less)
+        if (s.marker) return void (marker = Math.max(marker, up + rise + box))
+        inked ||= /[^ \t\n\u2000-\u200b\u205f\u3000]/.test(s.text.slice(a, b))
+        asc = Math.max(asc, up + Math.max(0, rise + box))
         desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) + Math.max(0, box - rise))
-        gap = Math.max(gap, s.gap)
       }
     })
   }
-  if (!asc && !desc) ({ asc, desc, gap } = m.empty)
-  const natural = asc + desc + gap
+  if (!asc && !desc) [asc, desc] = [m.empty.asc + m.empty.gap, m.empty.desc]
+  const natural = asc + desc
+  const over = Math.max(0, marker - asc)
+  const high = natural + over
   const ps = m.p.ps
   const rule = ps.lineRule ?? 'auto'
   let h: number
-  if (!ps.line) h = Math.max(natural, obj + desc)
+  if (!ps.line) h = Math.max(high, obj + desc)
   else if (rule === 'exact') h = ps.line * PX
-  else if (rule === 'atLeast') h = Math.max(ps.line * PX, natural, obj + desc)
+  else if (rule === 'atLeast') h = Math.max(ps.line * PX, high, obj + desc)
   else {
-    h = Math.max(natural * ps.line, obj + desc)
+    h = Math.max(natural * ps.line + over * (inked ? 1 : ps.line), obj + desc)
     // a multiple of the text's height adds its space below the text (Word): the first line of a page stands at its top
-    const base = Math.max(natural - desc, obj)
+    const base = Math.max(high - desc, obj)
     if (ps.line > 1 && h - base - desc > 0.001) return { h, base, below: h - base - desc }
   }
   // else the text stands at the bottom of its line: what a height in points adds is above it, and what a multiple below 1
