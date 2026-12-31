@@ -231,8 +231,12 @@ export function drawLabel(svg: Svg, m: ChartModel, label: PointLabel, place: Lab
     return
   }
   // (lines are centered over each other, on whichever side of its place the label stands)
-  if (place.anchor === 'start') x += labelSize(label).w / 2
-  else if (place.anchor === 'end') x -= labelSize(label).w / 2
+  const seen = labelSize(label)
+  if (place.anchor === 'start') x += seen.w / 2
+  else if (place.anchor === 'end') x -= seen.w / 2
+  // (one that would reach over the chart's edge is moved back into it)
+  x = Math.max(seen.w / 2, Math.min(size.w - seen.w / 2, x))
+  y = Math.max(seen.h / 2, Math.min(size.h - seen.h / 2, y))
   if (rot) svg.raw(`<g transform="rotate(${Math.round(rot * 100) / 100} ${Math.round(x * 100) / 100} ${Math.round(y * 100) / 100})">`)
   if (shape) {
     const { w, h } = boxSize(label)

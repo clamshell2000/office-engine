@@ -473,6 +473,37 @@ describe('the look of data labels (#1721)', () => {
     const named = await draw(chart(`<c:pieChart>${ser(0, 'U', [1, 3], { before: '<c:dLbls><c:dLblPos val="outEnd"/><c:showCatName val="1"/><c:showPercent val="1"/><c:separator>; </c:separator></c:dLbls>' })}</c:pieChart>`))
     expect(texts(named).map((t) => t.text)).toEqual(['Q1; 25%', 'Q2; 75%'])
   })
+
+  /** the corners of each label turned, where they are drawn */
+  const corners = (svg: string) =>
+    [...svg.matchAll(/<g transform="rotate\(([-\d.]+) ([-\d.]+) ([-\d.]+)\)"><rect x="([-\d.]+)" y="([-\d.]+)" width="([-\d.]+)" height="([-\d.]+)"/g)].map((m) => {
+      const [deg, cx, cy, x, y, w, h] = m.slice(1).map(Number)
+      const [c, s] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)]
+      return [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(([px, py]) => [cx + (px - cx) * c - (py - cy) * s, cy + (px - cx) * s + (py - cy) * c])
+    })
+
+  test('a turned label that would reach over the edge of the chart is moved back into it, with its box', async () => {
+    for (const rot of [-5400000, 2700000]) {
+      const l = labels(BOX + turn(rot)).replace('<c:showVal', '<c:showCatName val="1"/><c:showVal')
+      const s = ser(0, 'Units', [40, 36, -29], { cats: str(['A long name of a part', 'North-West', 'Overseas and more']), before: l })
+      for (const group of [bar(s), line(s), `<c:areaChart><c:grouping val="standard"/>${s}${IDS}</c:areaChart>`]) {
+        const all = corners(await draw(chart(group + AXES), 480, 320))
+        expect(all.length).toBe(3)
+        for (const [x, y] of all.flat()) expect(x >= -0.1 && x <= 480.1 && y >= -0.1 && y <= 320.1).toBe(true)
+      }
+    }
+  })
+
+  test('turned labels round a pie leave it half of its size at least', async () => {
+    const radius = async (look: string, w: number, h: number) => {
+      const s = ser(0, 'Units', [14, 36, 29, 21], { cats: str(['Central', 'A long name of a part', 'South', 'Overseas']), before: `<c:dLbls>${look}<c:dLblPos val="outEnd"/><c:showCatName val="1"/><c:showPercent val="1"/><c:separator> </c:separator></c:dLbls>` })
+      return Number(/ A([\d.]+) /.exec(await draw(chart(`<c:pieChart>${s}</c:pieChart>`), w, h))![1])
+    }
+    for (const [w, h] of [[480, 320], [160, 320], [300, 100]])
+      for (const rot of [2700000, -5400000]) expect(await radius(turn(rot), w, h)).toBeGreaterThanOrEqual((await radius('', w, h)) / 2 - 0.01)
+    // (at its sides turned labels are no higher than there is room)
+    expect(await radius(turn(-5400000), 480, 320)).toBeGreaterThan(50)
+  })
 })
 
 describe('data labels', () => {

@@ -450,11 +450,32 @@ function drawLegend(svg: Svg, layout: LegendLayout, box: Box, size: number, colo
 
 // ---------------------------------------------------------------- pie and doughnut
 
-/** how far the tallest label of a pie's slices reaches from its place, where one is taller than a line; else 0 */
-function tallest(m: ChartModel, s: ChartSeries): number {
-  const all = s.values.slice(0, 500).flatMap((_, k) => (labelShown(s, k) ? (pointLabel(m, s, k, { share: 0 }, '\n') ?? []) : []))
-  return highest([0, ...all.map((l) => (labelSize(l).h > lineHeight(l.size) + 0.5 ? labelSize(l).h - lineHeight(l.size) / 2 : 0))])
+/**
+ * The largest radius at which the labels round a pie, those taller than a line or turned, stay in the room `half` on
+ * each side of its middle; Infinity where nothing keeps it small.
+ */
+function pieRoom(m: ChartModel, g: ChartGroup, s: ChartSeries, half: { w: number; h: number }): number {
+  const vals = s.values.map((v) => (v ? Math.abs(v) : 0))
+  const round = vals.reduce((a, b) => a + b, 0)
+  let a = ((g.firstSliceAng - 90) * Math.PI) / 180
+  let r = Infinity
+  for (let k = 0; k < Math.min(vals.length, 500); k++) {
+    const sweep = (vals[k] / round) * Math.PI * 2
+    const [across, up] = [Math.abs(Math.cos(a + sweep / 2)), Math.abs(Math.sin(a + sweep / 2))]
+    a += sweep
+    const label = vals[k] && labelShown(s, k) ? pointLabel(m, s, k, { share: vals[k] / round }, '\n') : undefined
+    if (!label) continue
+    const { w, h } = labelSize(label)
+    const more = h - lineHeight(label.size)
+    // (as `drawLabel` places it: further from the pie by half of what it is taller, above and below)
+    if (more > 0.5) r = Math.min(r, (half.h + 6 - h / 2 - (more / 2) * Math.min(1, 2 * up)) / (LABEL_AT * up))
+    if (label.settings.rot) r = Math.min(r, (half.w - w) / (LABEL_AT * across))
+  }
+  return r
 }
+
+/** where the labels outside of a pie stand, in its radii */
+const LABEL_AT = 1.15
 
 /** a pie (its first series) or a doughnut (a ring per series, the first innermost, as Excel draws them) */
 function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) {
@@ -465,9 +486,10 @@ function drawPie(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, chart: Size) 
   const exploded = rings.length === 1 ? Math.max(0, highest(Object.values(s0.points).map((p) => p.explosion ?? 0))) : 0
   const outside = !!s0.labels && (s0.labels.pos === 'outEnd' || s0.labels.pos === 'bestFit')
   const half = Math.min(box.w, box.h) / 2
-  // (labels of more than one line above and below it take more room than the quarter)
-  const tall = outside ? tallest(m, rings[rings.length - 1]) : 0
-  const r = Math.max(4, Math.min(half * (outside ? 0.75 : 0.92), tall ? (half + 6 - tall) / 1.15 : Infinity) / (1 + exploded / 100))
+  // (labels turned or of more than one line may take more room than the quarter, but never more than half of the pie)
+  const full = half * (outside ? 0.75 : 0.92)
+  const room = outside ? pieRoom(m, g, rings[rings.length - 1], { w: box.w / 2, h: box.h / 2 }) : Infinity
+  const r = Math.max(4, Math.max(full / 2, Math.min(full, room)) / (1 + exploded / 100))
   const cx = box.x + box.w / 2
   const cy = box.y + box.h / 2
   const hole = g.type === 'doughnut' ? Math.min(0.9, Math.max(0.1, g.holeSize / 100)) * r : 0
@@ -601,7 +623,7 @@ function drawRing(svg: Svg, m: ChartModel, g: ChartGroup, s: ChartSeries, o: { c
     if (label) {
       const pos = label.settings.pos
       const out = outside || pos === 'outEnd'
-      const lr = out ? r * 1.15 : pos === 'inEnd' ? r * 0.8 : rin ? (r + rin) / 2 : r * 0.65
+      const lr = out ? r * LABEL_AT : pos === 'inEnd' ? r * 0.8 : rin ? (r + rin) / 2 : r * 0.65
       const p = at(lr, mid)
       const anchor = out ? (Math.cos(mid) >= 0 ? 'start' : 'end') : 'middle'
       // the slice's room where the label stands: its chord there, and the ring's width
@@ -1351,7 +1373,8 @@ function pointLabelAt(svg: Svg, m: ChartModel, s: ChartSeries, k: number, x: num
   if (!shown) return
   const { pos } = shown.settings
   const draw = (x: number, y: number, anchor: 'start' | 'middle' | 'end' = 'middle') => drawLabel(labelLayers.get(svg) ?? svg, m, shown, { x, y, anchor }, chartSizes.get(svg)!)
-  const off = r + labelSize(shown).h / 2 + lineHeight(shown.size) * 0.3
+  const line = lineHeight(shown.size)
+  const off = r + line * 0.8 + (labelSize(shown).h - line) / 2
   if (pos === 'ctr') draw(x, y)
   else if (pos === 'b') draw(x, y + off)
   else if (pos === 'l') draw(x - r - 6, y, 'end')
@@ -1462,7 +1485,7 @@ function drawArea(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo 
     // a label at the top of each point's value
     if (s.labels) s.values.forEach((v, k) => {
         const l = v !== null && labelShown(s, k) ? pointLabel(m, s, k) : undefined
-        if (l) drawLabel(labelLayers.get(svg) ?? svg, m, l, { x: catMid(k), y: valPos(p, vals[k]) - labelSize(l).h / 2 - lineHeight(l.size) * 0.1 }, chartSizes.get(svg)!)
+        if (l) drawLabel(labelLayers.get(svg) ?? svg, m, l, { x: catMid(k), y: valPos(p, vals[k]) - lineHeight(l.size) * 0.6 - (labelSize(l).h - lineHeight(l.size)) / 2 }, chartSizes.get(svg)!)
       })
   }
   if (g.dropLines) drawDropLines(svg, g, p, geo)
