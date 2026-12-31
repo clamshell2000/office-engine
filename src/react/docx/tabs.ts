@@ -458,6 +458,121 @@ function layoutMarkers(root: ParentNode) {
   later.forEach(({ el }, i) => (el.style.minWidth = rooms[i]))
 }
 
+/** what is of no line of its paragraph, or is no text of it */
+const OFF_LINE = '.de-float, .de-float-of, .de-flow-float, .de-flow-strut'
+/** an object whose text is not the line's */
+const DRAWN = 'img, math, svg, .de-tbox, .de-ddgm'
+
+/** the elements of a paragraph's text line by line, as its line breaks part them; undefined where one stands inside an element */
+function brokenLines(pel: HTMLElement): { els: HTMLElement[]; text: string }[] | undefined {
+  const out = [{ els: [] as HTMLElement[], text: '' }]
+  for (const el of pel.querySelectorAll<HTMLElement>('[data-o]')) {
+    if (el.closest('.de-p') !== pel || el.parentElement!.closest('[data-o]')?.closest('.de-p') === pel || pel.contains(el.closest(OFF_LINE))) continue
+    const line = out[out.length - 1]
+    line.els.push(el)
+    const text = el.matches(DRAWN) || el.querySelector(DRAWN) ? '' : el.textContent!.replaceAll('\u200b', '')
+    const br = text.indexOf('\n')
+    if (br >= 0 && br < text.length - 1) return undefined
+    line.text += br < 0 ? text : text.slice(0, br)
+    if (br >= 0) out.push({ els: [], text: '' })
+  }
+  return out
+}
+
+/** where the elements of a line stand, px on screen; undefined where they are on more than one line */
+function onOneLine(els: HTMLElement[]): { left: number; right: number } | undefined {
+  let at: { left: number; right: number; top: number; bottom: number } | undefined
+  for (const el of els) {
+    for (const r of el.getClientRects()) {
+      if (!at) at = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+      else if (r.width) {
+        const middle = (r.top + r.bottom) / 2
+        if (middle > at.bottom || (r.left < at.right - 1 && middle > (at.top + 3 * at.bottom) / 4)) return undefined
+        at = { left: Math.min(at.left, r.left), right: Math.max(at.right, r.right), top: Math.min(at.top, r.top), bottom: Math.max(at.bottom, r.bottom) }
+      }
+    }
+  }
+  return at
+}
+
+/**
+ * The numbers of a table's cells that stand at a decimal tab stop without a tab (`data-dec`: its place in pt, see
+ * `cellDecimal`): each line of the paragraph goes to it, as after a tab, as far as there is room for all of the line. It
+ * is moved by a margin before its first element, so no line ends elsewhere for it and the text is as it was.
+ */
+function layoutDecimals(root: ParentNode) {
+  const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-dec]')).filter((p) => p.closest('td, th, .de-tbox')?.matches('td, th'))
+  if (!paras.length) return
+  // (the line before a line break is stretched in a justified paragraph: read as wide as its text is)
+  const stretched = paras.filter((p) => p.style.textAlign === 'justify')
+  for (const p of stretched) p.style.textAlign = 'start'
+  const moves: { el: HTMLElement; line: HTMLElement[]; to: string }[] = []
+  for (const pel of paras) {
+    const width = pel.offsetWidth
+    const lines = width ? brokenLines(pel) : undefined
+    const cs = lines && (pel.ownerDocument.defaultView ?? window).getComputedStyle(pel)
+    if (!lines || !cs || cs.writingMode !== 'horizontal-tb') continue
+    const px = (v: string) => parseFloat(v) || 0
+    const box = pel.getBoundingClientRect()
+    const scale = box.width / width || 1
+    const edge = px(cs.borderLeftWidth) - Math.min(0, px(cs.marginLeft))
+    const [indL, end] = [edge + px(cs.paddingLeft) + Math.min(0, px(cs.marginLeft)), box.width / scale - px(cs.borderRightWidth) - px(cs.paddingRight)]
+    const pos = parseFloat(pel.dataset.dec!) * PX + edge
+    // (a part of a paragraph cut by a page: whether it begins and ends where a line of the text does)
+    const [from, to] = [pel.dataset.dec!.includes('<') ? 1 : 0, lines.length - (pel.dataset.dec!.includes('>') ? 1 : 0)]
+    for (let i = from; i < to; i++) {
+      const { els, text } = lines[i]
+      const at = els.length ? onOneLine(els) : undefined
+      if (!at) continue
+      const x = (at.left - box.left) / scale
+      // (a hanging indent is a stop too: the text of the first line would go there)
+      if (pos <= x + 0.5 || (!i && x < indL - 0.5 && pos > indL + 0.5)) continue
+      const all = (at.right - at.left) / scale
+      const n = decimalAt(text, symbolOf(cs))
+      const seg = n < 0 ? all : widthOf(els, n) / scale
+      const by = Math.min(pos - x - seg, end - x - all)
+      // (never more than a line that got narrower has room for, as in a web page on a phone)
+      if (by > 0.05) moves.push({ el: els[0], line: els, to: `min(${by.toFixed(2)}px, max(0px, 100% - ${(all + x - indL + 0.05).toFixed(2)}px))` })
+    }
+  }
+  for (const { el, to } of moves) {
+    el.dataset.decimal = ''
+    el.style.setProperty('--docx-decimal-at', to)
+  }
+  for (const p of stretched) p.style.textAlign = 'justify'
+  // (beside a float the line has less room than the paragraph is wide: one that does not go there stays where it was)
+  const beside = moves.filter((m) => m.el.closest('td, th')!.querySelector('.de-wrap, .de-flow-float') && !onOneLine(m.line))
+  for (const m of beside) undecimal(m.el)
+}
+
+/** the width of the first `n` characters of what is in `els`, px on screen */
+function widthOf(els: HTMLElement[], n: number): number {
+  const range = els[0].ownerDocument.createRange()
+  let left = Infinity
+  let right = -Infinity
+  for (const el of els) {
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    const drawn = el.matches(DRAWN) || !!el.querySelector(DRAWN)
+    const rects: DOMRect[] = drawn ? [el.getBoundingClientRect()] : []
+    for (let t = drawn ? null : walker.nextNode(); t && n > 0; t = walker.nextNode()) {
+      const text = t.nodeValue!.replaceAll('\u200b', '')
+      if (!text) continue
+      range.setStart(t, 0)
+      range.setEnd(t, Math.min(n, text.length))
+      n -= text.length
+      rects.push(...range.getClientRects())
+    }
+    for (const r of rects) if (r.width) [left, right] = [Math.min(left, r.left), Math.max(right, r.right)]
+    if (n <= 0) break
+  }
+  return right > left ? right - left : 0
+}
+
+const undecimal = (el: HTMLElement) => {
+  delete el.dataset.decimal
+  el.style.removeProperty('--docx-decimal-at')
+}
+
 /** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
@@ -466,7 +581,9 @@ export function layoutTabs(root: ParentNode | null | undefined) {
     el.style.removeProperty('--docx-held')
     if (el.style.marginLeft) el.style.marginLeft = ''
   }
+  for (const el of root.querySelectorAll<HTMLElement>('[data-decimal]')) undecimal(el)
   layoutMarkers(root)
+  layoutDecimals(root)
   // (those of the page together; one in a table or a text box may move what is beside it)
   const apart: HTMLElement[] = []
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
