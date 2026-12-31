@@ -146,6 +146,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     if (l) return l
     const p = host.props('table-cell', name, 'style:table-cell-properties')
     const { bdr, pad } = borders(p)
+    // (a cell's padding is in w:tcMar: a line that says it too stands off the others in Word)
     const sides = SIDES.filter((s) => bdr[s])
     let rest = ''
     const mar = SIDES.filter((s) => pad[s])
@@ -156,7 +157,7 @@ export function tableXml(host: TableHost, t: ONode, avail: number, pbb = false):
     const va = p['style:vertical-align']
     if (va === 'middle' || va === 'bottom') rest += `<w:vAlign w:val="${va === 'middle' ? 'center' : 'bottom'}"/>`
     l = {
-      borders: sides.length ? `<w:tcBorders>${sides.map((s) => bdrXml(s, bdr[s] as Bdr)).join('')}</w:tcBorders>` : '',
+      borders: sides.length ? `<w:tcBorders>${sides.map((s) => bdrXml(s, { ...(bdr[s] as Bdr), space: 0 })).join('')}</w:tcBorders>` : '',
       fill: toHex(p['fo:background-color']),
       clear: p['fo:background-color'] === 'transparent',
       rest,
