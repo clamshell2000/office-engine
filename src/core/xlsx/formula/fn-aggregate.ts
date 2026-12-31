@@ -1,5 +1,5 @@
 /** SUBTOTAL and AGGREGATE: aggregates that leave out hidden rows, errors and one another. */
-import { A, INF, mean, median, sum, variance, type Ev, type FnDef } from './fn'
+import { A, INF, mean, median, total, variance, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { num, RangeV, UnionV, type Val } from './values'
 
@@ -89,7 +89,7 @@ function kth(xs: number[], k: number, largest: boolean): number {
 function basic(code: number, xs: number[]): number {
   switch (code) {
     case 1:
-      return mean(xs)
+      return mean(xs, total)
     case 4:
       return xs.length ? xs.reduce((m, x) => (x > m ? x : m), -Infinity) : 0
     case 5:
@@ -101,7 +101,7 @@ function basic(code: number, xs: number[]): number {
     case 8:
       return Math.sqrt(variance(xs, false))
     case 9:
-      return sum(xs)
+      return total(xs)
     case 10:
       return variance(xs, true)
     case 11:

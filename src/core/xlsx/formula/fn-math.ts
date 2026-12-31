@@ -1,5 +1,5 @@
 /** Math functions. */
-import { A, eachNum, INF, opt, S, visit, type Ev, type FnDef } from './fn'
+import { A, eachNum, INF, nums, opt, S, total, visit, type Ev, type FnDef } from './fn'
 import { roundHalf } from './format'
 import { ERR, FormulaError, type Value } from './types'
 import { int, num, str, toNum, type Val } from './values'
@@ -319,10 +319,8 @@ export const MATH: Record<string, FnDef> = {
   }),
   // the part a subset is of the whole
   PERCENTOF: A(2, 2, (a, ev) => {
-    let part = 0
-    let all = 0
-    eachNum([a[0]], ev, (n) => (part += n))
-    eachNum([a[1]], ev, (n) => (all += n))
+    const part = total(nums([a[0]], ev))
+    const all = total(nums([a[1]], ev))
     if (all === 0) throw ERR.DIV0
     return part / all
   }),

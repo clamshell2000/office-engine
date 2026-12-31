@@ -47,6 +47,8 @@ function merge(a: number[], b: number[]): number[] {
 /** what the aggregates of one range need of it */
 export interface Tally {
   sum: number
+  /** the number added last (see `settled`) */
+  last: number
   /** the numbers, and the cells that hold anything */
   count: number
   filled: number
@@ -56,7 +58,7 @@ export interface Tally {
   error?: FormulaError
 }
 
-export const newTally = (): Tally => ({ sum: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
+export const newTally = (): Tally => ({ sum: 0, last: 0, count: 0, filled: 0, min: Infinity, max: -Infinity })
 
 function tallyValue(t: Tally, v: Value) {
   if (v === null) return
@@ -64,6 +66,7 @@ function tallyValue(t: Tally, v: Value) {
   if (typeof v === 'number') {
     t.count++
     t.sum += v
+    t.last = v
     t.min = Math.min(t.min, v)
     t.max = Math.max(t.max, v)
   } else if (v instanceof FormulaError) t.error ??= v
@@ -388,22 +391,22 @@ export class Cells {
       }
       return this.total
     }
-    // five numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
+    // six numbers every `stride` rows (a running range holds no error): a total of each row would cost many times
     // the cells themselves, over the many ranges that each start at a row of their own
     const stride = Math.max(1, Math.ceil(MARK_CELLS / this.w))
-    const marked = () => this.marks.length / 5
+    const marked = () => this.marks.length / 6
     const upTo = (mark: number, rows: number): Tally => {
       const m = this.marks
-      const at = mark * 5 - 5
-      const t = mark ? { sum: m[at], count: m[at + 1], filled: m[at + 2], min: m[at + 3], max: m[at + 4] } : newTally()
+      const at = mark * 6 - 6
+      const t = mark ? { sum: m[at], last: m[at + 1], count: m[at + 2], filled: m[at + 3], min: m[at + 4], max: m[at + 5] } : newTally()
       for (let i = mark * stride * this.w; i < rows * this.w; i++) tallyValue(t, this.list[i])
       work.walked += (rows - mark * stride) * this.w
       return t
     }
     while ((marked() + 1) * stride <= h) {
       const t = upTo(marked(), (marked() + 1) * stride)
-      this.marks.push(t.sum, t.count, t.filled, t.min, t.max)
-      work.marks += 5
+      this.marks.push(t.sum, t.last, t.count, t.filled, t.min, t.max)
+      work.marks += 6
     }
     return upTo(Math.floor(h / stride), h)
   }

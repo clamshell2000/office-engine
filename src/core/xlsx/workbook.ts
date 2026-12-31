@@ -35,6 +35,7 @@ import { readPivots } from './pivot'
 import { hrefsIn, linksAt, readPlaces } from './links'
 import { cellValidation, formulaFor, IN_EXT, literalList, MAX_VALIDATIONS, parseSqref, validationAt, type DataValidation } from './validation'
 import { isoToSerial } from './formula/dates'
+import { settled } from './formula/values'
 import type { Shift } from './follow'
 import type { PageRaw } from './pagesetup'
 import { MarkFlags, MarkSet, type MarkHolder, type MarkTracker } from './marks'
@@ -2394,6 +2395,7 @@ export class XlsxWorkbook {
     let active: number | undefined
     // (summed with what each addition rounds away carried along, Neumaier's way: a thousand times 33333.33 is 33333330)
     let lost = 0
+    let before = 0
     const scan = (cols: [number, number][], r: number, row: unknown[]) => {
       if (hiddenRows && filteredRow(filters, r, d.rowHidden(r))) return
       for (let k = 0; k < row.length; k += 4) {
@@ -2415,6 +2417,7 @@ export class XlsxWorkbook {
           out.numericCount++
           const sum = out.sum + num
           if (Number.isFinite(sum)) {
+            before = out.sum
             lost += Math.abs(out.sum) >= Math.abs(num) ? out.sum - sum + num : num - sum + out.sum
             out.sum = sum
           }
@@ -2446,6 +2449,8 @@ export class XlsxWorkbook {
       }
     }
     if (Number.isFinite(out.sum + lost)) out.sum += lost
+    // (0 for numbers that balance, as SUM of them is)
+    out.sum = settled(before, out.sum)
     const shown = active ?? first
     if (shown !== undefined) {
       // (said only where it writes something: General, and cells with an error, leave the figures as they are)

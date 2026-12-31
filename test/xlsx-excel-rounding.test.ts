@@ -1,7 +1,7 @@
-/** what Excel makes of the last binary digits of a result (#1676): the values of the tables are those Excel gave */
+/** what Excel makes of the last binary digits of a result (#1523, #1676): the values of the tables are those Excel gave */
 import { describe, expect, test } from 'bun:test'
 import { evaluateFormula, FormulaError, type Value } from '../src/core/xlsx/formula'
-import { book, openBook, rows } from './xlsx-builder'
+import { book, openBook, rows, type CellSpec } from './xlsx-builder'
 
 /** the value of a formula over the numbers of column A */
 function calc(f: string, a: Value[] = []): Value {
@@ -10,6 +10,10 @@ function calc(f: string, a: Value[] = []): Value {
   return v instanceof FormulaError ? v.code : v
 }
 const table = (cases: [string, Value][], a?: Value[]) => expect(cases.map(([f]) => [f, calc(f, a)])).toEqual(cases)
+
+/** three amounts that balance: what is left of their sum is -1.13686837721616E-13 */
+const BALANCED = [1200.35, -800.1, -400.25]
+const REST = -1.1368683772161603e-13
 
 describe('the last + or - of a formula (#1676)', () => {
   test('a difference of long whole numbers is kept', () => {
@@ -68,5 +72,66 @@ describe('the last + or - of a formula (#1676)', () => {
       ['NUMBERVALUE("1000000000000009")', 1e15],
       ['0.1+0.2', 0.30000000000000004],
     ])
+  })
+})
+
+describe('sums of numbers that balance (#1523)', () => {
+  test('are 0 in SUM, AVERAGE, SUBTOTAL and AGGREGATE', () => {
+    table(
+      [
+        ['SUM(A1:A3)', 0],
+        ['IF(SUM(A1:A3)=0,"OK","Off")', 'OK'],
+        ['SUBTOTAL(9,A1:A3)', 0],
+        ['SUBTOTAL(109,A1:A3)', 0],
+        ['SUBTOTAL(1,A1:A3)', 0],
+        ['AVERAGE(A1:A3)', 0],
+        ['AVERAGEA(A1:A3)', 0],
+        ['AGGREGATE(9,6,A1:A3)', 0],
+        ['AGGREGATE(1,6,A1:A3)', 0],
+        ['IFERROR(100/SUM(A1:A3),"divided by 0")', 'divided by 0'],
+        ['SIGN(SUM(A1:A3))', 0],
+        ['REDUCE(0,A1:A3,LAMBDA(a,b,a+b))', 0],
+        ['SUM(A1,A2,A3)', 0],
+        ['A1+A2+A3', 0],
+      ],
+      BALANCED,
+    )
+  })
+  test('keep what is left in the functions that do in Excel', () => {
+    table(
+      [
+        ['SUMIF(A1:A3,"<>x")', REST],
+        ['SUMIFS(A1:A3,A1:A3,"<>x")', REST],
+        ['AVERAGEIF(A1:A3,"<>x")', REST / 3],
+        ['SUMPRODUCT(A1:A3)', REST],
+        ['(A1+A2+A3)', REST],
+      ],
+      BALANCED,
+    )
+  })
+  test('the last number added decides', () => {
+    // (a 0 after them: nothing was taken from a larger number any more)
+    table([['SUM(A1:A3,0)', REST], ['SUM(A1:A3)', 0], ['SUM(A1:A4)', REST]], [...BALANCED, 0])
+  })
+  test('running totals and the totals of the status bar', async () => {
+    const n = 600
+    const grid: (CellSpec | null)[][] = Array.from({ length: n }, (_, r) => [BALANCED[r % 3], { f: `SUM(A$1:A${r + 1})` }, { f: `AVERAGE(A$1:A${r + 1})` }])
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(grid) }] }))
+    await o.set(0, 'E1', '=1')
+    // the same sum, added up here number by number
+    let sum = 0
+    const want = grid.map((_, r) => {
+      const before = sum
+      sum += BALANCED[r % 3]
+      const exp = (x: number) => Math.floor(Math.log2(Math.abs(x)))
+      return sum !== 0 && exp(sum) <= exp(before) - 50 ? 0 : sum
+    })
+    expect(want[2]).toBe(0)
+    for (const r of [2, 3, 5, 299, 599]) {
+      await o.set(0, 'E1', `=B${r + 1}=0`)
+      expect([r, await o.shown(0, 0, 4)]).toEqual([r, want[r] === 0 ? 'TRUE' : 'FALSE'])
+    }
+    const s: any = await o.engine.call('xlsx.stats', [0, { r0: 0, c0: 0, r1: 2, c1: 0 }])
+    expect([s.sum, s.count]).toEqual([0, 3])
   })
 })
