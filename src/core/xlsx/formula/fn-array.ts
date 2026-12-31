@@ -119,6 +119,17 @@ function sortBy(a: Val[], ev: Ev): Val {
   return out(sortRows(d, keys))
 }
 
+/** for each of `by` a name that equal values share: text without regard to case, an empty cell as "", an error by its code */
+function classes(by: Value[]): (number | string)[] {
+  const names: (number | string)[] = []
+  const idx = by.map((_, i) => i).sort((x, y) => order(by[x], by[y]))
+  idx.forEach((x, i) => {
+    const v = by[x]
+    names[x] = v === null || v === '' ? '' : v instanceof FormulaError ? v.code : i && order(by[idx[i - 1]], v) === 0 ? names[idx[i - 1]] : i
+  })
+  return names
+}
+
 const rowKey = (row: Value[], empty = '') =>
   row.map((v) => (v === null ? empty : v instanceof FormulaError ? `e${v.code}` : typeof v === 'string' ? `s${v.toLowerCase()}` : typeof v === 'number' ? `n${v}` : `b${v}`)).join('\u0001')
 
@@ -719,9 +730,11 @@ export const ARRAY: Record<string, FnDef> = {
     // 1: and the rows that tie with the last one; 2: the first row of each of the first n values of the sort columns; 3: all rows of them
     else if (ties === 1) pick = idx.filter((x, i) => i < n || (n > 0 && cmp(x, idx[n - 1]) === 0))
     else {
-      // (rows whose sort columns are equal are one after another)
-      const firsts = idx.filter((x, i) => !i || cmp(idx[i - 1], x) !== 0)
-      pick = ties === 2 ? firsts.slice(0, n) : n < firsts.length ? idx.slice(0, idx.indexOf(firsts[n])) : idx
+      const parts = keys.map((k) => classes(k.by))
+      const key = idx.map((x) => parts.map((p) => p[x]).join())
+      const kept = new Set([...new Set(key)].slice(0, n))
+      // (a value is taken out of the set with its first row)
+      pick = idx.filter((_, i) => (ties === 2 ? kept.delete(key[i]) : kept.has(key[i])))
     }
     if (!pick.length) throw ERR.NA
     return out(pick.map((i) => d[i]))

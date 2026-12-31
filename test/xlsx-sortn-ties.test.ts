@@ -56,3 +56,17 @@ test('no sort column: by the first column, then by the others; only rows that ar
   expect(await result(list, 'SORTN(A1:C5,2,3)')).toEqual(['A 3 1', 'a 9 1', 'a 9 1'])
   expect(await result(list, 'SORTN(A1:C5,2,1)')).toEqual(['A 3 1', 'a 9 1', 'a 9 1'])
 })
+
+test('different errors are different values, an empty cell and an empty text are one', async () => {
+  const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[{ f: 'NA()' }, 1, null], [{ f: '1/0' }, 2, { f: '""' }], [{ f: 'NA()' }, 3, 'x'], [5, 4, null]]) }] }))
+  const cases: [string, string][] = [
+    ['ROWS(SORTN(A1:A3,5,2))', '2'],
+    ['TEXTJOIN(" ",TRUE,SORTN(B1:B4,9,2,A1:A4,TRUE))', '4 1 2'],
+    ['TEXTJOIN(" ",TRUE,SORTN(B1:B4,2,3,A1:A4,TRUE))', '4 1 3'],
+    ['ROWS(SORTN(C1:C4,5,2))', '2'],
+  ]
+  for (const [i, [f, w]] of cases.entries()) {
+    await o.set(0, `F${i + 1}`, `=${f}`)
+    expect([f, await o.shown(0, i, 5)]).toEqual([f, w])
+  }
+})
