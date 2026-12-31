@@ -39,6 +39,8 @@ interface Line {
   bottom: number
   /** about where its first character stands */
   base: number
+  /** the column it is in, from the left */
+  col: number
 }
 
 /** the most characters looked at: a text that shows more is left whole */
@@ -133,7 +135,7 @@ function measured(el: HTMLElement, box: HTMLElement, text: TextBody): TextEnd | 
   let line: Line | undefined
   let left = MAX_UNITS
   /** the line just ended has no room: the text ends with the one before it */
-  const over = (l: Line) => !!before && (cols ? l.units[0].left >= block.right - 0.5 : !lineFits(l.top - start, l.bottom - start, room))
+  const over = (l: Line) => !!before && (cols ? l.units[0].left >= block.right - 0.5 || l.units[0].right <= block.left + 0.5 : !lineFits(l.top - start, l.bottom - start, room))
   const endAt = (l: Line): TextEnd => {
     const b = before!
     // (not the spaces that end the line: they would move it where it is not at the left)
@@ -154,12 +156,14 @@ function measured(el: HTMLElement, box: HTMLElement, text: TextBody): TextEnd | 
       }
       const base = u.bottom - 0.185 * high
       const more = of === p ? 0 : (leadingOf(of) - high) / 2
-      if (!line || line.para !== para || base - line.base > 0.3 * high || (cols && line.base - base > high)) {
+      // (a line of the next column may stand as high as the one before)
+      const col = cols ? columnOf(u, block, text, scale) : 0
+      if (!line || line.para !== para || base - line.base > 0.3 * high || (cols && (line.base - base > high || col !== line.col))) {
         if (line) {
           if (over(line)) return endAt(line)
           before = line
         }
-        line = { para, units: [], top: u.top - more, bottom: u.bottom + more, base }
+        line = { para, units: [], top: u.top - more, bottom: u.bottom + more, base, col }
       }
       line.units.push(u)
       line.top = Math.min(line.top, u.top - more)
@@ -169,14 +173,14 @@ function measured(el: HTMLElement, box: HTMLElement, text: TextBody): TextEnd | 
   return line && over(line) ? endAt(line) : undefined
 }
 
+/** from the left of a column to that of the next one */
+const columnStep = (block: Place, text: TextBody, scale: number) => (block.right - block.left + text.cols!.spc * scale) / text.cols!.n
+
+/** the column `u` stands in, from the left */
+const columnOf = (u: Place, block: Place, text: TextBody, scale: number) => Math.floor((u.left - block.left + 0.5) / columnStep(block, text, scale))
+
 /** where the column ends in which `u` stands */
-function columnEnd(u: Unit, block: Place, text: TextBody, scale: number): number {
-  const { n, spc } = text.cols!
-  const width = block.right - block.left
-  const gap = spc * scale
-  const step = (width + gap) / n
-  return block.left + Math.floor((u.left - block.left + 0.5) / step) * step + step - gap
-}
+const columnEnd = (u: Place, block: Place, text: TextBody, scale: number) => block.left + (columnOf(u, block, text, scale) + 1) * columnStep(block, text, scale) - text.cols!.spc * scale
 
 let pen: CanvasRenderingContext2D | null | undefined
 /** how wide a … is in the text of `el` (told without a change of the page, which would be laid out again for each shape) */

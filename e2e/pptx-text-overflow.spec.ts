@@ -87,7 +87,7 @@ test('clip and ellipsis on a slide; all of the text while it is edited', async (
 test('tabs stay at their stops, and a slanted shadow has the lines of its text', async () => {
   const tabs = [...'abcdefghijklmn'].join('\t')
   const one = '<a:pPr><a:tabLst><a:tab pos="914400" algn="l"/></a:tabLst></a:pPr>'
-  const stopped = [...three({ y: 260, w: 150, h: 62, paras: para(run('one\ttwo\tthree\tfour\tfive\tsix'), one) }), ...three({ y: 400, w: 150, h: 62, body: 'numCol="2" spcCol="91440"', paras: para(run(tabs)) })]
+  const stopped = [...three({ y: 260, w: 150, h: 62, paras: para(run('one\ttwo\tthree\tfour\tfive\tsix'), one) }), ...three({ y: 400, w: 150, h: 62, body: 'numCol="2" spcCol="91440"', paras: para(run(tabs)) }), ...three({ y: 480, w: 150, h: 34, body: 'numCol="2" spcCol="91440"', paras: para(run('one two three four five six seven eight nine ten')) })]
   const shadow = `<a:noFill/><a:effectLst><a:outerShdw dist="0" sy="60000" kx="800000" algn="bl"><a:srgbClr val="FF0000"/></a:outerShdw></a:effectLst>`
   const v = await deck([...three({ y: 10, w: 220, h: 60, paras: para(run(tabs)) }), ...three({ y: 120, w: 220, h: 60, paras: para(run(LONG)), fill: shadow }), ...stopped])
   const [whole, clip, dots] = (await seen(v)).map((x) => x.lines)
@@ -105,9 +105,11 @@ test('tabs stay at their stops, and a slanted shadow has the lines of its text',
   expect(cut).toEqual(all.slice(0, 2))
   expect(end).toHaveLength(2)
   const beside = await v.page.locator(`${S} .de-el > .de-txt`).evaluateAll((els) =>
-    els.slice(9, 12).map((el) => Math.max(...Array.from(el.querySelectorAll('[data-r]'), (r) => [...r.getClientRects()].map((c) => c.right)).flat()) - el.getBoundingClientRect().right),
+    els.slice(9, 15).map((el) => Math.max(...Array.from(el.querySelectorAll('[data-r]'), (r) => [...r.getClientRects()].map((c) => c.right)).flat()) - el.getBoundingClientRect().right),
   )
   expect(Math.max(...beside)).toBeLessThan(1)
+  // (columns of one line each: the second one stands as high as the first)
+  expect((await seen(v)).slice(13, 15).map((x) => x.lines)).toEqual([['one two'], ['one two…']])
   const text = (await seen(v)).slice(3, 6).map((x) => x.lines.length)
   expect(text[0]).toBeGreaterThan(2)
   expect(text.slice(1)).toEqual([2, 2])

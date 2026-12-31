@@ -813,7 +813,8 @@ class SlideDrawer {
     const upto = (n: number): ParaSpec[] => {
       const kept = runs.slice(0, from.run)
       let left = n
-      for (let k = from.run; k < runs.length && left > 0; k++) {
+      // (a run the line begins inside: what the lines before have of it)
+      for (let k = from.run; k < runs.length && (left > 0 || (k === from.run && from.at > 0)); k++) {
         const own = k === from.run ? from.at : 0
         const text = runs[k].text.slice(0, own + left)
         left -= text.length - own

@@ -71,6 +71,8 @@ describe('in a PDF', () => {
     expect(await at([[BR, BR, BR, run('two')]], 3)).toEqual(['…'])
     expect(await at([[run('one')], [BR, BR, run('two')]], 2)).toEqual(['one', '…'])
     expect(await at([[run('one'), BR]], 1)).toEqual(['one…'])
+    // (the last line begins inside a word, and has room for the … alone)
+    expect(await lines({ paras: [para([run('dddd')])], over: 'ellipsis' }, PX * 1.5, LINE * 3)).toEqual(['d', 'd', '…'])
     expect(await at([[run('ßßß ßßß ßßß ßßß', { caps: true })]], 2)).toEqual(['SSSSSS', 'SSSSSS…'])
     expect(await at([[run('aß bß '), run('cß dß eß fß gß', { caps: true })]], 2)).toEqual(['aß bßCSS', 'DSS ESS…'])
   })
