@@ -393,6 +393,47 @@ const shadedPara = (inner: string, color: string, extra = '') => `<w:p><w:pPr>${
 const cellOf = (inner: string, w: number, more = '') => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${more}</w:tcPr>${inner}</w:tc>`
 const tableOf = (rows: string[], widths: number[]) => `<w:tbl><w:tblPr><w:tblW w:w="${widths.reduce((a, b) => a + b, 0)}" w:type="dxa"/><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rows.map((r) => `<w:tr>${r}</w:tr>`).join('')}</w:tbl>`
 
+/** the words `word12` and the like of the pages of the PDF: the page each is on, and its base line */
+function wordsOf(pages: { items: DrawItem[] }[]): Record<string, [number, number]> {
+  const out: Record<string, [number, number]> = {}
+  const walk = (list: DrawItem[], n: number, dy: number) => {
+    for (const i of list) {
+      if (i.t === 'group') walk(i.items, n, dy + (i.transform?.[5] ?? 0))
+      else if (i.t === 'text') for (const w of i.text.match(/[A-Za-z]+\d+/g) ?? []) out[w] ??= [n + 1, dy + i.y]
+    }
+  }
+  pages.forEach((g, n) => walk(g.items, n, 0))
+  return out
+}
+/** the same on screen, with the top and the foot of the line each is in */
+const wordsShown = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const out: Record<string, [number, number, number]> = {}
+    for (const page of document.querySelectorAll<HTMLElement>('.de-pages .de-page')) {
+      const inner = page.querySelector<HTMLElement>('.de-page-inner')!
+      const from = inner.getBoundingClientRect()
+      const k = from.width / inner.offsetWidth
+      const walk = document.createTreeWalker(inner, NodeFilter.SHOW_TEXT)
+      for (let n = walk.nextNode(); n; n = walk.nextNode())
+        for (const m of n.textContent!.matchAll(/[A-Za-z]+\d+/g)) {
+          const r = document.createRange()
+          r.setStart(n, m.index!)
+          r.setEnd(n, m.index! + m[0].length)
+          const b = r.getClientRects()[0]
+          if (b) out[m[0]] ??= [Number(page.dataset.page), (b.top - from.top) / k, (b.bottom - from.top) / k]
+        }
+    }
+    return out
+  }) as Promise<Record<string, [number, number, number]>>
+/** the words that are on another page or line on screen than in the PDF */
+function astray(pdf: Record<string, [number, number]>, screen: Record<string, [number, number, number]>): string[] {
+  return Object.entries(pdf).flatMap(([w, [n, y]]) => {
+    const s = screen[w]
+    return s && s[0] === n && y > s[1] && y < s[2] + 1 ? [] : [`${w}: page ${n} at ${y.toFixed(0)}, on screen ${s ? `page ${s[0]}, ${s[1].toFixed(0)} to ${s[2].toFixed(0)}` : 'not'}`]
+  })
+}
+const numbered = (word: string, n: number) => run(Array.from({ length: n }, (_, i) => `${word}${i}`).join(' '))
+
 describe('the text of a header or footer that does not go round its floats', () => {
   const PALE = '147,196,250'
   const [GREEN, SAND] = ['204,255,204', '255,229,153']
@@ -471,6 +512,78 @@ describe('the text of a header or footer that does not go round its floats', () 
     expect(await colors(v, points)).toEqual(want)
     const levels = await v.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.de-hf .de-float')].map((e) => Number(e.style.zIndex) < Number(getComputedStyle(document.querySelector('.de-hf .de-p > [data-o]:not(.de-float)')!).zIndex)))
     expect(levels).toEqual([true, true, true, false, false])
+    expect(v.errors).toEqual([])
+  })
+})
+
+describe('boxes that fit their text in a table cell', () => {
+  const words = (n: number) => Array.from({ length: n }, () => 'line')
+  /** a cell 8 cm wide whose text goes round (or above and below) such a box, of `h` cm in the file and `n` lines */
+  const besideBox = (word: string, h: number, n: number, wrap: string, prst = 'rect', fit: boolean | string = true) => cellOf(p(floatBox({ w: 3, h, wrap }, words(n), fit, prst) + numbered(word, 60)) + p(numbered(`${word}after`, 4)), 4600)
+  const row = (cell: string) => cell + cellOf(p(run('beside')), 4000)
+  const one = (...cells: string[]) => tableOf(cells.map(row), [4600, 4000])
+
+  test('its text, the rows and the pages after it are where the PDF has them', async () => {
+    const nested = cellOf(one(besideBox('nest', 5, 2, SQUARE)).replaceAll('4600', '3600').replaceAll('4000', '900') + p(''), 4600)
+    const body =
+      one(besideBox('less', 6, 1, SQUARE)) + p(numbered('a', 3)) +
+      one(besideBox('more', 0.5, 7, SQUARE)) + p(numbered('b', 3)) +
+      one(besideBox('under', 6, 1, ABOVE_BELOW)) + p(numbered('c', 3)) +
+      one(besideBox('oval', 3, 2, SQUARE, 'ellipse')) + p(numbered('d', 3)) +
+      one(besideBox('least', 2, 1, SQUARE, 'rect', FIT_LEAST)) + p(numbered('e', 3)) +
+      one(nested) + p(numbered('f', 3)) +
+      // (rows that go over a page end, below a header row with such a box)
+      tableOf([`<w:trPr><w:tblHeader/></w:trPr>${row(cellOf(p(floatBox({ w: 3, h: 4, wrap: SQUARE }, words(1), true) + run('head')), 4600))}`, ...Array.from({ length: 6 }, (_, i) => row(besideBox(`cut${'abcdef'[i]}`, 5, 3, SQUARE)))], [4600, 4000]) +
+      p(numbered('g', 200))
+    const { v, pages } = await open(body, {}, {}, 4800)
+    expect(pages.length).toBeGreaterThan(2)
+    expect(astray(wordsOf(pages), await wordsShown(v))).toEqual([])
+    expect(v.errors).toEqual([])
+  })
+
+  test('a letter typed in the cell or above it lays out no more boxes in a document of many', async () => {
+    const laidOut: number[][] = []
+    for (const n of [4, 24]) {
+      const { v } = await open(p(run('above')) + Array.from({ length: n }, (_, i) => one(besideBox(`t${'abcdefghijklmnopqrstuvwxyz'[i]}`, 5, 1, SQUARE)) + p(run('between'))).join(''))
+      await v.edit()
+      await v.page.waitForFunction(() => !document.querySelector('.de-measure'))
+      // (the boxes laid out to be measured, and the lines beside the first one)
+      await v.page.evaluate(() => {
+        const w = window as unknown as { boxes: number }
+        w.boxes = 0
+        new MutationObserver((list) => {
+          for (const m of list) for (const e of m.addedNodes) if (e instanceof Element && (e.matches('.de-measure') || e.closest('.de-measure'))) w.boxes += e.querySelectorAll('.de-tbox').length
+        }).observe(document.querySelector('.de-scroll')!, { childList: true, subtree: true })
+      })
+      const counts: number[] = []
+      for (const at of ['0', '1.0.0.1']) {
+        const into = v.page.locator(`.de-page-body [data-pa="${at}"]`).first()
+        await into.click({ position: { x: 5, y: 5 } })
+        await v.page.waitForTimeout(400)
+        await v.page.evaluate(() => void ((window as unknown as { boxes: number }).boxes = 0))
+        await v.page.keyboard.type('xyz')
+        await into.filter({ hasText: 'xyz' }).waitFor()
+        await v.page.waitForTimeout(400)
+        counts.push(await v.page.evaluate(() => (window as unknown as { boxes: number }).boxes))
+      }
+      laidOut.push(counts)
+      expect(v.errors).toEqual([])
+    }
+    expect(laidOut[1]).toEqual(laidOut[0])
+    expect(laidOut[0][0]).toBe(0)
+  })
+
+  test('typing beside one leaves its room as it is', async () => {
+    const { v, pages } = await open(one(besideBox('w', 6, 2, SQUARE)) + p(numbered('z', 3)))
+    await v.edit()
+    const before = await wordsShown(v)
+    expect(astray(wordsOf(pages), before)).toEqual([])
+    await v.page.locator('.de-page-body [data-pa="0.0.0.1"]').click({ position: { x: 5, y: 5 } })
+    await v.page.keyboard.type('q')
+    await v.page.waitForFunction(() => document.querySelector('.de-page-body [data-pa="0.0.0.1"]')!.textContent!.includes('q'))
+    await v.page.waitForTimeout(300)
+    const after = await wordsShown(v)
+    for (const w of ['w0', 'w20', 'w59', 'z0']) expect(after[w]).toEqual(before[w])
     expect(v.errors).toEqual([])
   })
 })

@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
-import { cloneElement, Fragment, isValidElement, memo, useMemo, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
@@ -33,6 +33,7 @@ import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
 import { bandsOf, capOf } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
+import { boxHeight, onHeight, sayHeight } from './box-height'
 import { WordArtView } from './wordart'
 import { dict } from '../../core/dict'
 import { en, type Strings } from '../strings/en'
@@ -49,6 +50,8 @@ export interface RenderCtx {
   /** what a PAGE / NUMPAGES field shows on this page (absent: the page's place and the count) */
   field?: (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) => string
   measuring: boolean
+  /** measuring: a text box is of another height than what was laid out here has it, which is laid out again before it is read */
+  stale?: () => void
   editable: boolean
   /** the spaces of two paragraphs are added up (see `DocxMeta`) */
   addSpace?: boolean
@@ -571,26 +574,34 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
   /** how high the text is, with its insets */
   const [need, setNeed] = useState(0)
-  const watched = !!grows && !!x.drawing && !ctx.flow
-  const measuring = !!ctx.measuring
+  const live = !!grows && !ctx.flow
+  const watched = live && !!x.drawing
+  const measuring = ctx.measuring ? ctx : undefined
   useIsoLayoutEffect(() => {
     const el = host.current?.querySelector<HTMLElement>(':scope > .de-tframe')
-    if (!el || !watched) return
-    // (not as on screen, where the page may be zoomed)
-    const read = () => parseFloat(getComputedStyle(el).height) || 0
+    if (!el || !live) return
+    /** how high the text is; the box is told of (not as on screen, where the page may be zoomed) */
+    const read = () => {
+      const h = parseFloat(getComputedStyle(el).height) || 0
+      const fit = fitToText(x.drawing, grows, h, x.h * PX)
+      if (h && x.w) sayHeight(x, fit.height, !!measuring)
+      return { h, fit }
+    }
     if (measuring) {
       // (what is measured is read before it could be drawn again)
-      const h = read()
-      const [top, below] = aroundText(fitToText(x.drawing, grows, h, x.h * PX), h)
+      const { h, fit } = read()
+      if (!watched) return
+      const [top, below] = aroundText(fit, h)
       el.style.marginTop = `${top}px`
       el.style.marginBottom = `${below}px`
       return
     }
-    setNeed(read())
-    const seen = sizeObserver(el, () => setNeed(read()))
+    const see = () => setNeed(read().h)
+    see()
+    const seen = sizeObserver(el, see)
     seen.observe(el)
     return () => seen.disconnect()
-  }, [watched, measuring, x])
+  }, [live, watched, measuring, x])
   const fitted = watched && need ? fitToText(x.drawing, grows, need, x.h * PX) : undefined
   const drawing = fitted ? fitted.drawing : x.drawing
   if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} />
@@ -1103,7 +1114,8 @@ function cellStrips(p: Paragraph, ctx: RenderCtx, space: Space): string | undefi
   const floats = p.runs.flatMap((x) => {
     if (!wrapsText(x) || !byCell(x.fl)) return []
     const size = floatSize(x, w)
-    return [{ ...placeInCell(x.fl, size.w, size.h, 0, w, top, size.lean), w: size.w, h: size.h, fl: x.fl }]
+    const h = (x.t === 'box' && fitsText(x) && boxHeight(x)) || size.h
+    return [{ ...placeInCell(x.fl, size.w, h, 0, w, top, size.lean), w: size.w, h, fl: x.fl }]
   })
   if (!floats.length) return undefined
   const past = p.ps.bidi ? 0 : Math.max(0, -(p.ps.indR ?? 0)) * PX
@@ -1111,7 +1123,58 @@ function cellStrips(p: Paragraph, ctx: RenderCtx, space: Space): string | undefi
   const text = p.runs.find((x) => x.t === 'text')
   const look = text?.t === 'text' ? text.s : undefined
   const lh = (look?.sz ?? p.markSz ?? ctx.sz ?? 11) * PX * lineRatio(look?.font ?? ctx.font ?? '') * (p.ps.lineRule === 'auto' || !p.ps.lineRule ? (p.ps.line ?? 1) : 1)
-  return encodeStrips(w, bandsOf(floats, 0, w + past, top, lh, w).map((b) => ({ ...b, y: b.y + top }))) || undefined
+  const bands = bandsOf(floats, 0, w + past, top, lh, w).map((b) => ({ ...b, y: b.y + top }))
+  // (they are for whole lines. A cell ends where the last float does, and so does what is taken of the paragraphs after
+  // it, if that line is not there: enough of it is left for the line to go beside)
+  const last = bands.at(-1)
+  const low = Math.max(...floats.map((f) => f.y + f.h + f.fl.dist[2] * PX))
+  if (last) last.h -= Math.min(Math.max(0, last.y + last.h - low), Math.max(0, lh - 1))
+  return encodeStrips(w, bands) || undefined
+}
+
+/** whether a text box takes its height from its text, or is made higher by it */
+const fitsText = (x: Extract<Inline, { t: 'box' }>): boolean => {
+  const frames = framesOf(x)
+  return frames.length === 1 && !!frames[0].grow
+}
+/** the text boxes of a cell's paragraph that its lines go round, whose height the browser says */
+const boxesBeside = (p: Paragraph, ctx: RenderCtx) =>
+  ctx.cellWidth && ctx.float === 'body' ? p.runs.filter((x): x is Extract<Inline, { t: 'box' }> & { fl: Float } => x.t === 'box' && wrapsText(x) && byCell(x.fl) && fitsText(x)) : []
+
+/**
+ * A paragraph of a cell with such boxes: laid out with their heights as far as they are known, and again before anything
+ * is painted or measured where one of them turns out to be of another.
+ */
+function ParaByBoxes({ boxes, ...props }: ParaProps & { boxes: ReturnType<typeof boxesBeside> }) {
+  const { p, ctx, space } = props
+  const [, again] = useReducer((n: number) => n + 1, 0)
+  const strips = cellStrips(p, ctx, space)
+  // (the boxes are in it: what they say as they are laid out is said by now)
+  useIsoLayoutEffect(() => {
+    const check = () => {
+      if (cellStrips(p, ctx, space) === strips) return
+      again()
+      ctx.stale?.()
+    }
+    check()
+    const off = boxes.map((x) => onHeight(x, check))
+    return () => off.forEach((stop) => stop())
+  })
+  return <ParaView {...props} strips={strips} />
+}
+
+interface ParaProps {
+  p: Paragraph
+  ctx: RenderCtx
+  pa?: string
+  space: Space
+  frame: string
+  from?: number
+  to?: number
+  height?: number
+  gone?: boolean
+  place?: string
+  strips?: string
 }
 
 /**
@@ -1119,7 +1182,7 @@ function cellStrips(p: Paragraph, ctx: RenderCtx, space: Space): string | undefi
  * A part after the first has no first-line indent, no space or border above; one before the last no space or border
  * below, its height the measured one (`height`, px), and its last line justified when the paragraph is.
  */
-function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: { p: Paragraph; ctx: RenderCtx; pa?: string; space: Space; frame: string; from?: number; to?: number; height?: number; gone?: boolean; place?: string; strips?: string }) {
+function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneParagraph(p), place, strips }: ParaProps) {
   // (a paragraph that holds nothing but what takes no room has the line of an empty one)
   const floats = p.runs.filter((x) => lifted(x, ctx))
   const onlyFloats = floats.length > 0 && floats.length === p.runs.length
@@ -1670,8 +1733,11 @@ export const BlockView = memo(function BlockView({ block, ctx, pa, above, below,
   // (a web page has nothing of what is hidden whole, but the places links go to)
   if (ctx.web && (gone ?? goneBlock(block))) return <>{[...namesIn([block])].map((name) => <a key={name} id={name} />)}</>
   switch (block.t) {
-    case 'p':
-      return <ParaView p={block} ctx={ctx} pa={pa} space={{ above, below }} frame={frame} from={from} to={to} height={height} gone={gone} place={place} strips={strips} />
+    case 'p': {
+      const props = { p: block, ctx, pa, space: { above, below }, frame, from, to, height, gone, place, strips }
+      const boxes = from || (gone ?? goneParagraph(block)) ? [] : boxesBeside(block, ctx)
+      return boxes.length ? <ParaByBoxes {...props} boxes={boxes} /> : <ParaView {...props} />
+    }
     case 'tbl': {
       if (ctx.flow) return <FlowTable t={block} ctx={ctx} />
       // a floating one takes no height, and stands where its page puts it
