@@ -13,7 +13,7 @@ const STYLES =
   `<cellXfs count="4">${[[0, 0], [1, 0], [2, 0], [0, 1]].map(([b, f]) => `<xf numFmtId="0" fontId="${f}" fillId="0" borderId="${b}"/>`).join('')}</cellXfs></styleSheet>`
 
 test('no line at the right of a merged cell whose last cell has none; a boxed cell merged with the ones beside it stays a box', async () => {
-  const file = await book({ sheets: [{ name: 'S', rows: rows([[], [null, { s: 1, v: 'Quarterly report' }, { s: 3 }, { s: 3 }, { s: 3 }], [], [null, { s: 2, v: 'box' }, { s: 3 }, { s: 3 }]]), tail: '<mergeCells count="1"><mergeCell ref="B2:E2"/></mergeCells>' }], styles: STYLES })
+  const file = await book({ sheets: [{ name: 'S', rows: rows([[], [null, { s: 1, v: 'Quarterly report' }, { s: 3 }, { s: 3 }, { s: 3 }], [], [null, { s: 2, v: 'box' }, { s: 3 }, { s: 3 }], [], [null, { s: 2, v: 'alone' }]]), tail: '<mergeCells count="2"><mergeCell ref="B2:E2"/><mergeCell ref="B6:D6"/></mergeCells>' }], styles: STYLES })
   const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await file.arrayBuffer()).toString('base64')}`, name: 'merged.xlsx', editable: true })
   /** which sides of the cells `from` to `to` of a row have a red line */
   const around = (from: string, to: string, row: string) =>
@@ -25,9 +25,9 @@ test('no line at the right of a merged cell whose last cell has none; a boxed ce
       const red = (px: number, py: number) => lines.some(({ b, css }) => px >= b.left - 2 && px <= b.right + 2 && py >= b.top - 2 && py <= b.bottom + 2 && [css.borderTopColor, css.borderLeftColor].includes('rgb(192, 0, 0)'))
       return [['left', a.left, y], ['right', b.right, y], ['top', b.left + 5, r.top], ['bottom', b.left + 5, r.bottom]].filter(([, px, py]) => red(px as number, py as number)).map(([s]) => s).join(' ')
     }, [from, to, row])
-  const until = async (want: string) => {
+  const until = async (want: string, row = '4') => {
     let got = ''
-    for (let i = 0; i < 60 && (got = await around('B', 'D', '4')) !== want; i++) await v.page.waitForTimeout(50)
+    for (let i = 0; i < 60 && (got = await around('B', 'D', row)) !== want; i++) await v.page.waitForTimeout(50)
     expect(got).toBe(want)
   }
   await v.page.locator('.de-ebar').waitFor()
@@ -43,5 +43,13 @@ test('no line at the right of a merged cell whose last cell has none; a boxed ce
   await until('left')
   await v.page.keyboard.press('ControlOrMeta+y')
   await until('left right top bottom')
+  // a box whose other cells are not in the file, made bold: they are there now, and have its lines
+  await v.page.locator('.de-fx-ref').click()
+  await v.page.keyboard.type('B6')
+  await v.page.keyboard.press('Enter')
+  await until('left right top bottom', '6')
+  await v.page.keyboard.press('ControlOrMeta+b')
+  await v.page.waitForFunction(() => [...document.querySelectorAll('.de-cell')].some((el) => el.textContent === 'alone' && getComputedStyle(el).fontWeight === '700'))
+  await until('left right top bottom', '6')
   expect(v.errors).toEqual([])
 })

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
 import { MemoryTransport } from '../src/collab/transport'
-import type { Merge, Range } from '../src/core/xlsx/types'
+import type { FmtPatch, Merge, Range, XlsxClip } from '../src/core/xlsx/types'
 import { convertOdfZip } from '../src/core/legacy'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
@@ -136,6 +136,65 @@ describe('cells merged here', () => {
     const down = await openBook(await file(cells))
     await merge(down, 'B2:C3', 'down')
     expect(await sides(down, 'C2', 'B3', 'C3')).toEqual(['C2', 'B3 rb', 'C3'])
+  })
+
+  test('formatted, a box whose other cells are not there stays closed, in the saved file too; Undo', async () => {
+    const box = { web: 'red red red red', red: 10, blue: 0, green: 0 }
+    const patches: [FmtPatch, string][] = [[{ b: true }, 'B2:D3'], [{ fill: '#ffff00' }, 'B2:D3'], [{ h: 'center' } as FmtPatch, 'B2:D3'], [{ b: true }, 'D3:D3'], [{ b: true }, 'C2:C3'], [{ b: true }, 'B:C'], [{ b: true }, '2:2']]
+    for (const [patch, range] of patches) {
+      for (const here of [true, false]) {
+        const o = await openBook(await file({ B2: { s: 3, v: 'x' } }, here ? undefined : 'B2:D3'))
+        if (here) await merge(o, 'B2:D3')
+        const R = range === 'B:C' ? { r0: 0, r1: 1048575, c0: 1, c1: 2 } : range === '2:2' ? { r0: 1, r1: 1, c0: 0, c1: 16383 } : area(range)
+        const styled = async (x: Opened) => ({ [`${JSON.stringify(patch)} ${range}`]: await around(x, 'B2:D3') })
+        const want = { [`${JSON.stringify(patch)} ${range}`]: box }
+        await o.engine.call('xlsx.format', [0, R, patch] as never)
+        // (a whole row or column has its format without a cell in each place)
+        expect(await styled(o)).toEqual(want)
+        expect(await styled(await openBook((await o.save()).blob))).toEqual(want)
+        await o.engine.call('xlsx.undo', [])
+        expect(await sides(o, 'C2', 'D2', 'C3', 'D3')).toEqual(['C2', 'D2', 'C3', 'D3'].map((a) => `${a} no cell`))
+        await o.engine.call('xlsx.redo', [])
+        expect(await styled(o)).toEqual(want)
+      }
+    }
+  })
+
+  test('one line taken away, by itself or with the line of the cell beside it, leaves the others', async () => {
+    const o = await openBook(await file({ B2: { s: 3, v: 'x' } }, 'B2:D3'))
+    await o.engine.call('xlsx.format', [0, area('B2:D3'), { lines: { right: null } }] as never)
+    expect(await around(o, 'B2:D3')).toEqual({ web: 'red - red red', red: 8, blue: 0, green: 0 })
+    const beside = await openBook(await file({ B2: { s: 3, v: 'x' } }, 'B2:D3'))
+    await beside.engine.call('xlsx.format', [0, area('E2:E2'), { lines: { left: null } }] as never)
+    // (right of D3 it stays, and under it)
+    expect(await around(beside, 'B2:D3')).toMatchObject({ red: 9 })
+    expect(await sides(beside, 'B2', 'D2', 'D3')).toEqual(['B2 ltb', 'D2 no cell', 'D3 rb'])
+  })
+
+  test('a boxed cell pasted on it, or its first cell alone given a box: the whole of it has the box', async () => {
+    const plain = { B2: { s: 2, v: 'x' }, C2: { s: 2 }, D2: { s: 2 }, B3: { s: 2 }, C3: { s: 2 }, D3: { s: 4 }, F1: { s: 3, v: 'from' } }
+    const made = ['B2 lrtb', 'C2', 'D2 r', 'B3 b', 'C3 b', 'D3 b']
+    // (D3 keeps its own blue line at the right)
+    const all = () => ['B2', 'C2', 'D2', 'B3', 'C3', 'D3'] as const
+    const o = await openBook(await file(plain, 'B2:D3'))
+    const clip = (await o.engine.call('xlsx.copy', [0, area('F1:F1')])) as XlsxClip
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: area('B2:B2'), from: { sheet: clip.sheet, r0: 0, c0: 5 }, cells: clip.cells }] as never)
+    expect(await sides(o, ...all())).toEqual(made)
+    await o.engine.call('xlsx.undo', [])
+    expect(await sides(o, ...all())).toEqual(['B2', 'C2', 'D2', 'B3', 'C3', 'D3'])
+    await o.engine.call('xlsx.redo', [])
+    expect(await sides(o, ...all())).toEqual(made)
+    // a plain cell pasted on the box: the lines go, D3's own stays
+    const none = (await o.engine.call('xlsx.copy', [0, area('G1:G1')])) as XlsxClip
+    await o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: area('B2:B2'), from: { sheet: none.sheet, r0: 0, c0: 6 }, cells: none.cells }] as never)
+    expect(await around(o, 'B2:D3')).toMatchObject({ web: '- - - -', blue: 1 })
+    await o.engine.call('xlsx.undo', [])
+    expect(await sides(o, ...all())).toEqual(made)
+    const host = await openBook(await file(plain, 'B2:D3'))
+    await host.engine.call('xlsx.format', [0, area('B2:B2'), { lines: Object.fromEntries(SIDES.map((x) => [x, { style: 'medium', color: '#c00000' }])) }] as never)
+    expect(await sides(host, ...all())).toEqual(made)
+    await host.engine.call('xlsx.undo', [])
+    expect(await sides(host, ...all())).toEqual(['B2', 'C2', 'D2', 'B3', 'C3', 'D3'])
   })
 
   test('without a border on the first cell nothing is written, and none on a sheet of plain cells', async () => {
