@@ -2,6 +2,8 @@
 import { describe, expect, test } from 'bun:test'
 import { readPattern } from '../src/core/xlsx/formula/regex/read'
 import { Program, remembering, TooCostly } from '../src/core/xlsx/formula/regex/run'
+import { regexOf } from '../src/core/xlsx/formula/regex'
+import { ERR } from '../src/core/xlsx/formula/types'
 import { at, book, openBook, rows } from './xlsx-builder'
 
 type Opened = Awaited<ReturnType<typeof openBook>>
@@ -171,4 +173,50 @@ describe('an expression with very many ways to fail', () => {
       expect([p, long / short < 12, long < 3_000_000]).toEqual([p, true, true])
     }
   })
+})
+
+test('REGEXMATCH reads what RE2 of Google Sheets reads another way as it does', () =>
+  pairs([['an.na-b@mail.example.com', '+49 (30) 12-34']], [
+    ['=REGEXMATCH(A1,"^[\\w-\\.]+@([\\w-]+\\.)+[\\w-]{2,4}$")', 'TRUE'],
+    ['=REGEXMATCH(B1,"^\\+?[\\d\\s-()]+$")', 'TRUE'],
+    ['=REGEXMATCH("a"&CHAR(10),"a$")', 'FALSE'],
+    // (PCRE2 takes the hyphen after a set for a range that is none, and `$` stands before the last line feed)
+    ['=REGEXTEST(A1,"[\\w-\\.]+")', '#VALUE!'],
+    ['=REGEXTEST("a"&CHAR(10),"a$")', 'TRUE'],
+  ]))
+
+test('nothing holds the page: what is read, looked for or put in is given up after a moment', () => {
+  const a = 'a'.repeat(32_000)
+  const calls = Array.from({ length: 40 }, (_, i) => `((?${i + 2})(?${i + 2}))`).join('')
+  const list: [name: string, run: () => unknown][] = [
+    ['options', () => regexOf('(?' + 'x'.repeat(60) + '!')],
+    ['the blanks of a property', () => regexOf('\\p{' + ' '.repeat(30_000))],
+    ['groups that call one another in a look back', () => regexOf(`(?<=(?1))${calls}(a{70000})`)],
+    ['a group again in any case', () => regexOf('^(.*)c.*.*\\1', { anyCase: true }).test('a'.repeat(8000) + 'bc' + 'a'.repeat(16_000))],
+    ['a class of many sets', () => regexOf('^()\\1.*.*[' + '\\d'.repeat(500) + 'x]').test('😀'.repeat(16_000))],
+    ['very many groups in very many matches', () => regexOf('a|' + '()'.repeat(16_000)).replace(a, '')],
+    ['the whole text again and again', () => regexOf('^').replace(a, '\\U' + '$_'.repeat(16_000))],
+    ['nothing again and again', () => regexOf('a()').replace(a, '$1'.repeat(16_000))],
+  ]
+  const answer = (run: () => unknown) => {
+    const from = performance.now()
+    try {
+      return [run(), performance.now() - from] as const
+    } catch (e) {
+      return [e, performance.now() - from] as const
+    }
+  }
+  expect(list.map(([name, run]) => [name, answer(run)] as const).map(([name, [got, ms]]) => [name, got === ERR.VALUE, ms < 5000])).toEqual(list.map(([name]) => [name, true, true]))
+})
+
+test('groups that count for nothing can be repeated', () => {
+  expect(regexOf('(?n)(^)*a').test('a')).toBe(true)
+  expect(regexOf('\\p{Inherited}').test('\u064e')).toBe(true)
+})
+
+test('what stands in a list again is found in one of some thousand characters', () => {
+  const list = Array.from({ length: 250 }, (_, i) => `n${i % 240}`)
+  const twice = regexOf('(?<![^ ])(\\w+), (?=(?:.* )?\\1(?:,|$))')
+  expect(twice.replace(list.join(', '), '')).toBe(list.slice(10).join(', '))
+  expect(regexOf('\\b(\\w+)\\b(?=.*\\b\\1\\b)').all(list.join(' '))).toEqual(list.slice(0, 10))
 })

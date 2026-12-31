@@ -54,8 +54,11 @@ export interface Tree {
 export interface ReadOptions {
   /** small and capital letters are the same */
   anyCase?: boolean
-  /** `\w`, `\d`, `\s`, `\b` and `[:alpha:]` know the characters of ASCII only */
-  ascii?: boolean
+  /**
+   * As RE2 of Google Sheets reads it, where that is another expression: `\w`, `\d`, `\s`, `\b` and `[:alpha:]` know the
+   * characters of ASCII only, the hyphen of `[\w-.]` is one, and `$` stands at the end only, not before a last line feed
+   */
+  google?: boolean
 }
 
 interface Options {
@@ -78,7 +81,7 @@ interface Options {
 const EMPTY: Node = { k: 'seq', items: [] }
 const NAME = /[\p{L}_][\p{L}\p{Nd}_]*/uy
 /** `[:alpha:]`, `[:^digit:]` */
-const NAMED_CLASS = /\[([:.=])(\^?)([^\]\\]*?)\1\]/y
+const NAMED_CLASS = /\[([:.=])(\^?)([^\]\\]{0,100}?)\1\]/y
 /** `*`, `{2,3}` */
 const COUNT = /[*+?]|\{[ \t]*(?:(\d+)[ \t]*(?:(,)[ \t]*(\d*)[ \t]*)?|,[ \t]*(\d+)[ \t]*)\}/y
 const MAX_COUNT = 65535
@@ -100,6 +103,7 @@ const CONTROL: Record<string, number> = { a: 7, e: 27, f: 12, n: 10, r: 13, t: 9
 class Reader {
   private i = 0
   private o: Options
+  private readonly google: boolean
   private quoting = false
   private depth = 0
   /** how many looks around, looks back, atomic groups or looks it is in */
@@ -109,6 +113,8 @@ class Reader {
   private calls = false
   private resets = false
   private groups = 0
+  /** how long what each group matches is, once a look back has asked */
+  private readonly lengths = new Map<number, [min: number, max: number]>()
   private readonly names = new Map<string, number[]>()
   private readonly bodies: Node[][] = []
   /** what is known when all of it was read: groups named before they are there, how long a look back is */
@@ -116,8 +122,10 @@ class Reader {
 
   constructor(
     private readonly src: string,
-    { anyCase = false, ascii = false }: ReadOptions,
+    { anyCase = false, google = false }: ReadOptions,
   ) {
+    this.google = google
+    const ascii = google
     this.o = { i: anyCase, m: false, s: false, x: false, xx: false, n: false, U: false, J: false, D: ascii, S: ascii, W: ascii, P: ascii, T: ascii }
   }
 
@@ -252,7 +260,7 @@ class Reader {
         return { k: 'at', place: this.o.m ? 'line' : 'start' }
       case '$':
         this.i++
-        return { k: 'at', place: this.o.m ? 'lineEnd' : 'end' }
+        return { k: 'at', place: this.o.m ? 'lineEnd' : this.google ? 'veryEnd' : 'end' }
       case '*':
       case '+':
       case '?':
@@ -339,10 +347,12 @@ class Reader {
     const not = c !== small
     if (small === 'p') {
       this.i++
-      const m = this.match(/\{[ \t]*(\^?)[ \t]*([^}]*)\}|([A-Za-z])/y)
-      const set = m && property(m[3] ?? m[2], this.o.i)
+      const m = this.match(/\{([^}]*)\}|([A-Za-z])/y)
+      const name = (m?.[2] ?? m?.[1] ?? '').trim()
+      const turned = name.startsWith('^')
+      const set = m && property(turned ? name.slice(1).trim() : name, this.o.i)
       if (!set) throw new BadPattern('no such property')
-      return [set, not !== (m[1] === '^')]
+      return [set, not !== turned]
     }
     if (small === 'd' || small === 's' || small === 'w' || small === 'h' || small === 'v') {
       this.i++
@@ -437,7 +447,7 @@ class Reader {
       skip()
       if (this.i >= this.src.length) throw new BadPattern('a class without an end')
       if (!quoting && !first && this.take(']')) break
-      if (!quoting && from !== undefined && this.src[this.i] === '-') {
+      if (!quoting && from !== undefined && !(from === null && this.google) && this.src[this.i] === '-') {
         this.i++
         skip()
         if (!quoting && this.src[this.i] === ']') items.ranges.push([45, 45])
@@ -491,7 +501,7 @@ class Reader {
       const named = this.match(/\*([a-z_]+):/y)
       form = named && Object.hasOwn(NAMED, named[1]) ? NAMED[named[1]] : undefined
       if (!form) throw new BadPattern('a verb that is not read')
-    } else if (this.src[this.i] !== '?') return this.inside(() => (this.o.n ? this.alternatives() : this.group()))
+    } else if (this.src[this.i] !== '?') return this.inside(() => (this.o.n ? { k: 'seq', items: [this.alternatives()] } : this.group()))
     else {
       const m = this.match(/\?(?:<?[=!]|[>|:])/y)
       if (m) form = m[0]
@@ -504,7 +514,7 @@ class Reader {
       }
       case '?|':
         this.resets = true
-        return this.inside(() => this.alternatives(true))
+        return this.inside(() => ({ k: 'seq', items: [this.alternatives(true)] }))
       case '?>':
         return this.inside(() => this.once(() => ({ k: 'atomic', body: this.alternatives() })))
       case '?=':
@@ -608,7 +618,7 @@ class Reader {
         return [Math.min(...all.map((x) => x[0])), Math.max(...all.map((x) => x[1]))]
       }
       case 'group':
-        return this.length(node.body, [...inside, node.n])
+        return this.lengthOf(node.n, node.body, inside)
       case 'atomic':
         return this.length(node.body, inside)
       case 'rep': {
@@ -624,11 +634,19 @@ class Reader {
       case 'call': {
         const n = node.k === 'call' ? node.n : node.groups[0]
         if (this.resets || (node.k === 'ref' && node.groups.length > 1) || inside.includes(n)) throw new BadPattern('a look back of no known length')
-        return this.length(this.bodies[n][0], [...inside, n])
+        const body = this.bodies[n][0]
+        return this.lengthOf(n, body.k === 'group' ? body.body : body, inside)
       }
       default:
         return [0, 0]
     }
+  }
+
+  /** (reckoned once: groups that call one another twice each would double it with each of them) */
+  private lengthOf(n: number, body: Node, inside: number[]): [number, number] {
+    let known = this.resets ? undefined : this.lengths.get(n)
+    if (!known) this.lengths.set(n, (known = this.length(body, [...inside, n])))
+    return known
   }
 
   private condition(): Node {
@@ -662,7 +680,7 @@ class Reader {
     })
   }
   private options(): Node | undefined {
-    const m = this.match(/(\^?)((?:a[DSWPT]*|[imsnUJ]|xx?)*)(?:(-)((?:a[DSWPT]*|[imsnUJ]|xx?)*))?([:)])/y)
+    const m = this.match(/(\^?)((?:a[DSWPT]*|[imsnUJx])*)(?:(-)((?:a[DSWPT]*|[imsnUJx])*))?([:)])/y)
     if (!m || (m[1] && m[3])) throw new BadPattern('options that are not read')
     const o = { ...this.o }
     if (m[1]) o.i = o.m = o.n = o.s = o.x = o.xx = false

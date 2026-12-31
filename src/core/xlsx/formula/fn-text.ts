@@ -213,7 +213,7 @@ export const TEXT: Record<string, FnDef> = {
 
   REGEXTEST: S(2, 3, (a) => regexOf(str(a[1]), { anyCase: opt(a, 2, 0) !== 0 }).test(str(a[0]))),
   // (of Google Sheets, where `\w` and its like are of ASCII)
-  REGEXMATCH: S(2, 2, (a) => regexOf(str(a[1]), { ascii: true }).test(str(a[0]))),
+  REGEXMATCH: S(2, 2, (a) => regexOf(str(a[1]), { google: true }).test(str(a[0]))),
   REGEXREPLACE: S(3, 5, (a) => regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0)))),
   REGEXEXTRACT: A(2, 4, lift(() => true, (a, ev) => {
     const text = str(ev.scalar(a[0]))

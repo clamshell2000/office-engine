@@ -54,8 +54,8 @@ type Rule = (cp: number) => boolean
 export class CharSet {
   /** of the first 256 characters: 1 those in the set */
   readonly low = new Uint8Array(256)
-  /** of those up to U+FFFF, asked once each: 1 not in the set, 2 in it */
-  private high?: Uint8Array
+  /** of the others, asked once each, by the 256: 1 not in the set, 2 in it */
+  private readonly high: (Uint8Array | undefined)[] = []
 
   constructor(
     private readonly rule: Rule,
@@ -68,9 +68,8 @@ export class CharSet {
   has(cp: number): boolean {
     if (cp < 256) return this.low[cp] === 1
     if (this.narrow) return false
-    if (cp > 0xffff) return this.rule(cp)
-    const high = (this.high ??= new Uint8Array(0x10000))
-    return (high[cp] || (high[cp] = this.rule(cp) ? 2 : 1)) === 2
+    const page = (this.high[cp >> 8] ??= new Uint8Array(256))
+    return (page[cp & 255] ||= this.rule(cp) ? 2 : 1) === 2
   }
 }
 
@@ -154,6 +153,8 @@ const OWN: Record<string, RegExp> = {
 
 /** `\p{…}` by the name of the property. Undefined: there is none of that name, or nothing here knows it. */
 export function property(name: string, anyCase: boolean): CharSet | undefined {
+  // (no name is as long, and what reads it goes back over its blanks)
+  if (name.length > 100) return undefined
   let loose = name.replace(/[\s_-]/g, '').toLowerCase()
   if (anyCase && /^l[ult]$/.test(loose)) loose = 'l&'
   const known = made.get(`p${loose}`)
@@ -163,7 +164,8 @@ export function property(name: string, anyCase: boolean): CharSet | undefined {
   if (CATEGORY.test(loose)) return keep(new RegExp(`^\\p{${loose[0].toUpperCase()}${loose.slice(1)}}`, 'u'))
   const [, which = '', value] = /^(?:(sc|scx|script|script_?extensions)\s*[=:])?\s*(.*?)\s*$/is.exec(name)!
   const words = value.split(/[\s_-]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join('_')
-  const tries = [`${/^(?:sc|script)$/i.test(which) ? 'sc' : 'scx'}=${words}`, ...(which ? [] : [words, value, value.toUpperCase()])]
+  // (what is inherited is so by its own script)
+  const tries = [`${/^(?:sc|script)$/i.test(which) || /^(?:inherited|zinh|qaai)$/i.test(words) ? 'sc' : 'scx'}=${words}`, ...(which ? [] : [words, value, value.toUpperCase()])]
   for (const t of tries) {
     if (!/^[\w=]+$/.test(t)) continue
     try {
@@ -182,7 +184,25 @@ export interface ClassItems {
 }
 
 export function classOf({ ranges, sets }: ClassItems, not: boolean, anyCase: boolean): CharSet {
-  const has = (cp: number) => (anyCase ? cases(cp) : [cp]).some((c) => ranges.some(([a, b]) => c >= a && c <= b)) || sets.some(([s, n]) => s.has(cp) !== n)
+  // (each range and each set once, in order: a class may have thousands of them, and is asked for every character)
+  const from: number[] = []
+  const to: number[] = []
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) {
+    if (from.length && a <= to[to.length - 1] + 1) to[to.length - 1] = Math.max(to[to.length - 1], b)
+    else from.push(a), to.push(b)
+  }
+  const inRange = (cp: number): boolean => {
+    let lo = 0
+    let hi = from.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (from[mid] <= cp) lo = mid + 1
+      else hi = mid
+    }
+    return lo > 0 && cp <= to[lo - 1]
+  }
+  const those = [new Set(sets.filter(([, n]) => !n).map(([s]) => s)), new Set(sets.filter(([, n]) => n).map(([s]) => s))].flatMap((all, n) => [...all].map((s) => [s, n === 1] as const))
+  const has = (cp: number) => (anyCase ? cases(cp).some(inRange) : inRange(cp)) || those.some(([s, n]) => s.has(cp) !== n)
   return new CharSet(not ? (cp) => !has(cp) : has, !not && !anyCase && ranges.every(([, b]) => b < 256) && !sets.length)
 }
 

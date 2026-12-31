@@ -336,7 +336,7 @@ function evalExpr(e: Expr, row: Value[], rows: Value[][] | undefined, ev: Ev): V
         case 'ends':
           return typeof l === 'string' && l.endsWith(str(r))
         case 'matches':
-          return typeof l === 'string' && regexOf(str(r), { ascii: true }).matches(l)
+          return typeof l === 'string' && regexOf(str(r), { google: true }).matches(l)
         case 'like':
           return typeof l === 'string' && likeRe(str(r)).test(l)
       }

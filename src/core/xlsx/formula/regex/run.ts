@@ -377,6 +377,7 @@ export class Program {
     const size = text.length
     const { groups } = this
     groups.fill(-1)
+    meter.left -= groups.length >> 6
     groups[0] = begin
     steps.length = places.length = arounds.length = more.length = 0
     const push = (s: Step, at: number, a: Around | null, n: number) => {
@@ -414,6 +415,8 @@ export class Program {
               break
             }
             groups[1] = p
+            // (each match keeps its groups)
+            left -= groups.length
             return { start: groups[0], end: p, groups: groups.slice() }
           case Do.fail:
             ok = false
@@ -591,10 +594,11 @@ export class Program {
             break
           }
           case Do.ref: {
+            left -= s.groups.length >> 3
             const g = s.groups.find((x) => groups[2 * x + 1] >= 0)
             const n = g === undefined ? -1 : same(text, groups[2 * g], groups[2 * g + 1], p, s.flag)
+            if (g !== undefined) left -= s.flag ? (n < 0 ? ~n : n) >> 1 : Math.min(groups[2 * g + 1] - groups[2 * g], size - p) >> 6
             if (n >= 0) {
-              left -= n >> 3
               p += n
               s = s.next
             } else ok = false
@@ -606,7 +610,7 @@ export class Program {
               // (it would go round for ever)
               if (a.held && a.n === s.n && a.at === p) throw new TooCostly()
             }
-            left -= groups.length >> 3
+            left -= groups.length >> 1
             around = new Around(around, p, s.n, s, groups.slice())
             s = this.sub(s.n)
             break
@@ -621,6 +625,7 @@ export class Program {
             break
           }
           case Do.whether:
+            left -= s.groups.length >> 3
             s = s.groups.some((x) => groups[2 * x + 1] >= 0) ? s.next : s.other
             break
           case Do.within: {
@@ -724,15 +729,15 @@ function stands(place: Place, text: string, p: number, from: number): boolean {
   }
 }
 
-/** how many units at `p` are the text from `a` to `b` again; -1: they are not */
+/** how many units at `p` are the text from `a` to `b` again; below 0: they are not (`~n`: after how many of them, in any case) */
 function same(text: string, a: number, b: number, p: number, anyCase: boolean): number {
   if (!anyCase) return text.startsWith(text.slice(a, b), p) ? b - a : -1
   let q = p
   while (a < b) {
-    if (q >= text.length) return -1
+    if (q >= text.length) return ~(q - p)
     const x = text.codePointAt(a)!
     const y = text.codePointAt(q)!
-    if (x !== y && folded(x) !== folded(y)) return -1
+    if (x !== y && folded(x) !== folded(y)) return ~(q - p)
     a += x > 0xffff ? 2 : 1
     q += y > 0xffff ? 2 : 1
   }

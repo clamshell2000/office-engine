@@ -1,7 +1,8 @@
 /** What REGEXREPLACE puts in place of a match: the replacement of PCRE2's `pcre2_substitute`, in its extended form. */
+import { MAX_CELL_TEXT } from '../../limits'
 import { folded } from './chars'
 import { BadPattern, type Tree } from './read'
-import type { Found } from './run'
+import { TooCostly, type Found, type Meter } from './run'
 
 type Part =
   | string
@@ -128,13 +129,14 @@ export class Replacement {
     }
   }
 
-  /** what stands in place of the match `m` of `text` */
-  fill(text: string, m: Found): string {
+  /** what stands in place of the match `m` of `text`; it costs steps as the search does, and is no longer than a cell */
+  fill(text: string, m: Found, meter: Meter = { left: Infinity }): string {
     let out = ''
     /** the next letter, and those after it */
     let next: 'U' | 'L' | undefined
     let rest: 'U' | 'L' | undefined
     const put = (s: string) => {
+      if (out.length + s.length > MAX_CELL_TEXT) throw new TooCostly()
       if (!next && !rest) out += s
       else {
         for (const c of s) {
@@ -150,6 +152,8 @@ export class Replacement {
     }
     const write = (parts: Part[]) => {
       for (const p of parts) {
+        if ((meter.left -= 4) < 0) throw new TooCostly()
+        if (typeof p === 'object' && 'groups' in p) meter.left -= p.groups.length >> 3
         if (typeof p === 'string') put(p)
         else if ('letters' in p) {
           if (p.letters === 'u' || p.letters === 'l') {
@@ -161,6 +165,7 @@ export class Replacement {
           if (p.piece === 'last') {
             let n = this.tree.groups
             while (n > 0 && m.groups[2 * n + 1] < 0) n--
+            meter.left -= (this.tree.groups - n) >> 3
             if (n) put(held([n])!)
           } else put(p.piece === 'before' ? text.slice(0, m.start) : p.piece === 'after' ? text.slice(m.end) : text)
         } else if ('yes' in p) write(held(p.groups) === undefined ? p.no : p.yes)
