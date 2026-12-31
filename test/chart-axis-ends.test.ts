@@ -271,6 +271,53 @@ describe('chart axes: ends the file fixes', () => {
   })
 })
 
+describe('chart axes: stacks', () => {
+  const share = (values: Values[], o: Partial<Spec> = {}) => ends({ type: 'bar', grouping: 'percentStacked', values, w: 300, ...o })
+
+  test('100 % columns go as far below zero as their negative shares, with no room past them', async () => {
+    expect(await share([[70, 75, 80, 90], [-30, -25, -20, -10]])).toEqual([-0.4, 1, 0.2])
+    expect(await share([[80, 70, 90], [-20, -5, -10]])).toEqual([-0.2, 1, 0.2])
+    expect(await share([[10, 50, 40], [-90, -50, -20]])).toEqual([-1, 0.8, 0.2])
+    expect(await share([[-10, -50, -40], [-90, -50, -20]])).toEqual([-1, 0, 0.1])
+  })
+
+  test('100 % areas and lines by their running shares', async () => {
+    expect(await share([[98, 99, 98], [2, 1, 2]], { type: 'area' })).toEqual([0.97, 1, 0.005])
+    expect(await share([[10, 50, 40], [-90, -50, -20]], { type: 'line' })).toEqual([-0.8, 0.8, 0.2])
+    expect(await share([[10, 50, 40], [-90, -50, -20]], { type: 'area' })).toEqual([-0.8, 0.8, 0.2])
+  })
+
+  test('stacked columns and areas by the ends of all their parts, the first ones too', async () => {
+    const stack = (type: string, values: Values[]) => ends({ type, grouping: 'stacked', values, w: 300 })
+    expect(await stack('bar', [[90, 95, 98], [2, 3, 1]])).toEqual([84, 100, 2])
+    expect(await stack('bar', [[490, 500], [10, 20]])).toEqual([475, 525, 5])
+    expect(await stack('area', [[490, 500], [10, 20]])).toEqual([475, 525, 5])
+    expect(await stack('area', [[10, 20, 30], [-15, -20, -5]])).toEqual([-10, 35, 5])
+    // an empty part ends where the one before it does: at zero, when it is the first
+    for (const type of ['bar', 'area']) {
+      expect(await stack(type, [[490, 500], [null, 10]])).toEqual([480, 515, 5])
+      expect(await stack(type, [[null, 490], [500, 10]])).toEqual([0, 600, 100])
+    }
+  })
+
+  test('stacked lines by the points that are drawn, smooth ones with their turns', async () => {
+    expect(await ends({ type: 'line', grouping: 'stacked', values: [[490, 500], [null, 10]], ...PLAIN })).toEqual([480, 515, 5])
+    expect(await ends({ type: 'line', grouping: 'stacked', values: [[null, 490], [500, 10]], ...PLAIN })).toEqual([484, 502, 2])
+    expect(await ends({ type: 'line', grouping: 'stacked', smooth: true, values: [[10, 60, 50, 10], [5, 35, 40, 5]], ...PLAIN })).toEqual([0, 120, 20])
+  })
+
+  test('100 % of nothing', async () => {
+    expect(await share([[0, 0], [0, 0]], PLAIN)).toEqual([0, 1, 0.1])
+  })
+
+  test('a line on the axis of 100 % columns has no room past it either', async () => {
+    const mixed = (v: Values) => share([[30, 40, 50], [70, 60, 50]], { ...PLAIN, format: 'General', also: { type: 'line', values: [v] } })
+    expect(await mixed([0.3, 0.5, 0.9])).toEqual([0, 1, 0.1])
+    expect(await mixed([3, 5, 9])).toEqual([0, 9, 1])
+    expect(await mixed([1, 2, 7.9])).toEqual([0, 8, 1])
+  })
+})
+
 describe('chart axes: what is to be seen', () => {
   test('a smooth line may turn past its points', async () => {
     const v = [10, 95, 95, 10]

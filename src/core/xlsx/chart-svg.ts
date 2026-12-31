@@ -194,7 +194,7 @@ export function roomFor(on: ChartGroup[]): ScaleOptions['room'] {
   const bubbles = on.find((g) => g.type === 'bubble')
   if (bubbles) return (bubbles.bubbleScale ?? 100) / 600
   if (on.every((g) => g.type === 'scatter')) return 'points'
-  return on.every((g) => g.grouping === 'percentStacked') ? 'none' : 'lines'
+  return on.some((g) => g.grouping === 'percentStacked') ? 'none' : 'lines'
 }
 
 /**
@@ -664,34 +664,13 @@ interface AxisPlan {
 export const isStacked = (g: ChartGroup) => g.grouping === 'stacked' || g.grouping === 'percentStacked'
 const xValued = (g: ChartGroup) => g.type === 'scatter' || g.type === 'bubble'
 
-/** the extent of a group's values on its value axis (sums when stacked, 0…1 when 100%) */
+/** the extent of a group's values on its value axis: of the ends of all the parts, when stacked (shares, when 100%) */
 export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [number, number] {
-  if (g.grouping === 'percentStacked') {
-    const neg = g.series.some((s) => s.values.some((v) => v !== null && v < 0))
-    return [neg ? -1 : 0, 1]
-  }
-  if (isStacked(g) && g.type !== 'line') {
-    let lo = 0
-    let hi = 0
-    const n = Math.max(0, highest(g.series.map((s) => s.values.length)))
-    for (let k = 0; k < n; k++) {
-      let p = 0
-      let q = 0
-      for (const s of g.series) {
-        const v = s.values[k] ?? 0
-        if (v >= 0) p += v
-        else q += v
-      }
-      hi = Math.max(hi, p)
-      lo = Math.min(lo, q)
-    }
-    return [lo, hi]
-  }
-  // an empty cell is zero where the chart says so: the axis takes it in too (not in stock charts and bubbles, where
-  // nothing is drawn for one)
-  const filled = !isStacked(g) && blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble'
+  // an empty cell is zero in stacked columns and areas, and in the others where the chart says so: the axis takes it in
+  // too (not in stacked lines, stock charts and bubbles, where nothing is drawn for one)
+  const filled = isStacked(g) ? g.type !== 'line' : blanks === 'zero' && g.type !== 'stock' && g.type !== 'bubble'
   if (filled) g = { ...g, series: g.series.map((s) => ({ ...s, values: s.values.map((v) => v ?? 0) })) }
-  const all = g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
+  const all = isStacked(g) && g.type === 'bar' ? barEnds(g) : g.series.flatMap((s) => curved(g, s, isStacked(g) ? cumulative(g, s) : s.values))
   const known = all.filter((v): v is number => v !== null)
   return known.length ? [lowest(known), highest(known)] : [0, 1]
 }
@@ -716,6 +695,22 @@ function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (numb
       if (t > 0 && t < 1) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
   }
   return values.concat(turns)
+}
+
+/** where the parts of stacked bars end: those above zero on top of each other, those below it downward */
+function barEnds(g: ChartGroup): number[] {
+  const ends: number[] = []
+  const n = Math.max(0, highest(g.series.map((s) => s.values.length)))
+  for (let k = 0; k < n; k++) {
+    const total = g.grouping === 'percentStacked' ? g.series.reduce((a, s) => a + Math.abs(s.values[k] ?? 0), 0) : 1
+    let p = 0
+    let q = 0
+    for (const s of g.series) {
+      const v = (s.values[k] ?? 0) / total // (a share of nothing is no number, and is not looked at)
+      ends.push(v >= 0 ? (p += v) : (q += v))
+    }
+  }
+  return ends
 }
 
 /** a stacked line's points: each series on top of those before it */
