@@ -58,6 +58,8 @@ export interface Ev {
   blanks: boolean
   /** the cells of the formula are asked for, not its values */
   readonly naming: boolean
+  /** as `evaluate`, but 0 for an argument left out, also one that IF and the like hand on */
+  filled(ast: Ast, top: boolean): Val
 }
 
 export type EagerFn = (args: Val[], ev: Ev, top: boolean) => Val
@@ -68,10 +70,14 @@ export type FnDef =
    * args evaluated first; `scalarArgs` => args inherit the caller's top-level (implicit intersection) context.
    * `single`: the arguments that are single values, an array there giving an array of results (see `lift`).
    * `omittedAsNA`: argument indexes where a syntactic omission is #N/A instead of a blank value.
+   * `omittedAs`: what a syntactic omission is, where not a blank value.
    */
-  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[] }
-  /** receives unevaluated args (IF, IFERROR, CHOOSE, ...) */
-  | { kind: 'lazy'; min: number; max: number; fn: LazyFn }
+  | { kind: 'eager'; min: number; max: number; scalarArgs: boolean; fn: EagerFn; single?: (i: number, n: number) => boolean; omittedAsNA?: readonly number[]; omittedAs?: Val }
+  /**
+   * receives unevaluated args (IF, IFERROR, CHOOSE, ...); `handsOn`: its value is that of the argument it evaluates
+   * last, left out if that is (see `Evaluator.filled`)
+   */
+  | { kind: 'lazy'; min: number; max: number; fn: LazyFn; handsOn?: true }
 
 export const INF = Number.POSITIVE_INFINITY
 
@@ -241,6 +247,12 @@ export function visit(a: Val, ev: Ev, inRange: (v: Value) => void, direct: (v: V
   else if (a instanceof LambdaV || a instanceof RefsV) direct(ERR.VALUE)
   else direct(a)
 }
+
+/** `def`, its value that of the argument it evaluates last */
+export const handsOn = (def: FnDef): FnDef => (def.kind === 'lazy' ? { ...def, handsOn: true } : def)
+
+/** `def`, with `value` for an argument that is left out */
+export const omitted = (value: Val, def: FnDef): FnDef => (def.kind === 'eager' ? { ...def, omittedAs: value } : def)
 
 /** Numbers of aggregate args: ranges contribute numbers only, direct scalars coerce; errors throw. */
 export function eachNum(args: Val[], ev: Ev, cb: (n: number) => void): void {

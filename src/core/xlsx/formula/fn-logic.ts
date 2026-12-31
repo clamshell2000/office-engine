@@ -1,5 +1,5 @@
 /** Logical and information functions. */
-import { A, guard, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
+import { A, guard, handsOn, INF, L, pick, S, spread, visit, type Ev, type FnDef } from './fn'
 import type { Ast } from './parser'
 import { ERR, ERROR_CODES, ERROR_TYPE_EXTRA, FormulaError, type Value } from './types'
 import { ArrayV, bool, compare, int, num, RangeV, toBool, toNum, valueEq, type Val } from './values'
@@ -10,8 +10,14 @@ function firstCell(def: FnDef): FnDef {
   return { ...def, fn: (a: Val[], ev: Ev, top: boolean) => def.fn(a[0] instanceof RangeV && ev.intersects() ? [ev.cell(a[0].sheet, a[0].r0, a[0].c0)] : a, ev, top) }
 }
 
-/** Evaluate an argument of a pass-through function (missing => 0). */
-const arg = (a: Ast, ev: Ev, top: boolean): Val => (a.type === 'missing' ? 0 : ev.evaluate(a, top))
+/** Evaluate an argument that IFS, SWITCH or an array takes over (left out => 0). */
+const arg = (a: Ast, ev: Ev, top: boolean): Val => ev.filled(a, top)
+
+/**
+ * Evaluate the argument IF, CHOOSE, IFERROR or IFNA hand on because of `by`. One left out is an empty value; 0 if `by`
+ * is an array: that holds no empty values, one of a single element neither.
+ */
+const handedOn = (by: Val, a: Ast, ev: Ev, top: boolean): Val => (by instanceof ArrayV ? arg(a, ev, top) : ev.evaluate(a, top))
 
 function logicals(args: Val[], ev: Ev): boolean[] {
   const out: boolean[] = []
@@ -75,15 +81,16 @@ function firstOf(a: Ast[], at: number[], tests: (Value | Value[][])[], holds: (t
 }
 
 /** IF; element-wise when the condition is an array (array formulas). */
-const IF = L(2, 3, (a, ev, top) => {
-  const cond = ev.operand(ev.evaluate(a[0], top), top || ev.intersects())
+const IF = handsOn(L(2, 3, (a, ev, top) => {
+  const by = ev.evaluate(a[0], top)
+  const cond = ev.operand(by, top || ev.intersects())
   const thenA = a[1]
   const elseA = a[2] as Ast | undefined
   if (!Array.isArray(cond)) {
     const b = toBool(cond)
     if (b instanceof FormulaError) return b
-    if (b) return arg(thenA, ev, top)
-    return elseA ? arg(elseA, ev, top) : false
+    if (b) return handedOn(by, thenA, ev, top)
+    return elseA ? handedOn(by, elseA, ev, top) : false
   }
   // (the condition and both values are spread over one shape, so both are computed, the one no element takes too)
   const picked = cond.map((row) =>
@@ -94,11 +101,11 @@ const IF = L(2, 3, (a, ev, top) => {
   )
   const both = (elseA ? [1, 2] : [1]).map((k): [number, Value | Value[][]] => [k, ev.operand(arg(a[k], ev, false), false)])
   return chosen(a, picked, ev, new Map(both))
-})
+}))
 
 /** IFERROR / IFNA; element-wise over arrays. */
 function iferror(naOnly: boolean) {
-  return L(2, 2, (a, ev, top) => {
+  return handsOn(L(2, 2, (a, ev, top) => {
     const raw = ev.evaluate(a[0], top)
     const v = ev.operand(raw, top || ev.intersects())
     const hit = (x: Value) => x instanceof FormulaError && (!naOnly || x.code === '#N/A')
@@ -116,14 +123,14 @@ function iferror(naOnly: boolean) {
       const picked = Array.from({ length: h }, (_, i) => Array.from({ length: w }, (_, j): Value => (hit(pick(v, i, j)) ? 1 : 0)))
       return chosen(a, picked, ev, new Map([[0, v], [1, alt]]))
     }
-    return hit(v) ? arg(a[1], ev, top) : v
-  })
+    return hit(v) ? handedOn(raw, a[1], ev, top) : v
+  }))
 }
 
 export const LOGIC: Record<string, FnDef> = {
   IF,
   // names for values inside one formula, and functions made of formulas (the evaluator keeps the names)
-  LET: L(3, INF, (a, ev, top) => ev.letIn(a, top)),
+  LET: handsOn(L(3, INF, (a, ev, top) => ev.letIn(a, top))),
   LAMBDA: L(1, INF, (a, ev) => ev.lambda(a)),
   ISOMITTED: L(1, 1, (a, ev) => ev.omitted(a[0])),
   IFS: L(2, INF, (a, ev, top) => {
@@ -154,7 +161,8 @@ export const LOGIC: Record<string, FnDef> = {
     const x = ev.single(ev.evaluate(a[0], top), top)
     if (!Array.isArray(x) && x instanceof FormulaError) return x
     const match = (i: number) => ev.single(arg(a[i], ev, top), top)
-    const same = (y: Value, v: Value) => valueEq(y, v) || (y === null && compare(y, v) === 0)
+    // (an empty value is 0 here: `SWITCH(A1,"",…)` is of a text of no characters, not of an empty cell)
+    const same = (y: Value, v: Value) => valueEq(y, v) || (y === null && v !== '' && compare(y, v) === 0)
     let i = 1
     for (; i + 1 < a.length; i += 2) {
       const v = match(i)
@@ -173,12 +181,13 @@ export const LOGIC: Record<string, FnDef> = {
     }
     return i < a.length ? arg(a[i], ev, top) : ERR.NA
   }),
-  CHOOSE: L(2, INF, (a, ev, top) => {
-    const sel = ev.operand(ev.evaluate(a[0], top), top || ev.intersects())
+  CHOOSE: handsOn(L(2, INF, (a, ev, top) => {
+    const by = ev.evaluate(a[0], top)
+    const sel = ev.operand(by, top || ev.intersects())
     if (!Array.isArray(sel)) {
       const i = int(sel)
       if (i < 1 || i >= a.length) return ERR.VALUE
-      return arg(a[i], ev, top)
+      return handedOn(by, a[i], ev, top)
     }
     // an array of indexes: each cell takes from the value it names, that value's own cell there when it is an array.
     // CHOOSE({1,2},names,ids) is names and ids side by side (a table for VLOOKUP to look up to the left).
@@ -191,7 +200,7 @@ export const LOGIC: Record<string, FnDef> = {
       }),
     )
     return chosen(a, picked, ev)
-  }),
+  })),
 
   ISBLANK: S(1, 1, ([x]) => x === null),
   ISNUMBER: S(1, 1, ([x]) => typeof x === 'number'),

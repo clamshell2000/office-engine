@@ -55,6 +55,16 @@ function map2(a: Operand, b: Operand, f: (x: Value, y: Value) => Value): Val {
 
 export { binop }
 
+/**
+ * Functions that take text, or tell what a value is: an argument left out that IF and the like hand on (`IF(TRUE,,1)`)
+ * is an empty value to them, as to `&` and `=`. To all others it is the number 0.
+ */
+const TAKE_EMPTY = new Set(
+  ('ARRAYTOTEXT ASC CLEAN CODE CONCAT CONCATENATE DBCS ENCODEURL EXACT FIND FINDB JIS JOIN LEFT LEFTB LEN LENB LOWER MID MIDB PROPER REGEXEXTRACT ' +
+    'REGEXMATCH REGEXREPLACE REGEXTEST REPLACE REPLACEB REPT RIGHT RIGHTB SEARCH SEARCHB SUBSTITUTE T TEXT TEXTJOIN TRIM UNICODE UPPER VALUETOTEXT ' +
+    'ISBLANK ISNONTEXT ISNUMBER ISTEXT').split(' '),
+)
+
 export class Evaluator implements Ev {
   readonly provider: CellProvider
   readonly sheet: string | undefined
@@ -118,7 +128,17 @@ export class Evaluator implements Ev {
     return this.operand(v, top || this.intersects())
   }
 
+  /** of an empty value `evaluate` gave last: whether it is that of an argument left out, not of a cell */
+  private left = false
+
+  /** the value of `ast`; an argument left out that IF and the like hand on is the number 0 to what asks here */
+  filled(ast: Ast, top: boolean): Val {
+    const v = this.evaluate(ast, top)
+    return v === null && this.left ? 0 : v
+  }
+
   evaluate(ast: Ast, top: boolean): Val {
+    this.left = ast.type === 'missing'
     switch (ast.type) {
       case 'num':
       case 'str':
@@ -177,7 +197,7 @@ export class Evaluator implements Ev {
 
   /** the values of the arguments of a function value (one left out is undefined) */
   private args(args: Ast[]): (Val | undefined)[] {
-    return args.map((a) => (a.type === 'missing' ? undefined : this.evaluate(a, false)))
+    return args.map((a) => (a.type === 'missing' ? undefined : this.filled(a, false)))
   }
 
   private bound(name: string): Scope | undefined {
@@ -370,7 +390,7 @@ export class Evaluator implements Ev {
         const n = a[i]
         if (n.type !== 'name' || n.sheet !== undefined || n.name.includes('[')) return ERR.VALUE
         // (each value sees the names before it)
-        const value = this.evaluate(a[i + 1], false)
+        const value = a[i + 1].type === 'missing' ? null : this.filled(a[i + 1], false)
         this.scope = { name: local(n.name), value, parent: this.scope }
       }
       return this.evaluate(a[a.length - 1], top)
@@ -404,7 +424,7 @@ export class Evaluator implements Ev {
       this.legacy = false
       try {
         // (written in a text without dates, it reads those it is given as the formula that calls it does)
-        return this.reading(own, own() ?? getDayFirst(), () => this.evaluate(body, false))
+        return this.reading(own, own() ?? getDayFirst(), () => this.filled(body, false))
       } finally {
         this.scope = saved
         this.legacy = legacy
@@ -478,15 +498,18 @@ export class Evaluator implements Ev {
         return guard(() => def.fn(args, this, top))
       } finally {
         this.arrays = arrays
+        if (!def.handsOn) this.left = false
       }
     }
     let refs = false
     const vals = args.map((a, i) => {
       if (a.type === 'missing' && def.omittedAsNA?.includes(i)) return ERR.NA
+      if (a.type === 'missing' && def.omittedAs !== undefined) return def.omittedAs
       const arrays = takesArrays(name, i, args) ? 1 : 0
       this.arrays += arrays
       try {
         const v = this.evaluate(a, def.scalarArgs && top)
+        if (v === null && this.left && a.type !== 'missing' && !TAKE_EMPTY.has(name)) return 0
         if (v instanceof RefsV) refs = true
         return v
       } finally {
@@ -494,6 +517,7 @@ export class Evaluator implements Ev {
       }
     })
     const out = guard(() => (refs ? eachRef(def.fn, vals, this, top) : def.fn(vals, this, top)))
+    this.left = false
     if (this.provider.ask && !def.scalarArgs && !LOOKS.has(name) && failed(out)) this.askRest(name, def, vals, top)
     return out
   }
