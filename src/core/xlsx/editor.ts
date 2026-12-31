@@ -3471,71 +3471,96 @@ export class XlsxEditor {
     await this.allSheets()
     const index = (name: string) => this.wb.sheets.findIndex((s) => s.name.toLowerCase() === name.toLowerCase())
     // (the columns filled by themselves in a new row are written, too)
-    const filled = new Map<TableInfo, number[]>()
-    for (const t of tables) if (t.part && this.wb.pkg.has(t.part)) filled.set(t, calculatedColumns(await this.wb.pkg.text(t.part)).flatMap((f, i) => (f === undefined ? [] : [t.c0 + i])))
+    const filled = new Map<TableInfo, [col: number, f: string][]>()
+    for (const t of tables) if (t.part && this.wb.pkg.has(t.part)) filled.set(t, calculatedColumns(await this.wb.pkg.text(t.part)).flatMap((f, i) => (f === undefined ? [] : [[t.c0 + i, f]])))
     return (t, end) => {
       const own = formulas.filter((w) => w.r > t.r1 && w.r <= end && w.c >= t.c0 && w.c <= t.c1)
-      const columns = [...new Set([...own.map((w) => w.c), ...(filled.get(t) ?? [])])]
+      if (!own.length) return false
       const op = growOf(t, end)
+      // the formulas of the new rows, of each column: those written, and in the cells left empty those the table fills in
+      const made = new Map<number, Map<number, string>>()
+      const make = (r: number, c: number, f: string) => (made.get(c) ?? made.set(c, new Map()).get(c)!).set(r, f)
+      const taken = new Set(written.filter((w) => w.filled).map((w) => w.r * MAX_COL + w.c))
+      for (const [c, f] of filled.get(t) ?? []) for (let r = t.r1 + 1; r <= end; r++) if (!taken.has(r * MAX_COL + c)) make(r, c, translateFormula(f, r - op.first, 0))
+      for (const w of own) make(w.r, w.c, (w.formula ?? w.pasted)!)
       let steps = 0
-      const seen = new Set<string>()
-      const queue: { text: string; sheet: number; key: number; name?: boolean }[] = own.map((w) => ({ text: (w.formula ?? w.pasted)!, sheet, key: w.r * MAX_COL + w.c }))
-      const visit = (on: number, key: number) => {
-        const text = this.wb.sheetsData.get(on)?.formulas.get(key)
-        const id = `${on}:${key}`
-        if (text === undefined || seen.has(id)) return
-        seen.add(id)
-        queue.push({ text, sheet: on, key })
-      }
-      const cells = (on: number, g: Range) => {
-        const d = this.wb.sheetsData.get(on)
-        const area = [on, g.r0, g.c0, g.r1, g.c1].join()
-        if (!d || seen.has(area)) return
-        seen.add(area)
-        expandShared(d)
-        const size = (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)
-        steps += Math.min(size, d.formulas.size) + 1
-        const has = (r: number, c: number) => r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1
-        if (size <= d.formulas.size) for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) visit(on, r * MAX_COL + c)
-        else for (const key of d.formulas.keys()) if (has(Math.floor(key / MAX_COL), key % MAX_COL)) visit(on, key)
-        // (a value the formula of another cell put there)
-        for (const [key, a] of d.arrays) if (a.r0 <= g.r1 && a.r1 >= g.r0 && a.c0 <= g.c1 && a.c1 >= g.c0) visit(on, key)
-      }
-      // (a workbook in which everything reads everything is not gone through to its end: then the table takes the row)
-      for (let i = 0; i < queue.length && steps < READ_THROUGH; i++) {
-        const { sheet: on, key, name } = queue[i]
-        const home = this.wb.sheets[on].name
-        const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
-        // (the relative parts of a name count from the cell that uses it)
-        const from = (f: string) => (name ? translateFormula(f, r, c) : f)
-        const text = from(queue[i].text)
-        const then = from(name ? growRanges(queue[i].text, op, '', undefined, true) : growRanges(text, op, home, { r, c }))
-        const refs = refsIn(then)
-        // (most formulas read no such range and use no name: those are not parsed)
-        if ((then.includes('[') || refs.some((a) => a.kind === 'cols' || a.r1 >= end)) && columns.some((c) => totals(then, t, c, op.first, end, home))) return true
-        for (const a of refs) cells(a.sheet === undefined ? on : index(a.sheet), a)
-        if (!this.wb.names.size && !text.includes('[')) continue
-        let names: ReturnType<typeof namesIn>
-        try {
-          names = namesIn(parseFormula(text, undefined, ANY_NAME))
-        } catch {
-          continue
-        }
-        for (const n of names) {
-          const s = n.call ? null : parseStructured(n.name)
-          const table = s && !s.thisRow ? this.wb.tables.find((x) => x.name.toLowerCase() === (s.table ?? t.name).toLowerCase()) : undefined
-          if (table) cells(index(table.sheet), table)
-          const scope = n.sheet === undefined ? on : index(n.sheet)
-          const defs = this.wb.names.get(n.name.toLowerCase())
-          const def = defs?.find((x) => x.local === scope) ?? defs?.find((x) => x.local === undefined)
-          if (!def) continue
-          const id = `${def.local}:${n.name.toLowerCase()}:${refsIn(def.text).every((a) => a.ar0 && a.ac0 && a.ar1 && a.ac1) ? '' : key}`
-          if (seen.has(id)) continue
+      let followed = 0
+      // (each column by itself: a formula of one that reads all of another is a share of it, no loop)
+      const loops = (column: number): boolean => {
+        const seen = new Set<string>()
+        const queue: { text: string; sheet: number; key: number; name?: boolean }[] = []
+        const push = (on: number, key: number, text: string | undefined) => {
+          const id = `${on}:${key}`
+          if (text === undefined || seen.has(id)) return
           seen.add(id)
-          queue.push({ text: def.text, sheet: def.local ?? on, key, name: true })
+          queue.push({ text, sheet: on, key })
         }
+        const visit = (on: number, key: number) => push(on, key, this.wb.sheetsData.get(on)?.formulas.get(key))
+        for (const [r, f] of made.get(column)!) push(sheet, r * MAX_COL + column, f)
+        const cells = (on: number, g: Range) => {
+          const d = this.wb.sheetsData.get(on)
+          const area = [on, g.r0, g.c0, g.r1, g.c1].join()
+          if (!d || seen.has(area)) return
+          seen.add(area)
+          expandShared(d)
+          const size = (g.r1 - g.r0 + 1) * (g.c1 - g.c0 + 1)
+          steps += Math.min(size, d.formulas.size) + d.arrays.size + 1
+          if (on === sheet && g.r1 > t.r1)
+            for (const [c, all] of made) {
+              if (c < g.c0 || c > g.c1) continue
+              const [r0, r1] = [Math.max(g.r0, t.r1 + 1), Math.min(g.r1, end)]
+              steps += Math.max(0, r1 - r0)
+              for (let r = r0; r <= r1; r++) push(on, r * MAX_COL + c, all.get(r))
+            }
+          const has = (r: number, c: number) => r >= g.r0 && r <= g.r1 && c >= g.c0 && c <= g.c1
+          if (size <= d.formulas.size) for (let r = g.r0; r <= g.r1; r++) for (let c = g.c0; c <= g.c1; c++) visit(on, r * MAX_COL + c)
+          else for (const key of d.formulas.keys()) if (has(Math.floor(key / MAX_COL), key % MAX_COL)) visit(on, key)
+          // (a value the formula of another cell put there)
+          for (const [key, a] of d.arrays) if (a.r0 <= g.r1 && a.r1 >= g.r0 && a.c0 <= g.c1 && a.c1 >= g.c0) visit(on, key)
+        }
+        // (a workbook in which everything reads everything is not gone through to its end: then the table takes the row)
+        for (let i = 0; i < queue.length && steps < READ_THROUGH && followed < FOLLOWED; i++, followed++) {
+          const { sheet: on, key, name } = queue[i]
+          const home = this.wb.sheets[on].name
+          const [r, c] = [Math.floor(key / MAX_COL), key % MAX_COL]
+          // (the relative parts of a name count from the cell that uses it)
+          const from = (f: string) => (name ? translateFormula(f, r, c) : f)
+          const text = from(queue[i].text)
+          const then = from(name ? growRanges(queue[i].text, op, '', undefined, true) : growRanges(text, op, home, { r, c }))
+          const refs = refsIn(then)
+          // (most formulas read no such range and use no name: those are not parsed)
+          if ((then.includes('[') || refs.some((a) => a.kind === 'cols' || a.r1 >= end)) && totals(then, t, column, op.first, end, home)) return true
+          for (const a of refs) cells(a.sheet === undefined ? on : index(a.sheet), a)
+          if (!this.wb.names.size && !text.includes('[')) continue
+          let names: ReturnType<typeof namesIn>
+          try {
+            names = namesIn(parseFormula(text, undefined, ANY_NAME))
+          } catch {
+            continue
+          }
+          for (const n of names) {
+            const s = n.call ? null : parseStructured(n.name)
+            const table = s ? this.wb.tables.find((x) => x.name.toLowerCase() === (s.table ?? t.name).toLowerCase()) : undefined
+            if (s && table) {
+              const at = (name: string | undefined, none: number) => (name === undefined ? none : table.c0 + table.columns.findIndex((x) => x.toLowerCase() === name.toLowerCase()))
+              const c0 = at(s.col0, table.c0)
+              const c1 = at(s.col1 ?? s.col0, table.c1)
+              const rows = s.thisRow ? { r0: r, r1: r } : { r0: table.r0, r1: table.part === t.part ? end : table.r1 }
+              cells(index(table.sheet), { ...rows, c0: Math.min(c0, c1), c1: Math.max(c0, c1) })
+            }
+            const scope = n.sheet === undefined ? on : index(n.sheet)
+            const defs = this.wb.names.get(n.name.toLowerCase())
+            const def = defs?.find((x) => x.local === scope) ?? defs?.find((x) => x.local === undefined)
+            if (!def) continue
+            const id = `${def.local}:${n.name.toLowerCase()}:${refsIn(def.text).every((a) => a.ar0 && a.ac0 && a.ar1 && a.ac1) ? '' : key}`
+            if (seen.has(id)) continue
+            seen.add(id)
+            queue.push({ text: def.text, sheet: def.local ?? on, key, name: true })
+          }
+        }
+        return false
       }
-      return false
+      return [...made.keys()].some(loops)
     }
   }
 
@@ -8566,6 +8591,8 @@ const holdsRange = (outer: Range, g: Range) => g.r0 >= outer.r0 && g.r1 <= outer
 
 /** the most cells gone through for what a formula typed under a table reads (see `readsItself`) */
 const READ_THROUGH = 1_000_000
+/** the most formulas followed for it: a running balance of 100,000 rows is one after another */
+const FOLLOWED = 20_000
 
 /** a table whose data goes down to `to` now: what the ranges over its columns are told by */
 const growOf = (t: TableInfo, to: number): GrowOp => ({ sheet: t.sheet, r0: t.r0, first: t.r0 + t.headers, c0: t.c0, c1: t.c1, from: t.r1 - t.totals, to })

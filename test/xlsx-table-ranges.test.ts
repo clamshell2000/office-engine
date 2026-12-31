@@ -196,6 +196,40 @@ describe('a total typed right under its column that reads it by another way', ()
     await type(p, 'B6', '=B5+6')
     expect([await v(p, 'B6'), await v(p, 'C6')]).toEqual(['10', '0.5'])
   })
+
+  const table = async (o: Opened) => /ref="(A1:[BC]\d)"/.exec((await texts(o))['xl/tables/table1.xml'])![1]
+  // a column of formulas, and a calculated one that reads all of it
+  const computed = { B2: 'H2*2', B3: 'H3*2', B4: 'H4*2', B5: 'H5*2', F2: 'SUM(B2:B5)', H2: '1', H3: '2', H4: '3', H5: '4' }
+  /** row 5 of the table copied and pasted under it, `n` times */
+  const pasteLast = (o: Opened, n: number, share: string) => {
+    const row = [[1, 'Cap', 0], [0, 8, 0, 'H5*2'], [0, 0.4, 0, share]]
+    return o.engine.call('xlsx.sheetOp', [0, { op: 'paste', range: { r0: 5, c0: 0, r1: 4 + n, c1: 2 }, cells: Array.from({ length: n }, () => row), from: { sheet: '', r0: 4, c0: 0, rows: Array(n).fill(4) }, grow: true }])
+  }
+  test.each([
+    ['cells', (r: number) => `B${r}/SUM(B$2:B$5)`, '=B2/SUM(B$2:B$6)'],
+    ['a structured reference', () => 'List[[#This Row],[Qty]]/SUM(List[Qty])', '=[@Qty]/SUM([Qty])'],
+  ])('the last row copied under the table joins it, though a column of formulas is read by the next: %s', async (_, share, grown) => {
+    const o = await open({ totals: false, cells: { ...computed, H6: '10', H7: '10' }, share })
+    await pasteLast(o, 1, share(5))
+    expect(await table(o)).toBe('A1:C6')
+    expect(await Promise.all([f(o, 'F2'), v(o, 'F2'), v(o, 'B6'), v(o, 'C6'), v(o, 'C2')])).toEqual(['=SUM(B2:B6)', '40', '20', '0.5', '0.05'])
+    if (!share(5).includes('[')) expect(await f(o, 'C2')).toBe(grown)
+    // two at once
+    const p = await open({ totals: false, cells: { ...computed, H6: '10', H7: '10' }, share })
+    await pasteLast(p, 2, share(5))
+    expect([await table(p), await v(p, 'F2'), await v(p, 'C7')]).toEqual(['A1:C7', '60', String(20 / 60)].map((x, i) => (i === 2 ? expect.stringContaining('0.3333') : x)) as string[])
+  })
+
+  test('a sum of another column, whose formulas read this one only in their own row, is a row of the table; a sum of those that read all of it is not', async () => {
+    // C reads A alone
+    const o = await open({ totals: false, cells: { A2: '1', A3: '2', A4: '3', A5: '4', F2: 'SUM(C2:C5)' }, share: (r) => `A${r}*2` })
+    await type(o, 'B6', '=F2')
+    expect([await table(o), await f(o, 'F2'), await v(o, 'B6')]).toEqual(['A1:C6', '=SUM(C2:C6)', '20'])
+    // C6 would read B6, which reads C6
+    const p = await open({ totals: false, cells: { F2: 'SUM(C2:C5)' }, share: (r) => `B${r}*2` })
+    await type(p, 'B6', '=F2')
+    expect([await table(p), await f(p, 'F2'), await v(p, 'B6')]).toEqual(['A1:C5', '=SUM(C2:C5)', '20'])
+  })
 })
 
 describe('what is not a cell', () => {
