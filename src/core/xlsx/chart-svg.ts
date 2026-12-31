@@ -17,6 +17,7 @@ import { anyLabel, labelsAt, SURFACE_BANDS } from './chart'
 import { drawCartesian3D, drawPie3D, type Room } from './chart-3d'
 import { drawLabel, labelSize, oneColor, pointLabel, type LabelPlace, type PointLabel } from './chart-labels'
 import { errorLengths, fitTrend, movingAverage, type Fit } from './chart-stats'
+import { everyBand, nameBeside, nameLinesIn, nameRow, nameSpace, rowHeight, turnedMax, turnedName, widestName } from './chart-names'
 import { dateTicks, ellipsis, levelSpans, overhang, placeAxis, plotLength, unitOf, unitsAt, type Hang } from './chart-axes'
 import { formatValue, serialToDate } from './numfmt'
 import { patternTile } from '../pattern'
@@ -898,16 +899,15 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // the table of values under the plot takes the place of the category labels: its first row is them
   const table = m.table && !horizontal && !scatter && cats.length ? tableLayout(m, groups, cats.length, area) : undefined
   const levels = showCats && !table && !catAxis?.oneLevel ? (catGroups[0]?.series[0]?.catLevels ?? []) : []
-  const catTextW = showCats ? highest(cats.map((c) => textWidth(c.length > 1000 ? c.slice(0, 1000) : c, catT.size, catT.bold))) : 0
+  const catTextW = showCats ? widestName(cats, catT) : 0
   const catW = showCats ? Math.min(area.w * 0.35, catTextW) + 6 : 0
   const levelW = levels.map((l) => Math.min(area.w * 0.2, highest(l.map((c) => textWidth(c.slice(0, 200), catT.size, catT.bold)))) + 8)
-  // category labels at the angle the file gives; else flat where they fit, wrapped at their spaces where that makes
-  // them fit, and tilted by 45° where neither does, as Excel does
+  // category labels at the angle the file gives, else as they fit (see chart-names.ts)
   const room = (area.w * 0.85) / n
   let angle = 0
   let wrapped: string[][] | null = null
   // (every how many bands of `of` px a label of `space` px has room)
-  const every = (space: number, of: number) => catAxis?.skip ?? (Math.max(1, Math.ceil(space / Math.max(1e-6, of))) || 1)
+  const every = (space: number, of: number) => everyBand(space, of, catAxis?.skip)
   // a date axis is labeled at regular steps over its whole span, whatever the dates of the points
   const dateLabels = (band: number, space: number): { i: number; text: string }[] => {
     const f = catAxis?.format ?? catGroups[0]?.series[0]?.catFormat ?? 'm/d/yyyy'
@@ -950,31 +950,18 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   }
   let wrappedDates: { i: number; text: string; lines: string[] }[] | null = null
   if (showCats && !horizontal && !table) {
-    if (catAxis?.rot !== undefined) angle = catAxis.rot
-    else if (catTextW + 2 > room) {
-      const ws = cats.map((c) => wrap([c], Math.max(8, room - 2), catT.size, catT.bold))
-      const widest = highest(ws.flatMap((l) => l.map((x) => textWidth(x, catT.size, catT.bold))))
-      if (widest + 2 <= room && highest(ws.map((l) => l.length)) * catLh <= area.h * 0.4) wrapped = ws
-      else angle = -45
-      if (wrapped && byDate) {
-        // (as many as have room for their longest word)
-        const word = highest(ws.flatMap((l) => l.flatMap((x) => x.split(' ').map((w) => textWidth(w, catT.size, catT.bold)))))
-        const row = dateRow((fixed?.w ?? area.w * 0.85) / units, word + 2, true)
-        if (row.fits && highest(row.at.map((t) => t.lines.length)) * catLh <= area.h * 0.4) (wrappedDates = row.at), (wrapped = row.at.map((t) => t.lines))
-        else (wrapped = null), (angle = -45)
-      }
+    ;({ angle, wrapped } = nameRow(cats, catT, room, area, catAxis?.rot))
+    if (wrapped && byDate) {
+      // (as many as have room for their longest word)
+      const word = highest(wrapped.flatMap((l) => l.flatMap((x) => x.split(' ').map((w) => textWidth(w, catT.size, catT.bold)))))
+      const row = dateRow((fixed?.w ?? area.w * 0.85) / units, word + 2, true)
+      if (row.fits && highest(row.at.map((t) => t.lines.length)) * catLh <= area.h * 0.4) (wrappedDates = row.at), (wrapped = row.at.map((t) => t.lines))
+      else (wrapped = null), (angle = -45)
     }
   }
   const rad = (Math.abs(angle) * Math.PI) / 180
-  // a turned label too long for two fifths of the height, or to reach past the plot's side, ends in an ellipsis
-  const turnedMax = angle
-    ? Math.max(20, Math.min((area.h * 0.4 - catLh * Math.cos(rad)) / Math.max(0.01, Math.sin(rad)), (area.w * 0.45) / Math.max(0.01, Math.cos(rad))))
-    : 0
-  const catH = angle
-    ? Math.min(area.h * 0.4, Math.min(catTextW, turnedMax) * Math.sin(rad) + catLh * Math.cos(rad)) + 4
-    : wrapped
-      ? highest(wrapped.map((l) => l.length)) * catLh + 4
-      : catLh + 4
+  const longest = angle ? turnedMax(angle, catT, area) : 0
+  const catH = rowHeight({ angle, wrapped }, catTextW, catT, area)
   const levelH = catLh + 4
   const catThick = showCats ? (horizontal ? catW + levelW.reduce((a, b) => a + b, 0) : catH + levels.length * levelH) : 0
 
@@ -1043,7 +1030,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (showCats && angle)
       cats.forEach((c, k) => {
         const i = bandOf(k)
-        const t = Math.min(turnedMax, textWidth(c.slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
+        const t = Math.min(longest, textWidth(c.slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
         hang[angle < 0 ? 'left' : 'right'].push({ t, d: ((catReverse === angle < 0 ? units - 1 - i : i) + 0.5) / units })
       })
     for (const { text: t, edge: e } of titles)
@@ -1084,7 +1071,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       const i = bandOf(k)
       const j = ((flip === angle < 0 ? units - 1 - i : i) + 0.5) / units
       if (j > 0.6) continue
-      const run = Math.min(turnedMax, textWidth(cats[k].slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
+      const run = Math.min(longest, textWidth(cats[k].slice(0, 1000), catT.size, catT.bold)) * Math.cos(rad) + (catLh / 2) * Math.sin(rad)
       more = Math.max(more, (run - have - j * inner.w) / (1 - j))
     }
     more = Math.min(more, inner.w * 0.4)
@@ -1143,7 +1130,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   // category labels: flat, wrapped or turned, and every k-th where they overlap even so
   if (showCats && !table) {
     // wrapped labels were made to fit their categories: all of them are shown
-    const space = horizontal ? catLh : angle ? catLh / Math.max(0.2, Math.sin(rad)) : wrapped ? 0 : catTextW + 2
+    const space = horizontal ? catLh : nameSpace({ angle, wrapped }, catTextW, catT)
     let shown: { i: number; text: string; lines?: string[] }[]
     if (byDate) shown = wrappedDates ?? (angle || horizontal ? dateLabels(band, space) : dateRow(band, space, false).at)
     else {
@@ -1160,16 +1147,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
       const mid = unitMid(c.i)
       if (horizontal) {
         const max = catW - 6
-        const lines = textWidth(c.text.slice(0, 1000), catT.size, catT.bold) <= max + 0.5 ? [c.text] : wrap([c.text.slice(0, 1000)], max, catT.size, catT.bold)
-        const fits = lines.length * catLh <= band && lines.every((l) => textWidth(l, catT.size, catT.bold) <= max + 0.5)
-        words.text(axisX + catSide.dir * 4, mid, fits ? lines : ellipsis(c.text, max, catT.size, catT.bold), { ...o, anchor: up ? 'start' : 'end' })
-      } else if (angle) {
-        // turned about its end next to the axis: a label turned back (counterclockwise) ends there, one turned
-        // forward starts there
-        const y = axisY - catSide.dir * (4 + (catLh / 2) * Math.cos(rad))
-        const text = ellipsis(c.text, turnedMax, catT.size, catT.bold)
-        words.raw(`<g transform="rotate(${Math.round(angle * 100) / 100} ${Math.round(mid)} ${Math.round(y)})">`).text(mid, y, text, { ...o, anchor: angle < 0 !== up ? 'end' : 'start' }).raw('</g>')
-      } else if (byDate) {
+        words.text(axisX + catSide.dir * 4, mid, nameBeside(c.text, catT, max, band), { ...o, anchor: up ? 'start' : 'end' })
+      } else if (angle) turnedName(words, c.text, mid, axisY, angle, o, area, up)
+      else if (byDate) {
         const lines = c.lines ?? [c.text]
         const w = wide(lines)
         const x = inChart(mid, w / 2, chartSize.w)
@@ -1811,14 +1791,22 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
   const catT = textOf(m, catAxis?.text)
   const valT = textOf(m, a?.text)
   const showCats = !(catAxis?.deleted ?? false) && (catAxis?.labels ?? true)
-  const labelW = showCats ? Math.max(0, highest(cats.map((c) => textWidth(c, catT.size, catT.bold)))) : 0
-  const R = Math.max(10, Math.min(box.w / 2 - labelW - 8, box.h / 2 - lineHeight(catT.size) - 6))
+  const ang = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / n
+  // (as many labels as corners at most: every k-th of more)
+  const every = Math.ceil(n / RADAR_CORNERS)
+  // the names in lines of a quarter of the width at most, as PowerPoint breaks them: those at the sides take their width
+  // from the radar, those over and under it their height
+  const lh = lineHeight(catT.size)
+  const names = showCats ? cats.map((c, k) => (k % every ? [] : nameLinesIn(c, catT, Math.max(8, box.w / 4)))) : []
+  const beside = (k: number) => Math.abs(Math.cos(ang(k))) >= 0.2
+  const labelW = highest([0, ...names.flatMap((l, k) => (beside(k) ? l.map((x) => textWidth(x, catT.size, catT.bold)) : []))])
+  const labelH = highest([1, ...names.map((l, k) => (beside(k) ? 1 : l.length))]) * lh
+  const R = Math.max(10, Math.min(box.w / 2 - labelW - 8, box.h / 2 - labelH - 6))
   const cx = box.x + box.w / 2
   const cy = box.y + box.h / 2
   const all = g.series.flatMap((s) => s.values).filter((v): v is number => v !== null)
   const scale = niceScale(all.length ? lowest(all) : 0, all.length ? highest(all) : 1, { min: a?.min, max: a?.max, major: a?.major, ticks: Math.max(2, Math.round(R / 30)) })
   const f = a?.format ?? g.series.find((s) => s.format)?.format
-  const ang = (k: number) => -Math.PI / 2 + (2 * Math.PI * k) / n
   const at = (k: number, v: number): [number, number] => {
     const r = Math.max(0, Math.min(1, frac(scale, v))) * R
     return [cx + r * Math.cos(ang(k)), cy + r * Math.sin(ang(k))]
@@ -1832,15 +1820,13 @@ function drawRadar(svg: Svg, m: ChartModel, g: ChartGroup, box: Box, size: numbe
   if (grid) for (const t of scale.ticks) if (t !== scale.min) ring(t, { ...grid, fill: 'none' })
   const spoke = catAxis?.line === null ? null : catAxis?.line ? linePaint(catAxis.line) : { stroke: m.axisColor }
   if (spoke && !round) for (let k = 0; k < n; k++) svg.line(cx, cy, ...at(k, scale.max), spoke)
-  // (as many labels as corners at most: every k-th of more)
-  const every = Math.ceil(n / RADAR_CORNERS)
   if (showCats)
-    cats.forEach((c, k) => {
+    names.forEach((lines, k) => {
       if (k % every) return
       const x = cx + (R + 6) * Math.cos(ang(k))
       const y = cy + (R + 6) * Math.sin(ang(k))
       const cos = Math.cos(ang(k))
-      svg.text(x, y + Math.sin(ang(k)) * lineHeight(catT.size) * 0.4, c, { size: catT.size, color: catT.color, bold: catT.bold, anchor: Math.abs(cos) < 0.2 ? 'middle' : cos > 0 ? 'start' : 'end' })
+      svg.text(x, y + Math.sin(ang(k)) * lh * (0.4 + (lines.length - 1) / 2), lines, { size: catT.size, color: catT.color, bold: catT.bold, anchor: !beside(k) ? 'middle' : cos > 0 ? 'start' : 'end' })
     })
   if (!(a?.deleted ?? false) && (a?.labels ?? true))
     for (const [k, t] of scale.ticks.entries()) svg.text(cx - 4, at(0, t)[1], tickLabels(scale.ticks, a, f, m.date1904)[k], { size: valT.size, color: valT.color, bold: valT.bold, anchor: 'end' })

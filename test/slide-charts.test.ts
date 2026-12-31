@@ -1,0 +1,98 @@
+import { describe, expect, test } from 'bun:test'
+import { textWidth } from '../src/core/diagram/svg'
+import { DEFAULT_THEME } from '../src/core/theme'
+import { readSavedChart, type ChartModel } from '../src/core/xlsx/chart'
+import { renderChart } from '../src/core/xlsx/chart-svg'
+import { parseXml } from '../src/core/xml'
+
+const NS = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c14="http://schemas.microsoft.com/office/drawing/2007/8/2/chart"'
+const pts = (xs: (string | number)[]) => `<c:ptCount val="${xs.length}"/>${xs.map((x, i) => `<c:pt idx="${i}"><c:v>${x}</c:v></c:pt>`).join('')}`
+const str = (xs: string[]) => `<c:strLit>${pts(xs)}</c:strLit>`
+const nums = (xs: number[]) => `<c:numLit>${pts(xs)}</c:numLit>`
+const ser = (i: number, cats: string[], values: number[], inside = '') =>
+  `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:tx><c:v>S${i}</c:v></c:tx>${inside}<c:cat>${str(cats)}</c:cat><c:val>${nums(values)}</c:val></c:ser>`
+const axes = (inside = '') => `<c:catAx><c:axId val="1"/>${inside}<c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx>`
+const group = (tag: string, inside: string) => `<c:${tag}>${tag.startsWith('bar') && !inside.includes('barDir') ? '<c:barDir val="col"/>' : ''}${inside}<c:axId val="1"/><c:axId val="2"/></c:${tag}>`
+const chart = (plot: string, before = '', after = '', view = '') => `<c:chartSpace ${NS}>${before}<c:chart>${view}<c:autoTitleDeleted val="1"/><c:plotArea>${plot}</c:plotArea></c:chart>${after}</c:chartSpace>`
+
+/** as a slide reads its charts, or (`slides` false) a document */
+const read = async (xml: string, slides = true): Promise<ChartModel> => (await readSavedChart(parseXml(xml), { theme: DEFAULT_THEME, ...(slides ? { slides: true, clear: true } : {}) }))!
+
+interface Text {
+  x: number
+  y: number
+  text: string
+  size: number
+  /** the angle of the group it is in */
+  turn: number
+}
+/** the texts of a drawing, each line of a wrapped one by itself */
+const texts = (svg: string): Text[] =>
+  [...svg.matchAll(/(?:<g transform="rotate\(([-\d.]+)[^>]*>)?<text x="([-\d.]+)" y="([-\d.]+)"([^>]*)>([^<]*)<\/text>/g)].map((m) => ({
+    turn: Number(m[1] ?? 0), x: Number(m[2]), y: Number(m[3]), size: Number(/font-size="([\d.]+)/.exec(m[4])?.[1] ?? NaN), text: m[5],
+  }))
+const at = (svg: string, text: string) => {
+  const t = texts(svg).find((x) => x.text === text)
+  expect(t, `"${text}" is drawn`).toBeDefined()
+  return t!
+}
+const Q = ['Q1', 'Q2', 'Q3']
+
+describe('names of categories', () => {
+  const LONG = 'Quality of the service after the sale has been closed'
+  const radarOf = async (names: string[]) => renderChart(await read(chart(group('radarChart', `<c:radarStyle val="marker"/>${ser(0, names, names.map(() => 5))}`) + axes())), 590, 330)
+  /** the size of the drawing of the values: how wide the widest ring is */
+  const ring = (svg: string) => {
+    const xs = [...svg.matchAll(/<(?:path d|polygon points|polyline points)="([^"]+)"/g)].flatMap((m) => [...m[1].matchAll(/([-\d.]+)[ ,]([-\d.]+)/g)].map((p) => Number(p[1])))
+    return Math.max(...xs) - Math.min(...xs)
+  }
+
+  test('a long name of a radar is in lines, and leaves the radar its size (#1651)', async () => {
+    const short = await radarOf(['A', 'B', 'C', 'D', 'E'])
+    for (const i of [0, 1, 2, 3, 4]) {
+      const names = ['A', 'B', 'C', 'D', 'E'].map((n, k) => (k === i ? LONG : n))
+      const svg = await radarOf(names)
+      expect(ring(svg)).toBeGreaterThan(ring(short) * 0.6)
+      const lines = texts(svg).filter((t) => t.text.length > 1 && LONG.includes(t.text))
+      expect(lines.map((t) => t.text).join(' ')).toBe(LONG)
+      // a quarter of the chart's width at most, as PowerPoint wraps them
+      for (const t of lines) expect(textWidth(t.text, t.size)).toBeLessThan(590 / 4 + 1)
+    }
+  })
+
+  const view = '<c:view3D><c:rotX val="15"/><c:rotY val="20"/><c:rAngAx val="1"/></c:view3D>'
+  const NAMES = ['North coast', 'South coast', 'East region', 'West region']
+  const solid = async (names: string[], w: number, o: { tag?: string; inside?: string; dir?: string } = {}) =>
+    renderChart(await read(chart(group(o.tag ?? 'bar3DChart', `${o.dir ? `<c:barDir val="${o.dir}"/>` : ''}${ser(0, names, names.map((_, i) => 5 + i))}`) + axes(o.inside), '', '', view)), w, 300)
+
+  test('names below a 3D chart are all there: in lines where that is enough, else tilted (#1758)', async () => {
+    const wrapped = await solid(NAMES, 330)
+    for (const n of ['North', 'South', 'East', 'West']) expect(at(wrapped, n).turn).toBe(0)
+    expect(texts(wrapped).filter((t) => t.text === 'coast' || t.text === 'region').length).toBe(4)
+
+    const words = ['Northumberland', 'Southampton', 'Easterhouse', 'Westminster']
+    const tilted = await solid(words, 260)
+    for (const n of words) expect(at(tilted, n).turn).toBe(-45)
+
+    const wide = await solid(NAMES, 900)
+    for (const n of NAMES) expect(at(wide, n).turn).toBe(0)
+  })
+
+  test('the same below areas in 3D, and the file\'s own angle and step are followed', async () => {
+    const area = await solid(NAMES, 300, { tag: 'area3DChart' })
+    expect(texts(area).filter((t) => /North|South|East|West/.test(t.text)).length).toBe(4)
+    const turned = await solid(NAMES, 900, { inside: '<c:txPr><a:bodyPr rot="-5400000"/><a:p/></c:txPr>' })
+    for (const n of NAMES) expect(at(turned, n).turn).toBe(-90)
+    const second = await solid(NAMES, 900, { inside: '<c:tickLblSkip val="2"/>' })
+    expect(texts(second).filter((t) => NAMES.includes(t.text)).map((t) => t.text)).toEqual(['North coast', 'East region'])
+  })
+
+  test('none of them reaches out of the chart or into another', async () => {
+    for (const w of [200, 260, 330, 480, 900]) {
+      const shown = texts(await solid(NAMES, w)).filter((t) => /[a-z]{4}/.test(t.text))
+      for (const t of shown) expect(t.y).toBeLessThan(300)
+      const flat = shown.filter((t) => !t.turn)
+      for (const a of flat) for (const b of flat) if (a !== b && Math.abs(a.y - b.y) < 2 && a.x < b.x) expect(a.x + textWidth(a.text, a.size) / 2).toBeLessThan(b.x - textWidth(b.text, b.size) / 2 + 1)
+    }
+  })
+})
