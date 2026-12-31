@@ -367,8 +367,9 @@
  *   such ones) ends there: a copy of before keeps it so, cannot show the document, and lets rows put in at the end go
  *   under it
  * - 144: in a group of a binary presentation (.ppt) that counts in EMU the frames are written as they are, a group of one
- *   level or upright line has it in its place, and WordArt in a group has the size it is shown at: another document
- *   than that of a copy of before (each copy converts the upload itself)
+ *   level or upright line has it in its place, and WordArt in a group has the size it is shown at;
+ *   a placeholder of a .ppt that has no position of its own stands where its master has it: other documents than those of a
+ *   copy of before (each copy converts the upload itself)
  */
 export const OPS_REV = 144
 

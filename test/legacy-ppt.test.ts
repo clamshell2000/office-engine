@@ -384,11 +384,12 @@ describe('PowerPoint 97-2003', () => {
   })
 
   test('a shape far off the slide is written near enough to be grouped with the others (#1521)', async () => {
-    // (PowerPoint takes a chart out of its group and writes where it was in EMU)
+    // (PowerPoint takes a chart out of its group and writes where it was in EMU; the last one has no position)
     const b = oneSlide(() => [
       shape({ spt: 1, at: [600, 900, 1500, 300] }),
       shape({ spt: 1, at: [863600, 3000000, 3759200, 2100000] }),
       shape({ spt: 1, at: [3000, -4000000, 300, 8000000], props: [[P.rotation, fixed(90)]] }),
+      shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true }),
     ])
     const [near, ...far] = await frames(b)
     expect(near).toEqual([952500, 1428750, 2381250, 476250])
@@ -418,6 +419,56 @@ describe('PowerPoint 97-2003', () => {
     const [alone, ...grouped] = shapes((await openPpt(b.build())).slides[0]).map((e) => e.text!.paras[0].runs[0].sz)
     expect(alone).toBe(40)
     expect(grouped).toEqual([alone, alone])
+  })
+
+  test('a note whose shapes have no position is saved in the place of the notes master, all of its text with it (#1522)', async () => {
+    const paras = ['Greet the guests', 'Show the numbers', 'Ask for questions']
+    const deck = (master?: Uint8Array[]) => {
+      const b = new PptBuilder()
+      b.master(defaultMaster())
+      b.notesMaster = master
+      b.slide({
+        shapes: [],
+        notes: { type: TX.notes, paras },
+        notesShapes: [
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x0b, 2] }),
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x0c, 3], text: { type: TX.notes, paras } }),
+          shape({ spt: 1, at: [0, 0, 0, 0], nowhere: true, ph: [0x08, 4], text: { type: TX.other, paras: ['7'] } }),
+        ],
+      })
+      return b
+    }
+    // PowerPoint writes such shapes where the notes master has no placeholders: the ones the saved master has are meant
+    const bare = deck([])
+    const on = await frames(bare, 'ppt/notesMasters/notesMaster1.xml')
+    const [picture, body, number] = await frames(bare, 'ppt/notesSlides/notesSlide1.xml')
+    expect([picture, body]).toEqual(on)
+    expect(body[2]).toBeGreaterThan(5000000)
+    // (nothing says where the number is: out of sight, as PowerPoint has it, in numbers it can read)
+    expect(number).toEqual([-(2 ** 28), -(2 ** 28), 0, 0])
+    const xml = (await (await pptx(bare.build())).text('ppt/notesSlides/notesSlide1.xml'))!
+    expect([...xml.matchAll(/<a:t>([^<]*)<\/a:t>/g)].map((m) => m[1])).toEqual([...paras, '7'])
+
+    const own = deck([shape({ spt: 1, at: [1000, 300, 2000, 1500], ph: [5, 0] }), shape({ spt: 1, at: [300, 2000, 3500, 3000], ph: [6, 1] }), shape({ spt: 1, at: [2500, 5400, 1500, 200], ph: [8, 5] })])
+    const wanted = [[1587500, 476250, 3175000, 2381250], [476250, 3175000, 5556250, 4762500]]
+    expect(await frames(own, 'ppt/notesMasters/notesMaster1.xml')).toEqual(wanted)
+    expect(await frames(own, 'ppt/notesSlides/notesSlide1.xml')).toEqual([...wanted, [3968750, 8572500, 2381250, 317500]])
+  })
+
+  test('a placeholder of a slide with no position stands where the master has it; another shape is out of sight (#1522)', async () => {
+    const text = (t: string) => ({ type: TX.other, paras: [t] })
+    const at: [number, number, number, number] = [0, 0, 0, 0]
+    const b = oneSlide(() => [
+      shape({ spt: 1, at, nowhere: true, ph: [0x0d, 0], text: text('Title') }),
+      shape({ spt: 1, at, nowhere: true, ph: [0x0e, 1], text: text('Body') }),
+      shape({ spt: 1, at, nowhere: true, ph: [0x09, 3], text: text('Footer') }),
+      shape({ spt: 202, at, nowhere: true, text: text('A box') }),
+      group(at, [0, 0, 100, 100], [shape({ spt: 3, child: true, at: [0, 0, 100, 100] })], false, { nowhere: true }),
+    ])
+    const [title, body, footer, ...others] = await boxes(b)
+    expect([title, body, footer]).toEqual([[432, 173, 4896, 720], [432, 1008, 4896, 2851], [1968, 3936, 1824, 288]])
+    expect(others.map(([, , w, h]) => [w, h])).toEqual([[0, 0], [0, 0]])
+    for (const f of await frames(b)) for (const v of f) expect(Math.abs(v)).toBeLessThanOrEqual(MAX)
   })
 
   test('a shape with one flip is turned the other way: the file turns it first (#833)', async () => {

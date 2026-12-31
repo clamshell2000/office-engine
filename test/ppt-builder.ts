@@ -234,6 +234,8 @@ export interface ShapeSpec {
   at: [number, number, number, number]
   /** inside a group: a child anchor in the group's coordinates */
   child?: boolean
+  /** no position of its own: the anchor PowerPoint writes then, whatever `at` says */
+  nowhere?: boolean
   props?: [number, number][]
   complex?: [number, Uint8Array][]
   /** FSP flags: 0x40 flip horizontally, 0x80 vertically */
@@ -264,6 +266,9 @@ export function fopt(props: [number, number][], complex: [number, Uint8Array][] 
 /** an IMsoArray of elements (vertices, segments) */
 export const msoArray = (elems: Bytes[], size: number) => cat(u16(elems.length), u16(elems.length), u16(size), ...elems)
 
+/** the client anchor of a shape that has no position of its own */
+const NOWHERE = rec(0xf010, cat(...Array.from({ length: 4 }, () => u32(-2147483647))))
+
 let nextSpid = 0x400
 
 /** where a shape stands on the slide: in 16 bits a side, in 32 where they do not hold it */
@@ -279,7 +284,7 @@ export function shape(s: ShapeSpec): Shape {
   const kids: Bytes[] = [rec(0xf00a, cat(u32(spid), u32(0xa00 | (s.child ? 2 : 0) | (s.master !== undefined ? 0x20 : 0) | (s.flags ?? 0))), s.spt ?? 1, 2)]
   const props = [...(s.props ?? []), ...(s.master !== undefined ? ([[P.hspMaster, s.master]] as [number, number][]) : [])]
   if (props.length || s.complex?.length) kids.push(fopt(props, s.complex ?? []))
-  kids.push(s.child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h))
+  kids.push(s.nowhere ? NOWHERE : s.child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h))
   const data: Bytes[] = []
   if (s.ph) data.push(rec(0x0bc3, cat(u32(s.ph[1]), u8(s.ph[0]), u8(0), u16(0))))
   if (s.click !== undefined) data.push(box(0x0ff2, [rec(0x0ff3, cat(u32(0), u32(s.click), u8(4), u8(0), u8(0), u8(0), u8(8), [0, 0, 0]))]))
@@ -291,11 +296,11 @@ export function shape(s: ShapeSpec): Shape {
 }
 
 /** an OfficeArtSpgrContainer: a group at `at` whose children are placed in `coords` (x, y, width, height) */
-export function group(at: [number, number, number, number], coords: [number, number, number, number], kids: Uint8Array[], child = false, look: { props?: [number, number][]; flags?: number } = {}): Uint8Array {
+export function group(at: [number, number, number, number], coords: [number, number, number, number], kids: Uint8Array[], child = false, look: { props?: [number, number][]; flags?: number; nowhere?: boolean } = {}): Uint8Array {
   const [x, y, w, h] = at
   const [cx, cy, cw, ch] = coords
   const spid = nextSpid++
-  const anchor = child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h)
+  const anchor = look.nowhere ? NOWHERE : child ? rec(0xf00f, cat(u32(x), u32(y), u32(x + w), u32(y + h))) : clientAnchor(x, y, w, h)
   const self = box(0xf004, [rec(0xf009, cat(u32(cx), u32(cy), u32(cx + cw), u32(cy + ch)), 0, 1), rec(0xf00a, cat(u32(spid), u32(0x201 | (child ? 2 : 0) | (look.flags ?? 0))), 0, 2), ...(look.props ? [fopt(look.props)] : []), anchor])
   return box(0xf003, [self, ...kids])
 }
@@ -347,6 +352,8 @@ export interface SlideSpec {
   /** placeholder types of the layout (default: those of the layout) */
   placeholders?: number[]
   notes?: TextSpec
+  /** the shapes of the notes page (default: the slide's picture and a body with the text `notes`) */
+  notesShapes?: Uint8Array[]
   /** more records of the slide container (programmable tags…) */
   extra?: Uint8Array[]
 }
@@ -392,6 +399,8 @@ export class PptBuilder {
   headersFooters?: { flags: number; format?: number; footer?: string; date?: string }
   /** slide size in master units */
   size: [number, number] = [5760, 4320]
+  /** the shapes of the notes master (default: the slide's picture and a body) */
+  notesMaster?: Uint8Array[]
   /** keep only this slide (previews of one slide in viewers that show the first) */
   only?: number
   /** an encryption: its description, and what encrypts an object and a picture; `token`: Current User says so */
@@ -491,17 +500,19 @@ export class PptBuilder {
       if (!s.notes) return
       const body = box(0x03f0, [
         rec(0x03f1, cat(u32(256 + i), u16(7), u16(0)), 0, 1),
-        drawing([
-          shape({ spt: 1, at: [700, 500, 2900, 2200], ph: [0x0b, 0] }),
-          shape({ spt: 1, at: [580, 2900, 3160, 2600], ph: [0x0c, 1], text: s.notes }),
-        ]),
+        drawing(
+          s.notesShapes ?? [
+            shape({ spt: 1, at: [700, 500, 2900, 2200], ph: [0x0b, 0] }),
+            shape({ spt: 1, at: [580, 2900, 3160, 2600], ph: [0x0c, 1], text: s.notes }),
+          ],
+        ),
       ])
       notes.push({ slideId: 0x200 + i, persist: ids.notes[i], body, texts: [] })
     })
 
     const notesMaster = box(0x03f0, [
       rec(0x03f1, cat(u32(0), u16(0), u16(0)), 0, 1),
-      drawing([shape({ spt: 1, at: [700, 500, 2900, 2200], ph: [5, 0] }), shape({ spt: 1, at: [580, 2900, 3160, 2600], ph: [6, 1], text: { type: TX.notes, paras: ['Click to edit Master text styles'] } })]),
+      drawing(this.notesMaster ?? [shape({ spt: 1, at: [700, 500, 2900, 2200], ph: [5, 0] }), shape({ spt: 1, at: [580, 2900, 3160, 2600], ph: [6, 1], text: { type: TX.notes, paras: ['Click to edit Master text styles'] } })]),
       scheme(1, this.masters[0]?.scheme ?? SCHEME),
     ])
     const persistAtom = (sh: Sheet) => rec(0x03f3, cat(u32(sh.persist), u32(0), u32(sh.texts.length), u32(sh.slideId), u32(0)))

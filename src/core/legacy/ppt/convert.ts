@@ -16,7 +16,7 @@ import type { Props } from '../art/props'
 import { BlipStore } from './escher'
 import { emu, lvlXml, TextStyles, type TextEnv } from './paragraphs'
 import { Rec, RT } from './records'
-import { allShapes, drawingOf, DrawingWriter, shapeInfo, wordArtText, type ShapeInfo } from './shapes'
+import { allShapes, drawingOf, DrawingWriter, placed, shapeInfo, wordArtText, type Anchor, type ShapeInfo } from './shapes'
 import { progTag, TX, type TextBlock } from './text'
 
 /** PowerPoint's default scheme: background, text, shadow, title, fill, accent, hyperlink, followed hyperlink */
@@ -52,6 +52,9 @@ interface OutLayout {
   kind: LayoutKind
 }
 
+/** the place a placeholder type has on a master: a title, the slide's picture, a date, number, footer or header; all else is the body */
+const placeOf = (type: number) => ([3, 13, 15, 17].includes(type) ? 1 : type === 11 ? 5 : [1, 5, 7, 8, 9, 10].includes(type) ? type : 2)
+
 const solid = (c: string) => `<a:solidFill><a:srgbClr val="${c}"/></a:solidFill>`
 const bgXml = (fill: string) => `<p:bg><p:bgPr>${fill}<a:effectLst/></p:bgPr></p:bg>`
 
@@ -61,6 +64,7 @@ export class PptConverter {
   private pack = new OoxmlPack('ppt/presentation.xml', `${PML}.presentation`)
   private masterRecs = new Map<number, MasterRec>()
   private mainMasters: MasterRec[] = []
+  private notesMaster: Rec | undefined
   private masterShapes = new Map<number, Props>()
   private outMasters = new Map<string, OutMaster>()
   private outLayouts: OutLayout[] = []
@@ -150,6 +154,24 @@ export class PptConverter {
     return this.ownScheme(m.rec) ?? (m.main ? DEFAULT_SCHEME : this.schemeOf(this.masterRecs.get(m.mainId ?? -1), depth + 1))
   }
 
+  /** where the placeholder of a type stands on a master: the first of these that has one of its kind */
+  private placeOn(type: number, ...masters: (Rec | undefined)[]): Anchor | undefined {
+    for (const rec of masters) {
+      for (const sp of allShapes(drawingOf(rec))) {
+        const { ph, anchor } = shapeInfo(sp)
+        if (ph && anchor && placeOf(ph.type) === placeOf(type) && placed(anchor)) return anchor
+      }
+    }
+    return undefined
+  }
+
+  /** the same for a notes page: a notes master may have no placeholders, the one written has a picture and a body */
+  private placeOnNotes(type: number): Anchor | undefined {
+    const [w, h] = [this.doc.notesWidth, this.doc.notesHeight]
+    const own = placeOf(type) === 5 ? [w * 0.15, h * 0.08, w * 0.85, h * 0.46] : placeOf(type) === 2 ? [w * 0.1, h * 0.48, w * 0.9, h * 0.9] : undefined
+    return this.placeOn(type, this.notesMaster) ?? (own as Anchor | undefined)
+  }
+
   private fieldCount = 0
   private nextField = () => ++this.fieldCount
 
@@ -172,8 +194,8 @@ export class PptConverter {
       if (main) this.mainMasters.push(m)
     }
     // master shapes, which placeholders and other shapes take their properties from (main masters first)
-    const notesMaster = doc.get(doc.doc.kid(RT.DocumentAtom)?.u32(24) ?? 0)
-    const sources = [...this.mainMasters.map((m) => m.rec), ...[...this.masterRecs.values()].filter((m) => !m.main).map((m) => m.rec), notesMaster]
+    this.notesMaster = doc.get(doc.doc.kid(RT.DocumentAtom)?.u32(24) ?? 0)
+    const sources = [...this.mainMasters.map((m) => m.rec), ...[...this.masterRecs.values()].filter((m) => !m.main).map((m) => m.rec), this.notesMaster]
     for (const rec of sources) {
       for (const sp of allShapes(drawingOf(rec))) {
         const s = shapeInfo(sp, this.masterShapes)
@@ -291,7 +313,7 @@ export class PptConverter {
     const values = hfValues(hf)
     const env = this.env(part, m, scheme, number, values)
     const ids = { n: 1 }
-    const w = this.writer(part, env, { slide: s, ids })
+    const w = this.writer(part, env, { slide: s, ids, place: (sh) => sh.ph && this.placeOn(sh.ph.type, title?.rec, m?.rec) })
     const dg = drawingOf(rec)
     let bg = ''
     if (!(flags & 4)) {
@@ -328,7 +350,7 @@ export class PptConverter {
       const np = new Part(`ppt/notesSlides/notesSlide${n}.xml`)
       np.rel('notesMaster', '../notesMasters/notesMaster1.xml')
       np.rel('slide', `../slides/slide${n}.xml`)
-      const nw = this.writer(np, this.env(np, m, this.ownScheme(notesRef.rec) ?? scheme, number, values))
+      const nw = this.writer(np, this.env(np, m, this.ownScheme(notesRef.rec) ?? scheme, number, values), { place: (sh) => sh.ph && this.placeOnNotes(sh.ph.type) })
       const ndg = drawingOf(notesRef.rec)
       const hasText = allShapes(ndg).some((sp) => {
         const sh = shapeInfo(sp)
@@ -424,16 +446,14 @@ export class PptConverter {
   }
 
   private notesMasterXml(): string {
-    const w = emu(this.doc.notesWidth)
-    const h = emu(this.doc.notesHeight)
-    const ph = (id: number, name: string, type: string, x: number, y: number, cx: number, cy: number) =>
+    const ph = (id: number, name: string, type: string, [l, t, r, b]: Anchor) =>
       `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="${name}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="${type}"${type === 'body' ? ' idx="1"' : ''}/></p:nvPr></p:nvSpPr>` +
-      `<p:spPr><a:xfrm><a:off x="${Math.round(x)}" y="${Math.round(y)}"/><a:ext cx="${Math.round(cx)}" cy="${Math.round(cy)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+      `<p:spPr><a:xfrm><a:off x="${emu(l)}" y="${emu(t)}"/><a:ext cx="${emu(r - l)}" cy="${emu(b - t)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
       `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="en-US"/></a:p></p:txBody></p:sp>`
     return (
       `${XML_HEAD}<p:notesMaster ${NS}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}` +
-      ph(2, 'Slide Image Placeholder 1', 'sldImg', w * 0.15, h * 0.08, w * 0.7, h * 0.38) +
-      ph(3, 'Notes Placeholder 2', 'body', w * 0.1, h * 0.48, w * 0.8, h * 0.42) +
+      ph(2, 'Slide Image Placeholder 1', 'sldImg', this.placeOnNotes(5)!) +
+      ph(3, 'Notes Placeholder 2', 'body', this.placeOnNotes(6)!) +
       `</p:spTree></p:cSld>${CLR_MAP}<p:notesStyle><a:lvl1pPr marL="0" algn="l"><a:defRPr sz="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/></a:defRPr></a:lvl1pPr></p:notesStyle></p:notesMaster>`
     )
   }

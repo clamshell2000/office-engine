@@ -18,7 +18,7 @@ import { ppt9, readStyle9, readText, type TextBlock } from './text'
 const MAX_DEPTH = 32
 
 /** left, top, right, bottom */
-type Anchor = [number, number, number, number]
+export type Anchor = [number, number, number, number]
 
 export interface ShapeInfo {
   sp: Rec
@@ -116,6 +116,8 @@ export interface DrawCtx {
   masters: Map<number, Props>
   /** cNvPr ids */
   ids: { n: number }
+  /** where a placeholder stands that has no position of its own: its anchor on the master (undefined: it has none there) */
+  place?: (s: ShapeInfo) => Anchor | undefined
   /** shapes left out (placeholders of a master shown elsewhere…) */
   skip?: (s: ShapeInfo) => boolean
   /** a replacement text for a shape (footer values) */
@@ -143,6 +145,11 @@ interface Box {
   flipV: boolean
   space: Space
 }
+
+/** the number PowerPoint writes for each side of the anchor of a shape that has no position */
+const NOWHERE = -2147483647
+/** the anchor holds a position */
+export const placed = (a: Anchor) => a.every((v) => v > NOWHERE)
 
 /** the shape's frame (rotated by 45-135 or 225-315 degrees the anchor holds the turned box: width and height swap) */
 function frameOf(s: ShapeInfo, space: Space, [l, t, r, b]: Anchor): Box {
@@ -205,7 +212,7 @@ function spaceOf(grp: Rec, at: Rect, f: Box): Space {
   let most = largest([at[0], at[1], at[0] + at[2], at[1] + at[3]])
   for (const k of grp.kids().slice(1)) {
     const a = anchorOf((k.type === RT.SpgrContainer && k.kids()[0]) || k, true)
-    if (a) most = Math.max(most, largest(a))
+    if (a && placed(a)) most = Math.max(most, largest(a))
   }
   const [w, h] = sizeOf(f)
   // (a group of one upright or level line has no width or height to tell the scale by: the other way's is taken)
@@ -302,12 +309,19 @@ export class DrawingWriter {
     return info ? this.c.env.link(info) : ''
   }
 
+  /** the frame of a shape: where it has no position, that of its placeholder on the master */
+  private frame(s: ShapeInfo, space: Space): Box | undefined {
+    const { anchor } = s
+    if (!anchor) return undefined
+    return frameOf(s, space, (space === SLIDE && !placed(anchor) && this.c.place?.(s)) || anchor)
+  }
+
   private async group(grp: Rec, space: Space, depth: number): Promise<string> {
     const first = grp.kids()[0]
     if (!first || first.type !== RT.SpContainer) return this.children(grp, space, depth)
     const s = shapeInfo(first, this.c.masters, space !== SLIDE)
     if (this.hidden(s) || (this.c.skip && this.c.skip(s))) return ''
-    const f = s.anchor && frameOf(s, space, s.anchor)
+    const f = this.frame(s, space)
     let child: { at: Rect; space: Space } | undefined
     if (f) {
       let at: Rect = [f.x, f.y, f.w, f.h]
@@ -348,7 +362,7 @@ export class DrawingWriter {
 
   private async shape(s: ShapeInfo, space: Space): Promise<string> {
     if (this.hidden(s) || (this.c.skip && this.c.skip(s))) return ''
-    const f = s.anchor && frameOf(s, space, s.anchor)
+    const f = this.frame(s, space)
     if (!f) return ''
     const p = s.props
     const ph = phXml(s.ph)
