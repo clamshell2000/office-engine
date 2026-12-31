@@ -369,7 +369,8 @@ describe('a shared table (#133)', () => {
     const old: Table = { ...t, tid: 9_000_001, cols: [468], rows: [{ ...one, cells: [one.cells[0]] }, { ...two, cells: [{ ...two.cells[0], rowSpan: 2, blocks: [...two.cells[0].blocks, ...three.cells[0].blocks] }] }] }
     r.b.ed.replaceBlocks(bi, 1, [old], null)
     await r.settle()
-    expect(tableOf(r.a.st).rows[1].cells[0].rowSpan).toBe(2)
+    // (it ends at the last row in both: see `dressTable`)
+    expect([r.a, r.b].map((x) => tableOf(x.st).rows[1].cells[0].rowSpan)).toEqual([1, 1])
     select(r.a, 'ce')
     r.a.ed.tableOp('delRow')
     await r.same(['a'])
