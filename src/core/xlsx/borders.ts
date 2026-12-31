@@ -78,26 +78,33 @@ export function sharedBorder(mine: BorderLine | undefined, other: BorderLine | u
 /** the one line of the edge between the place left of / above it (`a`) and the one right of / below it (`b`) */
 export const edgeBorder = (a: BorderLine | undefined, b: BorderLine | undefined): BorderLine | undefined => (a && b ? sharedBorder(a, b, true) ?? b : (a ?? b))
 
+/** the line the format of a place gives a side of it */
+type Own = (r: number, c: number, side: Side) => BorderLine | undefined
+/** whether the sheet has a cell there, if only one with a format */
+type Held = (r: number, c: number) => boolean
+
 /**
  * The border a place gives to one side: its own (`own`), and for the edge of a merged cell (`m`) the first cell's where
- * it has none. A side inside a merged cell gives nothing.
+ * it has none. The right and the bottom edge belong to the cells along them: where there is one (`held`), it alone says
+ * what the edge shows. A side inside a merged cell gives nothing.
  */
-export function givenBorder(r: number, c: number, side: Side, m: Merge | undefined, own: (r: number, c: number, side: Side) => BorderLine | undefined): BorderLine | undefined {
+export function givenBorder(r: number, c: number, side: Side, m: Merge | undefined, own: Own, held: Held): BorderLine | undefined {
   if (!m) return own(r, c, side)
   const outward = side === 'borderLeft' ? c === m.c0 : side === 'borderRight' ? c === m.c1 : side === 'borderTop' ? r === m.r0 : r === m.r1
-  return outward ? either(own(r, c, side), own(m.r0, m.c0, side)) : undefined
+  if (!outward) return undefined
+  return (side === 'borderRight' || side === 'borderBottom') && held(r, c) ? own(r, c, side) : either(own(r, c, side), own(m.r0, m.c0, side))
 }
 
 /**
  * What the place (r, c) turns to the row or column `next`, which may lie past hidden ones: a merged cell (`m`) gives
  * the border of its own edge there, also when the row or column of that edge is hidden.
  */
-export function facingBorder(r: number, c: number, side: Side, next: number, m: Merge | undefined, own: (r: number, c: number, side: Side) => BorderLine | undefined): BorderLine | undefined {
+export function facingBorder(r: number, c: number, side: Side, next: number, m: Merge | undefined, own: Own, held: Held): BorderLine | undefined {
   if (m && side === 'borderBottom' && next > m.r1) r = m.r1
   else if (m && side === 'borderTop' && next < m.r0) r = m.r0
   else if (m && side === 'borderRight' && next > m.c1) c = m.c1
   else if (m && side === 'borderLeft' && next < m.c0) c = m.c0
-  return givenBorder(r, c, side, m, own)
+  return givenBorder(r, c, side, m, own, held)
 }
 
 export type EdgeSide = 'top' | 'bottom' | 'left' | 'right'
