@@ -1391,20 +1391,39 @@ function holderFor(tree: RNode, shape: RNode): RNode | undefined {
 }
 
 /**
- * The empty placeholder that stays of `shape`: of a text with its place, look and settings; of a picture, table or chart
- * the layout's, which that was put into
+ * A copy of `part` to stand outside of `top`, which it is in: it says itself what its prefixes mean that `top`, or what
+ * is between the two, declares (a shape pasted from another deck does: `declareAs`)
+ */
+function apart(top: RNode, part: RNode): RNode {
+  const way = (n: RNode): RNode[] | undefined => {
+    if (n === part) return []
+    for (const c of n.c) {
+      const below = isNode(c) ? way(c) : undefined
+      if (below) return [n, ...below]
+    }
+    return undefined
+  }
+  const out = clone(part)
+  const ns: Record<string, string> = Object.assign({}, ...(way(top) ?? []).map((n) => declared([n])))
+  declareAs(out, serialize([out]), ns, {})
+  return out
+}
+
+/**
+ * The empty placeholder that stays of `shape`: of a text with its place, look and settings (of one written in two
+ * versions, as with an equation, its place); of a picture, table or chart the layout's, which that was put into
  */
 function emptied(top: RNode, ph: RNode, name: string | undefined, id: number, A: string, P: string, lang: string): RNode {
   const [shape] = branches(top)
   const own = kidOf(kidOf(shape, 'nvSpPr'), 'cNvPr')
   const out = parseRaw(emptyHolder({ name: (own && getAttr(own, 'name')) ?? name }, id, A, P, lang))[0] as RNode
   const nv = kidOf(kidOf(out, 'nvSpPr'), 'nvPr')!
-  nv.c = [clone(ph)]
+  nv.c = [apart(top, ph)]
   if (local(shape.q) !== 'sp') return out
-  // (written in two versions: what it has may be in prefixes that only those declare)
+  // (written in two versions: the look may be one that only readers of its version know)
   if (shape !== top) {
-    const box = emuBox(shape)
-    if (box) setXfrm(out, box, A, P)
+    const at = emuBox(shape)
+    if (at) setXfrm(out, { ...at, x: at.x / EMU_PER_PX, y: at.y / EMU_PER_PX, w: at.w / EMU_PER_PX, h: at.h / EMU_PER_PX }, A, P)
     return out
   }
   const put = (into: RNode, was: RNode | undefined) => {
@@ -1412,21 +1431,26 @@ function emptied(top: RNode, ph: RNode, name: string | undefined, id: number, A:
     if (at >= 0) into.c[at] = was!
   }
   const pr = kidOf(shape, 'spPr')
-  // (a picture that fills it is what it held)
-  if (pr && !pictureFill(shape)) put(out, clone(pr))
+  // (a picture that fills it is what it held; behind a text it is a part of the look, which goes too: with it the
+  // placeholder would not be an empty one)
+  if (pr && !(pictureFill(shape) && holdsOf(shape, holderOf(ph)) === 'picture')) {
+    const look = apart(top, pr)
+    removeKids(look, 'blipFill')
+    put(out, look)
+  }
   const style = kidOf(shape, 'style')
-  if (style) out.c.splice(2, 0, clone(style))
+  if (style) out.c.splice(2, 0, apart(top, style))
   const [body, was] = [kidOf(out, 'txBody')!, kidOf(shape, 'txBody')]
   const bodyPr = kidOf(was, 'bodyPr')
   if (bodyPr) {
-    const next = clone(bodyPr)
+    const next = apart(top, bodyPr)
     // (what the text was shrunk by to fit)
     const fit = kidOf(next, 'normAutofit')
     if (fit) for (const k of ['fontScale', 'lnSpcReduction']) setAttr(fit, k, undefined)
     put(body, next)
   }
   const styles = kidOf(was, 'lstStyle')
-  if (styles) put(body, clone(styles))
+  if (styles) put(body, apart(top, styles))
   return out
 }
 
