@@ -951,6 +951,8 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
   const labelTicks = onTicks(catGroups.find((g) => g.axIds[0] === catAxis?.id) ?? catGroups[0])
   // the band (and the part of one) at which such an x is drawn: a date at its unit's, as the points are
   const bandAt = (x: number) => before + (byDate ? unitsAt(x, known[0], unit, m.date1904) - u0 : x - 1)
+  // that of a point, or its error bar: all dates of a month or a year stand at one place, as the values of the lines do
+  const spotAt = (x: number) => (byDate && unit !== 'days' ? before + unitOf(x, unit, m.date1904) - u0 : bandAt(x))
   // scatter points among the categories: each has a place on their axis, the ones without X values those of the categories
   const among = new Set<ChartGroup>()
   groups = groups.map((g) => {
@@ -1469,7 +1471,7 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     else if (g.type === 'area') drawArea(svg, m, g, p, { valPos, catMid, base: crossOf(p), seq, plot: inner })
     else if (g.type === 'line' || g.type === 'stock') drawStock(svg, m, g, p, { valPos, catMid, band, size, seq, base: crossOf(p) })
     else if (among.has(g)) {
-      const xPos = (x: number) => unitMid(bandAt(x), ticks)
+      const xPos = (x: number) => unitMid(spotAt(x), ticks)
       drawScatter(svg, m, g, p, { valPos, xPos, xLog: false, size, shown: (x) => xPos(x) >= inner.x - 0.01 && xPos(x) <= inner.x + inner.w + 0.01 })
     }
     else if (xValued(g) && xPlans.has(g.axIds[0])) {
@@ -1487,8 +1489,9 @@ function drawCartesian(svg: Svg, m: ChartModel, area: Box, fixed: Box | null, si
     if (!p) continue
     const xp = onX(g) ? xPlans.get(g.axIds[0]) : undefined
     // where a value `v` at `x` (the X value, the date, or the category counted from 1) is drawn
-    const at = (x: number, v: number): Pt => {
-      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x), onTicks(g))
+    // (`of`: it belongs to the point at this x)
+    const at = (x: number, v: number, of?: number): Pt => {
+      const along = xp ? xPosOf(xp)(x) : unitMid(bandAt(x) + (of === undefined ? 0 : spotAt(of) - bandAt(of)), onTicks(g))
       return horizontal ? { x: valPos(p, v), y: along } : { x: along, y: valPos(p, v) }
     }
     drawDerived(svg, m, g, d, { at, p, xp, horizontal, marks, plot: inner, position, written })
@@ -1754,8 +1757,10 @@ function drawDropLines(svg: Svg, g: ChartGroup, p: AxisPlan, geo: Geo & { base: 
 function drawLines(svg: Svg, m: ChartModel, g: ChartGroup, p: AxisPlan, geo: Geo & { size: number }) {
   const { valPos, catMid } = geo
   for (const s of g.series) {
-    // an empty cell is a gap in the line, zero, or spanned, as the chart says; a value a log axis cannot place is a gap
-    const vals = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => (v === null ? (m.blanks === 'zero' && placeable(p.scale, 0) ? 0 : null) : placeable(p.scale, v) ? v : null))
+    // an empty cell is a gap in the line, zero, or spanned, as the chart says (never zero in stacked lines and stock
+    // charts: `extent` leaves it out too, and the axis may begin far from zero); a value a log axis cannot place is a gap
+    const zero = m.blanks === 'zero' && !isStacked(g) && g.type !== 'stock' && placeable(p.scale, 0)
+    const vals = (isStacked(g) ? cumulative(g, s) : s.values).map((v) => (v === null ? (zero ? 0 : null) : placeable(p.scale, v) ? v : null))
     const runs: Pt[][] = [[]]
     for (const [v, k] of joined(vals, geo.seq)) {
       if (v === null) {
@@ -1932,7 +1937,7 @@ function derive(g: ChartGroup, position: (k: number) => number | null, period: n
 }
 
 interface DerivedGeo {
-  at: (x: number, v: number) => Pt
+  at: (x: number, v: number, of?: number) => Pt
   p: AxisPlan
   xp?: AxisPlan
   horizontal: boolean
@@ -1965,7 +1970,7 @@ function drawDerived(svg: Svg, m: ChartModel, g: ChartGroup, d: Derived, geo: De
       const seen = mark ? within(p.scale, to[0], to[1]) : to
       if (!seen) return
       const ends = seen.map((end) => {
-        const pt = e.dir === 'x' ? at(end, v) : at(x, end)
+        const pt = e.dir === 'x' ? at(end, v, x) : at(x, end, x)
         // a bar's error bar stands on the bar, not on its category's middle
         if (mark) horizontal ? (pt.y = mark.mid) : (pt.x = mark.mid)
         return pt

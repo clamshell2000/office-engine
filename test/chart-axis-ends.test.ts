@@ -415,6 +415,20 @@ describe('chart axes: what is to be seen', () => {
     }
   })
 
+  test('nor is a line drawn to a zero that is not on its axis', async () => {
+    const own = '<c:spPr><a:ln><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:ln></c:spPr>'
+    const charts: Spec[] = [
+      { type: 'line', grouping: 'stacked', values: [[490, null, 500]], blanks: 'zero' },
+      { type: 'line', grouping: 'stacked', values: [[490, 495, 500], [10, null, 14]], blanks: 'zero' },
+      { type: 'stock', values: [[490, null, 500], [480, null, 485], [485, null, 492]], blanks: 'zero' },
+    ]
+    for (const s of charts) {
+      const model = await readChart(parseXml(xml(s).replaceAll('<c:cat>', own + '<c:cat>')), { theme: DEFAULT_THEME, date1904: false, read: async () => null })
+      const lines = [...renderChart(model!, 480, 288).matchAll(/<path [^>]*?\bd="([^"]+)"/g)].flatMap((m) => [...m[1].matchAll(/[-\d.]+ ([-\d.]+)/g)].map((p) => Number(p[1])))
+      for (const y of lines) expect(y).toBeLessThan(288)
+    }
+  })
+
   test('one is always on a log axis', async () => {
     const log = async (v: number[]) => (await ends(line(v, { scaling: '<c:logBase val="10"/>' }))).slice(0, 2)
     expect(await log([20, 50, 90])).toEqual([1, 100])

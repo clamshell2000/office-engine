@@ -505,6 +505,21 @@ describe('xlsx charts: scatter points on the category axis of lines or columns (
     }
   })
 
+  test('on an axis of months the ends of months stand over the values of the line, error bars too', async () => {
+    const bars = '<c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="fixedVal"/><c:noEndCap val="1"/><c:val val="1"/><c:spPr><a:ln><a:solidFill><a:srgbClr val="654321"/></a:solidFill></a:ln></c:spPr></c:errBars>'
+    // 31 January, 28 February and 30 April
+    const dates = [46053, 46081, 46142]
+    const { svg, dots } = await draw(LINES.replace('<c:cat>', `${bars}<c:cat>`) + scatter(lit(dates), [5, 6, 7], ['1', '2'], bars) + AXES, (m) => {
+      const [cat, value] = [m.axes.find((a) => a.kind !== 'val')!, m.axes.find((a) => a.kind === 'val')!]
+      ;(cat.kind = 'date'), (value.onTicks = true)
+      for (const s of m.groups[0].series) (s.catValues = dates), (s.marker = { ...m.groups[1].series[0].marker! })
+    })
+    expect(dots).toHaveLength(6)
+    expect(dots.slice(3)).toEqual(dots.slice(0, 3))
+    const at = [...svg.matchAll(/<line x1="([\d.]+)" y1="[\d.]+" x2="\1"[^>]*stroke="#654321"/g)].map((m) => Math.round(Number(m[1])))
+    expect(at).toEqual(dots.map(Math.round))
+  })
+
   test('with bubbles on the same axis it stays one of numbers', async () => {
     const both = LINES + scatter(lit([1, 3]), [5, 6]) + scatter(lit([2, 4]), [5, 6]).replaceAll('scatterChart', 'bubbleChart').replace('<c:scatterStyle val="lineMarker"/>', '').replaceAll('<c:idx val="5"/><c:order val="5"/>', '<c:idx val="6"/><c:order val="6"/>')
     const { names, dots, svg } = await draw(both + AXES)
