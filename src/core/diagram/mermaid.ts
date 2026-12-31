@@ -1314,17 +1314,15 @@ function inOrder(waits: Wait[][], known: (n: number) => void, cut: (n: number, w
   })
 }
 
+/** the first Monday a Date counts from */
+const MONDAY = Date.UTC(1970, 0, 5)
+
 function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   left.what = 'Mermaid Gantt chart'
   let fmt = 'YYYY-MM-DD'
   let t = title
   const sections: { name: string; tasks: GanttTask[] }[] = []
   const read: { task: GanttTask; data: string; line: number }[] = []
-  /** the day of a task that says none; with times of day, seconds or milliseconds there is one day only, the first */
-  const today = () => {
-    const d = new Date()
-    return /[YMD]/.test(fmt) ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : 0
-  }
   // `excludes` / `includes`: days of the week, `weekends`, dates
   const excluded = new Set<string>()
   const included = new Set<string>()
@@ -1397,8 +1395,18 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
     let [start, end]: (string | undefined)[] = parts.length >= 2 ? parts : [undefined, parts[0]]
     // "id, duration": an id is a word that is not a duration, a date or a dependency
     if (start && parts.length === 2 && !/^(?:after\s|\d)/.test(start) && parseDate(start, fmt) === undefined) [id, start] = [start, undefined]
-    return { task, line, vert, id, end, date: start === undefined ? undefined : parseDate(start, fmt), after: ids(start, 'after'), until: ids(end, 'until') }
+    const until = ids(end, 'until')
+    const dur = end === undefined ? null : /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(end)
+    return { task, line, vert, id, end, dur, day: end === undefined || dur || until.length ? undefined : parseDate(end, fmt), date: start === undefined ? undefined : parseDate(start, fmt), after: ids(start, 'after'), until }
   })
+  // The day of a task that says none and has none before it. In mermaid it is today; the picture is part of a document,
+  // which is to be the same tomorrow and in every copy, so it is the first day the chart names. One that names no date
+  // begins on a Monday (`excludes weekends`), and its axis counts from there. (With times of day, seconds or milliseconds
+  // there is one day only, the first.)
+  const dated = /[YMD]/.test(fmt)
+  const dates = plans.flatMap(({ date, day }) => [date, day]).filter((x) => x !== undefined)
+  const fromStart = dated && !dates.length
+  const first = fromStart ? MONDAY : dated ? Math.floor(dates.reduce((a, b) => Math.min(a, b), Infinity) / 864e5) * 864e5 : 0
   // (of two tasks with one id the later, as in mermaid)
   const byId = new Map(plans.flatMap((p, k) => (p.id === undefined ? [] : [[p.id, k] as const])))
   // the start of task k is 2k, its end 2k + 1
@@ -1420,14 +1428,12 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   })
   const time = ({ on }: Wait) => (on % 2 ? plans[on >> 1].task.end : plans[on >> 1].task.start)
   const known = (n: number) => {
-    const { task, date, end, until, vert } = plans[n >> 1]
+    const { task, date, end, dur, day, until, vert } = plans[n >> 1]
     if (n % 2 === 0) {
       // (the latest end of those it comes after)
-      task.start = date ?? (waits[n].length ? waits[n].map(time).reduce((a, b) => Math.max(a, b)) : today())
+      task.start = date ?? (waits[n].length ? waits[n].map(time).reduce((a, b) => Math.max(a, b)) : first)
       return
     }
-    const dur = end && /^([\d.]+)\s*(ms|s|m|h|d|w|M|y)$/.exec(end)
-    const day = end && !until.length ? parseDate(end, fmt) : undefined
     // (the earliest start of those it goes on until)
     if (until.length) task.end = waits[n].length > 1 ? waits[n].slice(1).map(time).reduce((a, b) => Math.min(a, b)) : task.start
     else if (dur) task.end = later(task.start, Number(dur[1]), dur[2])
@@ -1446,7 +1452,7 @@ function gantt(body: string[], nums: number[], left: Undrawn, title?: string) {
   // axis names no date
   const counted = /^x$/i.test(fmt)
   const timesOnly = counted ? sections.every((s) => s.tasks.every((x) => x.start >= 0 && x.start < 864e5)) : !/[YMD]/.test(fmt)
-  return { title: t ? mText(t) : undefined, sections, timesOnly }
+  return { title: t ? mText(t) : undefined, sections, timesOnly, fromStart }
 }
 
 // ---------------------------------------------------------------- mindmap

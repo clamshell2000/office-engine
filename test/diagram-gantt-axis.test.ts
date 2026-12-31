@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 import { renderDiagrams } from '../src/core/diagram'
 import { parseDate, parseMermaid } from '../src/core/diagram/mermaid'
 import { textWidth } from '../src/core/diagram/svg'
@@ -133,8 +133,38 @@ describe('Mermaid Gantt: the axis and the bars of a chart of any length', () => 
 
   test('with times of day alone, a task without a start is on the day of the others', () => {
     expect(gantt('HH:mm', 'a : 30m\nb : 09:00, 10m').map((t) => t.start / MIN)).toEqual([0, 540])
-    // with days it is today
-    expect(Math.abs(gantt('YYYY-MM-DD', 'a : 3d')[0].start - Date.now())).toBeLessThan(2 * DAY)
+  })
+
+  test('a chart that names no date is the same on every day, and its axis counts from the beginning (#1866)', () => {
+    const now = Date.now
+    const drawn = (body: string) =>
+      [0, 5, 400].map((days) => {
+        setSystemTime(new Date(now() + days * DAY))
+        try {
+          return picture('YYYY-MM-DD', body).svg
+        } finally {
+          setSystemTime()
+        }
+      })
+    for (const body of ['Design : 3d\nBuild : 5d', 'excludes weekends\na : 9d', 'a : milestone, 0d\nb : 2024-01-05, 2d', 'M : 1M']) {
+      const all = drawn(body)
+      expect([body, all[1] === all[0], all[2] === all[0]]).toEqual([body, true, true])
+    }
+    expect(axis('YYYY-MM-DD', 'Design : 3d\nBuild : 5d')).toEqual(['0', '1 d', '2 d', '3 d', '4 d', '5 d', '6 d', '7 d', '8 d'])
+    expect(axis('YYYY-MM-DD', 'a : 6h\nb : 90m')).toEqual(['0', '1 h', '2 h', '3 h', '4 h', '5 h', '6 h', '7 h'])
+    expect(axis('YYYY-MM-DD', 'a : 2h\nb : 30m')).toEqual(['0', '15 min', '30 min', '45 min', '60 min', '75 min', '90 min', '105 min', '120 min', '135 min', '150 min'])
+    expect(axis('YYYY-MM-DD', 'a : 3w')).toEqual(['0', '2 d', '4 d', '6 d', '8 d', '10 d', '12 d', '14 d', '16 d', '18 d', '20 d'])
+    expect(axis('YYYY-MM-DD', 'a : 10w')).toEqual(['0', '7 d', '14 d', '21 d', '28 d', '35 d', '42 d', '49 d', '56 d', '63 d', '70 d'])
+    expect(axis('YYYY-MM-DD', 'a : 1y')).toEqual(['0', '60 d', '120 d', '180 d', '240 d', '300 d', '360 d'])
+    expect(axis('YYYY-MM-DD', 'a : 9y').at(-1)).toBe('3240 d')
+    expect(axis('YYYY-MM-DD', 'a : milestone, 0d')).toEqual(['0'])
+    // it begins on a Monday: the first weekend is five days later
+    expect(gantt('YYYY-MM-DD', 'excludes weekends\na : 5d\nb : 1d').map((t) => (t.end - t.start) / DAY)).toEqual([7, 1])
+  })
+
+  test('a task without a date before one that has a date begins on the first day the chart names', () => {
+    expect(gantt('YYYY-MM-DD', 'a : 3d\nb : 2024-01-08, 2d\nc : 2024-01-05 10:00, 2024-01-09').map((t) => t.start)).toEqual([Date.UTC(2024, 0, 5), Date.UTC(2024, 0, 8), Date.UTC(2024, 0, 5, 10)])
+    expect(axis('YYYY-MM-DD', 'a : 3d\nb : 2024-01-05, 2d')).toEqual(['2024-01-05', '2024-01-06', '2024-01-07', '2024-01-08'])
   })
 
   test('a milestone with a length stands in the middle of it, and what follows starts at its end', () => {

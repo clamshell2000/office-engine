@@ -81,6 +81,8 @@ export interface Gantt {
   sections: { name: string; tasks: GanttTask[] }[]
   /** the dates of the tasks are times of a day: the axis shows no date */
   timesOnly?: boolean
+  /** no task has a date: the axis says how long after the first one begins */
+  fromStart?: boolean
 }
 
 const SECOND = 1e3
@@ -101,6 +103,15 @@ const STEPS: Step[] = [
   ...[1, 2, 7, 14].map((n) => ({ ms: n * DAY })),
   ...[1, 3, 6, 12].map(months),
 ]
+
+/** those of an axis that names no dates: it has no months, and days go on to 30, 60, 90 and 180 of them */
+const LENGTHS: Step[] = [...STEPS.filter((s) => !s.months), ...[30, 60, 90, 180].map((n) => ({ ms: n * DAY }))]
+const UNITS: [string, number][] = [['d', DAY], ['h', HOUR], ['min', MINUTE], ['s', SECOND], ['ms', 1]]
+/** a time after the beginning, in the unit the ticks of `step` are apart: `0`, `3 d`, `90 min` */
+const lengthText = (t: number, step: number) => {
+  const [name, unit] = UNITS.find(([, u]) => step >= u && t % u === 0) ?? UNITS[UNITS.length - 1]
+  return t ? `${Math.round(t / unit)} ${name}` : '0'
+}
 
 /** the first day of a month, counted from January of the year 0 */
 const monthAt = (n: number) => new Date(0).setUTCFullYear(0, n, 1)
@@ -163,6 +174,7 @@ export function renderGantt(g: Gantt): Rendered {
   const AXIS = 11
   const date = (d: Date) => `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`
   const label = (t: number, first: boolean, step: Step) => {
+    if (g.fromStart) return lengthText(t - t0, step.ms)
     const d = new Date(t)
     if (step.months) return step.months < 12 ? `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}` : String(d.getUTCFullYear())
     if (g.timesOnly && (step.ms < DAY || !span)) return clock(t, step.ms)
@@ -173,15 +185,16 @@ export function renderGantt(g: Gantt): Rendered {
   const along = (t: number) => (span ? (t - t0) / span : 0.5) * chartW
   const axis = (step: Step) => {
     if (span / step.ms > 12) return undefined
-    const ticks = ticksOf(step, t0, t1).map((t, k) => tick(t, label(t, k === 0, step)))
+    const from = g.fromStart ? t0 : 0
+    const ticks = ticksOf(step, t0 - from, t1 - from).map((t, k) => tick(t + from, label(t + from, k === 0, step)))
     return ticks.every((b, k) => !k || along(b.t) - along(ticks[k - 1].t) >= (b.w + ticks[k - 1].w) / 2 + 4) ? ticks : undefined
   }
   let ticks: ReturnType<typeof axis>
   // all at one moment: that moment, in the middle
   if (!span) ticks = [tick(t0, label(t0, true, { ms: t0 % DAY ? MINUTE : DAY }))]
-  else for (const step of STEPS) if ((step.ms >= DAY || g.timesOnly || span < 2 * DAY) && (ticks = axis(step))) break
+  else for (const step of g.fromStart ? LENGTHS : STEPS) if ((step.ms >= DAY || g.timesOnly || span < 2 * DAY) && (ticks = axis(step))) break
   // past a dozen years: every 2, 5, 10, 20, 50… of them (a tick a year of a span of 100 000 years is 100 000 lines)
-  for (let k = 0, years = 2; !ticks; years *= k++ % 3 === 0 ? 2.5 : 2) ticks = axis(months(12 * years))
+  for (let k = 0, years = 2; !ticks; years *= k++ % 3 === 0 ? 2.5 : 2) ticks = axis(g.fromStart ? { ms: 180 * years * DAY } : months(12 * years))
   // (the text of a tick at the very beginning stays in the picture)
   const sectW = Math.max(names, ...ticks.map((t) => t.w / 2 - along(t.t)))
   const x0 = MARGIN + sectW
