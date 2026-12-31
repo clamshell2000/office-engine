@@ -34,9 +34,11 @@ export function partStrips(s: string | undefined, from: number, end: number): st
 
 /**
  * The floats that keep the strips of a paragraph free, to be the first it holds, and the indent its first line has
- * beside them. `top`: how far below the paragraph's own top its lines begin (px); `first`: the part with its first line.
+ * beside them. `top`: how far below the paragraph's own top its lines begin (px); `first`: the part with its first line;
+ * `clears`: the browser takes a line of it below the floats of one side (a text wrapping break): there is none after the
+ * last strip of a side.
  */
-export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean): { floats: ReactNode[]; textIndent?: string } {
+export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean, clears = false): { floats: ReactNode[]; textIndent?: string } {
   const { w, bands } = decodeStrips(sig)
   // (of a right-to-left paragraph the start is its right)
   const [start, end] = [(ps.indL ?? 0) * PX, (ps.indR ?? 0) * PX]
@@ -45,9 +47,8 @@ export function stripsOf(sig: string, ps: ParaStyle, top: number, first: boolean
   let at = 0
   let textIndent: string | undefined
   let indent: ReactNode
-  // (no float at a side after its last strip, for a text wrapping break that goes below those of that side)
   const lastOf = (is: (b: Band) => boolean) => bands.reduce((last, b, i) => (is(b) ? i : last), -1)
-  const [lastL, lastR] = [lastOf((b) => b.left > 0), lastOf((b) => b.right > 0 && b.left < w - 0.01)]
+  const [lastL, lastR] = !clears ? [bands.length, bands.length] : [lastOf((b) => b.left > 0), lastOf((b) => b.right > 0 && b.left < w - 0.01)]
   bands.forEach((b, i) => {
     let y = Math.max(0, b.y - top)
     let h = b.y + b.h - top - y

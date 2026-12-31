@@ -32,7 +32,7 @@ import { aroundText, fitToText, framesOf, groupElement, pictureElement, turnedSi
 import { FloatOnPage } from './float'
 import { Fit, FlowFloat, indentCss, outdentCss, pictureCss, type Flow } from './flow'
 import { byCell, cutByCell, floatSize, placeInCell, takesNoRoom, wrapsText } from '../../core/docx/layout/place'
-import { bandsOf, capOf } from '../../core/docx/wrap'
+import { bandsOf, capOf, clearsIn } from '../../core/docx/wrap'
 import { encodeStrips, stripsOf } from './beside'
 import { boxHeight, onHeight, sayHeight } from './box-height'
 import { WordArtView } from './wordart'
@@ -1266,7 +1266,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   // (a tab that hangs past the end of a line, see `.de-flow-tabbed`: not where the paragraph draws out of its box itself,
   // as with borders or a first line further out than the others)
   const tabbed = !!ctx.flow && boxed === undefined && -(p.ps.indFirst ?? 0) <= ((p.ps.bidi ? p.ps.indR : p.ps.indL) ?? 0) && p.runs.some((x) => x.t === 'text' && x.text.includes('\t'))
-  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first) : undefined
+  const round = beside ? stripsOf(beside, p.ps, first ? ((space.above ?? 0) + (boxed !== undefined ? borderRoom(p.ps, readFrame(frame).joinTop, readFrame(frame).joinBottom).top : 0)) * PX : 0, first, !!(ctx.flow || ctx.cell) && clearsIn(p).length > 0) : undefined
   if (round?.textIndent) style.textIndent = round.textIndent
   // (its lines are broken beside its own strips alone, as where they are measured: Chrome breaks one too early where the
   // strips of the paragraph before it are in the same block. There it is not as high as its strips, which are cut to it)

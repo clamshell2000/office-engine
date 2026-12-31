@@ -203,6 +203,26 @@ test('while it is typed in, and after Undo; the break is saved as it was', async
   await v.page.close()
 }, 60_000)
 
+test('the caret goes down from the start of a paragraph that begins with a picture', async () => {
+  for (const float of [pic(), pic({ y: 1 })]) {
+    const v = await open(await file({ body: p(t('First.')) + p(float + t(words(60))) }))
+    await v.selectText('First.', 'end')
+    const caret = () => v.page.evaluate(() => {
+      const { focusNode, focusOffset } = getSelection()!
+      const range = document.createRange()
+      range.setStart(document.querySelector('.de-page-body [data-pa="1"]')!, 0)
+      range.setEnd(focusNode!, focusOffset)
+      return range.toString().length
+    })
+    await v.page.keyboard.press('ArrowRight')
+    expect(await caret()).toBe(0)
+    // (once: to the second line)
+    await v.page.keyboard.press('ArrowDown')
+    expect(await caret()).toBeGreaterThan(20)
+    await v.page.close()
+  }
+}, 90_000)
+
 test('on the web page', async () => {
   for (const [name, first, below] of [['all', 'Below', true], ['left', 'Below', true], ['right, picture at the right', 'Below', true], ['right, picture at the left', 'Still', false], ['none', 'Beside the', false]] as const) {
     const v = await open(await file(CASES[name]))
