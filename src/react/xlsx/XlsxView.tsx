@@ -59,6 +59,7 @@ import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { ownColor } from '../../core/xlsx/styles'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
 import { addArea, addressed, addsRange, areasOf, filledNow, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, runAfter, takeOut, withoutDeleted, type Area, type CellsHeld, type Filled, type Selection } from './selection'
+import { PlaceBlocks } from './blocks'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
@@ -3184,19 +3185,33 @@ function SheetGrid({ store, sheet, meta, client, edit, setEdit, hold, flush, onS
       const cell = row?.find((x) => x[0] === m.c0) ?? ([m.c0, '', 0, 0] as CellOut)
       out.push(cellEl(m.r0, cell, colAxis.pos(m.c1 + 1) - colAxis.pos(m.c0), rowAxis.pos(m.r1 + 1) - rowAxis.pos(m.r0), undefined, m))
     }
-    // the places without a cell in rows / columns that have a format of their own show it (a fill, borders)
+    // the places without a cell in rows / columns that have a format of their own show it (a fill, borders), and all
+    // others that of the Normal style, the workbook's first
+    const normal = shows(styles[0])
+    const color = cssColor((styles[0] as Record<string, string | undefined> | undefined)?.background)
+    // that is one color all over the sheet: painted a block at a time, as an element for every empty place in view would
+    // make the scrolling slow (a gradient is that of each place)
+    const flat = new PlaceBlocks()
     const block = (r: number) => s.blocks.get(Math.floor(r / BLOCK))
-    if (s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
+    if (normal || s.colStyles.length || s.cond || [...new Set([block(rr0), block(rr1)])].some((b) => b?.own.size)) {
       for (const r of rowAxis.shown(rr0, rr1)) {
         const own = block(r)?.own.get(r)
-        if (!own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
+        if (!normal && !own && !s.colStyles.length && !block(r)?.cf?.has(r)) continue
         const row = store.drawnRow(sheet, r)
         const has = row?.length ? new Set(row.map((x) => x[0])) : undefined
         for (const c of colAxis.shown(cc0, cc1)) {
-          if (has?.has(c) || covered.has(r * 16384 + c)) continue
+          const empty = !has?.has(c) && !covered.has(r * 16384 + c)
           const st = own || store.placeStyle(sheet, r, c)
-          if ((st && shows(styles[st])) || store.look(sheet, r, c)) out.push(cellEl(r, [c, '', st, 0]))
+          const look = empty && store.look(sheet, r, c)
+          const plain = empty && !st && !look && !!color
+          flat.place(r, c, plain)
+          if (empty && !plain && (shows(styles[st]) || look)) out.push(cellEl(r, [c, '', st, 0]))
         }
+        flat.endRow()
+      }
+      for (const { r0, r1, c0, c1 } of flat.all) {
+        const [x, y] = [colAxis.pos(c0), rowAxis.pos(r0)]
+        out.push(<div key={`f${r0}:${c0}`} className="de-cell-fill" style={{ [start]: x - ox, top: y - oy, width: colAxis.pos(c1 + 1) - x, height: rowAxis.pos(r1 + 1) - y, background: color }} aria-hidden />)
       }
     }
     const near = s.merges.filter((m) => m.r1 >= rr0 && m.r0 <= rr1)

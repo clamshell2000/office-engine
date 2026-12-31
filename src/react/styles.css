@@ -835,6 +835,7 @@ a > .de-away { text-decoration: none; cursor: pointer; }
 .de-gl-h { height: 1px; left: 0; right: 0; }
 .de-gl-v { width: 1px; top: 0; bottom: 0; }
 .de-bd { position: absolute; pointer-events: none; }
+.de-cell-fill { position: absolute; }
 .de-cell {
   position: absolute;
   display: flex;
