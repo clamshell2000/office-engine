@@ -8582,12 +8582,14 @@ function rewrittenSince(now: DataValidation[], left: DataValidation[], to: DataV
     const t = to.length === left.length && alike(to[i]) ? i : to.findIndex((v, k) => will[k] === v && alike(v))
     if (t < 0 || will[t] !== to[t]) return
     const [f, g] = [formulasFor(l, l), formulasFor(to[t], l)]
-    const back = (n: DataValidation) => formulasFor(n, l).map((x, k) => (x === undefined || f[k] === undefined || g[k] === undefined ? (x === f[k] ? g[k] : null) : (refsBack(x, f[k], g[k], true) ?? null)))
+    const back = (n: DataValidation) => formulasFor(n, l).map((x, k) => (x === undefined || f[k] === undefined || g[k] === undefined ? (x === f[k] ? g[k] : null) : (refsBack(x, f[k], g[k]) ?? null)))
     const same = here.get(says(l))
     // (as the change left it: nothing to look for)
     if (same && (same.length > 1 || (!minus(same[0].ranges, l.ranges).length && !minus(l.ranges, same[0].ranges).length))) return
     const touch = (n: DataValidation) => n.ranges.some((a) => l.ranges.some((b) => a.r0 <= b.r1 && a.r1 >= b.r0 && a.c0 <= b.c1 && a.c1 >= b.c0))
-    const n = same?.[0] ?? others.find((n) => !taken.has(n) && alike(n) && touch(n) && !back(n).includes(null))
+    const like = same ?? others.filter((n) => !taken.has(n) && alike(n))
+    // (on cells it was on, or moved off them as a whole: the only one like it)
+    const n = same?.[0] ?? like.find((n) => (like.length === 1 || touch(n)) && !back(n).includes(null))
     if (!n) return
     taken.add(n)
     const [f1, f2] = back(n)

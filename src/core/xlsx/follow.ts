@@ -21,7 +21,7 @@
  */
 import { fitDrawing, type Measure } from './anchors'
 import { byTop, originOf } from './cond-area'
-import { partsOf, refsBack } from './formula'
+import { refsBack, sharedEnds } from './formula'
 import { relsPathFor, type OpcPackage, type Rel } from '../opc'
 import { decodeEntities } from '../xml'
 import { escAttr, escText, getAttr, isNode, kidOf, kidsOf, local, parseRaw, prefixOf, rootEl, serialize, setAttr, textContent, el, type RChild, type RNode } from '../raw'
@@ -880,7 +880,7 @@ function entryBack(now: RNode, left: Slot[], to: { frame: string; slots: Slot[] 
     const from = (text: string, a: Range | undefined, b: Range | undefined) => (a && b ? writtenFor(text, a, b) : text)
     const [a, b] = [from(s.text, at[0], at[1]), from(t.text, at[2], at[1])]
     if (lost(s.text, a) || lost(t.text, b)) return undefined
-    const back = a === l.text ? b : l.text === b || !a || !b || !l.text ? a : refsBack(a, l.text, b, true)
+    const back = a === l.text ? b : l.text === b || !a || !b || !l.text ? a : refsBack(a, l.text, b)
     const next = back === undefined ? undefined : from(back, at[1], at[3])
     if (next === undefined || lost(back!, next)) return undefined
     if (next !== s.text) said.set(s, next)
@@ -2022,7 +2022,7 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
   })
   // A name of several areas, or a formula of several references, that somebody else's change has rewritten since: those
   // of its references that are as the change left them. Only where it is plain which one it is: the one that follows
-  // the same token (a name says which it is), of several the one that shares the most references.
+  // the same token (a name says which it is), of several the one that shares the most ends of references.
   let after: Map<string, number[]> | undefined
   for (const [at, next] of want) {
     if (met.has(at)) continue
@@ -2038,16 +2038,15 @@ export function patchPart(xml: string, patch: PartPatch, which: 'prev' | 'next')
     const [before, left] = at.split('\n')
     if (left.startsWith('<') || next.startsWith('<')) continue
     const [was, to] = [textContent(left), textContent(next)]
-    const refs = partsOf(was)?.refs
     const like = (after.get(before) ?? []).flatMap((i) => {
-      if (done.has(i)) return []
       const now = textContent(list[i])
-      const back = refsBack(now, was, to, true)
-      return back === undefined ? [] : [{ i, back, n: partsOf(now)!.refs.filter((r, k) => r.text === refs![k].text).length }]
+      const back = done.has(i) ? undefined : refsBack(now, was, to)
+      return back === undefined || back === now ? [] : [{ i, now, back, n: sharedEnds(now, was) }]
     })
     const top = like.reduce((n, x) => Math.max(n, x.n), 0)
-    const [most, equal] = like.filter((x) => x.n === top)
-    if (!most || equal || (like.length > 1 && !top)) continue
+    const [most, ...equal] = like.filter((x) => x.n === top)
+    // (the same twice, as the names of two series: one after the other)
+    if (!most || equal.some((x) => x.now !== most.now)) continue
     out[most.i] = escText(most.back)
     done.add(most.i)
   }

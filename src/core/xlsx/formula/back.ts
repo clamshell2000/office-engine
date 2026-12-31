@@ -35,8 +35,8 @@ type Ref = Parts['refs'][number]
 const ENDS = ['r0', 'c0', 'r1', 'c1'] as const
 
 /**
- * One reference both changes rewrote, `now`: an end the other change left alone goes back, and a range the change moved
- * as a whole goes back by as much. Undefined where both changed the same end: it stays.
+ * One reference both changes rewrote, `now`: an end that is where the change left it goes back, one somebody else moved
+ * stays theirs; a range the change moved as a whole goes back by as much.
  */
 function endsBack(now: Ref, left: Ref, to: Ref): string | undefined {
   const [n, l, t] = [now.ref, left.ref, to.ref]
@@ -47,22 +47,16 @@ function endsBack(now: Ref, left: Ref, to: Ref): string | undefined {
   const [dr, dc] = [t.r0 - l.r0, t.c0 - l.c0]
   const out: RefAddr = { ...n }
   if (t.r1 - l.r1 === dr && t.c1 - l.c1 === dc) for (const e of ENDS) out[e] = n[e] + (e[0] === 'r' ? dr : dc)
-  else {
-    for (const e of ENDS) {
-      if (l[e] === t[e]) continue
-      if (n[e] !== l[e]) return undefined
-      out[e] = t[e]
-    }
-  }
+  else for (const e of ENDS) if (n[e] === l[e]) out[e] = t[e]
   return out.r0 >= 0 && out.c0 >= 0 && out.r0 <= out.r1 && out.c0 <= out.c1 ? fmtRef(out, now.sheetText) : undefined
 }
 
 /**
  * The formula `now` with what a change did to it (from `left` to `to`) done, though it does not read as `left` any more:
- * each reference that still reads as in `left` becomes the one of `to`. One that does not is somebody else's and stays;
- * `ends`: but for its ends that are still those of `left`. Undefined: the three are not one formula with other references.
+ * each reference that still reads as in `left` becomes the one of `to`. One that does not is somebody else's and stays,
+ * but for its ends that are still those of `left`. Undefined: the three are not one formula with other references.
  */
-export function refsBack(now: string, left: string, to: string, ends = false): string | undefined {
+export function refsBack(now: string, left: string, to: string): string | undefined {
   if (now === left) return to
   if (left === to) return now
   const [n, l, t] = [partsOf(now), partsOf(left), partsOf(to)]
@@ -70,6 +64,12 @@ export function refsBack(now: string, left: string, to: string, ends = false): s
   if ([l, t].some((x) => x.between.length !== n.between.length || x.between.some((s, i) => s !== n.between[i]))) return undefined
   return n.between.reduce((out, between, i) => {
     const [a, b, c] = [n.refs[i - 1], l.refs[i - 1], t.refs[i - 1]]
-    return out + (b.text === c.text ? a.text : a.text === b.text ? c.text : ((ends && endsBack(a, b, c)) || a.text)) + between
+    return out + (b.text === c.text ? a.text : a.text === b.text ? c.text : (endsBack(a, b, c) ?? a.text)) + between
   })
+}
+
+/** how much of the references of `left` is as it was in `now`, a formula that differs from it in references only: their ends */
+export function sharedEnds(now: string, left: string): number {
+  const [n, l] = [partsOf(now), partsOf(left)]
+  return n && l ? n.refs.reduce((sum, { ref: a, text }, i) => sum + (text === l.refs[i].text ? 4 : ENDS.filter((e) => a?.[e] === l.refs[i].ref?.[e]).length), 0) : 0
 }

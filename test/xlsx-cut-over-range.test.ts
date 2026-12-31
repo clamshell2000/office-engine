@@ -166,6 +166,7 @@ describe('a formula taken back that was rewritten since', () => {
     ['#REF!+C1', '#REF!+B1', 'A1+B1', 'A1+C1'],
     ['A1+#REF!', '#REF!+#REF!', '#REF!+B1', 'A1+B1'],
     ['=S!$B$1:$B$4,S!$C$3:$C$6', '=S!$B$1:$B$4,S!$C$1:$C$6', '=S!$B$1:$B$6,S!$C$1:$C$6', '=S!$B$1:$B$6,S!$C$3:$C$6'],
+    ['SUM(B2:B4)', 'SUM(B1:B4)', 'SUM(B2:B6)', 'SUM(B2:B6)'],
     // (the two ends of one range, and one that went elsewhere as a whole)
     ['SUM(B3:B4)', 'SUM(B1:B4)', 'SUM(B1:B6)', 'SUM(B3:B6)'],
     ['SUM(D11:D13)', 'SUM(D1:D3)', 'SUM(B1:B3)', undefined],
@@ -175,12 +176,8 @@ describe('a formula taken back that was rewritten since', () => {
     ['SUM(B1:B4)*2', 'SUM(B1:B4)', 'SUM(B1:B6)', undefined],
     ['"B4"&B2', '"B4"&B4', '"B4"&B6', '"B4"&B2'],
   ] as const)('%s', (now, left, to, is) => {
-    if (is !== undefined) expect(refsBack(now, left, to, true)).toBe(is)
-    else expect(refsBack(now, left, to, true) ?? now).toBe(now)
-  })
-
-  test('without `ends` a range that is not as the change left it stays: it may have been typed', () => {
-    expect(refsBack('SUM(B3:B4)', 'SUM(B1:B4)', 'SUM(B1:B6)')).toBe('SUM(B3:B4)')
+    if (is !== undefined) expect(refsBack(now, left, to)).toBe(is)
+    else expect(refsBack(now, left, to) ?? now).toBe(now)
   })
 })
 
@@ -327,6 +324,20 @@ describe('in a room', () => {
     'a validation with two formulas': [three({}, '<dataValidations count="1"><dataValidation type="whole" sqref="F1:F6"><formula1>MIN($C$1:$C$6)</formula1><formula2>SUM($B$1:$B$6)</formula2></dataValidation></dataValidations>'), /(?:<formula\d>|<dataValidation [^>]*sqref=")([^<"]*)/g],
     'sparklines with dates': [three({}, `<extLst><ext xmlns:x14="${X14}" uri="{05C60535-1F16-4fd2-B633-F4F36F0B64E0}"><x14:sparklineGroups xmlns:xm="${XM}"><x14:sparklineGroup dateAxis="1"><xm:f>S!C1:C6</xm:f><x14:sparklines><x14:sparkline><xm:f>S!B1:B6</xm:f><xm:sqref>K1</xm:sqref></x14:sparkline></x14:sparklines></x14:sparklineGroup></x14:sparklineGroups></ext></extLst>`), /(dateAxis="1"|<xm:f>[^<]*|<xm:sqref>[^<]*)/g],
   }
+  const C = 'http://schemas.openxmlformats.org/drawingml/2006/chart'
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+  const rels = (type: string, to: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/${type}" Target="${to}"/></Relationships>`
+  const ser = (i: number, f: string) => `<c:ser><c:idx val="${i}"/><c:order val="${i}"/><c:cat><c:numRef><c:f>S!$B$1:$B$6</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>${f}</c:f></c:numRef></c:val></c:ser>`
+  // (two series with the same names, which are the values of the first one)
+  KINDS['a chart'] = [three({
+    types: '<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/><Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>',
+    parts: {
+      'xl/worksheets/_rels/sheet1.xml.rels': rels('drawing', '../drawings/drawing1.xml'),
+      'xl/drawings/_rels/drawing1.xml.rels': rels('chart', '../charts/chart1.xml'),
+      'xl/drawings/drawing1.xml': `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><xdr:twoCellAnchor><xdr:from><xdr:col>8</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>20</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>14</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>30</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="2" name="C"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm><a:graphic><a:graphicData uri="${C}"><c:chart xmlns:c="${C}" xmlns:r="${REL}" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`,
+      'xl/charts/chart1.xml': `<c:chartSpace xmlns:c="${C}"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/>${ser(0, 'S!$B$1:$B$6')}${ser(1, 'S!$C$1:$C$6')}<c:axId val="1"/><c:axId val="2"/></c:barChart><c:catAx><c:axId val="1"/><c:crossAx val="2"/></c:catAx><c:valAx><c:axId val="2"/><c:crossAx val="1"/></c:valAx></c:plotArea></c:chart></c:chartSpace>`,
+    },
+  }, '<drawing r:id="rId1"/>'), /<c:f>([^<]*)/g]
   for (const [kind, [spec, what]] of Object.entries(KINDS))
     test(`${kind}: Undo gives back what the cut changed, also when somebody else's cut has changed the rest of it since`, async () => {
       const file = await book(spec)
@@ -336,8 +347,9 @@ describe('in a room', () => {
         expect(digests[1]).toEqual(digests[0])
         const all = await Promise.all(r.copies.map(async ({ client }) => {
           const z = await unzip(await client.call('save'))
-          const text = (await Promise.all(['xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml'].map((p) => z.text(p)))).join('')
-          return [...text.matchAll(what)].map((m) => m[1])
+          const text = (await Promise.all(['xl/workbook.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml', ...(kind === 'a chart' ? ['xl/charts/chart1.xml'] : [])].map((p) => z.text(p)))).join('')
+          // (and what the formula on the other sheet gives)
+          return [...text.matchAll(what), ...(await z.text('xl/worksheets/sheet2.xml')).matchAll(/<v>([^<]*)/g)].map((m) => m[1])
         }))
         expect(all[1]).toEqual(all[0])
         return all[0]
@@ -356,18 +368,32 @@ describe('in a room', () => {
         await cutIn(b, ...theirs)
         const both = await said(r)
         await a.call('xlsx.undo')
-        // (one range of a cell's formula that both changed stays as the other left it: it may have been typed)
-        const typed = kind === 'a formula of a cell' && theirs[1] === 'B1'
-        expect(await said(r)).toEqual(typed ? ['SUM(S!B3:B4)-SUM(S!C1:C6)'] : want)
+        expect(await said(r)).toEqual(want)
         await a.call('xlsx.redo')
         expect(await said(r)).toEqual(both)
         // (sent at the same time: the same)
-        if (!typed) {
-          await Promise.all([a.call('xlsx.undo'), b.call('xlsx.undo')])
-          await said(r)
-        }
+        await Promise.all([a.call('xlsx.undo'), b.call('xlsx.undo')])
+        await said(r)
         r.close()
       }
+      // all of it taken back, in whatever order: it is as it was (two cuts at the two ends of one range, three on one, two
+      // ranges moved as a whole)
+      const orders: number[][] = [[0, 1], [1, 0], [0, 1, 2], [2, 1, 0], [1, 0, 2], [1, 2, 0], [2, 0, 1], [0, 2, 1]]
+      for (const cuts of [[['D1', 'B6'], ['D2', 'B1']], [['D1:D2', 'B5'], ['D3', 'B1']], [['D1', 'B1'], ['D2', 'B6'], ['D3', 'C1']], [['D1:D2', 'B5'], ['D3', 'C6'], ['D4', 'B1']], [['B1:B6', 'I10'], ['C1:C6', 'J10']]] as [string, string][][])
+        for (const order of orders.filter((o) => o.length === cuts.length)) {
+          const r = await room(file, cuts.length)
+          const first = await said(r)
+          for (const [i, c] of cuts.entries()) {
+            await cutIn(r.copies[i].client, ...c)
+            await r.settle()
+          }
+          for (const i of order) {
+            await r.copies[i].client.call('xlsx.undo')
+            await r.settle()
+          }
+          expect([cuts, order, await said(r)]).toEqual([cuts, order, first])
+          r.close()
+        }
     })
 
   test('a sparkline whose cell was pasted over comes back with Undo, also when somebody else has changed the others since', async () => {
