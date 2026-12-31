@@ -252,6 +252,16 @@ describe('pages', () => {
     expect(cellText(t, 1, 1)).toBe('2.25')
   })
 
+  test('a text box grows with its text and is never lower than the file says', async () => {
+    const bytes = await pagesWith((b) => {
+      const box = shape(b, { frame: [0, 0, 200, 150], style: shapeStyle(b, { fill: 'FFFFCC' }), text: storage(b, { kind: 3, text: 'one line' }) })
+      return { text: 'Before\n\ufffc\nAfter\n', extra: { attachments: [[7, b.add(T.DRAWABLE_ATTACHMENT, msg({ 1: ref(box) }))]] } }
+    })
+    const { paras } = await open(bytes)
+    const box = paras.flatMap((p) => p.runs).find((r) => r.t === 'box')
+    expect(box).toMatchObject({ w: 200, h: 150, frames: [{ grow: true, least: true }] })
+  })
+
   test('password-protected and iWork ’09 files say what is not supported', async () => {
     const zip = async (files: Record<string, string | Uint8Array>) => new Uint8Array(await (await writeZip(new Map(Object.entries(files)))).arrayBuffer())
     const doc = iwa([{ id: 1, type: 1, body: encode(msg({})) }])

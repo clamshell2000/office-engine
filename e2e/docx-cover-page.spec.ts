@@ -613,3 +613,14 @@ test('a paragraph kept with one that has a float above its text goes to the next
     }
   }
 })
+
+test('a paragraph with lines around it beside a floating table that holds a float does not cover the table', async () => {
+  const CELL = '255,229,153'
+  const GREEN = '204,255,204'
+  const pBdr = `<w:pBdr>${['top', 'left', 'bottom', 'right'].map((s) => `<w:${s} w:val="single" w:sz="8" w:space="1" w:color="FF0000"/>`).join('')}</w:pBdr>`
+  const table = `<w:tbl><w:tblPr><w:tblpPr w:leftFromText="0" w:rightFromText="0" w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1701" w:tblpY="2268"/><w:tblW w:w="2268" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2268"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="1701" w:hRule="exact"/></w:trPr>${cellOf(p(floatShape({ w: 1, h: 1, x: 2.5, y: 1.5, z: 5 }, 'rect', hex(BLUE)) + run('c')), 2268, shd(CELL))}</w:tr></w:tbl>`
+  const { v } = await open(table + Array.from({ length: 12 }, () => shadedPara(run('beside the table'), GREEN, pBdr)).join(''))
+  const points = [[3.6, 4.6], [3.6, 5.6], [3.6, 6.6], [6.1, 6.1]].map(([x, y]): [number, number] => [x * PX, y * PX])
+  expect(await colors(v, points)).toEqual([CELL, CELL, CELL, BLUE])
+  expect(v.errors).toEqual([])
+})

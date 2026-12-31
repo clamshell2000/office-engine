@@ -588,6 +588,15 @@ describe('radial and rectangular gradients (#826)', () => {
       `linear-gradient(90deg, ${blue})`])
   })
 
+  test('the colors it takes from its style are of the color the style names', async () => {
+    const tone = (inner: string) => `<a:schemeClr val="phClr">${inner}</a:schemeClr>`
+    const theme = (x: string) => x.replace(/<a:fillStyleLst>.*?<\/a:fillStyleLst>/s, `<a:fillStyleLst><a:gradFill><a:gsLst><a:gs pos="0">${tone('<a:shade val="0"/>')}</a:gs><a:gs pos="100000">${tone('')}</a:gs></a:gsLst><a:lin ang="5400000"/></a:gradFill></a:fillStyleLst>`)
+    const styled = (id: number, fill: string, c: string) => sp(id, fill).replace('</p:sp>', `<p:style><a:lnRef idx="0"/><a:fillRef idx="1">${rgb(c)}</a:fillRef><a:effectRef idx="0"/><a:fontRef idx="minor"/></p:style></p:sp>`)
+    const m = await (await open(deck(styled(10, '<a:gradFill/>', '1F4E79') + styled(11, '<a:gradFill><a:lin ang="0"/></a:gradFill>', 'C00000') + styled(12, '', '1F4E79'), { 'ppt/theme/theme1.xml': theme }))).slide()
+    const css = m.els.flatMap((e) => (e.t === 'shape' && e.fill?.t === 'grad' ? [e.fill.css] : []))
+    expect(css).toEqual(['linear-gradient(180deg, #000000 0%, #1f4e79 100%)', 'linear-gradient(90deg, #000000 0%, #c00000 100%)', 'linear-gradient(180deg, #000000 0%, #1f4e79 100%)'])
+  })
+
   test('the PDF draws the same: a circle from the corner, four sides for a rectangle', async () => {
     const d = await open(deck(sp(10, grad('circle', corner)) + sp(11, grad('rect', corner))))
     const paints: Extract<DrawItem, { t: 'path' }>[] = []

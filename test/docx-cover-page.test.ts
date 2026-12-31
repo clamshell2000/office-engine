@@ -172,6 +172,9 @@ describe('a box that fits its text', () => {
   test('takes no share of the page for its height', async () => {
     expect((await drawn(p(floatBox({ w: 4, h: 5, share: 0.36 }, lines(1), true)))).height).toBeCloseTo(LINE + INS, 1)
     expect((await drawn(p(floatBox({ w: 4, h: 5, share: 0.36 }, lines(1))))).height).toBeCloseTo(0.36 * 1056, 0)
+    // nor for what its shape leaves above and below the text, which is of the height the file says
+    const oval = async (a: Partial<Anchor>) => (await drawn(p(floatBox({ w: 4, h: 3, ...a }, lines(1), true, 'ellipse')))).height
+    expect(await oval({ share: 0.36 })).toBeCloseTo(await oval({}), 1)
   })
 
   test('is placed by that height, and the text goes round that', async () => {
@@ -219,6 +222,13 @@ describe('a box that fits its text', () => {
     expect((await drawn(p(floatBox({ w: 4, h: 5 }, lines(1), FIT_LEAST)))).height).toBeCloseTo(5 * PX, 1)
     expect((await drawn(p(floatBox({ w: 4, h: 0.3 }, lines(3), FIT_LEAST)))).height).toBeCloseTo(3 * LINE + INS, 1)
     expect((await drawn(p(floatBox({ w: 4, h: 0.3 }, lines(3), FIT_LEAST, 'ellipse')))).height).toBeCloseTo((3 * LINE + INS) / Math.SQRT1_2, 0)
+  })
+
+  test('of another program in a header too, whose part is read without the extensions of others', async () => {
+    const least = p(floatBox({ w: 4, h: 5 }, lines(1), FIT_LEAST, 'rect', 'FF0000'))
+    const [page] = await layout(para('body'), edges(least, p('')))
+    const ys = flat(page.items).flatMap((i) => (i.t === 'path' && i.fill?.t === 'color' && i.fill.color.r === 255 && !i.fill.color.g ? i.d.flatMap((s) => ('y' in s ? [s.y] : [])) : []))
+    expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(5 * PX, 1)
   })
 
   test('an old-style one too', async () => {
