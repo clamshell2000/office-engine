@@ -2,7 +2,7 @@
 import { knownCp } from './codepage'
 import { langTag } from './lang'
 import type { NoteProps, TablePos } from '../word'
-import type { Shape } from './model'
+import { directed, type Shape } from './model'
 import { pageColor } from '../art/word'
 import { artShape } from './shapes'
 import { annotation, bookmark, commentMark, dateTime, emitHeld, infoDate, fieldBegin, fieldResult, footnote, headerFooter, noteMark, pictBegin, shapeBegin, shapeResult, shapeText, textDest, drawingObject } from './dests'
@@ -221,10 +221,11 @@ dest('listlevel', (r) => {
   st.chOwn = true
   st.pp = lv.pp
   st.ppOwn = true
+  st.rtl = st.cs1 = false
   st.dest = D_NONE
   r.level = lv
   st.onEnd = (s) => {
-    lv.ch = s.ch
+    lv.ch = directed(s)
     lv.pp = s.pp
     if (r.ovr && r.lfo >= 0) r.ovr.levels.set(r.lfo, lv)
     else if (r.list && r.list.levels.length < 9) r.list.levels.push(lv)
@@ -346,6 +347,7 @@ def('plain', (r) => {
   if (r.brdr?.kind === 'ch') r.brdr = undefined
   r.st.ch = {}
   r.st.chOwn = true
+  r.st.rtl = r.st.cs1 = false
   r.dirty = true
   r.lastCh = undefined
 })
@@ -409,8 +411,19 @@ def('af', (r, p) => {
 def('dbch', (r) => {
   r.st.dbch = true
 })
-def(['loch', 'hich', 'rtlch', 'ltrch'], (r) => {
+def(['loch', 'hich'], (r) => {
   r.st.dbch = false
+})
+// Word names both directions before the text, each with its formatting: the text goes by the last
+for (const w of ['rtlch', 'ltrch']) def(w, (r) => {
+  const st = r.st
+  st.dbch = st.cs1 = false
+  st.rtl = w === 'rtlch'
+  r.dirty = true
+})
+def('fcs', (r, p) => {
+  r.st.cs1 = p === 1
+  r.dirty = true
 })
 def('fs', (r, p, has) => {
   r.chp().fs = has && p > 0 ? p : 24
@@ -797,6 +810,12 @@ def('lndscpsxn', sec((r) => {
 }))
 def('linebetcol', sec((r) => {
   r.sect.lineBetween = true
+}))
+def('rtlsect', sec((r) => {
+  r.sect.rtl = true
+}))
+def('ltrsect', sec((r) => {
+  r.sect.rtl = false
 }))
 def('titlepg', sec((r) => {
   r.sect.titlePg = true

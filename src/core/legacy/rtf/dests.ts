@@ -173,6 +173,7 @@ export function annotation(r: RtfReader) {
   st.link = undefined
   st.ch = {}
   st.chOwn = true
+  st.rtl = st.cs1 = false
   st.pp = {}
   st.ppOwn = true
   st.onEnd = (s) => {

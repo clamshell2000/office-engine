@@ -9,7 +9,7 @@ import { charsetCp, CP_SYMBOL, fontOfSet, isLeadByte, knownCp, namedAlphabet, tr
 import { symbolToUnicode } from '../../symbol'
 import { BIN, CLOSE, END, HEX, Lexer, OPEN, SYMBOL, TEXT, WORD } from './lexer'
 import { Numbering, type Level, type ListDef, type Override } from './lists'
-import { Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
+import { directed, Story, type DocSetup, type Field, type Item, type Sect, type Shape, type State } from './model'
 import { Media, type Image, type Pict } from './pictures'
 import { pPrDiff, rPrDiff, type Border, type Chp, type Font, type Pap, type Pn, type Side, type Tables } from './props'
 import { RtfStyles, type StyleDef } from './styles'
@@ -262,7 +262,7 @@ export class RtfReader {
       return
     }
     const s: State = {
-      dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, story: p.story,
+      dest: p.dest, ch: p.ch, chOwn: false, pp: p.pp, ppOwn: false, uc: p.uc, dbch: p.dbch, rtl: p.rtl, cs1: p.cs1, story: p.story,
       link: p.link, acc: p.acc, ret: p.ret, pictTo: p.pictTo, picProps: p.picProps, shppict: p.shppict, nest: p.nest,
     }
     this.stack.push(s)
@@ -586,6 +586,7 @@ export class RtfReader {
     s.dest = D_STYLE
     s.ch = {}
     s.chOwn = true
+    s.rtl = s.cs1 = false
     s.pp = {}
     s.ppOwn = true
     s.acc = new TextAcc()
@@ -594,7 +595,7 @@ export class RtfReader {
     s.onEnd = (x) => {
       if (this.style !== def) return
       this.style = undefined
-      def.ch = x.ch
+      def.ch = directed(x)
       def.pp = x.pp
       def.name = x.acc!.text().split(';')[0].trim()
       this.styles.add(def)
@@ -605,7 +606,7 @@ export class RtfReader {
 
   /** run properties of text in state `s` */
   rPrOf(s: State): string {
-    const ch = s.ch
+    const ch = directed(s)
     if (ch === this.lastCh && s.pp.s === this.lastS) return this.lastRPr
     const key = `${s.pp.s ?? ''}|${propKey(ch)}`
     let r = this.rPrCache.get(key)
@@ -936,6 +937,7 @@ export class RtfReader {
     if (s.titlePg) x += '<w:titlePg/>'
     const flow = SECTION_FLOW[s.textFlow ?? 0]
     if (flow) x += `<w:textDirection w:val="${flow}"/>`
+    if (s.rtl) x += '<w:bidi/>'
     return x + '</w:sectPr>'
   }
 
