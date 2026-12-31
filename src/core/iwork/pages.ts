@@ -546,10 +546,13 @@ export class PagesConverter {
       '<w:tblLayout w:type="fixed"/><w:tblCellMar><w:top w:w="60" w:type="dxa"/><w:left w:w="80" w:type="dxa"/><w:bottom w:w="60" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar>' +
       `</w:tblPr><w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>`
     const anchor = anchors(t)
+    // (a row's height has the margins of its cells, 6 pt, and its lines in it; in Word they come on top, see `leastHeight`)
+    const line = (r: number) => Math.max(0, ...look.h[r].map((s) => s?.width ?? 0))
+    const around = (r: number) => 6 + line(r) + (r === t.rows - 1 ? line(r + 1) : 0)
     for (let r = 0; r < t.rows; r++) {
       const header = r < t.headerRows
       const footer = !header && r >= t.rows - t.footerRows
-      x += `<w:tr><w:trPr><w:trHeight w:val="${tw(t.rowHeights[r])}" w:hRule="atLeast"/>${header ? '<w:tblHeader/>' : ''}</w:trPr>`
+      x += `<w:tr><w:trPr><w:trHeight w:val="${tw(Math.max(0, t.rowHeights[r] - around(r)))}" w:hRule="atLeast"/>${header ? '<w:tblHeader/>' : ''}</w:trPr>`
       for (let c = 0; c < t.cols; ) {
         const a = anchor[r][c]
         const src = a ? t.cells[a[0]][a[1]] : t.cells[r][c]

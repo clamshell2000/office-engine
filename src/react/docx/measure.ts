@@ -4,6 +4,7 @@
  */
 import type { Paragraph, Table, TableRow } from '../../core/docx/types'
 import { headerRows } from '../../core/docx/structure'
+import { rowHeight } from '../../core/docx/table-look'
 import type { Lines, NoteMark } from './paginate'
 import type { BlockUnits, CellUnits, RowUnits } from './rowcut'
 
@@ -44,7 +45,7 @@ export function tableLines(el: HTMLElement, t: Table, from = 0, to = t.rows.leng
   }
   const head = headerRows(t.rows)
   const keep = new Set<number>()
-  const rows = trs.map((tr, r) => rowUnits(tr, t.rows[from + r], ys[r + 1] - ys[r], !!cut?.has(from + r), k))
+  const rows = trs.map((tr, r) => rowUnits(tr, t, from + r, ys[r + 1] - ys[r], !!cut?.has(from + r), k))
   trs.forEach((tr, r) => {
     for (const td of Array.from(tr.cells)) {
       if (td.rowSpan <= 1) continue
@@ -84,7 +85,8 @@ const neverCut = (tr: HTMLTableRowElement, row: TableRow): boolean =>
     ))
 
 /** where a rendered row can be cut between lines of its cells; undefined for one that cannot */
-function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boolean, k: number): RowUnits | undefined {
+function rowUnits(tr: HTMLTableRowElement, t: Table, ri: number, h: number, starts: boolean, k: number): RowUnits | undefined {
+  const row = t.rows[ri]
   if (tr.hidden || tr.classList.contains('de-gone') || neverCut(tr, row)) return undefined
   const top = tr.getBoundingClientRect().top
   const cells: CellUnits[] = []
@@ -145,7 +147,7 @@ function rowUnits(tr: HTMLTableRowElement, row: TableRow, h: number, starts: boo
       merged: td.rowSpan > 1,
     })
   }
-  return { cells, h, want: (row.h ?? 0) * (4 / 3), cantSplit: !!row.cantSplit, exact: !!row.exact, min: 0 }
+  return { cells, h, want: rowHeight(t, ri), cantSplit: !!row.cantSplit, exact: !!row.exact, min: 0 }
 }
 
 /** what a top-level table's rows were last measured from, and in (`lines` carries over to the edited table) */

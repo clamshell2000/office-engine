@@ -360,3 +360,50 @@ export function tableLeft(t: Table, total: number, width: number, reach?: readon
   const indent = ((t.align ? 0 : (t.indL ?? 0)) - tableShift(t, reach)) * (4 / 3)
   return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
 }
+
+const lineRoom = (css: string | undefined) => (parseLine(css)?.w ?? 0) * (4 / 3)
+const between = new WeakMap<Table, { lines: number[]; unders: number[] }>()
+
+/**
+ * The room the lines between the rows of a table take (px), which the rows' heights have in them as in Word: `lines[r]`
+ * above row r (at the end, below the last), the widest border of the cells on both sides of it; `unders[r]`: of the cells
+ * that end in row r alone. None where cells stand apart: each has its own lines.
+ */
+export function rowLines(t: Table): { lines: number[]; unders: number[] } {
+  let have = between.get(t)
+  if (have) return have
+  const n = t.rows.length
+  const lines = Array<number>(n + 1).fill(0)
+  const unders = Array<number>(n).fill(0)
+  if (!t.look?.gap)
+    t.rows.forEach((row, ri) => {
+      for (const cell of row.cells) {
+        const last = Math.min(ri + Math.max(1, cell.rowSpan), n) - 1
+        lines[ri] = Math.max(lines[ri], lineRoom(cell.borders.t))
+        unders[last] = Math.max(unders[last], lineRoom(cell.borders.b))
+      }
+    })
+  unders.forEach((v, ri) => (lines[ri + 1] = Math.max(lines[ri + 1], v)))
+  between.set(t, (have = { lines, unders }))
+  return have
+}
+
+/**
+ * How high a row of no exact height is at least (px), 0 where the file does not say. Word gives the height a row says to
+ * its text alone: the margins of the cells, the most any of them has, and the lines come on top. `line`: the room the
+ * lines above and below the row take of it; the lines of cells that stand apart are added here, the room between them
+ * is not.
+ */
+export function leastHeight(t: Table, ri: number, line: number): number {
+  const row = t.rows[ri]
+  if (!row.h) return 0
+  const most = (of: (c: TableCell) => number) => row.cells.reduce((m, c) => Math.max(m, of(c)), 0)
+  const own = t.look?.gap ? most((c) => lineRoom(c.borders.t) + lineRoom(c.borders.b)) : line
+  return (row.h + most((c) => c.pad[0]) + most((c) => c.pad[2])) * (4 / 3) + own
+}
+
+/** the height (px) the file gives a row on the screen, 0 for none: CSS shares a line between two rows out among them */
+export function rowHeight(t: Table, ri: number): number {
+  const { lines } = rowLines(t)
+  return t.rows[ri].exact ? (t.rows[ri].h ?? 0) * (4 / 3) : leastHeight(t, ri, (lines[ri] + lines[ri + 1]) / 2)
+}

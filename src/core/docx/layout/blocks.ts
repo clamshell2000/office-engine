@@ -12,7 +12,7 @@ import { headerRows, headingLevel } from '../structure'
 import { bordered, borderRoom, hangOf, joined, type Hang } from '../borders'
 import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../spec'
 import { columnWidths } from '../table-fit'
-import { shownCell, tableFrame, tableLeft, tableReach, withoutHidden } from '../table-look'
+import { shownCell, leastHeight, rowLines, tableFrame, tableLeft, tableReach, withoutHidden } from '../table-look'
 import type { ParaTags, Tagger } from './tags'
 import { over, type Env, type FieldValues, inCell, unwrapped } from './env'
 import { byCell as placedByCell, placeInCell } from './place'
@@ -601,27 +601,6 @@ function exactly(t: Table, ri: number, rspan: number, said: number): number | un
   return Math.max(0, h)
 }
 
-/**
- * The room the lines between the rows of a table take (px), which the rows' heights have in them as in Word: `lines[r]`
- * above row r (at the end, below the last), the widest border of the cells on both sides of it; `unders[r]`: of the cells
- * that end in row r alone. None where cells stand apart: each has its own lines.
- */
-function rowLines(t: Table, share: boolean): { lines: number[]; unders: number[] } {
-  const n = t.rows.length
-  const lines = Array<number>(n + 1).fill(0)
-  const unders = Array<number>(n).fill(0)
-  if (share)
-    t.rows.forEach((row, ri) => {
-      for (const cell of row.cells) {
-        const last = Math.min(ri + Math.max(1, cell.rowSpan), n) - 1
-        lines[ri] = Math.max(lines[ri], bw(cssBorder(cell.borders.t)))
-        unders[last] = Math.max(unders[last], bw(cssBorder(cell.borders.b)))
-      }
-    })
-  unders.forEach((v, ri) => (lines[ri + 1] = Math.max(lines[ri + 1], v)))
-  return { lines, unders }
-}
-
 /** Lays a table out in a column `width` px wide. `prior`: the style of the paragraph before it (see `Edges`). */
 export async function tableBox(env: Env, t: Table, width: number, f: FieldValues, depth = 1, prior?: string): Promise<TBox> {
   const reach = env.oldTables && depth <= 1 ? tableReach(t) : undefined
@@ -648,7 +627,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
   // (per grid column, the row after the last that a merge from above covers: not a grid of rows × columns)
   const covered = new Int32Array(nCols)
   const rows: RowBox[] = []
-  const { lines, unders } = rowLines(t, !apart)
+  const { lines, unders } = rowLines(t)
   /** the room the last row has for the line that ends the table */
   const ending = lines[t.rows.length]
   for (let ri = 0; ri < t.rows.length; ri++) {
@@ -693,7 +672,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     for (const c of cells) if (c.cell.rowSpan <= 1) h = Math.max(h, c.content.h + c.pad[0] + c.pad[2])
     // an empty row is as high as its cells' padding and an empty line
     if (!cells.length) h = 0
-    const want = (row.h ?? 0) * PX + (apart && row.h ? (ri ? apart / 2 : apart) + (ri === t.rows.length - 1 ? apart : apart / 2) : 0)
+    const want = (row.exact ? (row.h ?? 0) * PX : leastHeight(t, ri, lines[ri] + (ri === t.rows.length - 1 ? ending : 0))) + (apart && row.h ? (ri ? apart / 2 : apart) + (ri === t.rows.length - 1 ? apart : apart / 2) : 0)
     h = row.exact && want > 0 ? want : Math.max(h, want)
     rows.push({ h, line: lines[ri], cells, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
   }

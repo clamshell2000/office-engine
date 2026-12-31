@@ -16,7 +16,7 @@ import { spacingTrim } from './paginate'
 import { beside, cellEdges, edgeStyle, spaceOf, type Edges } from '../../core/docx/spacing'
 import { columnWidths, fitIn } from '../../core/docx/table-fit'
 import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lines'
-import { isHidden, shownCell, shownRows, shareOf, tableFrame, tableReach, tableShift, tableSide } from '../../core/docx/table-look'
+import { isHidden, rowHeight, shownCell, shownRows, shareOf, tableFrame, tableReach, tableShift, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
 import { lineRatio } from './line-height'
@@ -1812,7 +1812,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     return (
       // (a header row shown again above a part is read there too: that part is a table of its own, which would have no
       // header without it, and the page the rows stand on may not be drawn)
-      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${row.h}pt` : undefined, ...(ctx.flow && row.cantSplit ? { breakInside: 'avoid' } : {}) }}>
+      <tr key={copy ? `h${ri}` : ri} data-tr={!copy && pa !== undefined ? `${pa}.${ri}` : undefined} data-tc={row.tc?.k} title={row.tc ? tcTitle(ctx, row.tc, true) : undefined} className={[copy && 'de-head-copy', goneRow(t, ri) && 'de-gone'].filter(Boolean).join(' ') || undefined} contentEditable={copy && ctx.editable ? false : undefined} hidden={isHidden(row) || undefined} style={{ height: part !== undefined ? `${part}px` : row.h ? `${+(rowHeight(t, ri) * 0.75).toFixed(3)}pt` : undefined, ...(ctx.flow && row.cantSplit ? { breakInside: 'avoid' } : {}) }}>
         {cells}
       </tr>
     )

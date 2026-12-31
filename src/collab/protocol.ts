@@ -529,7 +529,8 @@
  *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
  *   the upload itself)
  * - 166: a Pages, text, Markdown, HTML or mail file opened as a document says the compatibility mode of Word 2013 in its
- *   settings, which are in the fingerprint (each copy converts the upload itself)
+ *   settings, which are in the fingerprint (each copy converts the upload itself). The least height of a row of an .odt
+ *   or a Pages file is without the margins of its cells and its lines, which Word adds on top
  */
 export const OPS_REV = 166
 

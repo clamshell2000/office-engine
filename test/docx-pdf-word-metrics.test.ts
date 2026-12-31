@@ -248,15 +248,75 @@ describe('the rows of a table are as high as their text and the line above it (#
     }
   })
 
-  test('a height the row says: at least that with the border in it, or that alone', async () => {
-    const pitch = async (rule: string, twips: number) => {
-      const [p] = await layout(tbl([row([cell('a')], `<w:trHeight w:val="${twips}"${rule}/>`), row([cell('b')])], 48, '', 1))
+  test('a height the row says: an exact one has the border in it, one at least is that of the text alone (#1631)', async () => {
+    const pitch = async (rule: string, twips: number, sz = 48) => {
+      const [p] = await layout(tbl([row([cell('a')], `<w:trHeight w:val="${twips}"${rule}/>`), row([cell('b')])], sz, '', 1))
       return y(p, 'b') - y(p, 'a')
     }
-    expect(await pitch('', 600)).toBeCloseTo(40, 1)
-    expect(await pitch('', 300)).toBeCloseTo(24, 1)
+    for (const rule of ['', ' w:hRule="atLeast"']) {
+      expect(await pitch(rule, 600)).toBeCloseTo(48, 1)
+      // (the text is 16 px high)
+      expect(await pitch(rule, 300)).toBeCloseTo(28, 1)
+      expect(await pitch(rule, 150)).toBeCloseTo(24, 1)
+      expect(await pitch(rule, 600, 0)).toBeCloseTo(40, 1)
+    }
     expect(await pitch(' w:hRule="exact"', 600)).toBeCloseTo(40, 1)
     expect(await pitch(' w:hRule="exact"', 300)).toBeCloseTo(20, 1)
+  })
+
+  test('rows at least so high: every line of the table comes on top, the margins of the cells too, as in Word (#1631)', async () => {
+    const least = '<w:trHeight w:val="600"/>'
+    const mar = (tag: string, top: number, bottom: number) => `<w:${tag}><w:top w:w="${top * 15}" w:type="dxa"/><w:bottom w:w="${bottom * 15}" w:type="dxa"/></w:${tag}>`
+    /** the texts of the first column and what stands below the table, from where that would be without it (px) */
+    const tops = async (rows: string[], sz: number, tblPr = '') => {
+      const [p] = await layout(tbl(rows, sz, tblPr) + para('z'))
+      const base = y(p, 'a') - 16
+      return ['a', 'c', 'e', 'z'].map((t) => Math.round((y(p, t) - base) * 10) / 10)
+    }
+    const three = (c = '', d = '') => [row([cell('a'), cell('b')], least), row([cell('c', { pr: c }), cell('d', { pr: d })], least), row([cell('e'), cell('f')], least)]
+    // (40 px and a line, and the last line below the last row)
+    expect(await tops(three(), 0)).toEqual([16, 56, 96, 136])
+    expect(await tops(three(), 24)).toEqual([16, 60, 104, 148])
+    expect(await tops(three(), 48)).toEqual([16, 64, 112, 160])
+    // a heavy line of one cell is on top of the row it is above
+    const heavy = (side: string) => `<w:tcBorders>${border(side, 48)}</w:tcBorders>`
+    expect(await tops(three(heavy('bottom')), 0)).toEqual([16, 56, 104, 144])
+    // the margins of the table, and the most any cell of the row has at the top and at the bottom
+    expect(await tops(three(), 0, mar('tblCellMar', 6, 5))).toEqual([16, 67, 118, 163])
+    expect(await tops(three(mar('tcMar', 6, 0), mar('tcMar', 2, 9)), 0)).toEqual([16, 62, 111, 151])
+    // cells that stand apart: the room between them (8 px) and the lines of each
+    expect(await tops(three(), 24, '<w:tblCellSpacing w:w="60" w:type="dxa"/>')).toEqual([16, 72, 128, 184])
+    // a merged cell has the room of its rows and of the line between them: 16 px of the last row are over it
+    const merged = (text: string) => [row([cell(text, { pr: '<w:vMerge w:val="restart"/>' }), cell('b')], least), row([cell('', { pr: '<w:vMerge/>' }), cell('d')], least), row([cell('e'), cell('f')], least)]
+    const under = async (n: number) => {
+      const [p] = await layout(tbl(merged(['a', ...names(n - 1)].join('|')), 48) + para('z'))
+      return y(p, 'e') - y(p, 'a')
+    }
+    expect([await under(1), await under(5), await under(6)]).toEqual([96, 96, 104])
+  })
+
+  test('turned text in a row at least so high gets the height the row says for its lines (#1631)', async () => {
+    const turned = (text: string) => cell(text, { pr: '<w:textDirection w:val="btLr"/>' })
+    // five characters are 80 px long: they go into 60 pt on one line
+    const [p] = await layout(tbl([row([turned('aaaaa'), cell('b')], '<w:trHeight w:val="1200"/>'), row([cell('c'), cell('d')])], 48))
+    expect(y(p, 'c') - y(p, 'b')).toBeCloseTo(88, 1)
+    expect(ys(p).has('aaaaa')).toBe(true)
+    // (the margins of the cell, 16 px above and below, and the lines take none of it: in Word as well)
+    const mar = '<w:tblCellMar><w:top w:w="240" w:type="dxa"/><w:bottom w:w="240" w:type="dxa"/></w:tblCellMar>'
+    const [q] = await layout(tbl([row([turned('aa bb cc dd'), cell('b')], '<w:trHeight w:val="1200"/>'), row([cell('c'), cell('d')])], 48, mar))
+    expect(y(q, 'c') - y(q, 'b')).toBeCloseTo(120, 1)
+    expect([...ys(q).keys()].filter((t) => t.length > 1).map((t) => t.trim())).toEqual(['aa bb', 'cc dd'])
+  })
+
+  test('over pages: a row at least so high, and repeated header rows, with their lines on each (#1631)', async () => {
+    const least = '<w:trHeight w:val="600"/>'
+    const rows = [row([cell('H')], `<w:tblHeader/>${least}`), ...names(5).map((t) => row([cell(t)], least))]
+    // four rows of 48 px and the line below them
+    const at = async (h: number) => (await layout(tbl(rows, 48, '', 1), { sectPr: sect(300, h) })).map((p) => [...ys(p).keys()])
+    expect((await at(200))[0]).toEqual(['H', ...names(3)])
+    expect((await at(200))[1]).toEqual(['H', 'p4', 'p5'])
+    const got = await layout(tbl(rows, 48, '', 1), { sectPr: sect(300, 200) })
+    expect(y(got[1], 'p4') - y(got[1], 'H')).toBeCloseTo(48, 1)
   })
 
   test('one heavy border makes room in the whole row; a merged cell spans that of the rows it covers', async () => {
