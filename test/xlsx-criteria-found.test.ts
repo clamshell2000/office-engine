@@ -88,6 +88,10 @@ describe('the cells a criterion finds', () => {
     for (const [criterion, found] of FOUND)
       for (const formula of ['COUNTIF(A2,B2)', 'SUMIF(A2,B2,C2)', 'COUNTIFS(A2,B2,A1,"k")']) expect([criterion, which(formula, criterion)]).toEqual([criterion, letters(found)])
   })
+  test('of the database functions', () => {
+    // (the 1 in C2 makes a record of an empty cell too)
+    for (const [criterion, found, own = found] of FOUND) expect([criterion, which('DCOUNT(A1:C2,,B1:B2)', criterion)]).toEqual([criterion, letters(own)])
+  })
   test('of MATCH, XMATCH and SEARCH', () => {
     for (const [criterion, , , match, search] of FOUND) {
       if (match === undefined) continue
@@ -139,6 +143,16 @@ describe('texts with accents in a range that grows', () => {
     // (letters and accents apart: about 13 comparisons to a text find its place among 5,000)
     expect(await grown(600, (i) => word(i).normalize('NFD'))).toBeLessThan(600 * 8 * 40)
   })
+  test('are found from the row they come in on, however they are written', async () => {
+    const n = 200
+    // (each row brings two texts more, and asks for one of its own, in the other of its two spellings)
+    const grid = Array.from({ length: n }, (_, r): CellSpec[] => [word(2 * r).normalize('NFD'), word(2 * r + 1).normalize('NFC'), { f: `COUNTIF(A$1:B${r + 1},"${word(2 * r + (r % 2)).normalize(r % 2 ? 'NFD' : 'NFC')}")` }])
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(grid) }] }))
+    await o.set(0, 'E1', '1')
+    await o.set(0, 'A1', word(0))
+    const counts = await Promise.all(grid.map((_, r) => o.shown(0, r, 2)))
+    expect(counts.filter((x) => x !== '1')).toEqual([])
+  })
   test('the letters that need no comparing are equal only when they are one letter', () => {
     const all = Array.from({ length: 0x3000 }, (_, i) => String.fromCharCode(i)).filter(latin)
     expect(all.length).toBe(372)
@@ -151,6 +165,13 @@ describe('texts with accents in a range that grows', () => {
     for (const a of all) for (const b of ascii) for (const c of ascii) if (compareText(a, b + c) === 0) wrong.push(`${a} ${b}${c}`)
     expect(wrong).toEqual([])
   })
+})
+
+test('full-width letters and spaces are the plain ones beside a wildcard too, a full-width star is none', () => {
+  const texts = ['Apple', 'APPLE', '\uff21pple', '\uff41\uff0a', 'xyz', 'a b', 'a\u3000b', 'a\u00a0b']
+  const provider = { value: (_: unknown, r: number, c: number) => (c ? null : (texts[r] ?? null)) }
+  const found = (pattern: string) => evaluateFormula(`COUNTIF(A1:A8,"${pattern}")`, { provider, r: 9, c: 9 })
+  expect(['\uff21*', '\uff41p*', '\uff0a', 'a?b', 'a\u3000*', '*\u3000b', '\uff1f*', '\uff21??le'].map((p) => [p, found(p)])).toEqual([['\uff21*', 7], ['\uff41p*', 3], ['\uff0a', 0], ['a?b', 3], ['a\u3000*', 3], ['*\u3000b', 3], ['\uff1f*', 0], ['\uff21??le', 3]])
 })
 
 test('SEARCH from past the end finds nothing, FIND the empty text there', () => {

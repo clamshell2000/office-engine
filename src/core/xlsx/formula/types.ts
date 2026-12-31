@@ -71,6 +71,10 @@ export interface CellProvider {
   sheetNames?(): string[]
   /** the formula of a cell, without its `=` (FORMULATEXT, ISFORMULA); undefined when it holds none */
   formula?(sheet: string | undefined, r: number, c: number): string | undefined
+  /** the formula of a cell, parsed, and whether it is read in the older way (`EvalContext.legacy`): that of a criterion of DSUM */
+  parsed?(sheet: string | undefined, r: number, c: number): { ast: Ast; legacy: boolean } | undefined
+  /** the records that a list and its criteria gave DSUM and the like, by the places of both, as long as no cell of them changes; undefined when that is not known */
+  chosen?(): Map<string, Value[][]> | undefined
   /** a protected sheet hides the formula of the cell */
   formulaHidden?(sheet: string | undefined, r: number, c: number): boolean
   /**

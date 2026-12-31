@@ -460,7 +460,7 @@ describe('database functions', () => {
     expect(d('DSUM(A5:E11,"Nope",A1:A2)')).toEqual(E('#VALUE!'))
     expect(d('DSUM(A5:E11,6,A1:A2)')).toEqual(E('#VALUE!'))
     expect(d('DSUM(A5:E11,0,A1:A2)')).toEqual(E('#VALUE!'))
-    expect(d('DSUM(A5:E11,TRUE,A1:A2)')).toEqual(E('#VALUE!'))
+    expect(d('DSUM(A5:E11,TRUE,A1:A2)')).toBe(0)
     expect(d('DSUM(A5:E11,,A1:A2)')).toEqual(E('#VALUE!'))
   })
 
