@@ -660,11 +660,17 @@ a > .de-away { text-decoration: none; cursor: pointer; }
   flex-direction: column;
   box-sizing: border-box;
 }
+/* (the line of the text it stands in may be higher than the picture: in here it would push that down) */
 .de-pic {
   display: inline-block;
   position: relative;
   vertical-align: bottom;
+  line-height: 0;
 }
+/* the room above and below a picture in a line (see `objectRooms` in docx/render.tsx); it may be in a link */
+[data-room] > *, [data-room] > :is(a, span[title]) > * { margin-block: var(--docx-room); }
+/* (one the text before and after it leaves alone on its line, see docx/rooms.ts) */
+[data-on-own] { --docx-room: var(--docx-alone) !important; margin-block: var(--docx-alone) !important; }
 /* (the line around a picture is over it: a click there is a click on the picture) */
 .de-pic svg { pointer-events: none; }
 /* the lines around a page, and the numbers of its lines in the margin (its width is the page's) */

@@ -171,6 +171,8 @@ export interface Lines {
   at?: (number | undefined)[]
   /** paragraph: how high each of its text boxes with text going round it is where higher than it says, by its character */
   grown?: Record<number, number>
+  /** paragraph: what its last line has below it that need not go on the page (px, see `spareRoom`) */
+  spare?: number
   /** how wide a drop cap is */
   cap?: number
   /** paragraph: where the line after each of its text wrapping breaks begins (px; below zero: there is none) */
@@ -815,7 +817,7 @@ function cutPages(
     // (header rows are not cut between lines, repeated or not)
     const heads = table ? headRows(l) : 0
     // the last line of a paragraph ends before its space after; a table's bottom border is part of it
-    return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n], ps: b.t === 'p' ? b.ps : undefined }
+    return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n] - (b.t === 'p' && !b.ps.bBottom ? (l?.spare ?? 0) : 0), ps: b.t === 'p' ? b.ps : undefined }
   }
   type Shape = ReturnType<typeof shape>
   /** a cut before line / row `j` the block allows: a table below its header rows, not inside a merged cell kept whole */

@@ -375,6 +375,16 @@ export function clearLines(el: HTMLElement, p: Paragraph, ys: number[], k = 1): 
 }
 
 /**
+ * What the line spacing adds under a picture on the last line of a rendered paragraph (px; `ys` from `paraLines`):
+ * Word and the PDF let that go past the end of a page.
+ */
+export function spareRoom(el: HTMLElement, ys: number[], k = 1): number | undefined {
+  const last = [...el.querySelectorAll<HTMLElement>(':scope > [data-spare]')].pop()
+  if (!last || unscaled(last.getBoundingClientRect().bottom - el.getBoundingClientRect().top, k) <= ys[ys.length - 2]) return undefined
+  return Number(last.hasAttribute('data-on-own') ? last.dataset.lone : last.dataset.spare) * (4 / 3)
+}
+
+/**
  * Where each line of a rendered paragraph starts (offsets in the paragraph; `ys` from `paraLines`): for each boundary,
  * the first character whose middle is below it (a binary search). Undefined when the characters cannot be told apart
  * that way. `from`: the paragraph is rendered from that character on.

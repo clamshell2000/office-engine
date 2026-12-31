@@ -12,6 +12,7 @@
 import { createElement, type ReactNode } from 'react'
 import { decimalAt } from '../../core/decimal'
 import type { ParaStyle } from '../../core/docx/types'
+import { layoutRooms } from './rooms'
 
 const PX = 96 / 72
 
@@ -620,7 +621,10 @@ const undecimal = (el: HTMLElement) => {
   el.style.removeProperty('--docx-decimal-at')
 }
 
-/** lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`: see `ParaView`) */
+/**
+ * lays out the numbers of list items under `root`, and the tabs of every paragraph whose tabs are elements (`data-tabs`:
+ * see `ParaView`), then the room of the pictures in its lines, which tabs may move to the next one
+ */
 export function layoutTabs(root: ParentNode | null | undefined) {
   if (!root) return
   for (const el of root.querySelectorAll<HTMLElement>('[data-held]')) {
@@ -635,6 +639,7 @@ export function layoutTabs(root: ParentNode | null | undefined) {
   const paras = Array.from(root.querySelectorAll<HTMLElement>('.de-p[data-tabs]')).filter((p) => !p.closest('table, .de-tbox') || !apart.push(p))
   layoutParas(paras)
   for (const pel of apart) layoutParas([pel])
+  layoutRooms(root)
 }
 
 /** `k` shares of the paragraph's width and `c` px */

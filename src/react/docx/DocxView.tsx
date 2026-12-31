@@ -57,7 +57,7 @@ import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, endBefore, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
 import { partStrips } from './beside'
-import { changedRows, clearLines, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable } from './measure'
+import { changedRows, clearLines, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable, spareRoom } from './measure'
 import { useLongScroll } from './longscroll'
 import { live } from './rows'
 import { layoutTabs } from './tabs'
@@ -1083,6 +1083,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         const grown = Object.fromEntries(Array.from(c.querySelectorAll<HTMLElement>('[data-grown]'), (x) => [x.dataset.grown, unscaled(x.getBoundingClientRect().height, k)]))
         l = { ...l, grown }
       }
+      const spare = l && c && q.b.t === 'p' && q.b.runs.some((x) => x.t !== 'text') ? spareRoom(c, l.ys, k) : undefined
+      if (l && spare) l = { ...l, spare }
       if (l && c && q.b.t === 'p' && capOf(q.b)) l = { ...l, cap: unscaled(c.getBoundingClientRect().width, k) }
       // (where the marks of footnotes are, for the notes to go with their lines)
       if (l && c && q.b.t === 'tbl') l = { ...l, notes: tableNotes(c, l, k) }

@@ -179,6 +179,8 @@ export interface ObjSeg {
   bdr?: Border
   /** the language of its text, as a text's */
   lang?: string
+  /** a picture, a chart, a shape or a text box (not a check box, nor a line across the page) */
+  drawn?: boolean
   /** a picture or chart, with its description (a tagged PDF's Figure) */
   figure?: { alt?: string }
   /** its embedding level where the paragraph's directions were resolved (as a text's `lvl`): it stands with the text around it */
@@ -978,7 +980,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           const d = dirs.get(ri)?.[0]
           // (a text box is read as part of its paragraph; a horizontal rule is decoration)
           const figure = x.t === 'img' || (x.t === 'shape' && !x.rule) ? { figure: { alt: x.alt } } : {}
-          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...figure, ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
+          segs.push({ k: 'obj', w: obj.w, asc: obj.h, draw: (x0, base, out) => obj.draw(x0, base - obj.h, out), ...(x.t === 'shape' && x.rule ? {} : { drawn: true }), ...figure, ...(x.t === 'img' && linkOf(x.href) ? { href: linkOf(x.href) } : {}), ...(d !== undefined ? { lvl: d } : {}) })
         }
         break
       }
@@ -1073,6 +1075,8 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   let inked = false
   let obj = 0
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
+  let drawn = false
+  if (!empty && !exact) forEachSeg(m, from, to, (s) => void (drawn ||= s.k === 'obj' && !!s.drawn))
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
       // (and the box around it, above and below; it is raised or lowered with its text)
@@ -1084,6 +1088,8 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
           const rise = exact ? 0 : s.text.pos
           ;[asc, desc] = [Math.max(asc, s.text.asc + s.text.gap + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise))]
         }
+      } else if (drawn && !s.marker && !/[^ \t\n]/.test(s.text.slice(a, b))) {
+        // (beside a picture Word gives spaces and tabs no height: there is no text on such a line)
       } else if (b > a || s.text.length === 0) {
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
@@ -1097,10 +1103,13 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
       }
     })
   }
-  if (!asc && !desc) [asc, desc] = [m.empty.asc + m.empty.gap, m.empty.desc]
+  const text = !!asc || !!desc
+  if (!text) [asc, desc] = [m.empty.asc + m.empty.gap, m.empty.desc]
   const natural = asc + desc
   const over = Math.max(0, marker - asc)
   const high = natural + over
+  // a picture stands on the line of the text, which has room below it; with no text beside it, it is all of the line (Word)
+  if (drawn && !text) desc = 0
   const ps = m.p.ps
   const rule = ps.lineRule ?? 'auto'
   let h: number
@@ -1108,7 +1117,9 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   else if (rule === 'exact') h = ps.line * PX
   else if (rule === 'atLeast') h = Math.max(ps.line * PX, high, obj + desc)
   else {
-    h = Math.max(natural * ps.line + over * (inked ? 1 : ps.line), obj + desc)
+    // (what a multiple adds is of the text's height, and a line made higher by a picture has it as well)
+    if (drawn) h = Math.max(high, obj + desc) + natural * (ps.line - 1)
+    else h = Math.max(natural * ps.line + over * (inked ? 1 : ps.line), obj + desc)
     // a multiple of the text's height adds its space below the text (Word): the first line of a page stands at its top
     const base = Math.max(high - desc, obj)
     if (ps.line > 1 && h - base - desc > 0.001) return { h, base, below: h - base - desc }

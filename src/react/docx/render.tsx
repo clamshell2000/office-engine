@@ -19,7 +19,7 @@ import { parseLine, screenLine, type LineSide } from '../../core/docx/border-lin
 import { isHidden, rowHeight, shownCell, shownRows, shareOf, tableFrame, tableReach, tableShift, tableSide } from '../../core/docx/table-look'
 import { headerRows, headingLevel, listItem, listPlaces, type ListPlace } from '../../core/docx/structure'
 import { pictureKey } from './own-pictures'
-import { lineRatio } from './line-height'
+import { lineDepth, lineRatio } from './line-height'
 import { markAttr, tabPieces, tabsAttr } from './tabs'
 import { texToMathml } from '../../core/math/tex'
 import { mathEl } from '../common/math'
@@ -432,6 +432,65 @@ function strutFont(p: Paragraph, ctx: RenderCtx): CSSProperties | undefined {
 }
 
 /**
+ * `spare`: what of it the line spacing adds under the line (pt), which may go past the end of a page; `lone`: as much of
+ * one that has text before or after it, where that wraps and it is alone on its line (see `layoutRooms`)
+ */
+interface ObjectRoom {
+  css: CSSProperties
+  spare: number
+  lone?: number
+}
+
+/**
+ * The room above and below the pictures, charts, shapes and text boxes in the lines of a paragraph, by their runs. A line
+ * that one of them makes higher has what a multiple of the line spacing adds as well: so much of the height of its text,
+ * not of the picture's. One with text beside it stands on the baseline, with the room below that the text's letters
+ * have; one alone is all of its line. As in Word and the PDF (`lineHeight` of layout/para.ts). (What is on one line is
+ * known here up to the line breaks in the text, and where it wraps once it is laid out: `--docx-alone`; the browser has
+ * half of what a line has over its text above it, so that a picture beside text has as well.)
+ */
+function objectRooms(p: Paragraph, ctx: RenderCtx): (ObjectRoom | undefined)[] | undefined {
+  const drawn = (x: Inline) => (x.t === 'img' ? !x.hidden && x.away === undefined : x.t === 'box' ? !x.hidden : x.t === 'shape' && !x.rule && !!x.h) && !(x as { fl?: Float }).fl
+  if (!p.runs.some(drawn)) return undefined
+  const { ps } = p
+  const more = ps.line && ps.lineRule !== 'atLeast' ? ps.line - 1 : 0
+  const out: (ObjectRoom | undefined)[] = []
+  /** the objects of the line, and the most its text says (pt): its height, and what is below the baseline (see `lineDepth`) */
+  let line: { objs: number[]; high: number; under: number; letters: number } = { objs: [], high: 0, under: 0, letters: 0 }
+  const end = () => {
+    const { objs, high, under, letters } = line
+    const room = (above: number, below: number) => `${+above.toFixed(3)}pt ${+below.toFixed(3)}pt`
+    const bare = objs.length ? more * (p.markSz ?? ctx.sz ?? 11) * lineRatio(p.markFont ?? ctx.font ?? '') : 0
+    const lone = Math.max(0, bare)
+    const alone = room(Math.min(0, bare), lone)
+    const extra = more * high
+    const gap = under - letters
+    for (const i of objs)
+      if (high) out[i] = { css: { marginBlock: room(extra / 2 - gap, extra / 2 + under), verticalAlign: 'bottom', '--docx-alone': alone } as CSSProperties, spare: Math.max(0, extra), lone }
+      else if (bare) out[i] = { css: { marginBlock: alone, verticalAlign: 'bottom' }, spare: lone }
+    line = { objs: [], high: 0, under: 0, letters: 0 }
+  }
+  p.runs.forEach((x, i) => {
+    if (drawn(x)) return void line.objs.push(i)
+    if (x.t !== 'text' && x.t !== 'ref' && x.t !== 'field') return
+    ;(x.t === 'field' ? '1' : x.text).split('\n').forEach((text, k) => {
+      if (k) end()
+      // (spaces and tabs have no height beside a picture)
+      if (!/[^ \t]/.test(text)) return
+      for (const { s } of scriptParts(text, x.s) ?? [{ s: x.s }]) {
+        const sz = s.sz ?? ctx.sz ?? 11
+        const [under, letters] = lineDepth(s.font ?? ctx.font ?? '', s.b, s.i)
+        line.high = Math.max(line.high, sz * lineRatio(s.font ?? ctx.font ?? '', s.b, s.i))
+        line.under = Math.max(line.under, sz * under)
+        line.letters = Math.max(line.letters, sz * letters)
+      }
+    })
+  })
+  end()
+  return out
+}
+
+/**
  * Lines of an exact height are that high whatever is in them. A line box of the browser holds the paragraph's own font
  * at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
  * baseline, and the line grows. So the runs take no height of their own (`EXACT`), each in the middle of its letters, and
@@ -734,7 +793,7 @@ function TurnedText({ turn, va, cut, measuring, children }: { turn: 'lr' | 'rl';
  * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that fits its text is drawn at the
  * height the text takes; the others keep their size, and what does not fit is cut.
  */
-function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
   const host = useRef<HTMLSpanElement>(null)
   const frames = framesOf(x)
   const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
@@ -772,10 +831,10 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
   }, [live, watched, measuring, x])
   const fitted = watched && need ? fitToText(x.drawing, grows, need, x.h * PX) : undefined
   const drawing = fitted ? fitted.drawing : x.drawing
-  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} />
+  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
   let at = 0
   return (
-    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), ...room, width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
       {drawing && !ctx.measuring && (
         <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
           <DiagramView el={drawing} client={ctx.client} live />
@@ -819,7 +878,7 @@ function TextBoxView({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>;
  * A text box in a page that reflows. One with one upright text is as wide as there is room, its text wraps in it and
  * it is as high as that takes, its drawing stretched behind. Any other keeps its layout, made smaller as a whole.
  */
-function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean }) {
+function FlowBox({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
   const frames = framesOf(x)
   const f = frames[0]
   const one = frames.length === 1 && !f.vert && !f.box.rot && !f.box.flipV && !!x.w
@@ -850,7 +909,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
   }
   if (one)
     return (
-      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), width: '100%', maxWidth: `${x.w}pt` }}>
+      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), ...room, width: '100%', maxWidth: `${x.w}pt` }}>
         {drawing && <span className="de-flow-back">{drawing}</span>}
         <span className="de-tframe" style={frameCss(0)}>
           {blocks(0, f.n, Math.max(1, f.box.w - f.margins[0] - f.margins[2] - f.ins[0] - f.ins[2]))}
@@ -859,7 +918,7 @@ function FlowBox({ x, ctx, obj, exact }: { x: Extract<Inline, { t: 'box' }>; ctx
     )
   let at = 0
   return (
-    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={objExact(exact)}>
+    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={{ ...objExact(exact), ...room }}>
       {drawing}
       {frames.map((g, k) => {
         const from = at
@@ -1094,12 +1153,14 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: Inline; ctx: RenderCtx; o: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, pieces, tabs, box, exact, room, spare, lone, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = bare ? {} : {
     'data-o': o,
     'data-obj': '',
+    'data-spare': spare || undefined,
+    'data-lone': lone,
     // (a picture, a text box or a drawn shape, not an object that reads as text: see `onDrawn` in edit/input.ts)
     'data-drawn': x.t === 'img' || x.t === 'box' || x.t === 'shape' ? '' : undefined,
     contentEditable: ctx.editable ? false : undefined,
@@ -1187,33 +1248,34 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
           <Picture ctx={ctx} x={x} />
         )
       return (
-        <span {...obj} style={exact ? EXACT : undefined}>
+        // (the picture has it, not the text it is in)
+        <span {...obj} data-room={room ? '' : undefined} style={exact ? EXACT : room && ({ ...room, marginBlock: undefined, verticalAlign: undefined, '--docx-room': room.marginBlock } as CSSProperties)}>
           {linked(ctx, x.href, img)}
         </span>
       )
     }
     case 'box':
-      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} />
+      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
     case 'shape': {
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
       const url = x.chart && !ctx.measuring ? chartUrl(x.chart, (x.w * 96) / 72, (x.h * 96) / 72) : ''
-      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={ctx.flow ? pictureCss(x.w, x.h) : { width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }} draggable={false} />
+      if (url) return <img {...obj} src={url} alt={x.alt ?? x.label} style={{ ...(ctx.flow ? pictureCss(x.w, x.h) : { width: `${x.w}pt`, height: `${x.h}pt`, verticalAlign: 'bottom', display: 'inline-block' }), ...room }} draggable={false} />
       if (ctx.flow && (x.diagram || (x.wm && x.w && x.h)))
         return (
-          <Fit w={x.w * PX} h={x.h * PX} className="de-ddgm" attrs={{ ...obj, ...(x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }}>
+          <Fit w={x.w * PX} h={x.h * PX} className="de-ddgm" attrs={{ ...obj, ...(x.alt ? { role: 'img', 'aria-label': x.alt } : {}) }} style={room}>
             <ShapeView x={x} ctx={ctx} />
           </Fit>
         )
       // a diagram's shapes, as a slide shows them (while measuring, the room they take)
       if (x.diagram || (x.wm && x.w && x.h))
         return (
-          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
+          <span {...obj} className={x.label ? 'de-ddgm' : shapeClass(ctx)} style={{ ...room, width: `${x.w}pt`, height: `${x.h}pt` }} {...(x.alt ? { role: 'img', 'aria-label': x.alt } : {})}>
             {!ctx.measuring && <ShapeView x={x} ctx={ctx} />}
           </span>
         )
       return x.label ? (
-        <span {...obj} className="de-ph" style={{ width: ctx.flow ? `min(${x.w}pt, 100%)` : `${x.w}pt`, height: `${x.h}pt` }}>
+        <span {...obj} className="de-ph" style={{ ...room, width: ctx.flow ? `min(${x.w}pt, 100%)` : `${x.w}pt`, height: `${x.h}pt` }}>
           {x.label}
         </span>
       ) : (
@@ -1395,6 +1457,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const strut = visible ? exactFont(p) : undefined
   const exact = !!strut
   const low = visible && !exact ? strutFont(p, ctx) : undefined
+  const rooms = visible && !exact ? objectRooms(p, ctx) : undefined
   Object.assign(style, strut ?? low)
   // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
   // one in the margin takes none anywhere; elsewhere it floats
@@ -1469,7 +1532,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
-      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} later={!first} />)
+      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} pieces={pieces} tabs={tabs} box={box} exact={exact} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} later={!first} />)
       else {
         // (one link around them, not one each)
         const href = shown.t === 'text' ? shown.href : undefined
