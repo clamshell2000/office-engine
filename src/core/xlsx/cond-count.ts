@@ -71,7 +71,9 @@ function beginning(list: string[], head: string): [number, number] {
 
 /** The texts of a range, for how many a pattern fits */
 export class Texts {
-  /** in order, and written backwards in order: what a pattern fits begins and ends as it does */
+  /** how often each is there: a long text in every row is held once, not once a row */
+  private readonly times = new Map<string, number>()
+  /** each once, in order, and written backwards in order: what a pattern fits begins and ends as it does */
   private readonly texts: string[]
   private ends?: string[]
   /** as many are tried for one pattern */
@@ -79,8 +81,16 @@ export class Texts {
   private readonly found = new Map<string, number | undefined>()
 
   constructor(texts: string[]) {
-    this.texts = texts.map((t) => byUnit(t)).sort()
-    this.most = Math.floor(MAX_TRIED / new Set(texts.filter(isPattern)).size)
+    const each = new Map<string, number>()
+    for (const t of texts) each.set(t, (each.get(t) ?? 0) + 1)
+    let patterns = 0
+    for (const [t, n] of each) {
+      const unit = byUnit(t)
+      this.times.set(unit, (this.times.get(unit) ?? 0) + n)
+      if (isPattern(t)) patterns++
+    }
+    this.texts = [...this.times.keys()].sort()
+    this.most = Math.floor(MAX_TRIED / patterns)
   }
 
   /** how many texts `pattern` fits: 0, 1, or 2 for more; undefined: too many would have to be tried (see `MAX_TRIED`) */
@@ -112,7 +122,11 @@ export class Texts {
     const most = parts.reduce((x, y) => (y.length > x.length ? y : x))
     const part = list === this.texts ? most : backwards(most)
     const end = Math.min(to, from + this.most)
-    for (let i = from; i < end && n < 2; i++) if (list[i].includes(part) && test(list === this.texts ? list[i] : backwards(list[i]))) n++
-    return n < 2 && end < to ? undefined : n
+    for (let i = from; i < end && n < 2; i++) {
+      if (!list[i].includes(part)) continue
+      const text = list === this.texts ? list[i] : backwards(list[i])
+      if (test(text)) n += this.times.get(text)!
+    }
+    return n < 2 && end < to ? undefined : Math.min(n, 2)
   }
 }

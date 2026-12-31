@@ -3,6 +3,7 @@
  * Unique Values, above / below average, top 10. What is expected here was measured in Excel.
  */
 import { describe, expect, spyOn, test } from 'bun:test'
+import { Texts } from '../src/core/xlsx/cond-count'
 import type { BlockOut } from '../src/core/xlsx/types'
 import { book, openBook, rows, type CellSpec, type Opened } from './xlsx-builder'
 
@@ -220,4 +221,13 @@ describe('many patterns in a long column', () => {
     expect((await list(many, ONCE)).length).toBe(3998)
     expect(performance.now() - t).toBeLessThan(6000)
   })
+})
+
+test('a long text that stands in every row is held once', () => {
+  // (a file of 16 KB can say so: once for each row it was hundreds of megabytes)
+  const long = 'Ab'.repeat(16_000)
+  const texts = new Texts(['*x', '*b', ...new Array<string>(100_000).fill(long)])
+  const held = JSON.stringify(texts).length
+  expect([texts.fit('*x'), texts.fit('*b'), texts.fit('a*')]).toEqual([1, 2, 2])
+  expect(held).toBeLessThan(4 * long.length)
 })
