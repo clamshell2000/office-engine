@@ -402,8 +402,9 @@
  * - 150: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
  *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
  *   compares it
+ * - 151: Ungroup of a group stretched more one way than the other gives a turned shape the size PowerPoint gives it
  */
-export const OPS_REV = 150
+export const OPS_REV = 151
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
