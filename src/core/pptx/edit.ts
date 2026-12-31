@@ -196,7 +196,13 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
     for (const [k, v] of Object.entries(attrs)) setAttr(n, k, v)
   }
   put('off', { x: emu(box.x), y: emu(box.y) })
-  put('ext', { cx: emu(Math.max(1, box.w)), cy: emu(Math.max(1, box.h)) })
+  // (no side is made shorter than a pixel, but one that is stays as it is: a level line has no height, an upright one no width)
+  const ext = kidOf(x, 'ext')
+  const side = (v: number, attr: string) => {
+    const was = ext ? Number(getAttr(ext, attr)) / EMU_PER_PX : 1
+    return emu(Math.max(was >= 0 && was < 1 ? was : 1, v))
+  }
+  put('ext', { cx: side(box.w, 'cx'), cy: side(box.h, 'cy') })
   // a table, a chart or a diagram is not turned or flipped
   if (l !== 'graphicFrame') {
     // (whole 60000ths of a degree, under a full turn)
