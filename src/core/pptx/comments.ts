@@ -78,8 +78,9 @@ export class PptxComments extends CommentStore<PptxOrig> {
   authorsPath?: string
   /** the slide's size (px): a thread points inside it */
   size = { w: Infinity, h: Infinity }
-  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
+  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`, `CommentStore.whole`)
   protected override ranked = false
+  protected override whole = true
 
   /** a point of the slide as the file holds one: in EMU, inside the slide */
   point(x: number, y: number): { x: number; y: number } {

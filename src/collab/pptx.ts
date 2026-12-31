@@ -306,11 +306,10 @@ export class PptxCollab implements Adapter<POp> {
     // editor's, and each copy's own record would not be every copy's)
     if (kind !== 'local' && op.t === 'revert' && op.follows && op.rec === undefined) op.rec = null
     if (op.t === 'comment') {
-      // a thread on a slide that is gone, a reply to a thread that is gone (a slide's deletion takes its comments): not
-      // brought back, the same on every replica whichever of the two it applied first
+      // a thread on a slide that is gone (a slide's deletion takes its comments): not brought back, the same on every
+      // replica whichever of the two it applied first (a reply to a thread that is gone: see `CommentStore.whole`)
       const c = op.c
       if (c?.at && 'slide' in c.at && !this.slides.some((s) => s.path === (c.at as { slide: string }).slide)) return {}
-      if (c?.parent && !(await this.client.direct('comments.list')).some((x) => x.id === c.parent)) return {}
       return applyComment(this.client, op)
     }
     const { res, rec, carried } = await this.client.direct('collab.pptx.apply', op)

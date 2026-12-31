@@ -500,6 +500,27 @@ describe('the comments panel controller', () => {
     client.notify('comment', { id: c.id, c })
     expect(ctl.list.has(c.id)).toBe(false)
   })
+
+  test('a thread deleted in a workbook: the event names the people who answered it, though their replies went with it', async () => {
+    const { DocumentClient } = await import('../src/core/worker/client')
+    const { CommentsCtl } = await import('../src/react/comments/Comments')
+    const client = await DocumentClient.open(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'), { worker: false })
+    const sheet = client.info.xlsx!.sheets[0].path
+    const root: DocComment = { id: '{D4D4D4D4-D4D4-4D4D-8D4D-D4D4D4D4D4D4}', author: { name: 'Me' }, time: '2026-11-07T09:00:00Z', text: 'a thread', at: { sheet, r: 1, c: 1 } }
+    await client.call('comments.set', root.id, root)
+    await client.call('comments.set', '{D5D5D5D5-D5D5-4D5D-8D5D-D5D5D5D5D5D5}', { id: '{D5D5D5D5-D5D5-4D5D-8D5D-D5D5D5D5D5D5}', parent: root.id, author: { name: 'Bob', id: 'u-bob' }, time: '2026-11-07T09:01:00Z', text: 'a reply' })
+    const ctl = new CommentsCtl(client)
+    const events: { type: string; participants: string[] }[] = []
+    ctl.opts = { onEvent: (e) => events.push({ type: e.type, participants: e.participants.map((p) => p.name) }) }
+    ctl.attach()
+    for (let i = 0; i < 100 && !ctl.loaded; i++) await new Promise((r) => setTimeout(r, 5))
+    expect(ctl.list.size).toBe(2)
+    expect(await ctl.remove(root.id)).toBe(true)
+    expect(events).toEqual([{ type: 'delete', participants: ['Bob'] }])
+    expect(ctl.list.size).toBe(0)
+    ctl.dispose()
+    client.destroy()
+  })
 })
 
 describe('xlsx comments: a save is the document, not the saves before it', () => {
@@ -836,5 +857,108 @@ describe('the controller and the places of drafts', () => {
     ctl.canComment = false
     expect(await ctl.post('text', [])).toBe(false)
     expect(written).toEqual([])
+  })
+})
+
+describe('a workbook and a presentation keep their threads whole (what a file gives back, no more)', () => {
+  const who = { author: { name: 'Ann' }, time: '2026-11-07T09:00:00Z' }
+  const ROOT = '{A1A1A1A1-A1A1-4A1A-8A1A-A1A1A1A1A1A1}'
+  const REPLY = '{B2B2B2B2-B2B2-4B2B-8B2B-B2B2B2B2B2B2}'
+  const OTHER = '{C3C3C3C3-C3C3-4C3C-8C3C-C3C3C3C3C3C3}'
+
+  test('xlsx: a reply to a thread that is not there is not kept', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const sheet = info.xlsx.sheets[0].path
+    const list = () => engine.call('comments.list', []) as Promise<DocComment[]>
+    expect(await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'to nobody' }])).toBeNull()
+    expect(await list()).toEqual([])
+    expect(await engine.call('dirty', [])).toBe(false)
+    // the thread set afterwards has no reply waiting for it
+    await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at: { sheet, r: 1, c: 1 } }])
+    expect((await list()).map((c) => c.id)).toEqual([ROOT])
+    // a reply answers a thread (one to a reply answers that one's thread), not itself
+    await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+    await engine.call('comments.set', [OTHER, { id: OTHER, parent: REPLY, ...who, text: 'to a reply' }])
+    await engine.call('comments.set', [ROOT, { id: ROOT, parent: ROOT, ...who, text: 'to itself' }])
+    expect((await list()).map((c) => [c.id, c.parent, c.text])).toEqual([[ROOT, undefined, 'a thread'], [REPLY, ROOT, 'a reply'], [OTHER, ROOT, 'to a reply']])
+  })
+
+  test('xlsx: a thread deleted takes its replies with it, and says which to who takes the deletion back', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock'))
+    const sheet = info.xlsx.sheets[0].path
+    const list = async () => ((await engine.call('comments.list', [])) as DocComment[]).sort((a, b) => (a.id < b.id ? -1 : 1))
+    await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at: { sheet, r: 1, c: 1 } }])
+    await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+    await engine.call('comments.set', [OTHER, { id: OTHER, parent: ROOT, ...who, time: '2026-11-07T09:02:00Z', text: 'another' }])
+    const before = await list()
+    expect(((await engine.call('comments.set', [ROOT, null])) as DocComment).id).toBe(ROOT)
+    expect(await list()).toEqual([])
+    // deleted once more: there is none, nothing changes
+    expect(await engine.call('comments.set', [ROOT, null])).toBeNull()
+    // taken back: the thread, then its replies
+    for (const c of [before.find((x) => x.id === ROOT)!, ...before.filter((x) => x.id !== ROOT)]) await engine.call('comments.set', [c.id, c])
+    expect(await list()).toEqual(before)
+    // what the file holds is what the store holds
+    const re = await openXlsx((await engine.call('save', [])) as Blob)
+    expect(re.list.sort((a, b) => (a.id < b.id ? -1 : 1))).toEqual(before)
+  })
+
+  test('xlsx: a thread that an undo puts back on a cell another thread took since answers it, as the file gives the two back', async () => {
+    const { engine, info } = await openXlsx(await rowsToXlsx([['a', 'b'], ['c', 'd'], ['e', 'f']], 'S'))
+    const sheet = info.xlsx.sheets[0].path
+    const list = async (e: Engine) => ((await e.call('comments.list', [])) as DocComment[]).map((c) => [c.id, c.parent ?? `${(c.at as { r: number }).r}`]).sort()
+    await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at: { sheet, r: 1, c: 1 } }])
+    await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+    // the row goes with its thread; a later thread is set on the cell that took its place; the row comes back
+    await engine.call('xlsx.sheetOp', [0, { op: 'deleteRows', at: 1, n: 1 }])
+    expect(await list(engine)).toEqual([])
+    await engine.call('comments.set', [OTHER, { id: OTHER, ...who, time: '2026-11-07T10:00:00Z', text: 'later', at: { sheet, r: 1, c: 1 } }])
+    await engine.call('xlsx.undo', [])
+    // one thread on the cell: the earlier one, which the later one answers with nothing lost
+    const now = await list(engine)
+    expect(now).toEqual([[ROOT, '1'], [REPLY, ROOT], [OTHER, ROOT]].sort())
+    const re = await openXlsx((await engine.call('save', [])) as Blob)
+    expect(await list(re.engine)).toEqual(now)
+    // the rows deleted again, the later thread has the cell as it had; taken back once more, it answers again
+    await engine.call('xlsx.redo', [])
+    expect(await list(engine)).toEqual([[OTHER, '1']])
+    await engine.call('xlsx.undo', [])
+    expect(await list(engine)).toEqual(now)
+  })
+
+  test('pptx: a reply to a thread that is not there is not kept; a thread goes with its replies', async () => {
+    const { engine, info } = await openPptx(await blankPptx())
+    const slide = info.pptx.slides[0].path
+    const list = async () => ((await engine.call('comments.list', [])) as DocComment[]).sort((a, b) => (a.id < b.id ? -1 : 1))
+    expect(await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'to nobody' }])).toBeNull()
+    expect(await list()).toEqual([])
+    await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at: { slide, x: 10, y: 10 } }])
+    await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+    const before = await list()
+    expect(before.map((c) => c.id)).toEqual([ROOT, REPLY])
+    await engine.call('comments.set', [ROOT, null])
+    expect(await list()).toEqual([])
+    for (const c of before) await engine.call('comments.set', [c.id, c])
+    expect(await list()).toEqual(before)
+  })
+
+  test('a thread set as a reply to one of its own replies stays the thread it is', async () => {
+    const [x, p] = [await openXlsx(await rowsToXlsx([['Name', 'Qty'], ['Pen', '3']], 'Stock')), await openPptx(await blankPptx())]
+    const places: [Engine, DocComment['at']][] = [[x.engine, { sheet: x.info.xlsx.sheets[0].path, r: 1, c: 1 }], [p.engine, { slide: p.info.pptx.slides[0].path, x: 10, y: 10 }]]
+    for (const [engine, at] of places) {
+      const list = async () => ((await engine.call('comments.list', [])) as DocComment[]).map((c) => [c.id, c.parent]).sort()
+      await engine.call('comments.set', [ROOT, { id: ROOT, ...who, text: 'a thread', at }])
+      await engine.call('comments.set', [REPLY, { id: REPLY, parent: ROOT, ...who, text: 'a reply' }])
+      const before = await list()
+      await engine.call('comments.set', [ROOT, { id: ROOT, parent: REPLY, ...who, text: 'a ring' }])
+      expect(await list()).toEqual(before)
+    }
+  })
+
+  test('docx: a document keeps the comments it is given (every copy of a room opens the same file)', async () => {
+    const { engine } = await openDocx(await wordDocx())
+    const n = ((await engine.call('comments.list', [])) as DocComment[]).length
+    await engine.call('comments.set', ['0000BEE0', { id: '0000BEE0', parent: '0BADBAD0', ...who, text: 'to nobody' }])
+    expect(((await engine.call('comments.list', [])) as DocComment[]).length).toBe(n + 1)
   })
 })

@@ -69,8 +69,9 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
    * a save with changes writes them again
    */
   readonly longCopies = new Set<string>()
-  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`)
+  // (a copy that joins a room opens a snapshot of it: see `CommentStore.ranked`, `CommentStore.whole`)
   protected override ranked = false
+  protected override whole = true
 
   /** a comment is written under a GUID: its own, or the one made from its id (the same every time) */
   override key(id: string): string {
@@ -78,33 +79,31 @@ export class XlsxComments extends CommentStore<XlsxOrig> {
   }
 
   /**
-   * A thread is kept whole: deleted, its replies go with it, and a reply to a thread that is not there is not kept. A
-   * file has no place for a reply without its thread: the copies that were there would hold what one that joined since,
-   * from the workbook as it was saved then, does not, and would show it the day the thread is set again.
+   * One thread per cell, as a file gives the comments back: of two threads on one cell the first (in the order they are
+   * written in) is the thread, and the other answers it, with its replies. For what puts threads back where they were
+   * without asking whether the cell is still free (an Undo of rows deleted, here alone). What it changed, each comment
+   * as it was and as it is.
    */
-  override put(id: string, c: DocComment | null, kept?: boolean): DocComment | null {
-    const k = this.key(id)
-    const was = this.map.get(k) ?? null
-    if (c?.parent) {
-      const under = this.threaded(c, (i) => this.map.get(i))
-      if (!under) return was
-      c = under
+  join(): { was: DocComment; now: DocComment }[] {
+    const first = new Map<string, string>()
+    const out: { was: DocComment; now: DocComment }[] = []
+    for (const t of this.threads()) {
+      const a = t.root.at
+      if (!a || !('sheet' in a)) continue
+      const k = `${a.sheet}\n${a.r}\n${a.c}`
+      const to = first.get(k)
+      if (to === undefined) {
+        first.set(k, t.root.id)
+        continue
+      }
+      for (const c of [t.root, ...t.replies]) {
+        const { at: _at, done: _done, ...rest } = c
+        const now = { ...rest, parent: to }
+        out.push({ was: c, now })
+        this.set(c.id, now)
+      }
     }
-    const prev = super.put(id, c, kept)
-    if (!c && was && !was.parent) for (const r of [...this.map.values()]) if (r.parent === k) this.set(r.id, null)
-    return prev
-  }
-
-  /**
-   * Reply `c` under its thread, among the comments `at` knows: one that answers a comment which became a reply itself
-   * (two threads started on one cell) goes to the thread that one answers. Null: there is no thread for it.
-   */
-  threaded(c: DocComment, at: (id: string) => DocComment | null | undefined): DocComment | null {
-    const parent = at(this.key(c.parent!))
-    if (!parent) return null
-    if (!parent.parent) return c
-    const root = at(parent.parent)
-    return root && !root.parent ? { ...c, parent: parent.parent } : null
+    return out
   }
 
   protected override canon(c: DocComment): DocComment {

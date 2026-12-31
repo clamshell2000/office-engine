@@ -138,7 +138,7 @@ export function withoutDeleted(s: Selection, axis: 'row' | 'col', at: number, n:
 }
 
 /** `[a, b]` after `n` lines from `at` were put in (`n` > 0) or deleted; undefined: all of it was */
-function runAfter(a: number, b: number, at: number, n: number): [number, number] | undefined {
+export function runAfter(a: number, b: number, at: number, n: number): [number, number] | undefined {
   if (n >= 0) return [a >= at ? a + n : a, b >= at ? b + n : b]
   const end = at - n
   const [x, y] = [a < at ? a : a < end ? at : a + n, b < at ? b : b < end ? at - 1 : b + n]

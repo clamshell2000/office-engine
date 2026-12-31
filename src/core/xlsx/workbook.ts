@@ -428,7 +428,7 @@ export class SheetData implements MarkHolder {
   valueless: number[] = []
   /** formula cells with no value anywhere: a function the engine does not have, and no value in the file (they show #NAME?) */
   uncomputed = new Set<number>()
-  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that keeps its rows keeps them */
+  /** where the file has cells that say nothing and are not in `rows` (`<c r="F1"/>`): a save that writes only some cells keeps them (`dropsBlank`) */
   blank?: Merge
   /** its formulas were computed after it was read (a workbook that says to compute on load) */
   calculated = false
@@ -590,8 +590,8 @@ const MAX_LINKS = 100_000
 /** what a <protectedRange> says of who may edit it: with one of these not everyone may, unasked */
 const EDIT_LIMITS = ['password', 'algorithmName', 'hashValue', 'saltValue', 'securityDescriptor']
 
-/** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep */
-const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
+/** attributes of <row> / <col> the model does not edit but a rewrite of the element must keep; a row is written with them in this order */
+export const ROW_KEEP = ['s', 'customFormat', 'outlineLevel', 'collapsed', 'thickTop', 'thickBot', 'ph']
 const COL_KEEP = ['style', 'outlineLevel', 'collapsed', 'bestFit', 'phonetic']
 const keep = (a: Attrs, names: string[]): Record<string, string> | undefined => {
   let out: Record<string, string> | undefined

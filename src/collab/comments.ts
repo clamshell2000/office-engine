@@ -24,18 +24,23 @@ export const isCommentOp = (op: unknown): op is CommentOp => !!op && typeof op =
 interface CommentUndo {
   cid: string
   prev: DocComment | null
+  /** the replies of a thread that was deleted: a format that keeps threads whole deleted them with it */
+  replies?: DocComment[]
   kept?: true
 }
 
 export const isCommentUndo = (u: unknown): u is CommentUndo => !!u && typeof u === 'object' && 'cid' in u && 'prev' in u
 
 export async function applyComment(client: DocumentClient, op: CommentOp): Promise<ApplyResult> {
+  const replies = op.c ? [] : (await client.direct('comments.list')).filter((x) => x.parent === op.cid)
   const prev = await client.direct('comments.set', op.cid, op.c, op.kept)
-  return { undo: { cid: op.cid, prev, ...(op.kept ? { kept: op.kept } : {}) } satisfies CommentUndo, result: prev }
+  return { undo: { cid: op.cid, prev, ...(replies.length ? { replies } : {}), ...(op.kept ? { kept: op.kept } : {}) } satisfies CommentUndo, result: prev }
 }
 
 /** reverts a comment op (its undo token); false when `undo` is not one */
 export function revertComment(client: DocumentClient, undo: unknown): Promise<void> | false {
   if (!isCommentUndo(undo)) return false
-  return client.direct('comments.set', undo.cid, undo.prev, undo.kept).then(() => undefined)
+  return client.direct('comments.set', undo.cid, undo.prev, undo.kept).then(async () => {
+    for (const r of undo.replies ?? []) await client.direct('comments.set', r.id, r)
+  })
 }

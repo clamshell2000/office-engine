@@ -295,14 +295,47 @@ export class CommentStore<Orig = unknown> {
    */
   put(id: string, c: DocComment | null, kept?: boolean): DocComment | null {
     const k = this.key(id)
+    const was = this.map.get(k) ?? null
+    if (this.whole) {
+      if (!c && !was) return null
+      if (c?.parent) {
+        const under = this.threaded(c, (i) => this.map.get(i))
+        if (!under) return was
+        c = under
+      }
+    }
     if (kept && c) {
       c = keptText(c, this.map.get(k))
       if (!c) return null
     }
     const next = c ? this.place(this.canon({ ...c, id: k })) : null
     // (what the format has no place for: nothing changes)
-    if (next === undefined) return this.map.get(k) ?? null
-    return this.set(k, next)
+    if (next === undefined) return was
+    const prev = this.set(k, next)
+    if (this.whole && !c && !was!.parent) for (const r of [...this.map.values()]) if (r.parent === k) this.set(r.id, null)
+    return prev
+  }
+
+  /**
+   * Whether a thread is kept whole: deleted, its replies go with it, and a reply to a thread that is not there is not
+   * kept. So is it for a format whose copies do not all open the same file (see `ranked`): a file has no place for a
+   * reply without its thread, so the copies that were there would hold what one that joined since, from the document
+   * as it was saved then, does not, and would show it the day the thread is set again.
+   */
+  protected whole = false
+
+  /**
+   * Reply `c` under its thread, among the comments `at` knows: one that answers a comment which became a reply itself
+   * (two threads started on one cell) goes to the thread that one answers. Null: there is no thread for it.
+   */
+  threaded(c: DocComment, at: (id: string) => DocComment | null | undefined): DocComment | null {
+    const id = this.key(c.parent!)
+    const parent = at(id)
+    if (!parent || id === this.key(c.id)) return null
+    if (!parent.parent) return c
+    const root = at(parent.parent)
+    // (nor for the thread itself, set as a reply to one of its own)
+    return root && !root.parent && parent.parent !== this.key(c.id) ? { ...c, parent: parent.parent } : null
   }
 
   /** `c` where the format has a place for it (itself; another comment made of it; undefined: nowhere) */

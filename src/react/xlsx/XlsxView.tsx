@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode, type RefObject } from 'react'
 import { boxSize, CellBox } from './checkbox'
-import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, TextFollows, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
+import type { ChartSheetInfo, ColInfo, SheetInfo, BookName, BookOp, CellDetail, CellFormat, CellLink, CellValidation, ClipCell, CellInput, CellOut, CondRun, FilterValues, FindMatch, FindOptions, FmtBlock, FmtPatch, ListValues, FrozenPanes, LinkHeld, Merge, Range, RangeStats, Region, SheetFilter, SheetOp, SheetProgress, WorkbookMeta, XlsxClip, TextFollows, XlsxEditResult, PastedSheetCell } from '../../core/xlsx/types'
 import { condDecor, hasBorders, ICON_ROOM, lookAt, lookCss, looksOf, type Looks } from './cond'
 import { RANGE_LINES, ARRAY_MERGE, ARRAY_PART, ARRAY_SORT, COPY_LARGE, COPY_LONG, extentOf, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, INSERT_KEPT, LIMIT_MESSAGE, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, PIVOT_PART, PIVOT_WHOLE, TABLE_FILTER, TABLE_HEADER, TABLE_MERGE, TABLE_OVERLAP, FAULT_MESSAGE } from '../../core/xlsx/types'
 import { carriedCopy, copiedBlock, copiedCells, cutAfter, cutEdited, noteChange, cutFrom, movedCells, parseTsv, pasteCopy, pasteCut, pendingCut, shiftedClip, tsvCell, type CopyChanges, type PendingCut } from '../../core/xlsx/clip'
@@ -57,7 +57,7 @@ import { indentOf, tiltsOut, widenedColumn } from '../../core/xlsx/fit'
 import { facingBorder, lineOf, parseBorder, type Side } from '../../core/xlsx/borders'
 import { filteredRow, inRuns } from '../../core/xlsx/filtered'
 import { boxState, boxedHeight, cellAlign, cellPads, type CellPads, crossedColumns, fills, fillTimes, firstFrom, mergedSpans, readsRtl, shrinkBy, spreadPitch, textPlace, textRoom, textStart } from '../../core/xlsx/textrun'
-import { addArea, addressed, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
+import { addArea, addressed, addsRange, areasOf, heldAfter, inPlace, linesOf, ofAreas, onColumns, peerRanges, runAfter, takeOut, withoutDeleted, type Area, type CellsHeld, type Selection } from './selection'
 import { borderLines, paneSide, rowIndex, samePanes, useAriaSelected, type Line, type Pane } from './layers'
 import { nextCell } from './walk'
 import { isUnlocked, nextUnlocked } from './unlocked'
@@ -106,6 +106,57 @@ function outdate(b: CachedBlock | undefined) {
   if (!b) return
   b.complete = false
   b.stale = true
+}
+
+/**
+ * What was read of a sheet, after an edit that changed its layout: shown until it is read again, each cell where the
+ * edit put it (`by`: the rows or columns it put in or took out; `emptied`: the row before them stayed, without its
+ * cells). Cleared, the sheet would blink at every row put in, column widened and row hidden.
+ */
+function carried(blocks: Map<number, CachedBlock>, by?: { axis: 'row' | 'col'; at: number; n: number }, emptied?: boolean): Map<number, CachedBlock> {
+  for (const b of blocks.values()) outdate(b)
+  if (!by) return new Map(blocks)
+  const to = (i: number) => runAfter(i, i, by.at, by.n)?.[0]
+  const out = new Map<number, CachedBlock>()
+  if (by.axis === 'col') {
+    // (a long sheet that was scrolled through has a million cells here: those before the column are left as they are)
+    const cellsAfter = (cells: CellOut[]) => {
+      const out: CellOut[] = []
+      for (const cell of cells) {
+        const c = cell[0] < by.at ? cell[0] : to(cell[0])
+        if (c === cell[0]) out.push(cell)
+        else if (c !== undefined) {
+          const moved = cell.slice() as CellOut
+          moved[0] = c
+          out.push(moved)
+        }
+      }
+      return out
+    }
+    const runsAfter = (runs: CondRun[]) => runs.flatMap(([c0, c1, look]): CondRun[] => {
+      const run = runAfter(c0, c1, by.at, by.n)
+      return run ? [[...run, look]] : []
+    })
+    const each = <T,>(rows: Map<number, T>, fn: (x: T) => T) => new Map(Array.from(rows, ([r, x]) => [r, fn(x)]))
+    for (const [k, b] of blocks) out.set(k, { ...b, rows: each(b.rows, cellsAfter), drawn: b.drawn && each(b.drawn, cellsAfter), cf: b.cf && each(b.cf, runsAfter) })
+    return out
+  }
+  for (const b of blocks.values()) {
+    const put = (r: number, into: (x: CachedBlock, r: number) => void) => {
+      const now = to(r)
+      if (now === undefined) return
+      const k = Math.floor(now / BLOCK)
+      if (!out.has(k)) out.set(k, { ...b, rows: new Map(), drawn: new Map(), own: new Map(), fixed: new Set(), cf: new Map() })
+      into(out.get(k)!, now)
+    }
+    const kept = (r: number, cells: CellOut[]) => (emptied && r === by.at - 1 ? [] : cells)
+    for (const [r, cells] of b.rows) put(r, (x, now) => x.rows.set(now, kept(r, cells)))
+    for (const [r, cells] of b.drawn ?? []) put(r, (x, now) => x.drawn!.set(now, kept(r, cells)))
+    for (const [r, style] of b.own) put(r, (x, now) => x.own.set(now, style))
+    for (const r of b.fixed) put(r, (x, now) => x.fixed.add(now))
+    for (const [r, runs] of b.cf ?? []) put(r, (x, now) => x.cf!.set(now, runs))
+  }
+  return out
 }
 
 const showsFormulas = (s: { formulas?: boolean; savedFormulas: boolean }) => s.formulas ?? s.savedFormulas
@@ -616,7 +667,7 @@ class XlsxStore {
     // values computed after the sheet was read: its rows are fetched again, and the charts read their cells again
     if (p.recalc) {
       s.edits++
-      s.blocks.clear()
+      for (const b of s.blocks.values()) outdate(b)
       this.edits++
     }
     if (p.recalc || p.restyled) this.restyle(p.restyled ? s : undefined)
@@ -781,7 +832,11 @@ class XlsxStore {
       s.rows = l.rows
       s.cols = l.cols
       s.edits++
-      s.blocks.clear()
+      // (what was asked before it answers with the rows as they were: into the maps dropped here)
+      const shift = relocated?.kind === 'shift' && relocated.sheet === meta.sheets[res.sheet]?.path ? relocated : undefined
+      s.blocks = carried(s.blocks, shift, res.keptRow)
+      s.inflight = new Set()
+      s.asked = undefined
       this.emit()
       return
     }

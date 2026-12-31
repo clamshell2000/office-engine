@@ -356,11 +356,18 @@
  *   mirrored vertically that is a path of its own;
  *   a copy of a content control that holds another text than the control it was copied from is saved without its
  *   data binding: a copy of before saves its text as the value, and as the text of the control it was copied from.
- * - 142: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
+ * - 142: a presentation keeps its comment threads whole, as a workbook did: a thread deleted takes its replies, a
+ *   reply to a thread that is not there is not kept (in a workbook a comment no longer answers itself), and comments
+ *   are applied in the hub's order. A cell left empty with no format is no cell, unless its row or column has a
+ *   format: a step says that it was there (-2 in `XRec.restyle`), and it goes with that format. A picture the document
+ *   holds already is not stored a second time, under another name. (The other changes of that release are of bytes only, which no
+ *   copy compares: how a sheet's view and a row are written, the order of defined names, `fullCalcOnLoad` after a
+ *   sheet is deleted, the value of a formula taken back.)
+ * - 143: in a document, Accept all and Reject all are ordered by the hub (`review` with `all`, `key`, `scope`, and `rest`),
  *   so opposite decisions at the same moment do not both remove text, moves with a half in a nested table stay whole,
  *   later suggestions stay outside the recorded ranges, and comment changes converge in every order
  */
-export const OPS_REV = 142
+export const OPS_REV = 143
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

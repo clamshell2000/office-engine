@@ -14,7 +14,7 @@ import {
   type RChild, type RNode,
 } from '../raw'
 import { comparable, searcher } from '../find'
-import { kid, kids, parseXml } from '../xml'
+import { decodeEntities, kid, kids, parseXml } from '../xml'
 import { BUILTIN_FORMATS, isDateFormat, isPercentFormat, signsOf, spaced, type ShownSigns, quotedFormat } from './numfmt'
 import { inputLocale, numberSyntax, percentText, readTyped, unclearAmount, type TypedNumber } from '../number-input'
 import { monthSeries, nameIndex, seriesAmong, textSeries } from './series'
@@ -39,7 +39,7 @@ import { crc32 } from '../zipwrite'
 import { arraysOf, cutBy, resultsAmong, resultsLeft, wholeArrays, writtenOver, type CellEdit } from './whole'
 import { panesRead, samePanes } from './panes'
 import { outerEdges, type EdgeSide } from './borders'
-import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
+import { clearRowHeights, defaultStyle, dressInserted, expandShared, overflows, plainAt, restore, setColCollapsed, setColStyle, setColWidth, setFormula, setMerge, rowsWithHeight, setRowHeight, shiftSheet, snapshot, type Snapshot } from './structure'
 import { columnRenamer, dateOrderOpen, dropSheetInFormula, FormulaSyntaxError, stripFunctionPrefixes, moveRefsInFormula, nameSheets, parseFormula, refsIn, renameSheetInFormula, shiftFormula, sortedFormula, translateFormula, withFunctionPrefixes, type Ast, type MoveOp, type RefAddr, wholeColumns, parseStructured } from './formula'
 import { applyDelta, joinCols, layoutDelta, layoutState, restoreDelta, saysNothing, type LayoutDelta, type LayoutState } from './layout'
 import { PageLease, RESIDENT_CELLS, importName, loadDelimited, type DelimitedImport, type SheetLoader } from './import'
@@ -65,6 +65,7 @@ import { rowSays,
   colAt, colName, DEFAULT_STYLES_PART, lastRowOf, ownRow, MAX_COL, MAX_ROWS, MAX_TEXT_ROWS, parseRef, rowSizesOf, SheetData, sheetFilter, stylesPartOf, tableInfo, T_BOOL, T_DATE, T_EMPTY, T_ERR, T_NUM,
   T_SST, T_STR, XlsxWorkbook, type FilterCol, type ListItem, type ListRead, listCache, type ListCache, wrote,
   withZeros,
+  ROW_KEEP,
 } from './workbook'
 import { quoteSheet } from './formula/refs'
 import { asExcel, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
@@ -291,6 +292,15 @@ export interface Grown {
 }
 
 type Restyle = NonNullable<Change['restyle']>
+
+/**
+ * As a format in `Change.restyle` (where -1 is no cell): a cell that was there, empty and with no format. It says so
+ * where its row or its column has a format, now or once a step before this one is taken back (a row cleared of its
+ * format, rows sorted): it stays, where an empty cell somebody left without a format goes.
+ */
+const PLAIN = -2
+
+const colStyleOf = (d: SheetData, c: number) => d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style
 
 /** the cells of both, one after the other */
 function restyles(a: Restyle, b: Restyle): Restyle {
@@ -1575,6 +1585,16 @@ export class XlsxEditor {
   private set bookChanged(v: boolean) {
     this.bookMarks.set(2, v)
   }
+  /**
+   * A sheet that was to be written again is gone: the workbook still says to calculate it when opened
+   * (`fullCalcOnLoad`), as the file saved while the sheet was there says, which a copy that joined a room since opened.
+   */
+  private get recalcDue() {
+    return this.bookMarks.has(4)
+  }
+  private set recalcDue(v: boolean) {
+    this.bookMarks.set(4, v)
+  }
 
   constructor(private wb: XlsxWorkbook) {
     // (the conditional formats are read from what is saved: what follows the rows, as this editor keeps it)
@@ -1657,7 +1677,7 @@ export class XlsxEditor {
 
   /** the format a cell that is not there shows: its row's own, else its column's */
   private defaultAt(d: SheetData, r: number, c: number): number {
-    return defaultStyle(d, r, d.colInfo.find((ci) => ci.min <= c && c <= ci.max)?.x?.style)
+    return defaultStyle(d, r, colStyleOf(d, c))
   }
 
   /** a protected sheet refuses to change a locked cell of `range`, but for those in a range that everyone may edit */
@@ -3935,6 +3955,7 @@ export class XlsxEditor {
     const keys: number[] = []
     const was: number[] = []
     const now: number[] = []
+    const drop = (r: number, c: number) => (keys.push(r * MAX_COL + c), was.push(PLAIN), now.push(-1))
     const put = (r: number, c: number, st: number, exists: boolean, under?: number) => {
       const s = styled(st, r, c)
       // (a place without a cell shows the format of its row / column: no cell is made to say the same,
@@ -4009,12 +4030,22 @@ export class XlsxEditor {
         }
       }
       // the cells there are
+      const plain: number[] = []
       for (let r = R.r0; r <= R.r1; r++) {
         const row = d.rows[r]
         if (!row || inRuns(skip, r) || (wholeCols && r <= done)) continue
         for (let k = colAt(row, wholeRows && done >= 0 ? across + 1 : R.c0); k < row.length && (row[k] as number) <= R.c1; k += 4) {
-          if (follows && row[k + 3] === before(row[k] as number)) continue
-          put(r, row[k] as number, row[k + 3] as number, true)
+          const c = row[k] as number
+          if (follows && row[k + 3] === before(c)) continue
+          if (row[k + 1] === T_EMPTY && !row[k + 3] && !d.formulas.has(r * MAX_COL + c) && d.xtra.get(r * MAX_COL + c)?.c === undefined) {
+            // (one that says nothing here, left by a sort, is no cell: it takes no format)
+            if (plainAt(d, r, String(before(c)))) {
+              drop(r, c)
+              continue
+            }
+            plain.push(r, c)
+          }
+          put(r, c, row[k + 3] as number, true)
         }
       }
       const rowStyle = (a: RowAttrs | undefined) => (a?.x && (a.x.customFormat === '1' || a.x.customFormat === 'true') ? Number(a.x.s ?? 0) || 0 : undefined)
@@ -4044,6 +4075,13 @@ export class XlsxEditor {
           d.rowAttrs.set(r, { ...(a ?? {}), x: { ...(a?.x ?? {}), s: String(next), customFormat: '1' } })
           d.dirtyRows.add(r)
         }
+      }
+      // An empty cell that said it has no format where its row or its column had one says nothing once that is gone: it
+      // goes in this step, whose Undo brings it back in every copy, also one that read the file saved in between.
+      const set = new Set(plain.length ? keys : [])
+      for (let i = 0; i < plain.length; i += 2) {
+        const [r, c] = [plain[i], plain[i + 1]]
+        if (!set.has(r * MAX_COL + c) && plainAt(d, r, colStyleOf(d, c))) drop(r, c)
       }
     }
     const facing = this.beside(d, ed, outline, edges, skip, wholeCols, wholeRows, follows ? lay!.colInfo : undefined)
@@ -4320,6 +4358,7 @@ export class XlsxEditor {
 
   private restyle(d: SheetData, x: NonNullable<Change['restyle']>, which: 'prev' | 'next') {
     const to = which === 'next' ? x.after : x.before
+    const from = which === 'next' ? x.before : x.after
     // many cells: their rows are written whole, where a set of every cell would take more room than the cells
     const bulk = x.keys.length > 50_000
     for (let i = 0; i < x.keys.length; i++) {
@@ -4331,18 +4370,24 @@ export class XlsxEditor {
       let row = ownRow(d, r)
       let k = row ? colAt(row, c) : 0
       const exists = !!row && k < row.length && row[k] === c
-      if (to[i] < 0) {
-        // (the cell was made to hold the format: it goes, unless something was typed into it since)
-        if (exists && row![k + 1] === T_EMPTY) {
-          row!.splice(k, 4)
-          if (!row!.length) d.rows[r] = undefined
-          // (what was typed keeps the format an empty place shows there: its row's, else its column's)
-        } else if (exists) row![k + 3] = this.defaultAt(d, r, c)
-      } else if (exists) row![k + 3] = to[i]
-      else {
+      if (from[i] === 0 && exists && row![k + 1] === T_EMPTY && !row![k + 3] && !d.formulas.has(key)) from[i] = PLAIN
+      const st = to[i] === PLAIN ? 0 : to[i]
+      // An empty cell left with no format is no cell: one made to hold the format (`-1`), and one somebody emptied
+      // since (a file does not give such a cell back, so a copy that read the saved file holds none). Not where its
+      // row or column has a format: there the empty cell says that it has none (as the reader holds it).
+      const bare = () => to[i] === 0 && plainAt(d, r, colStyleOf(d, c)) && d.xtra.get(key)?.c === undefined
+      if (exists && row![k + 1] === T_EMPTY && !d.formulas.has(key) && (st < 0 || bare())) {
+        row!.splice(k, 4)
+        if (!row!.length) d.rows[r] = undefined
+      } else if (st < 0) {
+        // (the cell was made to hold the format: what was typed into it since keeps the format an empty place shows
+        // there, its row's, else its column's)
+        if (exists) row![k + 3] = this.defaultAt(d, r, c)
+      } else if (exists) row![k + 3] = st
+      else if (!bare()) {
         if (!row) d.rows[r] = row = []
         k = colAt(row, c)
-        row.splice(k, 0, c, T_EMPTY, '', to[i])
+        row.splice(k, 0, c, T_EMPTY, '', st)
         if (r > d.maxRow) d.maxRow = r
         if (c > d.maxCol) d.maxCol = c
       }
@@ -4532,6 +4577,7 @@ export class XlsxEditor {
     if (!ch) return null
     // (the step moves over once it is done: one that fails is still there to take back)
     const done = this.step(ch, 'prev')
+    this.joinThreads(ch, 'prev')
     this.redoStack.push(this.undoStack.pop()!)
     const res: XlsxEditResult = { ...done, undone: true }
     return ch.with !== undefined && this.undoStack.at(-1)?.step === ch.with ? withCleared(res, this.undoOne()) : res
@@ -4541,8 +4587,23 @@ export class XlsxEditor {
     const ch = this.redoStack.at(-1)
     if (!ch) return null
     const res = this.step(ch, 'next')
+    this.joinThreads(ch, 'next')
     this.undoStack.push(this.redoStack.pop()!)
     return ch.step !== undefined && this.redoStack.at(-1)?.with === ch.step ? withCleared(this.redoOne()!, res) : res
+  }
+
+  /**
+   * A step put threads back on a cell that another thread took since: one thread a cell. What that changes becomes part
+   * of the step, so that taking it the other way puts the other thread back where it was.
+   */
+  private joinThreads(ch: Change, which: 'prev' | 'next') {
+    if (!ch.cm) return
+    const joined = this.wb.comments.join()
+    if (!joined.length) return
+    const to = joined.map(({ was, now }): [string, DocComment] => [now.id, which === 'prev' ? now : was])
+    const back = joined.map(({ was, now }): [string, DocComment] => [now.id, which === 'prev' ? was : now])
+    // (`before` is set last to first, `after` first to last)
+    ch.cm = which === 'prev' ? { before: [...ch.cm.before, ...to], after: [...ch.cm.after, ...back] } : { before: [...ch.cm.before, ...back], after: [...ch.cm.after, ...to] }
   }
 
   // ---------------------------------------------------------------- collaboration
@@ -4757,14 +4818,18 @@ export class XlsxEditor {
     let made: XlsxEditResult['styles']
     if (looks) {
       const [left, to] = which === 'prev' ? [looks.after, looks.before] : [looks.before, looks.after]
-      const cur = Int32Array.from(looks.keys, (key) => getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)?.[2] ?? -1)
+      const cur = Int32Array.from(looks.keys, (key) => {
+        const e = getEntry(d, Math.floor(key / MAX_COL), key % MAX_COL)
+        return !e ? -1 : e[0] === T_EMPTY && !e[2] && !d.formulas.has(key) ? PLAIN : e[2]
+      })
       const after = Int32Array.from(to)
+      const st0 = (x: number) => (x === PLAIN ? 0 : x)
       const known = this.wb.styles.xfs.length
       for (let i = 0; i < cur.length; i++) {
         const [r, c] = [Math.floor(looks.keys[i] / MAX_COL), looks.keys[i] % MAX_COL]
-        if (cur[i] < 0 || cur[i] === left[i] || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
-        const st = (x: number) => (x < 0 ? this.defaultAt(d, r, c) : x)
-        after[i] = (await this.styles()).sidesBack(cur[i], st(left[i]), st(to[i]))
+        if (cur[i] === -1 || st0(cur[i]) === st0(left[i]) || (r >= ch.range.r0 && r <= ch.range.r1 && c >= ch.range.c0 && c <= ch.range.c1)) continue
+        const st = (x: number) => (x === PLAIN ? 0 : x < 0 ? this.defaultAt(d, r, c) : x)
+        after[i] = (await this.styles()).sidesBack(st(cur[i]), st(left[i]), st(to[i]))
       }
       if (this.styleEd && this.styleEd.count > known) made = this.restyled(this.styleEd, known)
       looks = { keys: looks.keys, before: cur, after }
@@ -5142,7 +5207,7 @@ export class XlsxEditor {
       const now = keys && unpackRuns(x.restyle.after, keys.length)
       if (!keys || !was || !now || was.length !== keys.length || now.length !== keys.length || !keys.every((k) => int(k, CELLS))) return undefined
       // (-1: no cell)
-      const of = (xs: number[]) => Int32Array.from(xs, (i) => (i < 0 ? -1 : st(i)))
+      const of = (xs: number[]) => Int32Array.from(xs, (i) => (i === PLAIN ? PLAIN : i < 0 ? -1 : st(i)))
       ch.restyle = { keys: Float64Array.from(keys), before: of(was), after: of(now) }
     }
     if (x.sort) {
@@ -7502,6 +7567,8 @@ export class XlsxEditor {
         // the sheet, with what only it held up (its drawings and charts, pictures, tables, comments, threaded comments, pivot tables) and the relationship to it
         await pkg.removeParts([s.path])
         await dropUnusedPivotCaches(pkg, this.wb.mainPath, root)
+        const data = this.wb.sheetsData.get(op.index)
+        if (data && needsWrite(data)) this.recalcDue = true
         this.wb.sheetsData.delete(op.index)
         remap(sheets.map((_, i) => i).filter((i) => i !== op.index))
         // what read the sheet reads #REF! from now on, as Excel has it: a reference to a sheet the workbook does not have is not a formula it opens
@@ -7863,12 +7930,12 @@ export class XlsxEditor {
       await this.fitDrawings(pkg, info.path, d)
       await this.fitTotalsRows(pkg, info.path, d)
     }
-    if (any || this.newSheets.size) {
+    if (any || this.recalcDue || this.newSheets.size) {
       // stale cached values / calc chain: let Excel recalculate on open
       const wbNodes = parseRaw(await pkg.text(this.wb.mainPath))
       const root = rootEl(wbNodes)!
       const P = prefixOf(root.q)
-      if (any) {
+      if (any || this.recalcDue) {
         const calc = clone(kidOf(root, 'calcPr') ?? el(P + 'calcPr'))
         setAttr(calc, 'fullCalcOnLoad', '1')
         setOrdered(root, calc, 'calcPr', WB_ORDER)
@@ -8203,6 +8270,21 @@ function relist(root: RNode, listed: RNode[]) {
       setAttr(c, 'localSheetId', String(i))
       return true
     })
+    // The names one name has, one a sheet (the filters, the print areas), stand in the order of their sheets, as Excel
+    // lists them and as `filterNames` puts one in: the list is the same whether a name was written before the sheets
+    // changed places or after.
+    const runs = new Map<string, number[]>()
+    dn.c.forEach((c, i) => {
+      if (!isNode(c) || getAttr(c, 'localSheetId') === undefined) return
+      const name = (getAttr(c, 'name') ?? '').toLowerCase()
+      const at = runs.get(name)
+      if (at) at.push(i)
+      else runs.set(name, [i])
+    })
+    for (const at of runs.values()) {
+      const sorted = at.map((i) => dn.c[i] as RNode).sort((a, b) => Number(getAttr(a, 'localSheetId')) - Number(getAttr(b, 'localSheetId')))
+      at.forEach((i, k) => (dn.c[i] = sorted[k]))
+    }
     if (!kidsOf(dn).length) root.c.splice(root.c.indexOf(dn), 1)
   }
   const shown = (i: number) => {
@@ -8360,6 +8442,8 @@ function cellXml(d: SheetData, r: number, c: number, P: string, wb: XlsxWorkbook
   let s = e?.[2] ? ` s="${e[2]}"` : ''
   const x = d.xtra.size ? xtraOf(d.xtra, key, e?.[0] ?? T_EMPTY, e?.[1] ?? '') : undefined
   if (x?.c) s += x.c
+  // (one that says nothing here, brought by a sort from a row with a format, or whose row's or column's went)
+  if (!f && !s && e![0] === T_EMPTY && plainAt(d, r, colStyleOf(d, c))) return ''
   if (f) {
     const [t, v] = e ?? [T_EMPTY, '']
     // a dynamic array formula is an array formula over the cells it fills (its own alone when it gives one value),
@@ -8543,6 +8627,21 @@ function inverse(order: number[]): number[] {
   const out = new Array<number>(order.length)
   for (let i = 0; i < order.length; i++) out[order[i]] = i
   return out
+}
+
+/** whether the `<c>` element the file has holds the value `e`, however it is spelled; false when in doubt */
+function holdsValue(cell: RNode, [t, v]: Entry, wb: XlsxWorkbook): boolean {
+  const type = getAttr(cell, 't') ?? 'n'
+  const raw = (n: RNode | undefined) => (n ? decodeEntities(n.c.filter((x): x is string => typeof x === 'string').join('')) : undefined)
+  const said = raw(kidOf(cell, 'v'))
+  if (t === T_NUM) return type === 'n' && !!said && Number(said) === v
+  if (t === T_BOOL) return type === 'b' && said === (v ? '1' : '0')
+  if (t === T_ERR) return type === 'e' && said === errorValue(v)
+  if (t === T_DATE) return type === 'd' && said === v
+  if (t === T_SST && type === 's') return Number(said) === v
+  if (t !== T_SST && t !== T_STR) return false
+  const text = t === T_SST ? (wb.sst[v as number] ?? '') : String(v)
+  return type === 'str' ? said === text : type === 'inlineStr' && raw(kidOf(kidOf(cell, 'is'), 't')) === text
 }
 
 /** gives the cell of a file the value its formula has now (the formula, the format and the rest of it stay as they are) */
@@ -8803,6 +8902,32 @@ class RowPatcher {
     private places: Map<string, string>,
   ) {}
 
+  /**
+   * The empty cells of row `r` that say nothing in the file (`d.blank`: the model does not hold them) go, where
+   * `dropsBlank` says so.
+   */
+  private swept(xml: string, r: number): string {
+    const P = this.P
+    let left = false
+    let gone = false
+    const cell = (this.empties ??= new RegExp(`<${P}c((?:\\s+[\\w:.-]+\\s*=\\s*(?:"[^"]*"|'[^']*'))*)\\s*(?:/>|>\\s*</${P}c>)`, 'g'))
+    const out = xml.replace(cell, (was, attrs: string) => {
+      const at = /\sr\s*=\s*["']([^"']*)["']/.exec(attrs)
+      if (at && !this.saysNothing(r, parseRef(at[1])[1], /\ss\s*=\s*["']([^"']*)["']/.exec(attrs)?.[1])) return was
+      gone = true
+      // (a cell that does not name its place: those after it may count from it)
+      if (!at) left = true
+      return at ? '' : was
+    })
+    return left || (gone && !out.includes(`<${P}c `)) ? this.patchRow(xml, r) : out
+  }
+  private empties?: RegExp
+
+  /** whether an empty cell the file has, with format `s`, says nothing: the model holds none there */
+  private saysNothing(r: number, c: number, s: string | undefined): boolean {
+    return !Number(s ?? 0) && !getEntry(this.d, r, c)
+  }
+
   /** the columns of the cells row `r` has in the model */
   private modelCols(r: number): number[] {
     const row = this.d.rows[r]
@@ -8823,12 +8948,25 @@ class RowPatcher {
     return this.d.zeroHeight && !this.d.rowHidden(r)
   }
 
+  /**
+   * What the model says of row `r`, as attributes, always in one order: a row given its height and then a format reads
+   * alike in a copy that wrote both and in one that wrote the second into the file of the first.
+   */
+  private rowSaid(r: number): [name: string, value: string][] {
+    const a = this.d.rowAttrs.get(r)
+    const out: [string, string][] = []
+    if (a?.ht !== undefined) out.push(['ht', String(a.ht)])
+    if (a?.ht !== undefined && !a.auto) out.push(['customHeight', '1'])
+    if (this.d.rowHidden(r, a)) out.push(['hidden', '1'])
+    for (const name of ROW_KEEP) if (a?.x?.[name] !== undefined) out.push([name, a.x[name]])
+    return out
+  }
+
   /** `held`: the row holds cells */
   private rowAttrXml(r: number, held: boolean): string {
-    const a = this.d.rowAttrs.get(r)
-    // (where rows without an element are hidden, one written for its cells alone has to say that it is)
-    if (!a) return held && this.d.zeroHeight ? ' hidden="1"' : ''
-    return (a.ht !== undefined ? ` ht="${a.ht}"${a.auto ? '' : ' customHeight="1"'}` : '') + (this.d.rowHidden(r, a) ? ' hidden="1"' : '') + attrsXml(a.x)
+    // (where rows without an element are hidden, one written for its cells alone has to say that it is; one without cells needs no element)
+    if (!held && !this.d.rowAttrs.has(r)) return ''
+    return this.rowSaid(r).map(([name, value]) => ` ${name}="${escAttr(value)}"`).join('')
   }
 
   private before(r: number): string {
@@ -8850,14 +8988,14 @@ class RowPatcher {
     for (let r = 0; r <= last; r++) {
       if (d.pages && r % size === 0) await d.pages.ensure(r, r + size - 1)
       const row = d.rows[r]
-      const attrs = this.rowAttrXml(r, !!row?.length)
-      if (!row?.length && !attrs && !this.listed(r)) continue
       let cells = ''
       if (row) {
         const cols: number[] = []
         for (let k = 0; k < row.length; k += 4) cols.push(row[k] as number)
         for (const c of cols.sort((a, b) => a - b)) cells += cellXml(d, r, c, this.P, this.wb)
       }
+      const attrs = this.rowAttrXml(r, !!cells)
+      if (!cells && !attrs && !this.listed(r)) continue
       chunk += `<${this.P}row r="${r + 1}"${attrs}>${cells}</${this.P}row>`
       // (a page is written without a pause: reading another meanwhile may let this one go, and its rows with it)
       if (chunk.length > 1 << 16 && (!d.pages || (r + 1) % size === 0)) {
@@ -8931,7 +9069,9 @@ class RowPatcher {
             // from there, and the rows above it could not be reached)
             if (pane) setAttr(view, 'topLeftCell', top || left ? `${colName(left)}${top + 1}` : undefined)
           }
-          setAttr(view, 'showGridLines', d.gridLines ? undefined : '0')
+          // (said first, wherever the file says it: where a view made here has it, below)
+          setAttr(view, 'showGridLines', undefined)
+          if (!d.gridLines) view.a = ` showGridLines="0"${view.a && !/^\s/.test(view.a) ? ' ' : ''}${view.a}`
           if (this.wb.sheets.find((s) => s.name === this.sheetName)?.hidden) setAttr(view, 'tabSelected', undefined)
           view.self = view.c.length === 0
           // views that say nothing any more (the pane that was frozen here is not, the grid lines show) are not
@@ -8941,7 +9081,9 @@ class RowPatcher {
           h = h.replace(m[0], () => (now === `<${P}sheetViews><${P}sheetView workbookViewId="0"/></${P}sheetViews>` ? '' : now))
         }
       } else if (pane || !d.gridLines) {
-        const block = `<${P}sheetViews><${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0">${pane}</${P}sheetView></${P}sheetViews>`
+        // (written as a view read again from the file is: an empty one closes itself)
+        const open = `<${P}sheetView${d.gridLines ? '' : ' showGridLines="0"'} workbookViewId="0"`
+        const block = `<${P}sheetViews>${pane ? `${open}>${pane}</${P}sheetView>` : `${open}/>`}</${P}sheetViews>`
         const at = h.search(new RegExp(`<${P}(sheetFormatPr|cols)\\b`))
         h = at >= 0 ? h.slice(0, at) + block + h.slice(at) : h + block
       }
@@ -9158,7 +9300,7 @@ class RowPatcher {
       if (this.next < this.rows.length && this.rows[this.next] === r) {
         this.next++
         chunk += this.patchRow(numbered(s.slice(ro, end)), r)
-      } else chunk += numbered(s.slice(ro, end))
+      } else chunk += dropsBlank(this.d) && !self ? this.swept(numbered(s.slice(ro, end)), r) : numbered(s.slice(ro, end))
       i = end
     }
     if (final) throw unwritable()
@@ -9174,16 +9316,9 @@ class RowPatcher {
     const P = prefixOf(row.q)
     setAttr(row, 'spans', undefined)
     if (this.d.dirtyRows.has(r)) {
-      const a = this.d.rowAttrs.get(r)
-      setAttr(row, 'ht', a?.ht !== undefined ? String(a.ht) : undefined)
-      setAttr(row, 'customHeight', a?.ht !== undefined && !a.auto ? '1' : undefined)
-      setAttr(row, 'hidden', this.d.rowHidden(r, a) ? '1' : undefined)
-      setAttr(row, 'collapsed', a?.x?.collapsed)
-      // (the format of the row itself, when it has one)
-      if (a?.x?.s !== undefined) {
-        setAttr(row, 's', a.x.s)
-        setAttr(row, 'customFormat', a.x.customFormat)
-      }
+      // (whatever order the file has them in; and a format taken back goes from a file that had it)
+      for (const name of ['ht', 'customHeight', 'hidden', ...ROW_KEEP]) setAttr(row, name, undefined)
+      for (const [name, value] of this.rowSaid(r)) setAttr(row, name, value)
     }
     if (this.d.rewrite.has(r)) {
       // its cells moved as wholes: every cell is written from the model, what else the row holds stays
@@ -9226,11 +9361,20 @@ class RowPatcher {
           f.c = [escText(this.fix.get(key)!)]
           f.self = false
         }
-        if (this.valued.has(key)) revalue(cell, getEntry(this.d, r, c), P, this.wb)
+        // (not over a plain cell that holds the value already: a formula typed here and taken back, to put a
+        // collaborator's edit before it, was computed meanwhile, and the cell is the file's again, its bytes too)
+        const e = this.valued.has(key) ? getEntry(this.d, r, c) : null
+        if (e && (f || this.d.formulas.has(key) || !holdsValue(cell, e, this.wb))) revalue(cell, e, P, this.wb)
       } else if (this.valued.has(key)) {
         // a cell an array formula fills that the file did not have
         const xml = cellXml(this.d, r, c, P, this.wb)
         if (xml) inserts.push({ c, node: xml })
+      }
+    }
+    if (dropsBlank(this.d)) {
+      for (const [c, i] of pos) {
+        const cell = row.c[i]
+        if (!replacements.has(i) && isNode(cell) && !cell.c.some((x) => isNode(x) || x.trim()) && this.saysNothing(r, c, getAttr(cell, 's'))) replacements.set(i, '')
       }
     }
     for (const [i, x] of replacements) row.c[i] = x
@@ -9261,6 +9405,14 @@ class RowPatcher {
 const unwritable = () => new Error('The sheet could not be written: its rows are not as a worksheet has them. Nothing was saved.')
 
 /**
+ * Whether the empty cells of the file that say nothing (`d.blank`) are left out when the sheet is written. A row or a
+ * column given a format shows it there, as an empty place does; left in the file such a cell would say that it has none.
+ * All of the sheet's go together, once its rows or columns say something else: then the file is the same whether it was
+ * read before or after that.
+ */
+const dropsBlank = (d: SheetData): boolean => !!d.blank && (d.structural || d.dirtyCols || d.dirtyRows.size > 0)
+
+/**
  * The cells the sheet holds, as `<dimension>` names them. Of a sheet read by pages, not all of them in memory, what
  * the file said (`was`) together with what was written since: it never shrinks.
  */
@@ -9278,8 +9430,7 @@ function usedRange(d: SheetData, was: string | undefined): string {
     for (const key of d.edited) holds(Math.floor(key / MAX_COL), key % MAX_COL)
     if (d.structural) holds(0, 0), holds(Math.max(0, d.maxRow), Math.max(0, d.maxCol))
   } else {
-    // (rows moved are written from the model, and the file's empty cells are not)
-    if (d.blank && !d.structural) holds(d.blank.r0, d.blank.c0), holds(d.blank.r1, d.blank.c1)
+    if (d.blank && !dropsBlank(d)) holds(d.blank.r0, d.blank.c0), holds(d.blank.r1, d.blank.c1)
     for (let r = 0; r < d.rows.length; r++) {
       const row = d.rows[r]
       if (!row) continue

@@ -247,7 +247,9 @@ export interface Methods {
   /** the document's comments (threads: roots and their replies) */
   'comments.list'(): DocComment[]
   /**
-   * sets comment `id` (null deletes it; a root's replies are left out of the file with it); returns what it was.
+   * sets comment `id` (null deletes it); returns what it was. In a workbook or a presentation a thread is kept whole: deleted,
+   * its replies go with it, and a reply to a thread that is not there is not kept (in a document a root's replies are left out
+   * of the file with it).
    * `kept`: the text and mentions of the comment stay as they are (`keptText`). In a workbook a text longer than Excel
    * reads (32,767 characters) is refused, here and by `xlsx.comment`, but where the comment has it already
    */

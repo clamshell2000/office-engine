@@ -105,7 +105,7 @@ function runs(p: unknown, min: number, max: number): number {
 const restyled = (v: unknown) => {
   if (!obj(v)) return false
   const n = runs(v.keys, 0, CELLS)
-  return n >= 0 && runs(v.before, -1, Number.MAX_SAFE_INTEGER) === n && runs(v.after, -1, Number.MAX_SAFE_INTEGER) === n
+  return n >= 0 && runs(v.before, -2, Number.MAX_SAFE_INTEGER) === n && runs(v.after, -2, Number.MAX_SAFE_INTEGER) === n
 }
 
 const layout = (v: unknown) => {

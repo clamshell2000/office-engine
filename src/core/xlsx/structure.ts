@@ -378,6 +378,13 @@ export function defaultStyle(d: SheetData, r: number, colStyle: string | undefin
 }
 
 /**
+ * Whether an empty cell with no format says nothing at a place: neither its row nor its column has a format, which shows
+ * without the cell (as the reader has it, `dressed`: the column's counts under a row whose own format is the plain one).
+ * No file gives such a cell back.
+ */
+export const plainAt = (d: SheetData, r: number, colStyle: string | undefined): boolean => !defaultStyle(d, r, colStyle) && !(Number(colStyle ?? 0) || 0)
+
+/**
  * Rows / columns just inserted at `at` (`shiftSheet`) take the formats of the row above / the column to their left, and
  * its height / width, as in Excel; hidden they are not. A cell is put in only where its format is another one than its
  * row and column give it: whole rows and columns cost none. Under the header row of a table the row takes the height and
