@@ -118,9 +118,10 @@ const MARKED_FOR_CONSTANTS = new Set('IFS SWITCH LOOKUP INDEX OFFSET'.split(' ')
 
 /**
  * The functions that count or add up cells and take nothing but cells for them (`RANGE_ARGS`): given a list of
- * references there, they work on each. (SUM and the like take arrays too, and Excel adds up no list of references.)
+ * references there, they work on each. (SUM and the like take arrays too: Excel gives them the first cell of each
+ * reference, which is not done here.)
  */
-const OF_EACH = new Set('SUMIF SUMIFS COUNTIF COUNTIFS COUNTBLANK AVERAGEIF AVERAGEIFS MAXIFS MINIFS SUBTOTAL RANK RANK.EQ RANK.AVG'.split(' '))
+const OF_EACH = new Set('SUMIF SUMIFS COUNTIF COUNTIFS COUNTBLANK AVERAGEIF AVERAGEIFS MAXIFS MINIFS SUBTOTAL'.split(' '))
 
 /** whether argument `i` of `n` takes one value: an array there gives a result for each element */
 function takesOne(name: string, def: FnDef, i: number, n: number): boolean {

@@ -7,13 +7,14 @@ import { DocumentClient } from '../src/core/worker/client'
 import { at, book, openBook, rows, unzip, type Opened } from './xlsx-builder'
 
 const names = '<definedName name="Months">{"Jan","Feb","Mar"}</definedName><definedName name="Listed">Sum!$A$1:$A$3</definedName>'
+const inFile = (f: string) => f.replace(/\bRANK\./g, '_xlfn.RANK.')
 const month = (k: number) => [['Pen', 10 * k], ['Ink', 20 * k], ['Pen', 30 * k]] as [string, number][]
 /** the sheets Sum (the names of the others in A1:A3, `formulas` from C1 down), Jan (60 in all), Feb (6) and Mar (600) */
 const year = (formulas: string[] = []) =>
   book({
     names,
     sheets: [
-      { name: 'Sum', rows: rows(['Jan', 'Feb', 'Mar'].concat(Array(Math.max(0, formulas.length - 3)).fill('')).map((n, i) => [n, null, formulas[i] === undefined ? null : { f: formulas[i] }])) },
+      { name: 'Sum', rows: rows(['Jan', 'Feb', 'Mar'].concat(Array(Math.max(0, formulas.length - 3)).fill('')).map((n, i) => [n, null, formulas[i] === undefined ? null : { f: inFile(formulas[i]) }])) },
       { name: 'Jan', rows: rows(month(1)) },
       { name: 'Feb', rows: rows(month(0.1)) },
       { name: 'Mar', rows: rows(month(10)) },
@@ -39,11 +40,14 @@ const same: [formula: string, value: string][] = [
   ['SUM(SUMIF(INDIRECT(Months&"!B:B"),">0"))', '666'],
   // a name in the list that is no sheet: its error, which IFERROR catches for that one alone
   ['SUM(SUMIF(INDIRECT({"Jan","Nope"}&"!B:B"),">0"))', '#REF!'],
-  // as before: SUMPRODUCT, a list of one, and SUM of the list itself, which Excel does not add up either
+  // as before: SUMPRODUCT, a list of one, and the first of the list in SUM and RANK
   ['SUMPRODUCT(SUMIF(INDIRECT({"Jan","Feb","Mar"}&"!B:B"),">0"))', '666'],
   ['SUMPRODUCT(SUMIF(INDIRECT(Sum!A1:A3&"!B:B"),">0"))', '666'],
   ['SUM(SUMIF(INDIRECT({"Mar"}&"!B:B"),">0"))', '600'],
   ['SUM(INDIRECT({"Jan!B1","Jan!B2"}))', '10'],
+  ['SUM(RANK(20,INDIRECT({"Jan","Feb"}&"!B1:B3"),1))', '2'],
+  ['SUM(RANK.EQ(20,INDIRECT({"Jan","Feb"}&"!B1:B3")))', '2'],
+  ['SUM(RANK.AVG(20,INDIRECT({"Jan","Feb"}&"!B1:B3")))', '2'],
   ['SUM(INDIRECT("Jan!B:B"))', '60'],
 ]
 
