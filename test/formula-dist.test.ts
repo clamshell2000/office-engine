@@ -719,6 +719,44 @@ describe('discrete distributions', () => {
     expect(ev('BINOM.INV(6.9,0.5,0.75)')).toBe(4)
   })
 
+  test('HYPGEOM.DIST: a number of successes that cannot happen has the probability 0', () => {
+    for (const [args, pmf, cdf] of [
+      // more than the sample, than the population has
+      ['4,3,10,50', 0, 1],
+      ['1000,3,10,50', 0, 1],
+      ['9,10,8,20', 0, 1],
+      // fewer than there must be: 5 out of 10 with 2 failures
+      ['0,5,8,10', 0, 0],
+      ['2,5,8,10', 0, 0],
+      // an empty sample, no successes in the population, no population
+      ['0,0,10,50', 1, 1],
+      ['1,0,10,50', 0, 1],
+      ['0,5,0,50', 1, 1],
+      ['1,5,0,50', 0, 1],
+      ['0,0,0,0', 1, 1],
+      // the whole population
+      ['8,20,8,20', 1, 1],
+    ] as [string, number, number][]) {
+      expect([args, ev(`HYPGEOM.DIST(${args},FALSE)`), ev(`HYPGEOM.DIST(${args},TRUE)`), ev(`HYPGEOMDIST(${args})`)]).toEqual([args, pmf, cdf, pmf])
+    }
+    expect(ev('SUM(HYPGEOM.DIST({0,1,2,3,4,5},3,10,50,FALSE))')).toBeCloseTo(1, 14)
+  })
+
+  test('HYPGEOM.DIST: cumulative over any number of successes', () => {
+    // both sides of the mean against the sum of the terms
+    for (const x of [0, 2, 6, 11, 12, 13, 19, 30]) {
+      let sum = 0
+      for (let k = 0; k <= x; k++) sum += ev(`HYPGEOM.DIST(${k},30,40,100,FALSE)`) as number
+      rel(`HYPGEOM.DIST(${x},30,40,100,TRUE)`, sum, 1e-13)
+    }
+    rel('HYPGEOM.DIST(990,2000,1000000,2000000,TRUE)', 0.33539974602647704, 1e-11)
+    // more than a million of terms, and as fast as a few
+    const t = performance.now()
+    expect(ev('HYPGEOM.DIST(5000000,20000000,500000000,2000000000,TRUE)') as number).toBeCloseTo(0.5, 3)
+    expect(ev('HYPGEOM.DIST(4990000,20000000,500000000,2000000000,TRUE)')).toBeLessThan(1e-6)
+    expect(performance.now() - t).toBeLessThan(500)
+  })
+
   test('other discrete laws', () => {
     // hypergeometric cdf is the sum of the pmf
     let sum = 0
@@ -728,8 +766,6 @@ describe('discrete distributions', () => {
     rel('HYPGEOM.DIST(1,2,3,10,FALSE)', 21 / 45, 1e-14)
     // large population goes through the logarithm
     rel('HYPGEOM.DIST(2,4,600,2000,FALSE)', ev('BINOM.DIST(2,4,0.3,FALSE)') as number, 2e-2)
-    // sample_s below the lower bound n - (N - K) is an error even if >= 0
-    expect(ev('HYPGEOM.DIST(0,5,8,10,FALSE)')).toEqual(E('#NUM!'))
     // negative binomial: p^r when no failure
     rel('NEGBINOM.DIST(0,3,0.4,FALSE)', 0.064, 1e-14)
     // geometric (1 success): cdf = 1 - (1-p)^(f+1)
@@ -783,14 +819,14 @@ describe('discrete distributions', () => {
       ['BINOM.INV(10,0.5,1)', '#NUM!'],
       ['CRITBINOM(10,0.5,1)', '#NUM!'],
       ['HYPGEOM.DIST(-1,4,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(5,4,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(9,10,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(1,0,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(-0.5,4,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(1,-1,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(1,4,-1,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,21,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(0,4,0,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,4,21,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,4,8,0,TRUE)', '#NUM!'],
-      ['HYPGEOMDIST(5,4,8,20)', '#NUM!'],
+      ['HYPGEOMDIST(-1,4,8,20)', '#NUM!'],
+      ['HYPGEOMDIST(1,21,8,20)', '#NUM!'],
       ['NEGBINOM.DIST(10,5,1.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(10,5,-0.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(-1,5,0.5,TRUE)', '#NUM!'],

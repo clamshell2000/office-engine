@@ -21,6 +21,12 @@ function df(v: Value): number {
   return d
 }
 
+/** a count of the hypergeometric law: truncated, but one below 0 is refused before that (-0.5 is no 0) */
+function count(v: Value): number {
+  if (num(v) < 0) throw ERR.NUM
+  return int(v)
+}
+
 /** a probability: [0, 1], or open at either end */
 function prob(p: number, openLow: boolean, openHigh: boolean): number {
   if (p < 0 || p > 1 || (openLow && p === 0) || (openHigh && p === 1)) throw ERR.NUM
@@ -293,21 +299,28 @@ function hypgeomPmf(x: number, n: number, K: number, M: number): number {
   return (binomPmf(x, K, p) * binomPmf(n - x, M - K, p)) / binomPmf(n, M, p)
 }
 
-/** terms one cumulative sum may add: past it the result is #NUM! (a worker cannot stop a loop of 1e15 turns) */
-const MAX_TERMS = 1_000_000
-
+/** x successes in a sample of n, out of a population of M with K successes. A number that cannot happen has the probability 0. */
 function hypgeomDist(x: number, n: number, K: number, M: number, cum: boolean): number {
-  if (x < 0 || x > Math.min(n, K)) throw ERR.NUM
-  if (x < Math.max(0, n - M + K)) throw ERR.NUM
-  if (n <= 0 || n > M) throw ERR.NUM
-  if (K <= 0 || K > M || M <= 0 || M > MAX_COUNT) throw ERR.NUM
+  if (n > M || K > M || x > MAX_COUNT || M > MAX_COUNT) throw ERR.NUM
+  if (x < n - M + K) return 0
+  if (x > Math.min(n, K)) return cum ? 1 : 0
   if (!cum) return hypgeomPmf(x, n, K, M)
-  const from = Math.max(0, n - M + K)
-  // (a term for each count of successes up to x: a count taken from an argument)
-  if (x - from > MAX_TERMS) throw ERR.NUM
+  // from x away from the mean, each term made of the one before it: the terms soon count for nothing, whatever the counts are
+  const down = x * M < n * K
+  let k = down ? x : x + 1
+  let term = k > Math.min(n, K) ? 0 : hypgeomPmf(k, n, K, M)
   let sum = 0
-  for (let k = from; k <= x; k++) sum += hypgeomPmf(k, n, K, M)
-  return Math.min(sum, 1)
+  while (term > sum * 1e-17) {
+    sum += term
+    if (down) {
+      term *= ((k / (K - k + 1)) * (M - K - n + k)) / (n - k + 1)
+      k--
+    } else {
+      term *= (((K - k) / (k + 1)) * (n - k)) / (M - K - n + k + 1)
+      k++
+    }
+  }
+  return Math.min(down ? sum : 1 - sum, 1)
 }
 
 function negbinomDist(f: number, s: number, p: number, cum: boolean): number {
@@ -532,7 +545,7 @@ const gammaInvF = N(3, 3, ([p, a, b]) => gammaInv(num(p), num(a), num(b)))
 
 const binomDistF = N(4, 4, ([k, n, p, c]) => binomDist(int(k), int(n), num(p), bool(c)))
 const binomInvF = N(3, 3, ([n, p, al]) => binomInv(int(n), num(p), num(al)))
-const hypgeomDistF = N(5, 5, ([x, n, K, M, c]) => hypgeomDist(int(x), int(n), int(K), int(M), bool(c)))
+const hypgeomDistF = N(5, 5, ([x, n, K, M, c]) => hypgeomDist(count(x), count(n), count(K), count(M), bool(c)))
 const negbinomDistF = N(4, 4, ([f, s, p, c]) => negbinomDist(int(f), int(s), num(p), bool(c)))
 const poissonF = N(3, 3, ([x, m, c]) => poisson(int(x), num(m), bool(c)))
 const exponF = N(3, 3, ([x, l, c]) => expon(num(x), num(l), bool(c)))
@@ -656,7 +669,7 @@ export const DIST: Record<string, FnDef> = {
   'BINOM.INV': binomInvF,
   CRITBINOM: binomInvF,
   'HYPGEOM.DIST': hypgeomDistF,
-  HYPGEOMDIST: N(4, 4, ([x, n, K, M]) => hypgeomDist(int(x), int(n), int(K), int(M), false)),
+  HYPGEOMDIST: N(4, 4, ([x, n, K, M]) => hypgeomDist(count(x), count(n), count(K), count(M), false)),
   'NEGBINOM.DIST': negbinomDistF,
   NEGBINOMDIST: N(3, 3, ([f, s, p]) => negbinomDist(int(f), int(s), num(p), false)),
   POISSON: poissonF,
