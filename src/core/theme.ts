@@ -1,4 +1,4 @@
-import { fileHex } from './color'
+import { drawingColor } from './color'
 import { dict } from './dict'
 import { kid, kids, path, type XEl } from './xml'
 
@@ -60,8 +60,9 @@ export function parseTheme(root: XEl | undefined, langs?: { ea?: string; cs?: st
   for (const c of kid(te, 'clrScheme')?.c ?? []) {
     const v = c.c[0]
     if (!v) continue
-    // a color that is not hex digits keeps the default one (see `fileHex`)
-    const hex = v.n === 'srgbClr' ? fileHex(v.a.val) : v.n === 'sysClr' ? fileHex(v.a.lastClr) ?? (v.a.val === 'window' ? '#ffffff' : '#000000') : undefined
+    // a color that cannot be read keeps the default one; one given in any way a color can be is worked out here, without
+    // its opacity (which the colors of a theme do not have)
+    const hex = v.n === 'srgbClr' && v.a.val === undefined ? undefined : drawingColor({ ...v, c: v.c.filter((m) => !m.n.startsWith('alpha')) }, {})
     if (hex) colors[c.n] = hex
   }
   const fs = kid(te, 'fontScheme')

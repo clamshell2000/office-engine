@@ -67,6 +67,21 @@ const DATA: Sheets = {
     S1: 1, S2: 2, S3: 3,
     T1: 5, T2: 5, T3: 5,
   },
+  // two measurements of ten persons; in the later columns the ones without a value have a text or a boolean
+  Gaps: {
+    A1: 5, A2: 7, /* A3 empty */ A4: 9, A5: 4, A6: 6, A7: 8, A8: 3, A9: 10, A10: 12,
+    B1: 6, /* B2 empty */ B3: 8, B4: 11, B5: 5, B6: 5, B7: 9, B8: 4, B9: 12, B10: 11,
+    C1: 5, C2: 7, C3: 'absent', C4: 9, C5: 4, C6: 6, C7: 8, C8: 3, C9: 10, C10: 12,
+    D1: 6, D2: true, D3: 8, D4: 11, D5: 5, D6: 5, D7: 9, D8: 4, D9: 12, D10: 11,
+    E1: 6, E2: 2, E3: 8, E4: 11, E5: 5, E6: 5, E7: 9, E8: 4, E9: 12, E10: 11,
+    F1: 'a', F2: 'b', F3: 'c',
+    // tables with gaps: observed, expected
+    G1: 58, G2: 11, G3: 10, H1: 35, /* H2 empty */ H3: 23, I1: 20, I2: 25, I3: 12,
+    J1: 45, J2: 17, J3: 16, K1: 47, K2: 18, K3: 17, L1: 22, L2: 'x', L3: 14,
+    // probabilities, one of them missing
+    M1: 1, M2: 2, M3: 3, M4: 4, M5: 5,
+    N1: 0.1, N2: 0.2, /* N3 empty */ N4: 0.3, N5: 0.4,
+  },
 }
 const P = makeProvider(DATA)
 
@@ -299,7 +314,8 @@ describe('Student t family', () => {
   test('errors', () =>
     errors([
       ['T.DIST(1,0,TRUE)', '#NUM!'],
-      ['T.DIST(1,0.9,FALSE)', '#NUM!'],
+      ['T.DIST(1,0.9,FALSE)', '#DIV/0!'],
+      ['T.DIST(1,-2,FALSE)', '#NUM!'],
       ['T.DIST("a",5,TRUE)', '#VALUE!'],
       ['T.DIST.2T(-1,5)', '#NUM!'],
       ['T.DIST.2T(1,0)', '#NUM!'],
@@ -326,6 +342,25 @@ describe('Student t family', () => {
       ['T.TEST(T1:T3,T1:T3,2,2)', '#DIV/0!'],
       ['T.TEST(T1:T3,T1:T3,2,1)', '#DIV/0!'],
     ]))
+
+  test('T.TEST of pairs: a pair with a missing value is left out, the others stay together', () => {
+    for (const [a, b] of [['A', 'B'], ['C', 'D'], ['A', 'D'], ['C', 'B'], ['B', 'A']]) {
+      rel(`T.TEST(Gaps!${a}1:${a}10,Gaps!${b}1:${b}10,2,1)`, 0.11141646787533993, 1e-12)
+      rel(`TTEST(Gaps!${a}1:${a}10,Gaps!${b}1:${b}10,1,1)`, 0.055708233937669965, 1e-12)
+    }
+    // a gap in one of the columns only
+    rel('T.TEST(Gaps!A1:A10,Gaps!E1:E10,2,1)', 0.8835719694960482, 1e-12)
+    rel('T.TEST(Gaps!E1:E10,Gaps!C1:C10,2,1)', 0.8835719694960482, 1e-12)
+    // the other types take the numbers of each column on its own
+    rel('T.TEST(Gaps!A1:A10,Gaps!B1:B10,2,2)', 0.5870615369663554, 1e-12)
+    rel('T.TEST(Gaps!A1:A10,Gaps!B1:B10,1,3)', 0.29353378460473645, 1e-12)
+    errors([
+      // no pair, one pair
+      ['T.TEST(Gaps!A1:A3,Gaps!F1:F3,2,1)', '#DIV/0!'],
+      ['T.TEST(Gaps!A1:A3,Gaps!B1:B3,2,1)', '#DIV/0!'],
+      ['T.TEST(Gaps!A1:A10,Gaps!B1:B9,2,1)', '#N/A'],
+    ])
+  })
 
   test('unpaired tests accept different sizes', () => {
     expect(typeof ev('T.TEST(C1:C9,D1:D5,2,2)')).toBe('number')
@@ -378,6 +413,34 @@ describe('chi-square family', () => {
     rel('CHISQ.TEST({10,20,30},{20,20,20})', ev('CHISQ.DIST.RT(10,2)') as number, 1e-13)
   })
 
+  test('CHISQ.TEST: a pair without a number is left out', () => {
+    rel('CHISQ.TEST(Gaps!A1:A10,Gaps!B1:B10)', 0.9952085123023728, 1e-12)
+    rel('CHITEST(Gaps!C1:C10,Gaps!D1:D10)', 0.9952085123023728, 1e-12)
+    rel('CHISQ.TEST(Gaps!A1:A10,Gaps!E1:E10)', 0.11485804763295576, 1e-12)
+    rel('CHISQ.TEST({5,7,"x",9},{6,8,8,11})', 0.8836632791636799, 1e-12)
+    rel('CHISQ.TEST({"x",7,8},{0,1,8})', 1.522997974471263e-8, 1e-12)
+    // the degrees of freedom are those of the whole table
+    rel('CHISQ.TEST(Gaps!G1:I3,Gaps!J1:L3)', 0.008058696245858907, 1e-12)
+    rel('CHISQ.TEST(Gaps!J1:L3,Gaps!G1:I3)', 0.0030200268305517154, 1e-12)
+    rel('CHISQ.TEST({5,7;8,9},{6,"z";"y","x"})', 0.6830913983096087, 1e-12)
+    // as many cells in another shape: the first table counts
+    rel('CHISQ.TEST({5,7;8,9},{6,8,8,9})', 0.5891544654500582, 1e-12)
+    rel('CHISQ.TEST({5,7,8,9},{6,8;8,9})', 0.9615880600352535, 1e-12)
+    // numbers in both, never side by side: nothing speaks against it
+    expect(ev('CHISQ.TEST({1,"a"},{"b",2})')).toBe(1)
+    errors([
+      ['CHISQ.TEST(Gaps!A1:A3,Gaps!F1:F3)', '#DIV/0!'],
+      ['CHISQ.TEST({5,7,8},{-6,8,8})', '#NUM!'],
+      ['CHISQ.TEST({5,#N/A,8},{0,8,8})', '#N/A'],
+      ['CHISQ.TEST({5,7},{6})', '#N/A'],
+      // one cell against one
+      ['CHISQ.TEST(Gaps!A3,Gaps!B2)', '#VALUE!'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!A3)', '#VALUE!'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!F1)', '#N/A'],
+      ['CHISQ.TEST(Gaps!A1,Gaps!A2)', '#N/A'],
+    ])
+  })
+
   test('degrees of freedom are truncated', () => {
     expect(ev('CHISQ.DIST(2,3.9,TRUE)')).toBe(ev('CHISQ.DIST(2,3,TRUE)'))
     expect(ev('CHIINV(0.1,4.5)')).toBe(ev('CHIINV(0.1,4)'))
@@ -404,7 +467,6 @@ describe('chi-square family', () => {
       ['CHITEST(H1:I3,K1:L2)', '#N/A'],
       ['CHISQ.TEST(S1:S1,S1:S1)', '#N/A'],
       ['CHISQ.TEST({1,2},{0,1})', '#DIV/0!'],
-      ['CHISQ.TEST({1,"a"},{1,2})', '#VALUE!'],
     ]))
 })
 
@@ -462,7 +524,8 @@ describe('F family', () => {
       ['F.DIST("a",3,4,TRUE)', '#VALUE!'],
       ['F.DIST.RT(-1,3,4)', '#NUM!'],
       ['F.DIST.RT(1,0,4)', '#NUM!'],
-      ['FDIST(1,3,10000000000)', '#NUM!'],
+      ['FDIST(1,3,10000000001)', '#NUM!'],
+      ['F.INV.RT(0.5,10000000001,3)', '#NUM!'],
       ['F.INV(-0.1,3,4)', '#NUM!'],
       ['F.INV(1.1,3,4)', '#NUM!'],
       ['F.INV(0.5,0,4)', '#NUM!'],
@@ -615,12 +678,23 @@ describe('discrete distributions', () => {
     expect(ev('PROB({1,2,3},{0.2,0.5,0.3},2,3)')).toBeCloseTo(0.8, 12)
     // a probability may be 0
     expect(ev('PROB({1,2},{0,1},2)')).toBe(1)
+    // a value without a probability is left out
+    expect(ev('PROB(Gaps!M1:M5,Gaps!N1:N5,2,4)')).toBeCloseTo(0.5, 12)
+    expect(ev('PROB(Gaps!M1:M5,Gaps!N1:N5,5)')).toBeCloseTo(0.4, 12)
     errors([
       ['PROB(M1:M4,N1:N3,2)', '#N/A'],
       ['PROB(M1:M4,{0.2,0.3,0.1,0.5},2)', '#NUM!'],
       ['PROB(M1:M4,{0.2,0.3,-0.1,0.6},2)', '#NUM!'],
       ['PROB(M1:M4,{0.2,0.3,1.1,0.4},2)', '#NUM!'],
       ['PROB(M1:M4,N1:N4,"a")', '#VALUE!'],
+      // no number at all in one of them; numbers in both that never meet; one empty cell
+      ['PROB({"a","b"},{0.5,0.5},1)', '#DIV/0!'],
+      ['PROB({1,2},{"a","b"},1)', '#DIV/0!'],
+      ['PROB({"a",1},{1,"b"},1)', '#NUM!'],
+      ['PROB(Gaps!A3,Gaps!A1,1)', '#VALUE!'],
+      // of errors in both, that of the values
+      ['PROB({1,#DIV/0!},{#N/A,1},1)', '#DIV/0!'],
+      ['PROB({1,2},{#N/A,1},1)', '#N/A'],
     ])
   })
 
@@ -658,6 +732,44 @@ describe('discrete distributions', () => {
     expect(ev('BINOM.INV(6.9,0.5,0.75)')).toBe(4)
   })
 
+  test('HYPGEOM.DIST: a number of successes that cannot happen has the probability 0', () => {
+    for (const [args, pmf, cdf] of [
+      // more than the sample, than the population has
+      ['4,3,10,50', 0, 1],
+      ['1000,3,10,50', 0, 1],
+      ['9,10,8,20', 0, 1],
+      // fewer than there must be: 5 out of 10 with 2 failures
+      ['0,5,8,10', 0, 0],
+      ['2,5,8,10', 0, 0],
+      // an empty sample, no successes in the population, no population
+      ['0,0,10,50', 1, 1],
+      ['1,0,10,50', 0, 1],
+      ['0,5,0,50', 1, 1],
+      ['1,5,0,50', 0, 1],
+      ['0,0,0,0', 1, 1],
+      // the whole population
+      ['8,20,8,20', 1, 1],
+    ] as [string, number, number][]) {
+      expect([args, ev(`HYPGEOM.DIST(${args},FALSE)`), ev(`HYPGEOM.DIST(${args},TRUE)`), ev(`HYPGEOMDIST(${args})`)]).toEqual([args, pmf, cdf, pmf])
+    }
+    expect(ev('SUM(HYPGEOM.DIST({0,1,2,3,4,5},3,10,50,FALSE))')).toBeCloseTo(1, 14)
+  })
+
+  test('HYPGEOM.DIST: cumulative over any number of successes', () => {
+    // both sides of the mean against the sum of the terms
+    for (const x of [0, 2, 6, 11, 12, 13, 19, 30]) {
+      let sum = 0
+      for (let k = 0; k <= x; k++) sum += ev(`HYPGEOM.DIST(${k},30,40,100,FALSE)`) as number
+      rel(`HYPGEOM.DIST(${x},30,40,100,TRUE)`, sum, 1e-13)
+    }
+    rel('HYPGEOM.DIST(990,2000,1000000,2000000,TRUE)', 0.33539974602647704, 1e-11)
+    // more than a million of terms, and as fast as a few
+    const t = performance.now()
+    expect(ev('HYPGEOM.DIST(5000000,20000000,500000000,2000000000,TRUE)') as number).toBeCloseTo(0.5, 3)
+    expect(ev('HYPGEOM.DIST(4990000,20000000,500000000,2000000000,TRUE)')).toBeLessThan(1e-6)
+    expect(performance.now() - t).toBeLessThan(500)
+  })
+
   test('other discrete laws', () => {
     // hypergeometric cdf is the sum of the pmf
     let sum = 0
@@ -667,8 +779,6 @@ describe('discrete distributions', () => {
     rel('HYPGEOM.DIST(1,2,3,10,FALSE)', 21 / 45, 1e-14)
     // large population goes through the logarithm
     rel('HYPGEOM.DIST(2,4,600,2000,FALSE)', ev('BINOM.DIST(2,4,0.3,FALSE)') as number, 2e-2)
-    // sample_s below the lower bound n - (N - K) is an error even if >= 0
-    expect(ev('HYPGEOM.DIST(0,5,8,10,FALSE)')).toEqual(E('#NUM!'))
     // negative binomial: p^r when no failure
     rel('NEGBINOM.DIST(0,3,0.4,FALSE)', 0.064, 1e-14)
     // geometric (1 success): cdf = 1 - (1-p)^(f+1)
@@ -722,14 +832,18 @@ describe('discrete distributions', () => {
       ['BINOM.INV(10,0.5,1)', '#NUM!'],
       ['CRITBINOM(10,0.5,1)', '#NUM!'],
       ['HYPGEOM.DIST(-1,4,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(5,4,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(9,10,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(1,0,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(-0.5,4,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(1,-1,8,20,TRUE)', '#NUM!'],
+      ['HYPGEOM.DIST(1,4,-1,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,21,8,20,TRUE)', '#NUM!'],
-      ['HYPGEOM.DIST(0,4,0,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,4,21,20,TRUE)', '#NUM!'],
       ['HYPGEOM.DIST(1,4,8,0,TRUE)', '#NUM!'],
-      ['HYPGEOMDIST(5,4,8,20)', '#NUM!'],
+      ['HYPGEOMDIST(-1,4,8,20)', '#NUM!'],
+      ['HYPGEOMDIST(1,21,8,20)', '#NUM!'],
+      // every argument is read before a number is refused
+      ['HYPGEOM.DIST(-1,NA(),4,10,TRUE)', '#N/A'],
+      ['HYPGEOM.DIST(-1,2,4,10,"a")', '#VALUE!'],
+      ['HYPGEOMDIST(-1,2,4,NA())', '#N/A'],
       ['NEGBINOM.DIST(10,5,1.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(10,5,-0.5,TRUE)', '#NUM!'],
       ['NEGBINOM.DIST(-1,5,0.5,TRUE)', '#NUM!'],
@@ -754,6 +868,106 @@ describe('discrete distributions', () => {
       ['PERMUTATIONA(2,-1)', '#NUM!'],
       ['PERMUTATIONA(10,400)', '#NUM!'],
     ]))
+})
+
+// ---------------------------------------------------------------- large parameters
+
+describe('very large parameters', () => {
+  // the values are those of the laws, worked out with 40 digits
+  test('t, F and chi-square with very many degrees of freedom', () => {
+    for (const [f, want] of [
+      ['T.DIST.2T(1.96,1E+10)', 0.049995790324169745],
+      ['T.DIST.2T(2,1E+5)', 0.045502963457506464],
+      ['T.DIST.RT(5,1E+7)', 2.8665640375042696e-7],
+      ['TDIST(1.96,1E+9,1)', 0.0249978952868648],
+      ['T.DIST(-3,1E+6,TRUE)', 0.0013499312707108985],
+      ['T.DIST(1,1E+10,FALSE)', 0.24197072450704482],
+      ['F.DIST.RT(2,5,1E+10)', 0.07523524624568312],
+      ['F.DIST(1.0001,1E+7,1E+7,TRUE)', 0.5628133533168825],
+      ['F.DIST(1.5,3,1E+9,FALSE)', 0.2675931505022975],
+      ['FDIST(1.01,1E+5,1E+5)', 0.05782719932715407],
+      ['F.DIST(0.5,1E+10,4,TRUE)', 0.09157819453158597],
+      ['CHISQ.DIST(1E+9,1E+9,TRUE)', 0.5000059470803873],
+      ['CHISQ.DIST.RT(1E+7,1E+7)', 0.4999405291960622],
+      ['CHIDIST(1.01E+6,1E+6)', 9.068528823262077e-13],
+      ['CHISQ.DIST(1E+10,1E+10,FALSE)', 2.8209479176917655e-6],
+      ['CHISQ.DIST(99000,1E+5,TRUE)', 0.012478315638082799],
+    ] as [string, number][])
+      rel(f, want, 1e-12)
+  })
+
+  test('their inverses, also next to 0 and 1', () => {
+    for (const [f, want] of [
+      ['T.INV.2T(0.05,1E+10)', 1.9599639847772814],
+      ['T.INV.2T(0.999999,1000000)', 1.2533144506804417e-6],
+      ['T.INV(0.4999999,1E+9)', -2.5066282753297635e-7],
+      ['TINV(1E-20,1E+6)', 9.336250623538483],
+      ['T.INV(0.975,1E+5)', 1.9599877075346093],
+      ['F.INV(0.95,5,1E+10)', 2.2140995395967145],
+      ['F.INV.RT(0.05,1E+7,1E+7)', 1.0010408381216422],
+      ['FINV(0.975,4,100000)', 0.12110372156552432],
+      ['CHISQ.INV(0.95,1E+9)', 1000073561.2274694],
+      ['CHISQ.INV.RT(0.001,1E+6)', 1004375.9487461417],
+      ['CHIINV(0.05,1E+10)', 10000232618.567759],
+      ['CHISQ.INV(1E-20,1E+5)', 95914.10044127541],
+      // (few degrees of freedom, a result next to 0)
+      ['CHISQ.INV(1E-9,1)', 1.5707963267948968e-18],
+    ] as [string, number][])
+      rel(f, want, 1e-13)
+  })
+
+  test('the gamma, beta, binomial, Poisson and hypergeometric laws', () => {
+    for (const [f, want] of [
+      ['GAMMA.DIST(1E+8,1E+8,1,TRUE)', 0.5000132980760141],
+      ['GAMMA.DIST(1E+8,1E+8,1,FALSE)', 3.989422800689808e-5],
+      ['GAMMA.INV(0.1,1E+8,1)', 99987184.69848843],
+      ['BETA.DIST(0.5001,1E+7,1E+7,TRUE)', 0.8144533146406578],
+      ['BETA.DIST(0.5,1E+8,1E+8,FALSE)', 11283.791656850386],
+      ['BETA.INV(0.9,1E+7,1E+7)', 0.5001432818197109],
+      ['BINOM.DIST(500000000,1E+9,0.5,FALSE)', 2.5231325213893768e-5],
+      ['POISSON.DIST(1E+8,1E+8,FALSE)', 3.989422800689808e-5],
+      ['HYPGEOM.DIST(1000,2000,1000000,2000000,FALSE)', 0.017847937344402775],
+    ] as [string, number][])
+      rel(f, want, 1e-12)
+  })
+
+  test('a very small parameter of the beta law', () => {
+    for (const [f, want] of [
+      ['BETA.DIST(0.9,2,1E-8,TRUE)', 1.4025850872078197e-8],
+      ['BETA.DIST(0.9,6.5,1E-20,TRUE)', 4.25175387985862e-21],
+      ['BETA.DIST(0.1,1E-12,2,TRUE)', 0.9999999999985973],
+      ['BETADIST(0.1,1E-20,4)', 1],
+      ['BETA.DIST(0.5,1E-300,3,TRUE)', 1],
+      ['BETA.DIST(0.5,3,1E-300,TRUE)', 6.814718055994697e-302],
+    ] as [string, number][])
+      rel(f, want, 1e-10)
+    // never outside of 0 to 1
+    for (const a of ['1E-300', '1E-20', '1E-9', '0.001', '0.7', '6.5', '40'])
+      for (const b of ['1E-300', '1E-20', '1E-9', '0.001', '0.7', '6.5', '40'])
+        for (const x of ['1E-9', '0.1', '0.5', '0.9', '0.999999999']) {
+          const p = ev(`BETA.DIST(${x},${a},${b},TRUE)`) as number
+          expect([x, a, b, p >= 0 && p <= 1]).toEqual([x, a, b, true])
+        }
+  })
+
+  test('an inverse past the largest number is #NUM!', () => {
+    errors([
+      ['F.INV.RT(1E-160,1,1)', '#NUM!'],
+      ['F.INV.RT(1E-160,2,1)', '#NUM!'],
+    ])
+    rel('F.INV.RT(1E-154,1,1)', 4.0528473456935103e307, 1e-12)
+    rel('F.INV.RT(1E-153,2,1)', 5e305, 1e-12)
+    rel('T.INV.2T(1E-307,1)', 6.366197723675814e306, 1e-12)
+  })
+
+  test('take no longer than small ones', () => {
+    const t = performance.now()
+    for (const v of ['1E+4', '19999', '20001', '1E+6', '1E+10'])
+      for (const p of ['1E-300', '0.3', '0.999999'])
+        for (const f of [`T.INV.2T(${p},${v})`, `F.INV(${p},${v},${v})`, `F.INV.RT(${p},3,${v})`, `CHISQ.INV(${p},${v})`, `BETA.INV(${p},${v},7)`])
+          expect([f, typeof ev(f)]).toEqual([f, 'number'])
+    expect(performance.now() - t).toBeLessThan(2000)
+  })
 })
 
 // ---------------------------------------------------------------- Google Sheets

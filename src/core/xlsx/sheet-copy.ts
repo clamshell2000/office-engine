@@ -276,7 +276,7 @@ export async function copySheet(pkg: OpcPackage, copy: SheetCopy, xml: string): 
 /** the rows of a sheet with the formulas of their cells passed through `formula` */
 const formulasIn = (rows: string, formula: (text: string) => string) =>
   rows.replace(/(<(?:[\w.-]+:)?f\b[^>]*(?<!\/)>)([^<]+)(<\/(?:[\w.-]+:)?f>)/g, (all, open: string, f: string, close: string) => {
-    const text = f.includes('&') ? decodeEntities(f) : f
+    const text = decodeEntities(f)
     const next = formula(text)
     return next === text ? all : open + escText(next) + close
   })

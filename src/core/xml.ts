@@ -22,7 +22,15 @@ const REL_NS = new Set([
 
 const ENTITIES: Record<string, string> = dict({ lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" })
 
+/**
+ * The text between two tags with the line ends a reader has (XML 1.0 §2.11): CR LF, and a CR alone, are one line feed
+ * whatever program wrote the file. Of the source as written: a return written `&#13;` is one of the text, and stays.
+ */
+export const lineEnds = (raw: string): string => (raw.indexOf('\r') < 0 ? raw : raw.replace(/\r\n?/g, '\n'))
+
+/** the text that source between two tags stands for */
 export function decodeEntities(s: string): string {
+  s = lineEnds(s)
   if (s.indexOf('&') < 0) return s
   return s.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (m, e: string) => {
     if (e[0] === '#') {
@@ -142,13 +150,15 @@ export class SaxParser {
 
   /**
    * The comment / processing instruction / declaration / CDATA section opened at `lt` (its opening `open` characters
-   * long) does not end in `s`: what is there of it is passed on, less the characters its end may start with.
+   * long) does not end in `s`: what is there of it is passed on, less the characters its end may start with (and a
+   * return before them, whose line feed may be in the next chunk).
    */
   private enter(s: string, lt: number, open: number, until: string, cdata: boolean) {
     const n = s.length
-    const keep = Math.min(n - lt - open, until.length - 1)
+    let keep = Math.min(n - lt - open, until.length - 1)
+    if (cdata && n - keep > lt + open && s.charCodeAt(n - keep - 1) === 13) keep++
     this.raw?.(s.substring(lt, n - keep))
-    if (cdata && this.skipDepth < 0 && n - keep > lt + open) this.h.text(s.substring(lt + open, n - keep))
+    if (cdata && this.skipDepth < 0 && n - keep > lt + open) this.h.text(lineEnds(s.substring(lt + open, n - keep)))
     this.buf = s.substring(n - keep)
     this.until = until
     this.cdata = cdata
@@ -163,17 +173,18 @@ export class SaxParser {
       const cdata = this.cdata
       if (e < 0) {
         // not yet: on with it, less the characters its end may start with
-        const keep = final ? 0 : Math.min(n, until.length - 1)
+        let keep = final ? 0 : Math.min(n, until.length - 1)
+        if (cdata && !final && n > keep && s.charCodeAt(n - keep - 1) === 13) keep++
         if (n > keep) {
           const seg = s.substring(0, n - keep)
           this.raw?.(seg)
-          if (cdata && this.skipDepth < 0) this.h.text(seg)
+          if (cdata && this.skipDepth < 0) this.h.text(lineEnds(seg))
         }
         this.buf = s.substring(n - keep)
         return
       }
       this.raw?.(s.substring(0, e + until.length))
-      if (cdata && this.skipDepth < 0 && e > 0) this.h.text(s.substring(0, e))
+      if (cdata && this.skipDepth < 0 && e > 0) this.h.text(lineEnds(s.substring(0, e)))
       this.until = ''
       this.cdata = false
       i = e + until.length
@@ -182,9 +193,10 @@ export class SaxParser {
       const lt = s.indexOf('<', i)
       if (lt < 0) {
         // Text is passed on as it comes (a run of it is not held until its end: it may be the whole file), less a
-        // character reference that may be cut by the end of the chunk.
+        // character reference that may be cut by the end of the chunk, and a return whose line feed may be in the next.
         let cut = n
         if (!final) {
+          if (s.charCodeAt(n - 1) === 13) cut = n - 1
           const amp = s.lastIndexOf('&')
           if (amp >= i && amp >= n - 16 && s.indexOf(';', amp) < 0) cut = amp
         }
@@ -245,7 +257,7 @@ export class SaxParser {
             return
           }
           this.raw?.(s.substring(lt, e + 3))
-          if (this.skipDepth < 0) this.h.text(s.substring(lt + 9, e))
+          if (this.skipDepth < 0) this.h.text(lineEnds(s.substring(lt + 9, e)))
           i = e + 3
           continue
         }
@@ -284,7 +296,7 @@ export class SaxParser {
 
   private onText(raw: string) {
     if (this.skipDepth >= 0 || this.depth === 0) return
-    this.h.text(raw.indexOf('&') >= 0 ? decodeEntities(raw) : raw)
+    this.h.text(decodeEntities(raw))
   }
 
   private onOpen(s: string, start: number, end: number) {

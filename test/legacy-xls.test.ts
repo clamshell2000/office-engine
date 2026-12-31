@@ -445,6 +445,19 @@ describe('xls: records xlwt does not write', () => {
     expect(xml).toContain('<f t="array" ref="D5:E5">B2:C2*10</f>')
   })
 
+  // (`_x0041_` in an XLSX workbook is an A)
+  test('a text in a formula or a name that looks like an escaped character is that text', async () => {
+    const code = ptg.str('_x0041_')
+    const name = rec(0x0018, u16(0), u8(0), u8(4), u16(code.length), u16(0), u16(0), u32(0), [0, ...[...'Code'].map((c) => c.charCodeAt(0))], code)
+    const { engine, sheet } = await openXls(
+      xlsFile({ sheets: [{ name: 'Main', records: [formula(0, 0, [...code, ...ptg.func(32)], 7), formula(0, 1, [...ptg.name(1), ...ptg.func(32)], 7)] }], extra: [rec(0x01ae, u16(1), u16(0x0401)), name] }),
+    )
+    const s = await sheet(0)
+    expect([await s.formula(0, 0), await s.formula(0, 1)]).toEqual(['=LEN("_x0041_")', '=LEN(Code)'])
+    await engine.call('xlsx.set', [0, [{ r: 1, c: 0, input: '=A1+LEN(Code)' }, { r: 1, c: 1, input: '=LEN("_x0041_")' }]])
+    expect([(await sheet(0)).text(1, 0), (await sheet(0)).text(1, 1)]).toEqual(['14', '7'])
+  })
+
   test('formats, panes, sizes, merges, tab color, palette', async () => {
     const { sheet } = await openXls(featureBook())
     const s = await sheet(0)

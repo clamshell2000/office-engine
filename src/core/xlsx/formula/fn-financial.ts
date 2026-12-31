@@ -4,7 +4,7 @@ import { type DateParts, daysInMonth, serialToYmd, ymdToSerial } from './dates'
 import { A, guard, INF, nums, opt, S, type Ev, type FnDef } from './fn'
 import { ERR, FormulaError, type Value } from './types'
 import { roundHalf } from './format'
-import { bool, int, num, str, type Val } from './values'
+import { bool, int, NEARLY, num, str, type Val } from './values'
 
 // ---------------------------------------------------------------- argument helpers
 
@@ -688,7 +688,7 @@ export const FINANCIAL: Record<string, FnDef> = {
   DB: S(4, 5, (a) => {
     // (a period below 1 is the first)
     const per = num(a[3])
-    return fin(db(num(a[0]), num(a[1]), num(a[2]), per > 0 ? Math.max(1, Math.trunc(per)) : 0, Math.trunc(opt(a, 4, 12))))
+    return fin(db(num(a[0]), num(a[1]), num(a[2]), per > 0 ? Math.max(1, Math.trunc(per)) : 0, Math.floor(opt(a, 4, 12) + NEARLY)))
   }),
   DDB: S(4, 5, (a) => {
     const [cost, salv, life, per] = [num(a[0]), num(a[1]), num(a[2]), num(a[3])]

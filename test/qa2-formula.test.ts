@@ -116,7 +116,7 @@ describe('P1-009: TEXT() formats like the cell does', () => {
     expect(text('TEXT(1E+300,"0.00")')).toBe('1' + '0'.repeat(300) + '.00')
     expect(text('TEXT(1E+15,"0")')).toBe('1000000000000000')
     expect(text('TEXT(1E+21,"0")')).toBe('1' + '0'.repeat(21))
-    expect(text('TEXT(123456789012345678,"0")')).toBe('123456789012346000')
+    expect(text('TEXT(123456789012345678,"0")')).toBe('123456789012345000')
   })
   test('as before', () => {
     expect(text('TEXT(-5,"0;(0)")')).toBe('(5)')
@@ -179,9 +179,9 @@ describe('P1-011: the last addition / subtraction near zero is zero', () => {
     expect(text('0.1+0.2-0.3')).toBe(0)
     expect(text('1-0.9-0.1')).toBe(0)
     expect(text('0.5-0.4-0.1')).toBe(0)
-    expect(text('(0.5-0.4-0.1)')).toBe(0)
     expect(text('0.3-(0.1+0.2)')).toBe(0)
-    // not the last operation: Excel keeps the noise (KB 78113)
+    // not the last operation, or in parentheses: Excel keeps the noise (KB 78113)
+    expect(text('(0.5-0.4-0.1)')).toBe(-2.7755575615628914e-17)
     expect(Math.abs(text('1*(0.5-0.4-0.1)') as number)).toBeGreaterThan(0)
     // a real small difference is kept
     expect(text('1E-20-2E-20')).toBe(-1e-20)
@@ -221,17 +221,17 @@ describe('P1-015: ROUND family with extreme digits', () => {
 
 describe('P1-016: COUNTIF / SUMIF with numbers stored as text', () => {
   const p = provider({ S: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`M${i + 1}`, String(i + 1)])) })
-  test('=n and <>n are complements', () => {
+  test('=n finds a number kept as text, <>n does not leave it out (as in Excel)', () => {
     expect(run('COUNTIF(M1:M10,5)', p)).toBe(1)
     expect(run('COUNTIF(M1:M10,"=5")', p)).toBe(1)
-    expect(run('COUNTIF(M1:M10,"<>5")', p)).toBe(9)
+    expect(run('COUNTIF(M1:M10,"<>5")', p)).toBe(10)
     expect(run('COUNTIF(M1:M10,"5")', p)).toBe(1)
-    expect(run('COUNTIF(M1:M10,5)+COUNTIF(M1:M10,"<>5")', p)).toBe(10)
-    expect(run('COUNTIFS(M1:M10,"<>5",M1:M10,"<>6")', p)).toBe(8)
+    expect(run('COUNTIF(M1:M10,5)+COUNTIF(M1:M10,"<>5")', p)).toBe(11)
+    expect(run('COUNTIFS(M1:M10,"<>5",M1:M10,"<>6")', p)).toBe(10)
   })
   test('with real numbers and text', () => {
     const q = provider({ S: { A1: 5, A2: 6, A3: 'abc', A4: '5', A5: '' } })
-    expect(run('COUNTIF(A1:A5,"<>5")', q)).toBe(3)
+    expect(run('COUNTIF(A1:A5,"<>5")', q)).toBe(4)
     expect(run('SUMIF(A1:A5,"<>5",A1:A5)', q)).toBe(6)
   })
 })

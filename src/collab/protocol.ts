@@ -404,13 +404,29 @@
  *   `DAY` just before midnight), and #NUM! or #VALUE! where a date is not filled in or a holiday is none: a copy of before
  *   computes other values. A fill takes a cell that only shows a result of an array formula in another cell for an
  *   empty one: a copy of before writes the value
- * - 151: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
+ * - 151: the text of a part has a line feed for each CR LF, and a formula of a workbook the returns written `_x000D_` in
+ *   it: a copy of before holds other texts, and gives such formulas other values
+ * - 152: a formula rounds as Excel does: a SUM or AVERAGE of numbers that balance is 0 and 1E+15 less 999999999999999
+ *   is 1, INT, LEFT, DATE… take 28.999999999999996 for 29, MOD and QUOTIENT round nothing, and a number in a formula is
+ *   read to its 15th digit: a copy of before works out other values from the same edit
+ * - 153: what counts with gaps, cut positions and very many degrees of freedom comes out as in Excel (T.TEST, CHISQ.TEST,
+ *   HYPGEOM.DIST, T.INV and others): a copy of before has other values, and sorts and filters by them where it
+ *   works the rows out itself (a sort made at the moment another person inserts a row)
+ * - 154: the comparison of a filter that is kept as the file has it reads `~` as Excel does (`D~1*` lets D1 through, and
+ *   `D~~1` D~~1), and one that asks for what is not a number lets that number kept as text through: a copy of before
+ *   hides other rows, where it works them out itself
+ * - 155: in a presentation, Delete on a placeholder with something in it leaves the empty placeholder of the layout: a copy
+ *   of before takes the shape away
+ * - 156: a color of a workbook's theme that is given as `scrgbClr`, `hslClr`, `prstClr`, or with changes, is that color. A
+ *   copy of before has the one of the usual theme, or the one without its changes, in the cells that use it, and
+ *   compares it
+ * - 157: a shape of a .ppt, .doc or .rtf that has its outline as points (a heart, a gear) is drawn as it is, with its text
  *   where that of its preset stands; a shape of an .odt has its outline, gradient, picture, transparency and dashes; in an
  *   .odp the text of a shape of Office stands in its text area, the lines of a shape are over its fills, a cloud is one, and
  *   points that lie between two units are rounded one way in every browser: other documents than those of a copy of
  *   before (each copy converts the upload itself)
  */
-export const OPS_REV = 151
+export const OPS_REV = 157
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
