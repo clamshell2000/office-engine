@@ -1,6 +1,7 @@
 /** Aggregate, statistical and criteria (*IF/*IFS) functions. */
 import { A, below, eachNum, flat, grid, INF, lift, mean, median, middle, nums, place, sortedNums, sum, total, variance, visit, type Ev, type FnDef } from './fn'
 import { getDayFirst } from './dates'
+import { distinct } from './fn-math'
 import { blockId, cellsOf, type Tally } from './kept'
 import { ERR, FormulaError, type Value } from './types'
 import { ArrayV, criteria, num, parseNumberText, RangeV, settled, type Matcher, type Val } from './values'
@@ -350,6 +351,15 @@ export const STATS: Record<string, FnDef> = {
   COUNTIFS: A(2, INF, lift((i) => i % 2 === 1, (a, ev) => {
     if (a.length % 2) throw ERR.VALUE
     return count(a, ev)
+  })),
+  // Google Sheets: how many different values the rows have that match
+  COUNTUNIQUEIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => {
+    if (a.length % 2 === 0) throw ERR.VALUE
+    return aggregate(conditions(grid(a[0], ev), a.slice(1), ev), 'unique', (vs) => {
+      const all = distinct()
+      for (const v of vs) all.add(v)
+      return all.count()
+    })
   })),
   MINIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => ifMany(a, ev, 'min', (xs) => minmax(xs, false)))),
   MAXIFS: A(3, INF, lift(criteriaOfMany, (a, ev) => ifMany(a, ev, 'max', (xs) => minmax(xs, true)))),

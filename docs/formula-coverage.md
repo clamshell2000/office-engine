@@ -13,7 +13,7 @@ The lists are taken as published: a function a help center has not listed is cou
 | In both       |       468 |      466 |       2 |     100% |
 | In either     |       568 |      543 |      25 |      96% |
 
-The engine computes **543** of them (and `ANCHORARRAY` `SINGLE`, which neither list names); **25** are missing, all of them out of reach (see below). A formula that calls a function the engine does not have is not computed: a function not known here may be a macro's or an add-in's, so its cell keeps the value it holds, and a formula typed with it shows `#NAME?`.
+The engine computes **543** of them (and `ANCHORARRAY` `COUNTUNIQUEIFS` `SINGLE`, which neither list names); **25** are missing, all of them out of reach (see below). A formula that calls a function the engine does not have is not computed: a function not known here may be a macro's or an add-in's, so its cell keeps the value it holds, and a formula typed with it shows `#NAME?`.
 
 ## By category
 
@@ -143,4 +143,4 @@ The engine opens the formats of Excel, and Google Sheets saves a function Excel 
 
 - **Add-in** (1): `EUROCONVERT`
 
-- **In neither list** (2): `ANCHORARRAY` (how a file writes the `#` operator: `A1#`), `SINGLE` (how a file writes the `@` operator)
+- **In neither list** (3): `ANCHORARRAY` (how a file writes the `#` operator: `A1#`), `COUNTUNIQUEIFS` (of Google Sheets, which has a help page for it), `SINGLE` (how a file writes the `@` operator)
