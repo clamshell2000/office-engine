@@ -190,6 +190,24 @@ describe('Mermaid Gantt: the axis and the bars of a chart of any length', () => 
     expect(gantt('YYYY-MM-DD', 'a : 2024-03-09, 3d\nb : 1d').map((t) => (t.end - t.start) / DAY)).toEqual([3, 1])
   }
 
+  // (Safari reads no `Jan 5` and no `05.01.2024`, Chrome does: the copies of a room had two pictures)
+  test('a date in another form is not left to the browser', () => {
+    const parse = Date.parse
+    Date.parse = () => NaN
+    try {
+      sameDates()
+      const day = Date.UTC(2024, 0, 5)
+      for (const s of ['05.01.2024', '5.1.24']) expect([s, parseDate(s, 'YYYY-MM-DD')]).toEqual([s, Date.UTC(2024, 4, 1)])
+      for (const s of ['2024 Jan 5', '5. January 2024', "5 Jan '24", '5-Jan-2024', 'Fri, 5 Jan 2024', '1-5-2024', '2024.1.5']) expect([s, parseDate(s, 'YYYY-MM-DD')]).toEqual([s, day])
+      expect(['1/5/2024 9:05 PM', '2024-01-05 12:00 am'].map((s) => (parseDate(s, 'YYYY-MM-DD')! - day) / MIN)).toEqual([21 * 60 + 5, 0])
+      expect(['Jan 2024', '2024-01', '2024/1'].map((s) => parseDate(s, 'YYYY-MM-DD'))).toEqual([1, 2, 3].map(() => Date.UTC(2024, 0, 1)))
+      expect(['1/5/49', '1/5/50'].map((s) => new Date(parseDate(s, 'YYYY-MM-DD')!).getUTCFullYear())).toEqual([2049, 1950])
+      for (const s of ['5 Jan 6 2024', 'Jan', '32 Jan 2024', '13/1/2024', '1/5/2024 13:00 PM', '1/5/2024 x', '1.5h', '3-4 weeks', 'Jan Feb 5']) expect([s, parseDate(s, 'YYYY-MM-DD')]).toEqual([s, undefined])
+    } finally {
+      Date.parse = parse
+    }
+  })
+
   test('what is left out changes nothing', () => {
     const one = picture('HH:mm', 'a : 09:00, 35m').svg
     expect(picture('HH:mm', 'axisFormat %H:%M\ntickInterval 1second\ntodayMarker stroke-width:5px,stroke:#0f0\na : 09:00, 35m').svg).toBe(one)

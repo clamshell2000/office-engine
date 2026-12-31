@@ -170,3 +170,15 @@ describe('PlantUML mind map: `:` … `;` over several lines', () => {
     expect(uml('* a\n** :b\nc\n** d')).toEqual(['a{b, d}', 'Never closed: line 3 “** :b”; Not drawn: line 4 “c”'])
   })
 })
+
+test('a label of thousands of lines, each with signs that open a bold text and none that closes it', () => {
+  const at = performance.now()
+  const lines = 'x-__a\n'.repeat(80_000)
+  const m = parseMermaid(`mindmap\n  root["${lines}"]`)
+  if (m.t !== 'tree') throw new Error(m.t)
+  expect(m.root.label.startsWith('x-__a\nx-__a')).toBe(true)
+  expect(performance.now() - at).toBeLessThan(2000)
+  // one that closes before them is read
+  const two = parseMermaid('mindmap\n  root["__a\nb__ c __d"]')
+  expect(two.t === 'tree' && two.root.label).toBe('a\nb c __d')
+})

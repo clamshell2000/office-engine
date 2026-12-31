@@ -1193,24 +1193,62 @@ function later(at: number, n: number, unit: string): number {
   return d.setUTCDate(Math.min(day, last.getUTCDate()))
 }
 
-const MONTH_NAME = /\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december']
+/** the month a word names, from 0, whole or by three letters (`Sept` too); -1: none */
+const monthOf = (w: string): number => (/^(?:[a-z]{3}|sept|[a-z]{4,})$/.test(w) ? MONTHS.findIndex((m) => m === w || m.slice(0, 3) === w || (w === 'sept' && m === 'september')) : -1)
+/** the zones of America that have a name in a date, in hours from UTC in winter */
+const ZONES: Record<string, number> = dict({ e: -5, c: -6, m: -7, p: -8 })
 
 /**
- * A date in another form than the chart's, which mermaid leaves to the browser: `2024-01-05 10:00`, `5 Jan 2024`. One
- * that names no time zone is UTC like all the others: read as local time, it had another place on every computer. One
- * without a year (`Jan 5`) is in 2001, as browsers have it; a word with a number is none (Chrome takes `a1` for January).
+ * A date in another form than the chart's, which mermaid leaves to the browser: `2024-01-05 10:00`, `5 Jan 2024`,
+ * `1/5/2024`. It is read as Chrome reads it, but here and not by the browser: Safari takes no `Jan 5` and no
+ * `05.01.2024`, and the picture is to be the same in every copy of a document. One that names no time zone is UTC like
+ * all the others, one without a year (`Jan 5`) is in 2001; a word with a number is none (Chrome takes `a1` for January).
  */
 function otherDate(s: string): number | undefined {
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?)?$/.exec(s)
-  if (iso) {
-    const [y, mo, d, h, mi, sec] = iso.slice(1, 7).map((x) => Number(x ?? 0))
-    return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && h < 25 && mi < 60 && sec < 60 ? Date.UTC(y, mo - 1, d, h, mi, sec, Number((iso[7] ?? '').padEnd(3, '0'))) : undefined
+  // (one space for many: a search for the time from each of them took seconds)
+  let rest = s.toLowerCase().replace(/\s+/g, ' ').replace(/ ?\([^()]*\)$/, '')
+  let off = 0
+  const zone = /(?:(?<=\d)\s*z|(?<=[\d\s])(?:utc|gmt)(?:([+-])(\d{1,2}):?(\d{2})?)?|(?<=[\d\s])([ecmp])([sd])t|(?<=:\d{2}(?:\.\d+)?)\s*([+-])(\d{2}):?(\d{2}))$/.exec(rest)
+  if (zone) {
+    const sign = zone[1] ?? zone[6]
+    off = zone[4] ? ZONES[zone[4]] * 60 + (zone[5] === 'd' ? 60 : 0) : (sign === '-' ? -1 : 1) * (Number(zone[2] ?? zone[7] ?? 0) * 60 + Number(zone[3] ?? zone[8] ?? 0))
+    rest = rest.slice(0, zone.index).trimEnd()
   }
-  if (!(MONTH_NAME.test(s) && /\d/.test(s)) && !/^(?:\d{4}$|\d+[-/.]\d)/.test(s)) return undefined
-  const zone = /(?:\dZ|:\d{2}(?:\.\d+)?\s*[+-]\d{2}:?\d{2}|\b(?:UTC|GMT|[ECMP][SD]T)(?:[+-]\d{1,2}(?::?\d{2})?)?)(?:\s*\([^()]*\))?$/i.test(s)
-  const t = Date.parse(zone ? s : `${s} UTC`)
-  return Number.isFinite(t) ? t : undefined
+  let [h, mi, sec, ms] = [0, 0, 0, 0]
+  const time = /(?:(?<=\d)t|[\s,]+)(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3})\d*)?)?(?:\s*([ap])m)?$/.exec(rest)
+  if (time) {
+    ;[h, mi, sec, ms] = [Number(time[1]), Number(time[2]), Number(time[3] ?? 0), Number((time[4] ?? '').padEnd(3, '0'))]
+    if (time[5]) {
+      if (h < 1 || h > 12) return undefined
+      h = (h % 12) + (time[5] === 'p' ? 12 : 0)
+    }
+    if (h > 24 || mi > 59 || sec > 59) return undefined
+    rest = rest.slice(0, time.index)
+  }
+  rest = rest.replace(/^(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*[\s,.]+/, '')
+  let m: RegExpExecArray | null
+  let [y, mo, d] = [2001, 0, 1]
+  if ((m = /^(\d{4})(?:[-/.](\d{1,2})(?:[-/.](\d{1,2}))?)?$/.exec(rest))) [y, mo, d] = [Number(m[1]), Number(m[2] ?? 1) - 1, Number(m[3] ?? 1)]
+  else if ((m = /^(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{4}|\d{2}))?$/.exec(rest))) [mo, d, y] = [Number(m[1]) - 1, Number(m[2]), year(m[3])]
+  else {
+    // a month by its name, a day and a year, or one of the two
+    const words = rest.split(/[\s,./'-]+/).filter(Boolean)
+    const at = words.findIndex((w) => monthOf(w) >= 0)
+    const numbers = words.filter((_, k) => k !== at)
+    if (at < 0 || !numbers.length || numbers.length > 2 || !numbers.every((w) => /^(?:\d{1,2}|\d{4})$/.test(w))) return undefined
+    mo = monthOf(words[at])
+    if (numbers[0].length === 4) numbers.reverse()
+    const [one, two] = numbers
+    if (one.length === 4) y = Number(one)
+    else [d, y] = [Number(one), year(two)]
+  }
+  if (mo < 0 || mo > 11 || d < 1 || d > 31) return undefined
+  return Date.UTC(y, mo, d, h, mi, sec, ms) - off * 60e3
 }
+
+/** the year two or four digits stand for: 49 is 2049, 50 is 1950 */
+const year = (s: string | undefined): number => (s === undefined ? 2001 : s.length > 2 ? Number(s) : Number(s) + (Number(s) < 50 ? 2000 : 1900))
 
 /** a date in `fmt` (dayjs-style tokens), UTC */
 export function parseDate(s: string, fmt: string): number | undefined {
