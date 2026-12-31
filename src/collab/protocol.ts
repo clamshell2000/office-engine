@@ -425,7 +425,8 @@
  *   and XOR is left out, `MATCH` with -1 takes the first of equal values, VLOOKUP says #N/A before #REF!, TEXTJOIN without
  *   its second argument, MARGINOFERROR, SORTN, `skipping` of QUERY, COUNTUNIQUEIFS (`#NAME?` before). In a presentation a
  *   level line that is moved stays level (`cy="0"`), and an empty placeholder PowerPoint wrote without a text gets one to
- *   hold what is set on it: a copy of before leaves it as it is
+ *   hold what is set on it: a copy of before leaves it as it is. Cells merged get the right and bottom lines of the first
+ *   one along these edges
  */
 export const OPS_REV = 157
 
