@@ -473,8 +473,14 @@
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
+ * - 163: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
+ *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
+ *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
+ *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds how
+ *   it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or to
+ *   none (`RunSet`). A copy of before writes neither
  */
-export const OPS_REV = 162
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

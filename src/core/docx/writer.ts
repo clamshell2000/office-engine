@@ -1822,16 +1822,57 @@ function writeMarkChange(pPr: RNode, end: TrackMark | undefined, ids: TrackIds, 
   rPr.self = false
 }
 
+/** what of a paragraph's properties a tracked change of them is about: not its mark, nor the section it ends (which may stand in an mc:AlternateContent) */
+const isLook = (c: RChild) => isNode(c) && !/^(rPr|sectPr|AlternateContent|pPrChange)$/.test(local(c.q))
+/** the rest, which stands after it, without such a change */
+const besideLook = (pPr: RNode) => pPr.c.filter((c) => !isLook(c) && !(isNode(c) && local(c.q) === 'pPrChange'))
+
+/** the properties of paragraph `pid` of the file with `pd` */
+async function propsOf(doc: DocxDocument, pid: number, pd: ParaDirty | undefined, W: string): Promise<RNode> {
+  const pPr = clone(kidOf(origPara(doc, pid), 'pPr') ?? el(W + 'pPr'))
+  if (!pd) return pPr
+  if (pd.old || pd.was === null) {
+    // (that change was decided for this paragraph: what is decided in the file since says nothing of it)
+    const read = doc.changedPPr.get(pid) ?? pPr
+    const look = (pd.old && kidOf(kidOf(read, 'pPrChange'), 'pPr')) || read
+    pPr.c = [...look.c.filter(isLook).map(clone), ...besideLook(pPr)]
+  }
+  await applyParaDirty(doc, pPr, pd, W)
+  return pPr
+}
+
+/**
+ * The properties `pPr` as those of the paragraph `like` of the file with `pd`, as a tracked change that keeps what they
+ * were (`pd.was`). The mark's own look and a section break are no part of it, as in Word. `at`: the paragraph they are of
+ */
+async function writeLook(doc: DocxDocument, pPr: RNode, like: number, pd: ParaDirty, ids: TrackIds, W: string, at: RNode | undefined) {
+  const scope = (p: RNode | undefined) => (p ? inside(scopeOf(doc, p), p.a) : bodyScope(doc))
+  const src = origPara(doc, like)
+  const now = await propsOf(doc, like, pd, W)
+  // (changed before already, in the file: it is that look a reject gives back)
+  const first = kidOf(kidOf(pPr, 'pPrChange'), 'pPr')
+  const old = el(W + 'pPr', {}, (first ?? pPr).c.filter(isLook))
+  const own = besideLook(pPr)
+  const { author, date, utc } = pd.was!
+  const change = changeEl(W, 'pPrChange', { k: 'ins', author, date, utc }, ids)
+  change.c = [old]
+  change.self = false
+  pPr.c = [...now.c.filter(isLook).map((c) => (isNode(c) ? moved(c, scope(src), scope(at)) : c)), ...own, change]
+}
+
 /**
  * A paragraph as XML that stands where the one it is made from (`spec.from`) does in the file: what comes from another
  * one has the namespaces it uses that are not declared there (see `moved`).
  */
 export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<Written> {
+  const was = spec.pd?.was
+  // (one that looks as the paragraph a tracked change joins it to is its own still in all but that)
+  const like = spec.from
+  if (was) spec = { ...spec, from: was.from }
   const tpl = origPara(doc, spec.from)
   const pq = tpl?.q ?? 'w:p'
   const W = prefixOf(pq) || 'w:'
-  const pPr = clone(kidOf(tpl, 'pPr') ?? el(W + 'pPr'))
-  if (spec.pd) await applyParaDirty(doc, pPr, spec.pd, W)
+  const pPr = await propsOf(doc, spec.from, was ? was.pd : spec.pd, W)
   // a copy of a paragraph (or the second half of a split one) is not the file's: its tracked changes get ids of their own
   const ids: TrackIds = { keep: spec.pid === spec.from, used: new Set() }
   // (those of its mark and its properties too)
@@ -1841,6 +1882,7 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
       if ((CHANGES.has(l) || /^(rPr|pPr|sectPr)Change$/.test(l)) && ID_ATTR.test(c.a)) putChangeId(c, changeId(undefined, ids), W)
       return false
     }, DOCX_UNDERSTOOD)
+  if (was) await writeLook(doc, pPr, like, spec.pd!, ids, W, tpl)
   writeMarkChange(pPr, spec.end, ids, W)
   const markRPr = kidOf(pPr, 'rPr')
   // a prompt that is a paragraph (or some) and says something else by now: what stands there is not in its style any more
@@ -2045,8 +2087,10 @@ export async function genParagraph(doc: DocxDocument, spec: ParaSpec): Promise<W
     let nodes = run && p && aroundRuns(p).get(run)
     if (p) nameControls(at![0], p)
     // text a join took out of a content control keeps the control, around itself
-    if (nodes && stands && stands[0] !== spec.from && stands[0] !== spec.pid) {
-      const left = controlsLeft(doc, at![0], spec.from)
+    // (the paragraph stands where it did, whichever one of the file its look is from)
+    const home = doc.origLoc.has(spec.pid) ? spec.pid : spec.from
+    if (nodes && stands && stands[0] !== home && stands[0] !== spec.pid) {
+      const left = controlsLeft(doc, at![0], home)
       if (left.length) nodes = [...left, ...nodes]
     }
     const out: Piece = {

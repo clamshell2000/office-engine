@@ -598,6 +598,8 @@ export interface Paragraph {
   orig?: Carried[]
   /** paragraph-level changes */
   pd?: ParaDirty
+  /** the change of its properties the file has (w:pPrChange): one that came with the join before it is decided with that */
+  past?: PriorLook
   /** changed since load */
   edited?: boolean
   /** render version (bumped to force DOM rebuild after IME composition) */
@@ -642,6 +644,20 @@ export interface ParaDirty {
    * not from the mark of the paragraph this one is made from
    */
   mark?: { src?: SrcRef; set?: RunSet; bare?: boolean }
+  /**
+   * The paragraph mark before it was deleted as a tracked change, so it already looks as it will once that is accepted:
+   * as the paragraph it is joined to. This is how it looked, for a reject; saved as a w:pPrChange. Null: the one of the
+   * file is accepted
+   */
+  was?: PriorLook | null
+  /** it starts from what the w:pPrChange of the file says its properties were (see `DocxDocument.changedPPr`) */
+  old?: true
+}
+
+/** How a paragraph looked before a tracked change (`from`, `pd`: what it is written from), and whose the change is */
+export interface PriorLook extends Pick<Paragraph, 'sid' | 'ps' | 'lst' | 'ilvl' | 'marker' | 'markSz' | 'markFont' | 'code' | 'pb'>, Pick<TrackMark, 'author' | 'date' | 'utc'> {
+  from: number
+  pd?: ParaDirty
 }
 
 export type SpecRun = SpecContent & Stands

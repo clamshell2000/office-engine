@@ -677,7 +677,10 @@ function opInsertRunsHere(
   for (let i = 1; i < lines.length; i++) {
     const isLast = i === lines.length - 1
     const body = fill(lines[i])
-    const [a, b0] = host.split(cur, cur.runs, normalize([...body, ...(isLast ? right : [])]), !isLast)
+    const rest = normalize([...body, ...(isLast ? right : [])])
+    const [a, line] = host.split(cur, cur.runs, rest, !isLast)
+    // (the text behind the caret is still of its paragraph, also where the lines before it are not: those after a heading)
+    const b0 = isLast && plen(right) ? host.split(p, left, rest, false)[1] : line
     out.push(a)
     cur = props?.[i] ? props[i](b0) : b0
   }

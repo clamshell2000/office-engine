@@ -1,14 +1,15 @@
 /**
  * Which paragraph's look (style, list, alignment, page break before) is left when two become one, as in Word: a
- * selection from the start of one into another leaves that of the other (#1593), and the page shows what the file has, after a
- * paste with a table too (#1594).
+ * selection from the start of one into another leaves that of the other (#1593), Accept all and Reject all that of the
+ * second (#1533), and the page shows what the file has, after a paste with a table too (#1594).
  */
 import { afterEach, describe, expect, test } from 'bun:test'
 import type { Block, Inline, Paragraph } from '../src/core/docx/types'
 import { saveMarkdown } from '../src/core/markdown/save'
+import { docxToMarkdown } from '../src/react/file/text'
 import { opBackspace, opDelete, opDeleteForward, opEnter, opInsert } from '../src/react/edit/input'
 import type { Sel } from '../src/react/edit/rich'
-import { bareDocx, listParts, type DocxParts } from './docx-builder'
+import { bareDocx, listParts, wordPart, type DocxParts } from './docx-builder'
 import { docxRoom } from './docx-room'
 import { load } from './docx-table-harness'
 
@@ -25,6 +26,13 @@ const SECT = '<w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>'
 const r = (text: string, rPr = '') => `<w:r>${rPr && `<w:rPr>${rPr}</w:rPr>`}<w:t xml:space="preserve">${text}</w:t></w:r>`
 const p = (text: string, pPr = '') => `<w:p>${pPr && `<w:pPr>${pPr}</w:pPr>`}${text.startsWith('<') || !text ? text : r(text)}</w:p>`
 const cell = (inner: string) => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${inner}</w:tc></w:tr></w:tbl>`
+const control = (inner: string) => `<w:sdt><w:sdtPr><w:alias w:val="Name"/></w:sdtPr><w:sdtContent>${inner}</w:sdtContent></w:sdt>`
+/** the paragraphs and content controls of a file, and their text */
+const controls = (xml: string) => /<w:body>([^]*)<w:sectPr/.exec(xml)![1].replace(/<w:sdtPr>.*?<\/w:sdtPr>/g, '').replace(/<\/?w:(?!p>|sdt>)[^>]*>/g, '')
+const by = 'w:id="9" w:author="Ann" w:date="2024-01-01T00:00:00Z"'
+const gone = (text: string) => `<w:del ${by}><w:r><w:delText xml:space="preserve">${text}</w:delText></w:r></w:del>`
+/** the properties `pPr` with the mark of the paragraph deleted or inserted as a change */
+const mark = (k: 'del' | 'ins', pPr = '') => `${pPr}<w:rPr><w:${k} ${by}/></w:rPr>`
 
 const PARTS: DocxParts = {
   ...listParts('<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/>'),
@@ -182,11 +190,14 @@ describe('a selection from the start of a paragraph into another: what is left i
     expect(drawn(d)).toEqual(['H Xading {X:11+ading:b16#ff0000}'])
   })
 
-  test('typed over as a change: it is in the first one, and says how that looks', async () => {
+  test('typed over as a change: it is in the first one, and stays like it when that is accepted', async () => {
     const d = await file(two)
     d.ed.setTracking(true)
     typed('X', '0', 0, '1', 3)(d)
     expect(await d.xml()).toMatch(/<w:ins [^>]*><w:r><w:rPr><w:b\/><w:bCs\/><w:sz w:val="32"\/><w:szCs w:val="32"\/><\/w:rPr><w:t[^>]*>X<\/w:t>/)
+    d.ed.review(true, true)
+    await d.settle()
+    expect(drawn(d)[0]).toBe(' X work is done. {X:b16+ work is done.:11}')
   })
 
   // (`off`: what is said of the text, for the style it now stands in has it and the one it was in has not)
@@ -288,6 +299,17 @@ describe('a selection from the start of a paragraph into another: what is left i
     expect(await d.xml()).toContain('<w:body><w:p><w:r><w:rPr><w:b/><w:bCs/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr>')
   })
 
+  test('from a line a page break was put in before, just now: the page starts at what is left', async () => {
+    const d = await file(p('one') + p('Term', HEAD) + p('plain') + p('z'))
+    at(d, sel('1', 0))
+    d.ed.insertPageBreak()
+    await d.settle()
+    expect(looks(d)).toEqual([' one', 'H ', 'H^ Term', ' plain', ' z'])
+    cut('2', 0, '3', 2)(d)
+    await d.settle()
+    for (const x of [d, await d.reopen()]) expect(looks(x)).toEqual([' one', 'H ', '^ ain', ' z'])
+  })
+
   test('what is typed then is like the text there', async () => {
     const d = await file(p(r('Term', '<w:color w:val="FF0000"/>'), HEAD) + p('plain'))
     cut('0', 0, '1', 2)(d)
@@ -301,9 +323,244 @@ describe('a selection from the start of a paragraph into another: what is left i
     await does(d, cut('0', 0, '1', 0), ['H ', ' End'])
   })
 
+  test('the mark of the second one is a change of the file: it still is, behind a page break too', async () => {
+    const d = await file(p('Term', HEAD) + p(r('one') + '<w:r><w:br w:type="page"/></w:r>' + r('two'), mark('del', MID)) + p('z'))
+    cut('0', 0, '2', 1)(d)
+    await d.settle()
+    expect(looks(d)).toEqual(['~ wo', ' z'])
+    expect((d.blocks[0] as Paragraph).end?.k).toBe('del')
+    d.ed.review(true, true)
+    await d.settle()
+    expect(looks(d)).toEqual([' woz'])
+  })
+
+  test('three lines pasted as text at the end of a heading: none of them is one', async () => {
+    const d = await file(p('Term', HEAD) + p('End'))
+    await does(d, (d) => opInsert(d.ed, at(d, sel('0', 4)), '1\n2\n3'), ['H Term1', ' 2', ' 3', ' End'])
+  })
+
+  // (the lines after a heading are not of its style, the rest of the heading is)
+  for (const tracking of [false, true])
+    test(`three lines pasted as text in the middle of a heading${tracking ? ', as a change' : ''}: what is behind them is one still`, async () => {
+      const d = await file(p('Term', HEAD) + p('End'))
+      d.ed.setTracking(tracking)
+      await does(d, (d) => opInsert(d.ed, at(d, sel('0', 2)), '1\n2\n3'), ['H Te1', ' 2', 'H 3rm', ' End'])
+      if (!tracking) return
+      d.ed.review(false, true)
+      await d.settle()
+      expect(looks(d)).toEqual(['H Term', ' End'])
+    })
+
   test('with a page break in the second one before the end of the selection', async () => {
     const d = await file(p('Term', HEAD) + p(r('one') + '<w:r><w:br w:type="page"/></w:r>' + r('two'), MID) + p('z'))
     await does(d, cut('0', 0, '2', 1), ['~ wo', ' z'])
+  })
+})
+
+describe('a paragraph mark that goes in a review: the second one is what is left (#1533)', () => {
+  // the mark deleted, accepted; the same file with it inserted, rejected
+  const pairs: [string, string, string, string, string, string][] = [
+    ['a heading and text', 'Head', HEAD, 'plain', '', ' Headplain'],
+    ['text and a heading', 'plain', '', 'Head', HEAD, 'H plainHead'],
+    ['an item and a centered line', 'one', ITEM, 'mid', MID, '~ onemid'],
+    ['a line and an item', 'one', '', 'two', ITEM, '* onetwo'],
+    ['one that starts a page and one that does not', 'one', PAGE + MID, 'two', '', ' onetwo'],
+    ['one that does not and one that starts a page', 'one', '', 'two', PAGE, '^ onetwo'],
+  ]
+  for (const [name, a, aPr, b, bPr, want] of pairs) {
+    for (const accept of [true, false]) {
+      const body = (wrap: (s: string) => string) => p('first') + wrap(p(a, mark(accept ? 'del' : 'ins', aPr)) + p(b, bPr)) + p('last')
+      // (an inserted mark at a paragraph that starts a page: Enter there leaves the break on the line it made)
+      const says = !accept && aPr.includes(PAGE) ? want.replace(' ', '^ ') : want
+      const label = `${name}, ${accept ? 'a deletion accepted' : 'an insertion rejected'}`
+      test(`${label}: all at once`, async () => {
+        const d = await file(body((s) => s))
+        await does(d, (d) => d.ed.review(accept, true), [' first', says, ' last'])
+      })
+      test(`${label}: the one at the selection, and in a cell`, async () => {
+        const d = await file(body((s) => cell(s)))
+        at(d, sel('1.0.0.0', 1, '1.0.0.1', 1))
+        await does(d, (d) => d.ed.review(accept), [' first', `[${says}]`, ' last'])
+      })
+    }
+  }
+
+  test('a line deleted whole: the one after it is written as it was', async () => {
+    const next = `<w:p w:rsidR="00B1"><w:pPr>${MID}</w:pPr><w:proofErr w:type="spellStart"/>${r('ne')}<w:bookmarkStart w:id="5" w:name="k"/>${r('xt')}<w:bookmarkEnd w:id="5"/><w:proofErr w:type="spellEnd"/></w:p>`
+    const d = await file(p(gone('gone'), mark('del', HEAD)) + next + p('z'))
+    await does(d, (d) => d.ed.review(true, true), ['~ next', ' z'])
+    expect(await d.xml()).toContain(next)
+  })
+
+  test('a chain of them: the last one', async () => {
+    const d = await file(p('a', mark('del', HEAD)) + p('b', mark('del', ITEM)) + p('c', mark('del')) + p('d', QUOTE) + p('e'))
+    await does(d, (d) => d.ed.review(true, true), ['Q abcd', ' e'])
+  })
+
+  test('the end of a section: it is of the next one', async () => {
+    const d = await file(p('Head', mark('del', HEAD + SECT)) + p('plain') + p('z'))
+    d.ed.review(true, true)
+    await d.settle()
+    expect(looks(d)).toEqual([' Headplain', ' z'])
+    expect(looks(await d.reopen())).toEqual(looks(d))
+  })
+
+  // (`+` new text, `-` nothing: Enter in a heading gave the line after it a look that is no tracked change)
+  test.each<[string, string, string, string]>([
+    ['Head', '+new', 'H Head', 'text written behind a heading'],
+    ['-', '+new', 'H ', 'text written behind an empty heading'],
+    ['+new', '-', '~ ', 'text put in before an empty line'],
+    ['+new', '+more', '~ ', 'text put in before a line that has only new text'],
+  ])('an inserted end of a section rejected, %s and %s: %s, %s', async (one, two, want) => {
+    const text = (t: string) => (t === '-' ? '' : t[0] === '+' ? `<w:ins ${by}>${r(t.slice(1))}</w:ins>` : r(t))
+    const d = await file(p(text(one), mark('ins', HEAD) + SECT) + p(text(two), MID) + p('z'))
+    await does(d, (d) => d.ed.review(false, true), [want, ' z'])
+  })
+
+  // (the text of each stays in the control it was in, and no more than that)
+  test.each<[string, (a: string, b: string) => string, string]>([
+    ['the second one in a content control', (a, b) => a + control(b), '<w:p>Head<w:sdt>plain</w:sdt></w:p>'],
+    ['the first one in a content control', (a, b) => control(a) + b, '<w:p><w:sdt>Head</w:sdt>plain</w:p>'],
+  ])('%s', async (_, around, want) => {
+    const d = await file(around(p('Head', mark('del', HEAD)), p('plain')) + p('z'))
+    await does(d, (d) => d.ed.review(true, true), [' Headplain', ' z'])
+    expect(controls(await d.xml())).toStartWith(want)
+    const again = await d.reopen()
+    expect(d.blocks.map((b) => !!(b as Paragraph).cc)).toEqual(again.blocks.map((b) => !!(b as Paragraph).cc))
+    again.close()
+  })
+
+  test('a line made just now before a content control: the text of that stays in it', async () => {
+    const d = await file(p('one') + control(p('plain')) + p('z'))
+    typed('two', '0', 3, '0', 3)(d)
+    enter('0', 3, '0', 3)(d)
+    await d.settle()
+    d.ed.tracking = true
+    del('1', 3)(d)
+    await d.settle()
+    d.ed.review(true, true)
+    await d.settle()
+    expect(looks(d)).toEqual([' one', ' twoplain', ' z'])
+    expect(controls(await d.xml())).toStartWith('<w:p>one</w:p><w:p>two<w:sdt>plain</w:sdt></w:p>')
+  })
+
+  test('over a deleted table', async () => {
+    const table = cell(p(gone('c'), mark('del'))).replace('<w:tr>', `<w:tr><w:trPr><w:del ${by}/></w:trPr>`)
+    const d = await file(p('Head', mark('del', HEAD)) + table + p('plain') + p('z'))
+    d.ed.review(true, true)
+    await d.settle()
+    expect(looks(d)).toEqual([' Headplain', ' z'])
+    expect(looks(await d.reopen())).toEqual(looks(d))
+  })
+
+  // (`one` and `two` were one paragraph before the table was put in; where one of them starts a page, that one did)
+  test.each([
+    ['the first one', p('one', mark('ins', PAGE)), p('two')],
+    ['the second one, which is new', p('one', mark('ins')), p(`<w:ins ${by}>${r('two')}</w:ins>`, PAGE)],
+  ])('an inserted table goes: a page starts at what is left, as it did at %s', async (_, one, two) => {
+    const table = cell(p('c')).replace('<w:tr>', `<w:tr><w:trPr><w:ins ${by}/></w:trPr>`)
+    const d = await file(p('first') + one + table + two + p('z'))
+    d.ed.review(false, true)
+    await d.settle()
+    expect(looks(d)).toEqual([' first', one.includes(PAGE) ? '^ onetwo' : '^ one', ' z'])
+    expect(looks(await d.reopen())).toEqual(looks(d))
+  })
+
+  // (the parts a page break cuts a paragraph in are one: the text of all of them goes along, in its order)
+  for (const accept of [true, false]) {
+    const k = accept ? 'del' : 'ins'
+    const cutUp = (pPr = '') => p(r('one') + '<w:r><w:br w:type="page"/></w:r>' + r('two'), pPr)
+    const gone = cell(p('c')).replace('<w:tr>', `<w:tr><w:trPr><w:${k} ${by}/></w:trPr>`)
+    const half = p(`<w:${k} ${by}>${accept ? r('one').replaceAll('w:t', 'w:delText') : r('one')}</w:${k}><w:r><w:br w:type="page"/></w:r>${r('two')}`, MID)
+    const way = accept ? 'a deletion accepted' : 'an insertion rejected'
+    test.each<[string, string, Sel | undefined, string[]]>([
+      ['before one', cutUp(mark(k, HEAD)) + p('next', MID) + p('z'), undefined, ['~ one', '~^ twonext', ' z']],
+      ['before a table that goes', cutUp(mark(k, HEAD)) + gone + p('next', MID) + p('z'), undefined, ['~ one', '~^ twonext', ' z']],
+      ['after a table that goes', p('first', mark(k, HEAD)) + gone + cutUp(MID) + p('z'), undefined, ['~ firstone', '~^ two', ' z']],
+      ['with a part of it selected', cutUp(mark(k, HEAD)) + p('next', MID) + p('z'), sel('1', 1, '2', 1), ['~ one', '~^ twonext', ' z']],
+      ['after one, its first part new', p('first', mark(k, HEAD)) + half + p('z'), undefined, ['~ first', '~^ two', ' z']],
+      ['after a table that goes, its first part new', p('first', mark(k, HEAD)) + gone + half + p('z'), undefined, ['~ first', '~^ two', ' z']],
+      ['its first part selected, which is new', p('first', mark(k, HEAD)) + half + p('z'), sel('0', 2, '1', 1), ['~ firstne', '~^ two', ' z']],
+      ['with a part of it selected, into a table', cutUp(mark(k, HEAD)) + p('next', MID) + cell(p('c')) + p('z'), sel('1', 1, '3.0.0.0', 1), ['~ one', '~^ twonext', '[ c]', ' z']],
+      ['from a table into a part of it', p('a') + cell(p('c')) + p('first', mark(k, HEAD)) + cutUp(MID) + p('z'), sel('1.0.0.0', 0, '3', 1), [' a', '[ c]', '~ firstone', '~^ two', ' z']],
+    ])(`one that a page break cuts, ${way}: %s`, async (_, body, s, want) => {
+      const d = await file(body)
+      if (s) at(d, s)
+      await does(d, (d) => d.ed.review(accept, !s), want)
+      // (still one paragraph in the file, and one here)
+      const one = d.blocks.filter((b): b is Paragraph => b.t === 'p' && b.ps.align === 'center')
+      expect(one.map((b) => b.pid)).toEqual([one[0].pid, one[0].pid])
+      expect((await d.xml()).match(/<w:jc w:val="center"\/>/g)).toHaveLength(1)
+    })
+  }
+
+  test('a moved line before one that a page break cuts: that one is one paragraph still', async () => {
+    const moved = (k: 'From' | 'To', id: number, pPr: string) =>
+      `<w:move${k}RangeStart w:id="${id}" w:author="Ann" w:date="2024-01-01T00:00:00Z" w:name="m"/><w:p><w:pPr>${pPr}<w:rPr><w:move${k} ${by}/></w:rPr></w:pPr><w:move${k} ${by}>${r('moved')}</w:move${k}></w:p><w:move${k}RangeEnd w:id="${id}"/>`
+    // (its first part is new text, the second is not)
+    const cutUp = p(`<w:ins ${by}>${r('one')}</w:ins><w:r><w:br w:type="page"/></w:r>${r('two')}`, MID)
+    for (const [accept, from, to] of [[true, 'From', 'To'], [false, 'To', 'From']] as const) {
+      const d = await file(p('a') + moved(from, 901, HEAD) + cutUp + p('b') + moved(to, 902, HEAD) + p('z'))
+      at(d, sel('1', 2))
+      await does(d, (d) => d.ed.review(accept), [' a', '~ one', '~^ two', ' b', 'H moved', ' z'])
+      const parts = d.blocks.slice(1, 3) as Paragraph[]
+      expect(parts[1].pid).toBe(parts[0].pid!)
+      expect((await d.xml()).match(/<w:jc w:val="center"\/>/g)).toHaveLength(1)
+    }
+  })
+
+  test('Enter at the end of a heading, taken back by Reject all: the heading is one', async () => {
+    const d = await file(p('Head', HEAD) + p('z'))
+    d.ed.setTracking(true)
+    enter('0', 4, '0', 4)(d)
+    await d.settle()
+    d.ed.setPara({ style: 'N' }, {}, sel('1', 0))
+    await d.settle()
+    opInsert(d.ed, at(d, sel('1', 0)), 'new')
+    await d.settle()
+    d.ed.review(false, true)
+    await d.settle()
+    expect(looks(d)).toEqual(['H Head', ' z'])
+    expect(looks(await d.reopen())).toEqual(looks(d))
+  })
+
+  test('in a header and in a note, which the page does not hold', async () => {
+    const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const kind = (name: string, n: string) => ({
+      rel: `<Relationship Id="r-${name}" Type="${REL}/${name}" Target="${n}.xml"/>`,
+      type: `<Override PartName="/word/${n}.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${name}+xml"/>`,
+    })
+    const [h, f] = [kind('header', 'header1'), kind('footnotes', 'footnotes')]
+    const two = (k: 'del' | 'ins') => p('Head', mark(k, HEAD)) + p('plain', MID)
+    for (const accept of [true, false]) {
+      const inside = two(accept ? 'del' : 'ins')
+      const d = await file(`${p('a')}<w:p><w:r><w:footnoteReference w:id="1"/></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="r-header"/></w:sectPr>`, {
+        files: { ...PARTS.files, 'word/header1.xml': wordPart('hdr', inside), 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${inside}</w:footnote>`) },
+        rels: `${PARTS.rels ?? ''}${h.rel}${f.rel}`,
+        types: `${PARTS.types ?? ''}${h.type}${f.type}`,
+      })
+      expect((await d.ed.reviewAll(accept)).left).toBe(0)
+      await d.settle()
+      const { ZipArchive } = await import('../src/core/zip')
+      const { BlobSource } = await import('../src/core/source')
+      const zip = await ZipArchive.open(new BlobSource(await d.save()))
+      for (const path of ['word/header1.xml', 'word/footnotes.xml']) {
+        const [only, ...more] = (await zip.text(path))!.match(/<w:p>.*?<\/w:p>/gs)!
+        expect(more).toEqual([])
+        expect(only).toContain(MID)
+        expect(only).not.toContain('H1')
+        expect(only.replace(/<[^>]*>/g, '')).toBe('Headplain')
+      }
+    }
+  })
+
+  test('a download as text reads the deletion as accepted', async () => {
+    const d = await file(p('plain', mark('del')) + p('Head', HEAD) + p('Title', mark('del', HEAD)) + p('text'))
+    const was = docxToMarkdown(d.blocks)
+    d.ed.review(true, true)
+    await d.settle()
+    expect(docxToMarkdown(d.blocks)).toBe(was)
+    expect(was.trim().split(/\n+/)).toEqual(['# plainHead', 'Titletext'])
   })
 })
 
@@ -430,5 +687,12 @@ describe('in a room', () => {
     expect(await shows()).toEqual([' one', '[ c]', 'Q Noticestext here!', '[ c]', 'H Notices', ' z'])
     a.ed.undo()
     expect(await shows()).toEqual([' one', 'Q text here!', '[ c]', 'H Notices', ' z'])
+  })
+
+  test('one accepts all while the other types: the text is of the second paragraph for both, and saved so', async () => {
+    const { a, b, shows } = await docxRoom(p('Head', mark('del', HEAD)) + p('plain') + p('End'), shape, PARTS)
+    void a.ed.reviewAll(true)
+    opInsert(b.ed, sel('1', 5), ' more')
+    expect(((await shows()) as string[]).join('|')).toMatch(/^ Headplain( more)?\| End$/)
   })
 })
