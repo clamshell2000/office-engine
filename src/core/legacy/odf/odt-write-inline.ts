@@ -94,6 +94,12 @@ export function atomsOf(p: RNode): Atom[] {
           text(String.fromCharCode(parseInt(a.char ?? '20', 16) || 32), a.font ? new Map(props).set('rFonts', f) : props, within, link)
           break
         }
+        case 'ruby': {
+          // (one element of the file, as a field is: its text says which one, and whether it is still there)
+          const said = (n: RNode): string => kidsOf(n).map((k) => (local(k.q) === 't' ? textOf(k) : local(k.q) === 'tab' ? '\t' : said(k))).join('')
+          text(said(kidOf(c, 'rubyBase') ?? c), props, within, link)
+          break
+        }
         case 'commentReference':
           out.push({ t: 'comment', at: 'ref', num: Number(a.id) })
           break
@@ -486,6 +492,12 @@ export function writeInline(host: InlineHost, atoms: Atom[], ctx: ParaCtx): Piec
     }
     if (shows(group) === shows(base)) {
       put()
+      continue
+    }
+    const [only] = group
+    if (n.name === 'text:ruby' && only.t === 'text' && group.length === 1 && base.length === 1 && was === now) {
+      // (another look for all of it, set on the element)
+      put(only.props)
       continue
     }
     const first = group.find((a) => a.t === 'text') as (Atom & { t: 'text' }) | undefined

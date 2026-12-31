@@ -101,9 +101,9 @@ function rtlParts(text: string, bidi: boolean): Uint8Array {
   return out
 }
 
-/** run properties that say right to left too, at their place: only the language comes after it, and the mark of its element */
+/** run properties that say right to left too, at their place: only the emphasis mark and the language come after it, and the mark of its element */
 function rtlRPr(rPr: string): string {
-  const at = rPr.search(/<w:lang |<oeo:src |<\/w:rPr>/)
+  const at = rPr.search(/<w:em |<w:lang |<oeo:src |<\/w:rPr>/)
   return at < 0 ? '<w:rPr><w:rtl/></w:rPr>' : `${rPr.slice(0, at)}<w:rtl/>${rPr.slice(at)}`
 }
 

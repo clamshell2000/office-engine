@@ -10,7 +10,7 @@ import { Part, XML_HEAD } from '../../ooxml'
 import { escAttr, escText } from '../../raw'
 import { changeCase, child, children, descendants, headerDepth, isEl, type OdfPackage, odfProps, type ONode, textContent, toHex, toPt } from './common'
 import { isoDate } from '../props'
-import { type NoteProps, noteProps } from '../word'
+import { type NoteProps, noteProps, rubyRun } from '../word'
 import { OdtDraw, OdtMedia, type DrawHost } from './odt-draw'
 import { OdtNumbering } from './odt-lists'
 import { numFmt } from './number-kinds'
@@ -94,6 +94,9 @@ const DRAW = new Set(['draw:frame', 'draw:a', 'draw:g', 'draw:custom-shape', 'dr
 /** the w:numFmt of page and note numbers; none said, or none shown: '' */
 const pageFmt = (f: string | undefined) => (f ? numFmt(f) : '')
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="w14"'
+/** what the text under a phonetic guide can hold */
+const IN_RUBY = new Set(['text:span', 'text:s', 'text:tab'])
+const RUBY_ALIGN: Record<string, string> = dict({ left: 'left', center: 'center', right: 'right', 'distribute-letter': 'distributeLetter', 'distribute-space': 'distributeSpace' })
 const FIELD_SWITCH: Record<string, string> = dict({ i: ' \\* roman', I: ' \\* ROMAN', a: ' \\* alphabetic', A: ' \\* ALPHABETIC' })
 
 /** a numbering instance (w:num) and its counters */
@@ -712,7 +715,7 @@ export class OdtConverter implements DrawHost, TableHost {
           })
           break
         case 'text:ruby':
-          this.within(n, runs, true, () => this.inline(child(n, 'text:ruby-base')?.kids ?? [], rc, runs, depth + 1))
+          this.within(n, runs, true, () => this.ruby(n, rc, runs, depth))
           break
         case 'text:sequence-decls':
           break
@@ -728,6 +731,35 @@ export class OdtConverter implements DrawHost, TableHost {
           } else this.within(n, runs, true, () => this.inline(n.kids, rc, runs, depth + 1))
       }
     }
+  }
+
+  /** text:ruby: a phonetic guide over its text */
+  private ruby(n: ONode, rc: RunCtx, runs: Runs, depth: number) {
+    const base = child(n, 'text:ruby-base')
+    const guide = child(n, 'text:ruby-text')
+    const reading = guide ? textContent(guide).replace(/\s+/g, ' ').trim() : ''
+    const plain = (el: ONode): boolean => children(el).every((k) => IN_RUBY.has(k.name) && plain(k))
+    // (a run holds the text of a guide only: with anything else in it, the text stands without its guide)
+    if (!base || !reading || !plain(base)) return this.inline(base?.kids ?? [], rc, runs, depth + 1)
+    const inner = new Runs()
+    inner.space = runs.space
+    inner.last = runs.last
+    this.inline(base.kids, rc, inner, depth + 1)
+    if (!inner.length) return
+    const own = this.sty.charProps(guide!.attrs['text:style-name'], rc.sz)
+    // (half as large as the text where no style says how large)
+    const sz = own.sz ?? rc.sz / 2
+    const size = Math.max(2, Math.round(rc.sz * 2))
+    const align = this.sty.props('ruby', n.attrs['text:style-name'], 'style:ruby-properties')['style:ruby-align']
+    const direct = this.sty.direct(rc)
+    const rt = new Runs()
+    rt.text(reading, rPrXml({ ...direct, em: undefined, ...own, sz, szCs: sz }, rc.rStyle))
+    runs.raw(
+      rubyRun({ rPr: this.rPr(rc), align: RUBY_ALIGN[align ?? ''] ?? 'center', hps: Math.max(1, Math.round(sz * 2)), size, raise: Math.max(0, size - 2), lid: direct.langEa ?? own.langEa ?? 'ja-JP', rt: rt.xml(), base: inner.xml() }),
+      true,
+    )
+    runs.space = inner.space
+    runs.last = inner.last
   }
 
   private hyperlink(a: ONode, rc: RunCtx, runs: Runs, depth: number) {

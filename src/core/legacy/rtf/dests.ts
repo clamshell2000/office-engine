@@ -8,7 +8,7 @@ import { type Field, type HfKind, type Item, type Shape, type State, Story } fro
 import { pictImage, type Image, type Pict } from './pictures'
 import type { Chp } from './props'
 import { isoDate } from '../props'
-import type { CommentOut } from '../word'
+import { type CommentOut, rubyRun } from '../word'
 import { dttm, type RtfReader } from './reader'
 import { inlinePicture, shapeEnd, shows } from './shapes'
 import { D_NONE, D_PICT, D_STORY, D_TEXT, runXml, TextAcc } from './text'
@@ -370,12 +370,8 @@ function rubyXml(r: RtfReader, instr: string, ch: Chp, rPr: (c: Chp) => string):
   const align = RUBY_ALIGN[Number(/\\\*\s*jc(\d)/i.exec(instr)?.[1] ?? 2)] ?? 'distributeSpace'
   const cp = charsetCp(r.tables.fonts.get(f ?? ch.f ?? -1)?.charset, r.ansi)
   const lid = cp === 936 ? 'zh-CN' : cp === 950 ? 'zh-TW' : cp === 949 ? 'ko-KR' : 'ja-JP'
-  return (
-    `<w:r>${rPr(ch)}<w:ruby><w:rubyPr><w:rubyAlign w:val="${align}"/><w:hps w:val="${hps}"/>` +
-    `<w:hpsRaise w:val="${Math.round(Number(m[1]) * 2)}"/><w:hpsBaseText w:val="${size}"/><w:lid w:val="${lid}"/></w:rubyPr>` +
-    `<w:rt>${runXml(reading, rPr({ ...ch, fs: hps, ...(f === undefined ? {} : { f }) }))}</w:rt>` +
-    `<w:rubyBase>${runXml(base, rPr(ch))}</w:rubyBase></w:ruby></w:r>`
-  )
+  const rt = runXml(reading, rPr({ ...ch, fs: hps, ...(f === undefined ? {} : { f }) }))
+  return rubyRun({ rPr: rPr(ch), align, hps, size, raise: Math.round(Number(m[1]) * 2), lid, rt, base: runXml(base, rPr(ch)) })
 }
 
 /** `SYMBOL code \f "font" \s size`: the character of Insert Symbol (`\u`: a Unicode code, else one of the code page) */

@@ -83,7 +83,9 @@ const UNDERLINE: Record<string, [style: string, type?: string, width?: string]> 
 
 
 /** run properties the file cannot take on, or that say nothing in it: not told */
-const QUIET = new Set(['rStyle', 'kern', 'cs', 'snapToGrid', 'webHidden', 'effect', 'specVanish', 'em', 'bdr', 'lang', 'eastAsianLayout', 'fitText', 'ligatures', 'numForm', 'numSpacing', 'stylisticSets', 'cntxtAlts'])
+const QUIET = new Set(['rStyle', 'kern', 'cs', 'snapToGrid', 'webHidden', 'effect', 'specVanish', 'bdr', 'lang', 'eastAsianLayout', 'fitText', 'ligatures', 'numForm', 'numSpacing', 'stylisticSets', 'cntxtAlts'])
+
+const EMPHASIS: Record<string, string> = dict({ dot: 'dot above', comma: 'accent above', circle: 'circle above', underDot: 'dot below' })
 
 /** the groups of w:rPr elements that say one thing in OpenDocument */
 const GROUP: Record<string, string> = dict({ strike: 'strike', dstrike: 'strike', highlight: 'bg', shd: 'bg', vertAlign: 'pos', position: 'pos' })
@@ -204,6 +206,9 @@ export function textPatch(was: Props, now: Props, under: Props, fonts: FontNames
         break
       case 'vanish':
         out['text:display'] = on('vanish') ? 'none' : 'true'
+        break
+      case 'em':
+        out['style:text-emphasize'] = EMPHASIS[val('em').val ?? ''] ?? 'none'
         break
       default:
         if (!QUIET.has(l)) lost?.(l)
