@@ -499,6 +499,10 @@
  *   leaves both where they were (each copy reads the upload itself)
  *   a PlantUML mind map or work breakdown written as a Markdown list is drawn with its levels, where every box hung
  *   under the first (each copy reads the upload itself, and the picture is part of the document that copies compare)
+ *   more forms of a date in a Mermaid Gantt chart are read (`hh:mm A`, `Do`, `Q`, a single `m` or `s`, a year before
+ *   100): its tasks are at their dates, where each stood after the one before. A start or an end that cannot be read is
+ *   named under the drawing (each copy reads the upload itself, and the picture is part of the document that copies
+ *   compare). A chart whose dates are far apart now, with days left out, may be too large to draw: see `DRAWN_REV`
  */
 export const OPS_REV = 165
 
@@ -529,7 +533,7 @@ export const MARKDOWN_RULE_REV = 164
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 165
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
