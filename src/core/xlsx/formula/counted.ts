@@ -1,11 +1,13 @@
 /**
  * COUNTIF, SUMIF and AVERAGEIF over values that are worked out first: `COUNTIF(YEAR(A1:A9),2026)`. A file of Excel has
  * no such formula (they take cells only), so what was typed is written as one that it has and that gives the same:
- * `SUM(IFERROR(--(YEAR(A1:A9)=2026),0))`. Only where it is known to be the same in every case: which kind of values are
- * counted, and what the criterion asks of them. The rest stays as typed, and is refused.
+ * `SUM(IFERROR(--(YEAR(A1:A9)=2026),0*ROWS(A1:A9)))`. (The ROWS is 0 times a number, but an error where the cells are
+ * gone, or a name is none: that is no count of 0.) Only where it is known to be the same in every case: which kind of
+ * values are counted, and what the criterion asks of them, which is a constant. The rest stays as typed, and is refused.
  */
+import { formatValue } from '../numfmt'
+import { tokenize } from './lexer'
 import type { Ast } from './parser'
-import type { RefAddr } from './refs'
 import { MAX_COL, MAX_ROW } from './types'
 import { parseNumberText } from './values'
 
@@ -19,9 +21,12 @@ const KINDS: [Kind, Set<string>][] = [
   ['logical', names('EXACT ISBLANK ISERR ISERROR ISLOGICAL ISNA ISNONTEXT ISNUMBER ISTEXT')],
 ]
 /** the functions that give one number, whatever they are given */
-const ONE_NUMBER = names('AVERAGE COUNT COUNTA COUNTBLANK COUNTIF COUNTIFS MAX MEDIAN MIN NOW PI PRODUCT SUM SUMIF SUMIFS SUMPRODUCT TODAY')
+const ONE_NUMBER = names('AVERAGE COUNT COUNTA COUNTBLANK MAX MEDIAN MIN NOW PI PRODUCT SUM SUMPRODUCT TODAY')
 
 const COMPARES = names('= <> < > <= >=')
+
+/** a column of a table, `Sales[Date]`: as many cells as another one of it */
+const COLUMN = /^([^[\]]+)\[[^[\]#@]+\]$/
 
 /** the kind of every value of `a` that is no error; undefined: not known, or several */
 function kindOf(a: Ast): Kind | undefined {
@@ -49,24 +54,22 @@ function kindOf(a: Ast): Kind | undefined {
   }
 }
 
-const isCell = (r: RefAddr) => r.kind === 'cell' || (r.r0 === r.r1 && r.c0 === r.c1)
-
-/** whether `a` gives one value, not one for each cell of a range or of an array */
-function one(a: Ast): boolean {
+/** whether all of `a` is known here: cells, names, constants and the functions above, which work value by value */
+function known(a: Ast): boolean {
   switch (a.type) {
     case 'num':
     case 'str':
     case 'bool':
-      return true
     case 'ref':
-      return isCell(a.ref)
+    case 'name':
+      return true
     case 'unary':
     case 'percent':
-      return one(a.arg)
+      return known(a.arg)
     case 'binary':
-      return one(a.left) && one(a.right)
+      return known(a.left) && known(a.right)
     case 'call':
-      return ONE_NUMBER.has(a.name) || (KINDS.some(([, of]) => of.has(a.name)) && a.args.every(one))
+      return (ONE_NUMBER.has(a.name) || a.name === 'IF' || a.name === 'IFERROR' || a.name === 'IFNA' || KINDS.some(([, of]) => of.has(a.name))) && a.args.every(known)
     default:
       return false
   }
@@ -78,7 +81,10 @@ function size(a: Ast): string | undefined {
   const go = (x: Ast): void => {
     switch (x.type) {
       case 'ref':
-        if (!isCell(x.ref)) seen.add(`${x.ref.r1 - x.ref.r0}x${x.ref.c1 - x.ref.c0}`)
+        if (x.ref.r0 !== x.ref.r1 || x.ref.c0 !== x.ref.c1) seen.add(`${x.ref.r1 - x.ref.r0}x${x.ref.c1 - x.ref.c0}`)
+        break
+      case 'name':
+        seen.add(COLUMN.exec(x.name)?.[1].toLowerCase() ?? '?')
         break
       case 'unary':
       case 'percent':
@@ -88,24 +94,19 @@ function size(a: Ast): string | undefined {
         return go(x.right)
       case 'call':
         if (!ONE_NUMBER.has(x.name)) x.args.forEach(go)
-        break
-      case 'num':
-      case 'str':
-      case 'bool':
-        break
-      default:
-        seen.add('?').add('??')
     }
   }
   go(a)
-  return seen.size === 1 ? [...seen][0] : undefined
+  return seen.size === 1 && !seen.has('?') ? [...seen][0] : undefined
 }
 
-/** whether `a` works through whole columns or rows, or to the last one there can be */
+/** whether `a` may work through whole columns or rows, or to the last one there can be (a name: not known) */
 function whole(a: Ast): boolean {
   switch (a.type) {
     case 'ref':
       return a.ref.r1 >= MAX_ROW || a.ref.c1 >= MAX_COL
+    case 'name':
+      return !COLUMN.test(a.name)
     case 'unary':
     case 'percent':
       return whole(a.arg)
@@ -132,13 +133,13 @@ const OF_EMPTY: [(number | string | boolean)[], Set<string>][] = [
  * Whether no empty cell of the whole columns or rows in `a` is counted by `ask`. (Formulas work through these as far
  * as the sheet has cells; Excel counts the empty ones below too.)
  */
-function skipsEmpty(a: Ast, c: Ast, ask: Asked): boolean {
+function skipsEmpty(a: Ast, ask: Asked): boolean {
   const call = a.type === 'call' && (a.name === 'IFERROR' || a.name === 'IFNA') ? a.args[0] : a
-  const of = call.type === 'call' && call.args[0]?.type === 'ref' && !call.args.slice(1).some(whole) && OF_EMPTY.find(([, of]) => of.has(call.name))?.[0]
-  if (!of || (c.type !== 'num' && c.type !== 'str' && c.type !== 'bool')) return false
-  if (ask.kind !== 'number') return ask.op === '=' && (ask.kind === 'text' ? ask.text !== '' : ask.to === 'TRUE')
-  const to = Number(ask.to)
-  return of.every((v) => typeof v !== 'number' || !(ask.op === '=' ? v === to : ask.op === '<>' ? v !== to : ask.op === '<' ? v < to : ask.op === '>' ? v > to : ask.op === '<=' ? v <= to : v >= to))
+  const of = call.type === 'call' && (call.args[0]?.type === 'ref' || call.args[0]?.type === 'name') && !call.args.slice(1).some(whole) && OF_EMPTY.find(([, of]) => of.has(call.name))?.[0]
+  if (!of) return false
+  if (ask.kind !== 'number') return ask.op === '=' && (ask.kind === 'text' || ask.to === 'TRUE')
+  const to = ask.value
+  return to !== undefined && of.every((v) => typeof v !== 'number' || !(ask.op === '=' ? v === to : ask.op === '<>' ? v !== to : ask.op === '<' ? v < to : ask.op === '>' ? v > to : ask.op === '<=' ? v <= to : v >= to))
 }
 
 interface Asked {
@@ -148,60 +149,111 @@ interface Asked {
   kind: Kind
   /** a text written in the formula, without its quotes */
   text?: string
+  /** the number, or one it is like (this year: 2026) */
+  value?: number
 }
 
 const OPERATOR = /^(?:<>|<=|>=|=|<|>)/
 /** a number as it is written in a formula too */
 const PLAIN = /^-?\d+(?:\.\d+)?$/
 
-/** what the criterion `c` (written `src`) asks; undefined: not known before it is worked out. `number`: whether a cell holds a number */
-function asked(c: Ast, src: string, number?: (r: RefAddr) => boolean): Asked | undefined {
-  const numeric = (x: Ast) => (x.type === 'ref' ? isCell(x.ref) && !!number?.(x.ref) : kindOf(x) === 'number' && one(x))
-  if (c.type === 'bool') return { op: '=', to: src, kind: 'logical' }
-  if (numeric(c)) return { op: '=', to: src, kind: 'number' }
-  // (`">="&D1`)
-  if (c.type === 'binary' && c.op === '&' && c.left.type === 'str' && OPERATOR.exec(c.left.value)?.[0] === c.left.value && numeric(c.right)) {
-    const right = src.slice(/^\s*"[^"]*"\s*&/.exec(src)?.[0].length)
-    return right.length < src.length ? { op: c.left.value, to: c.right.type === 'binary' ? `(${right})` : right, kind: 'number' } : undefined
+/** the number `c` always is, which can be no error: from numbers written, and from today. NaN: it is one that depends on the day; undefined: not known */
+function constant(c: Ast): number | undefined {
+  switch (c.type) {
+    case 'num':
+      return c.value
+    case 'unary': {
+      const n = constant(c.arg)
+      return n === undefined ? undefined : c.op === '-' ? -n : n
+    }
+    case 'binary': {
+      if (c.op !== '+' && c.op !== '-' && c.op !== '*') return undefined
+      const [x, y] = [constant(c.left), constant(c.right)]
+      if (x === undefined || y === undefined) return undefined
+      const n = c.op === '+' ? x + y : c.op === '-' ? x - y : x * y
+      return Math.abs(n) === Infinity ? undefined : n
+    }
+    case 'call': {
+      if (c.name === 'TODAY' || c.name === 'NOW') return c.args.length ? undefined : NaN
+      const [x] = c.args
+      if (c.args.length === 1 && x.type === 'call' && (x.name === 'TODAY' || x.name === 'NOW') && !x.args.length) return c.name === 'YEAR' ? 2026 : c.name === 'MONTH' || c.name === 'DAY' ? NaN : undefined
+      // (a day of the calendar written in numbers)
+      if (c.name !== 'DATE' || c.args.length !== 3) return undefined
+      const [y, m, d] = c.args.map((a) => (a.type === 'num' && Number.isInteger(a.value) ? a.value : NaN))
+      return y >= 1905 && y <= 9999 && m >= 1 && m <= 12 && d >= 1 && d <= 28 ? NaN : undefined
+    }
+    default:
+      return undefined
   }
-  if (c.type !== 'str') return undefined
+}
+
+/** what the criterion `c` (written `src`) asks; undefined: not known before it is worked out */
+function asked(c: Ast, src: string): Asked | undefined {
+  if (c.type === 'bool') return { op: '=', to: src, kind: 'logical' }
+  const number = (x: Ast, op: string, to: string): Asked | undefined => {
+    const n = constant(x)
+    return n === undefined ? undefined : { op, to: x.type === 'binary' ? `(${to})` : to, kind: 'number', value: Number.isNaN(n) ? undefined : n }
+  }
+  // (`">="&TODAY()`)
+  if (c.type === 'binary' && c.op === '&' && c.left.type === 'str' && OPERATOR.exec(c.left.value)?.[0] === c.left.value) {
+    const right = src.slice(/^\s*"[^"]*"\s*&/.exec(src)?.[0].length)
+    return right.length < src.length ? number(c.right, c.left.value, right.trim()) : undefined
+  }
+  if (c.type !== 'str') return number(c, '=', src)
   const op = OPERATOR.exec(c.value)?.[0] ?? '='
   const text = c.value.slice(OPERATOR.exec(c.value)?.[0].length ?? 0)
-  if (PLAIN.test(text)) return { op, to: text, kind: 'number' }
+  if (PLAIN.test(text)) return { op, to: text, kind: 'number', value: Number(text) }
   if (/^(?:true|false)$/i.test(text)) return { op, to: text.toUpperCase(), kind: 'logical' }
   // (an empty text asks for empty cells, a pattern for many texts, and `#N/A` for errors)
   return text === '' || /[*?~]|^#/.test(text) ? undefined : { op, to: `"${text.replace(/"/g, '""')}"`, kind: 'text', text }
 }
 
 /**
+ * Whether the texts `a` gives are the criterion `text` only where they are written as it is. One that reads as a number
+ * or a date is equal to all that read as the same one ("0:00" to "00:00"): it has to be what `TEXT` writes of that.
+ */
+function writtenAlike(a: Ast, text: string): boolean {
+  const n = parseNumberText(text)
+  if (n === null) return true
+  const code = a.type === 'call' && a.name === 'TEXT' ? a.args[1] : undefined
+  return code?.type === 'str' && formatValue(n, code.value, false).text === text
+}
+
+/**
  * The call `name` of `args` (`src`: as each is written) as a formula that works the values out itself; undefined where
  * that is not known to give the same.
  */
-export function countedCall(name: string, args: Ast[], src: string[], number?: (r: RefAddr) => boolean): string | undefined {
+export function countedCall(name: string, args: Ast[], src: string[]): string | undefined {
   if (!(name === 'COUNTIF' ? args.length === 2 : (name === 'SUMIF' || name === 'AVERAGEIF') && (args.length === 2 || args.length === 3))) return undefined
-  const kind = kindOf(args[0])
-  const ask = kind && asked(args[1], src[1], number)
+  const [a, , cells] = args
+  const kind = known(a) ? kindOf(a) : undefined
+  const ask = kind && asked(args[1], src[1])
   if (!ask) return undefined
   // (an empty cell adds nothing to a sum of cells)
-  if (args.length === 2 && whole(args[0]) && !skipsEmpty(args[0], args[1], ask)) return undefined
+  if (!cells && whole(a) && !skipsEmpty(a, ask)) return undefined
+  // (the last + or - of a cell leaves no 1E-17 of two numbers that are the same, and in the middle of a formula it does)
+  if (a.type === 'binary' && (a.op === '+' || a.op === '-') && (name !== 'COUNTIF' || !(Math.abs(ask.value ?? 0) > 1e-6))) return undefined
   const equal = ask.op === '=' || ask.op === '<>'
-  let values = args[0].type === 'binary' && COMPARES.has(args[0].op) ? `(${src[0]})` : src[0]
+  let values = a.type === 'binary' && COMPARES.has(a.op) ? `(${src[0]})` : src[0]
   if (kind !== ask.kind) {
-    // (a text that reads as a number is one to a number asked for, but is none to `>5`, and is counted by `<>5`)
-    if (kind !== 'text' || ask.kind !== 'number' || ask.op !== '=') return undefined
-    values = `--${args[0].type === 'binary' ? `(${src[0]})` : src[0]}`
+    // (a text that reads as a number is one to a number asked for, but is none to `>5`, and is counted by `<>5`. Of more
+    // than 15 digits it is one to the very same text alone.)
+    if (kind !== 'text' || ask.kind !== 'number' || ask.op !== '=' || /\d{16}/.test(ask.to.replace('.', ''))) return undefined
+    values = `--${a.type === 'binary' ? `(${src[0]})` : src[0]}`
   } else if (kind !== 'number' && !equal) return undefined
-  // (a text that reads as a date is equal to all that read as the same day: to itself only where all are written alike)
-  else if (ask.text !== undefined && parseNumberText(ask.text) !== null && !(args[0].type === 'call' && args[0].name === 'TEXT' && args[0].args[1]?.type === 'str')) return undefined
-  const fits = `${values}${ask.op}${ask.to}`
+  else if (ask.text !== undefined && !writtenAlike(a, ask.text)) return undefined
+  const rows = [...new Set(tokenize(src[0]).flatMap((t) => (t.t === 'ref' || t.t === 'name' ? [`ROWS(${src[0].slice(t.s, t.e)})`] : [])))].join('*')
+  // (of constants alone nothing is worked out)
+  if (!rows) return undefined
   // (an error is not equal to anything)
-  const each = (what: string) => `SUM(IFERROR(${what},${ask.op === '<>' ? 1 : 0}))`
-  if (name === 'COUNTIF') return each(`--(${fits})`)
-  if (ask.op === '<>') return undefined
-  const cells = args[2]
-  if (!cells) return kind !== 'number' ? undefined : name === 'SUMIF' ? each(`(${fits})*${args[0].type === 'binary' ? `(${src[0]})` : src[0]}`) : `${each(`(${fits})*${args[0].type === 'binary' ? `(${src[0]})` : src[0]}`)}/${each(`--(${fits})`)}`
+  const not = ask.op === '<>'
+  const fits = `${values}${ask.op}${ask.to}`
+  if (name === 'COUNTIF') return `SUM(IFERROR(--(${fits}),${not ? '1+' : ''}0*${rows}))`
+  const test = `IFERROR(${fits},${rows}${not ? '>' : '='}0)`
+  // (a text or TRUE in a cell adds nothing to a sum, and one that is no longer in a cell may)
+  if (!cells) return kind === 'number' ? `${name === 'SUMIF' ? 'SUM' : 'AVERAGE'}(IF(${test},${src[0]}))` : undefined
   // (they take as many cells from there on as there are values)
-  if (cells.type !== 'ref' || size(cells) === undefined || size(cells) !== size(args[0])) return undefined
-  const sum = `SUM(IF(IFERROR(${fits},FALSE),${src[2]}))`
-  return name === 'SUMIF' ? sum : `${sum}/${each(`(${fits})*ISNUMBER(${src[2]})`)}`
+  if ((cells.type !== 'ref' && cells.type !== 'name') || size(cells) === undefined || size(cells) !== size(a)) return undefined
+  // (an empty cell is no 0 in an average)
+  return name === 'SUMIF' ? `SUM(IF(${test},${src[2]}))` : `AVERAGE(IF(${test}*(1-ISBLANK(${src[2]})),${src[2]}))`
 }

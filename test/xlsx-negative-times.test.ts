@@ -26,6 +26,8 @@ describe('negative times and dates', () => {
   test('counted from 1900 a time alone may be negative, a date or an hour of a day not', () => {
     for (const [fmt, want] of [['h:mm', '-12:00'], ['[h]:mm', '-12:00'], ['h:mm:ss', '-12:00:00'], ['h:mm;@', '-12:00'], ['h:mm AM/PM', '########'], ['dd/mm/yyyy', '########'], ['dd/mm/yyyy h:mm', '########']]) expect([fmt, f(-0.5, fmt, false)]).toEqual([fmt, want])
     expect([f(-1.5, '[h]:mm', false), f(-0.0625, 'h:mm', false)]).toEqual(['-36:00', '-1:30'])
+    // a day or more only where the hours are counted on, and as far back as dates go the other way
+    expect([f(-1, 'h:mm', false), f(-1.5, 'h:mm', false), f(-1.5, '[mm]:ss', false), f(-2958465, '[h]', false), f(-2958466, '[h]', false)]).toEqual(['########', '########', '-2160:00', '-71003160', '########'])
   })
   test('`h:mm;@`, as Excel writes its time formats: the last section is for text, not for negative times', () => {
     expect([f(-0.5, 'h:mm;@'), f(-0.5, 'h:mm;-h:mm;@'), f(0, 'h:mm;-h:mm;@'), f(0.5, 'h:mm;@')]).toEqual(['-12:00', '-12:00', '0:00', '12:00'])
@@ -62,6 +64,14 @@ describe('negative times and dates', () => {
       expect(await o.shown(0, 0, 2)).toBe('-2.25')
       expect(await (await o.save()).text('xl/worksheets/sheet1.xml')).toContain('<v>-0.0625</v>')
     }
+    // in a cell whose format would hide it: in one of its own
+    const styled = await openBook(await book({ sheets: [{ name: 'S', rows: rows([[1]]) }] }))
+    for (const [fmt, input, shown] of [['h:mm AM/PM', '-1:30', '-1:30'], ['dd/mm/yyyy', '-1:30', '-1:30'], ['dd/mm/yyyy h:mm', '-1:30:15', '-1:30:15'], ['h:mm', '-30:15', '-30:15:00'], ['h:mm:ss', '-1:30', '-1:30:00'], ['h:mm AM/PM', '1:30', '1:30 AM'], ['dd/mm/yyyy', '26:00', '26:00:00']]) {
+      await styled.set(0, 'D1', '')
+      await styled.engine.call('xlsx.format', [0, { r0: 0, c0: 3, r1: 0, c1: 3 }, { numFmt: fmt }])
+      await styled.set(0, 'D1', input)
+      expect([fmt, input, await styled.shown(0, 0, 3)]).toEqual([fmt, input, shown])
+    }
     // what such a cell is edited as reads as the same time
     for (const locale of [undefined, 'en-US', 'vi-VN', 'de-DE'])
       for (const fmt of ['h:mm', '[h]:mm', 'h:mm:ss', '[h]:mm:ss', '[mm]:ss', 'h:mm AM/PM'])
@@ -92,6 +102,7 @@ describe('negative times and dates', () => {
     await o.set(0, 'B1', '0.3125')
     expect(await o.shown(0, 0, 2)).toBe('-1:30')
     const old = await open('0')
-    expect(await Promise.all([0, 1, 2].map((r) => old.shown(0, r, 2)))).toEqual(['-0:45', '6:00', '-12:00'])
+    // (-36 hours are no -12:00)
+    expect(await Promise.all([0, 1, 2].map((r) => old.shown(0, r, 2)))).toEqual(['-0:45', '6:00', '########'])
   })
 })

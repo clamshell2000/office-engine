@@ -46,7 +46,7 @@ export function binop(op: BinOp, a: Value, b: Value, last = false): Value {
   if (b instanceof FormulaError) return b
   switch (op) {
     case '&': {
-      // (the text may be longer than a cell holds while a formula works on it: a cell it is the result of says #VALUE!)
+      // (the text may be longer than a cell holds while a formula works on it)
       const s = (toStr(a) as string) + (toStr(b) as string)
       return s.length > MAX_JOINED_TEXT ? ERR.VALUE : s
     }

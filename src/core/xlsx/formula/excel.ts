@@ -8,7 +8,7 @@ import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
 import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
-import { colIndex, isR1C1, quotePrefix, THIS_BOOK, type RefAddr } from './refs'
+import { colIndex, isR1C1, quotePrefix, THIS_BOOK } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
 import { EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT } from '../types'
@@ -71,8 +71,6 @@ export interface Book {
   links?: { has(n: number): boolean }
   /** the names that can be called with their sheet before them (see `parseFormula`) */
   callable?: Callable
-  /** whether a cell holds a number now, where that is known */
-  number?(cell: RefAddr): boolean
 }
 
 // ---------------------------------------------------------------- the signs as they are meant
@@ -415,12 +413,16 @@ function marked(written: string, argument: boolean, book: Book): string | undefi
 /** the argument other programs let one leave out of these, and Excel does not */
 const DEFAULTS: Record<string, string> = { ROUND: ',0', ROUNDUP: ',0', ROUNDDOWN: ',0', CEILING: ',1', FLOOR: ',1' }
 
+/** the names a formula has that are not called where they stand, in capitals: one may be a function of its own (`LET(round,LAMBDA(x,x*2),round(5))`) */
+const ownNames = (toks: Token[]) => new Set(toks.flatMap((t) => (t.t === 'name' ? [t.v.toUpperCase()] : [])))
+
 /** `f` with the arguments `defaults` has for a call that gives one only */
 function withDefaults(f: string, defaults: Record<string, string>): string {
   const r = f.includes('(') ? read(f) : undefined
   const edits = new Map<Token, string>()
+  const own = r && ownNames(r.toks)
   r?.toks.forEach((t, i) => {
-    if (t.t !== 'func' || !Object.hasOwn(defaults, t.v) || argsOf(r.toks, r.close, i)?.length !== 1) return
+    if (t.t !== 'func' || !Object.hasOwn(defaults, t.v) || own!.has(t.v) || argsOf(r.toks, r.close, i)?.length !== 1) return
     const end = r.toks[r.close[i + 1]]
     edits.set(end, defaults[t.v] + ')')
   })
@@ -453,10 +455,10 @@ function inParts(f: string): string {
 /** `f` with a COUNTIF, SUMIF or AVERAGEIF over values that are worked out first as a formula that Excel has (see `countedCall`) */
 function counted(f: string, book?: Book): string {
   // (from the last call on: one inside another is written first)
-  for (let i = read(f)?.toks.length ?? 0; i-- > 0; ) {
+  for (let i = read(f)?.toks.length ?? 0; i-- > 0 && f.length < EXCEL_CHARS; ) {
     const { toks, close } = read(f)!
     const t = toks[i]
-    if (t?.t !== 'func' || (t.v !== 'COUNTIF' && t.v !== 'SUMIF' && t.v !== 'AVERAGEIF')) continue
+    if (t?.t !== 'func' || (t.v !== 'COUNTIF' && t.v !== 'SUMIF' && t.v !== 'AVERAGEIF') || ownNames(toks).has(t.v)) continue
     const args = argsOf(toks, close, i)
     if (!args?.length || args.some(([from, to]) => from === to)) continue
     const src = args.map(([from, to]) => f.slice(toks[from].s, toks[to - 1].e))
@@ -466,13 +468,9 @@ function counted(f: string, book?: Book): string {
     } catch {
       continue
     }
-    const now = isValue(asts[0]) ? countedCall(t.v, asts, src, book?.number) : undefined
+    const now = isValue(asts[0]) ? countedCall(t.v, asts, src) : undefined
     if (now === undefined) continue
-    const end = toks[close[i + 1]].e
-    // (a quotient in a product or a power)
-    const [before, after] = [toks[i - 1], toks[close[i + 1] + 1]]
-    const apart = t.v === 'AVERAGEIF' && [before, after].some((x) => x?.t === 'op' && !LOOSE.has(x.v) && x.v !== '+')
-    f = f.slice(0, t.s) + (apart ? `(${now})` : now) + f.slice(end)
+    f = f.slice(0, t.s) + now + f.slice(toks[close[i + 1]].e)
   }
   return f
 }
@@ -481,7 +479,25 @@ function counted(f: string, book?: Book): string {
 function said(f: string, book?: Book): string {
   let out = inParts(f)
   if (/\b(?:ROUND(?:UP|DOWN)?|CEILING|FLOOR)\s*\(/i.test(out)) out = withDefaults(out, DEFAULTS)
-  return /\b(?:COUNT|SUM|AVERAGE)IF\s*\(/i.test(out) ? counted(out, book) : out
+  if (/\b(?:COUNT|SUM|AVERAGE)IF\s*\(/i.test(out)) out = counted(out, book)
+  // (not where it would be over a limit of Excel then)
+  return out === f || (out.length < EXCEL_CHARS && functionsDeep(out) <= EXCEL_NEST) ? out : f
+}
+
+/** how many functions of `f` are inside one another, also where it is nested too deep to be read */
+export function functionsDeep(f: string): number {
+  const open: boolean[] = []
+  let deep = 0
+  let most = 0
+  let called = false
+  for (const t of tokenize(f)) {
+    if (t.t === 'punc' && t.v === '(') {
+      open.push(called)
+      if (called) most = Math.max(most, ++deep)
+    } else if (t.t === 'punc' && t.v === ')' && open.pop()) deep--
+    called = t.t === 'func'
+  }
+  return most
 }
 
 /** a formula that reads, as it is taken from typing: what was meant, written as Excel reads it (`plainSigns` comes before) */

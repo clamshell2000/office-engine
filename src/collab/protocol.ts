@@ -519,8 +519,8 @@
  *   itself). Another layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of
  *   before leaves it where it stands, and crops no picture that has a frame of its own. A number in a formula has all
  *   its digits, where those after the 15th were 0 (1234567890123456-1234567890123450 is 6). A text joined in a formula
- *   may be longer than a cell holds, and is looked up whole: a copy of before cuts it at 32767 characters, and has
- *   #VALUE! for one of more than 255. BETA.INV of 0 and 1 and NEGBINOM.DIST of the chance 0 have a result, EDATE, WORKDAY
+ *   may be longer than a cell holds (up to four times of that), and is looked up whole: a copy of before cuts it at
+ *   32767 characters, and has #VALUE! for one of more than 255. BETA.INV of 0 and 1 and NEGBINOM.DIST of the chance 0 have a result, EDATE, WORKDAY
  *   and the others of the Analysis ToolPak one for each cell of a range, and TEXT one for a unit without quotes
  *   ("0 pcs") and for a negative time: each of these is an error in a copy of before. A lookup of a whole number of
  *   16 digits finds the very one before one that differs in the last digit. 7.2% typed or read from text is 0.072 (it

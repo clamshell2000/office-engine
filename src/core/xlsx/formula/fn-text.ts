@@ -69,14 +69,27 @@ function nthPlace(s: string, from: string, nth: number): number {
   return at[nth - 1]
 }
 
+/** `s`, which a function made of `of`: #VALUE! where it is longer than a cell holds, and than the longest of those (one that `&` joined) */
+const within = (s: string, ...of: number[]): string => {
+  if (s.length > Math.max(MAX_CELL_TEXT, ...of)) throw ERR.VALUE
+  return s
+}
+
 export const TEXT: Record<string, FnDef> = {
-  CONCATENATE: S(1, INF, (a) => a.map(str).join('')),
+  CONCATENATE: S(1, INF, (a) => {
+    const parts = a.map(str)
+    return within(parts.join(''), ...parts.map((p) => p.length))
+  }),
   CONCAT: A(1, INF, (a, ev) => {
     let s = ''
-    const add = (v: Value) => (s += str(v))
+    let most = 0
+    const add = (v: Value) => {
+      const t = str(v)
+      most = Math.max(most, t.length)
+      s += t
+    }
     for (const x of a) visit(x, ev, add, add)
-    if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
-    return s
+    return within(s, most)
   }),
   TEXTJOIN: A(3, INF, (a, ev) => {
     // (several are used in turn: a list of three with a semicolon last makes lines of three)
@@ -91,8 +104,7 @@ export const TEXT: Record<string, FnDef> = {
     }
     for (const x of a.slice(2)) visit(x, ev, add, add)
     const s = delims.length < 2 ? parts.join(delims[0] ?? '') : parts.map((p, i) => (i ? delims[(i - 1) % delims.length] : '') + p).join('')
-    if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
-    return s
+    return within(s, parts.reduce((n, p) => Math.max(n, p.length), 0))
     // (the empty ones are left out when it is not said whether they are, as in Excel; a reference to an empty cell is FALSE)
   }, [1]),
   LEFT: S(1, 2, (a) => str(a[0]).slice(0, len(opt(a, 1, 1), NEARLY))),
@@ -118,12 +130,17 @@ export const TEXT: Record<string, FnDef> = {
     const from = str(a[1])
     const to = str(a[2])
     if (from === '') return s
-    if (a.length < 4) return s.split(from).join(to)
+    if (a.length < 4) {
+      const parts = s.split(from)
+      // (looked at before it is made: it may be far longer)
+      if (s.length + (parts.length - 1) * (to.length - from.length) > Math.max(MAX_CELL_TEXT, s.length)) throw ERR.VALUE
+      return parts.join(to)
+    }
     const nth = whole(a[3])
     if (nth < 1) throw ERR.VALUE
     const idx = nthPlace(s, from, nth)
     if (idx < 0) return s
-    return s.slice(0, idx) + to + s.slice(idx + from.length)
+    return within(s.slice(0, idx) + to + s.slice(idx + from.length), s.length, to.length)
   }),
   REPLACE: S(4, 4, ([t, st, n, nw]) => {
     const s = str(t)
@@ -131,7 +148,7 @@ export const TEXT: Record<string, FnDef> = {
     const k = whole(n)
     const by = str(nw)
     if (start < 1 || k < 0) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
+    return within(s.slice(0, start - 1) + by + s.slice(start - 1 + k), s.length, by.length)
   }),
   REPT: S(2, 2, ([t, n]) => {
     const s = str(t)
@@ -225,7 +242,7 @@ export const TEXT: Record<string, FnDef> = {
     const k = whole(n)
     const by = str(nw)
     if (start < 1 || k < 0) throw ERR.VALUE
-    return s.slice(0, start - 1) + by + s.slice(start - 1 + k)
+    return within(s.slice(0, start - 1) + by + s.slice(start - 1 + k), s.length, by.length)
   }),
   FINDB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
   SEARCHB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
@@ -241,7 +258,7 @@ export const TEXT: Record<string, FnDef> = {
   REGEXTEST: S(2, 3, (a) => regexOf(str(a[1]), { anyCase: opt(a, 2, 0) !== 0 }).test(str(a[0]))),
   // (of Google Sheets, where `\w` and its like are of ASCII)
   REGEXMATCH: S(2, 2, (a) => regexOf(str(a[1]), { google: true }).test(str(a[0]))),
-  REGEXREPLACE: S(3, 5, (a) => regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0)))),
+  REGEXREPLACE: S(3, 5, (a) => within(regexOf(str(a[1]), { anyCase: opt(a, 4, 0) !== 0 }).replace(str(a[0]), str(a[2]), Math.trunc(opt(a, 3, 0))), str(a[0]).length)),
   REGEXEXTRACT: A(2, 4, lift(() => true, (a, ev) => {
     const text = str(ev.scalar(a[0]))
     const mode = a.length > 2 ? Math.trunc(num(ev.scalar(a[2]))) : 0
@@ -300,7 +317,7 @@ export const TEXT: Record<string, FnDef> = {
     if (s.length > MAX_CELL_TEXT) throw ERR.VALUE
     return s
   }),
-  ENCODEURL: S(1, 1, ([x]) => encodeURIComponent(str(x)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)),
+  ENCODEURL: S(1, 1, ([x]) => within(encodeURIComponent(str(x)).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`), str(x).length)),
 }
 
 /** 1 asks for the strict form (text in quotes), 0 for the concise one */

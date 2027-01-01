@@ -105,7 +105,7 @@ export const DATE: Record<string, FnDef> = {
     if (yy >= 0 && yy < 1900) yy += 1900
     if (yy < 0 || yy > 9999) throw ERR.NUM
     const s = ymdToSerial(yy, whole(m), whole(d))
-    if (s < 0 || s > lastDay()) throw ERR.NUM
+    if (!(s >= 0 && s <= lastDay())) throw ERR.NUM
     return s
   }),
   TIME: S(3, 3, ([h, m, s]) => {

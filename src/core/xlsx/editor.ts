@@ -49,7 +49,6 @@ import { nameFrom, refsBack } from './formula'
 import { compare, hundredth } from './formula/values'
 import type { ColumnRename, TableInfo, Value } from './formula'
 import { INTERSECT, TOO_DEEP } from './formula/parser'
-import { tokenize } from './formula/lexer'
 import { dataTablesOf, staleDataTables } from './datatable'
 import { dataTableXml, isXml, numberFormula, VALUE_FORMULA, xtraOf, type CellXtra } from './cellxtra'
 import { dropOrphanSlicers, fitQueryTables, WB_ORDER } from './fit-parts'
@@ -72,7 +71,7 @@ import { rowSays,
   ROW_KEEP,
 } from './workbook'
 import { ofAnotherBook, quoteSheet, THIS_BOOK } from './formula/refs'
-import { asExcel, asMeant, excelFault, formulaForFile, plainSigns, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
+import { asExcel, asMeant, excelFault, formulaForFile, functionsDeep, plainSigns, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
 import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
@@ -372,9 +371,12 @@ const PASTE_SPARE = 1000
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
 
+/** the arguments of a total: of `SUM(IF(…, cells))` the cells */
+const ofCases = (args: Ast[]) => args.map((a) => (a.type === 'call' && a.name === 'IF' && a.args[1]) || a)
+
 /** the functions whose result is in the unit of what they read, each with the arguments that hold it (left out: all) */
 const SAME_UNIT: Record<string, ((args: Ast[]) => Ast[]) | null> = dict({
-  SUM: null, AVERAGE: null, MIN: null, MAX: null, MEDIAN: null,
+  SUM: ofCases, AVERAGE: ofCases, MIN: null, MAX: null, MEDIAN: null,
   LARGE: (a: Ast[]) => a.slice(0, 1), SMALL: (a: Ast[]) => a.slice(0, 1),
   SUMIF: (a: Ast[]) => [a[2] ?? a[0]], AVERAGEIF: (a: Ast[]) => [a[2] ?? a[0]],
   SUMIFS: (a: Ast[]) => a.slice(0, 1), AVERAGEIFS: (a: Ast[]) => a.slice(0, 1), MINIFS: (a: Ast[]) => a.slice(0, 1), MAXIFS: (a: Ast[]) => a.slice(0, 1),
@@ -685,22 +687,6 @@ function excelLimits(a: Ast): { nest: number; over?: string } {
   }
 }
 
-/** how many functions are inside one another in a formula too deep to be read, from its words alone */
-function functionsDeep(f: string): number {
-  const open: boolean[] = []
-  let deep = 0
-  let most = 0
-  let called = false
-  for (const t of tokenize(f)) {
-    if (t.t === 'punc' && t.v === '(') {
-      open.push(called)
-      if (called) most = Math.max(most, ++deep)
-    } else if (t.t === 'punc' && t.v === ')' && open.pop()) deep--
-    called = t.t === 'func'
-  }
-  return most
-}
-
 /** a typed input that can be over a limit: 65 functions inside one another take twice as many characters, the other limits more */
 const maybeOver = (input: string) => input.length > 2 * EXCEL_NEST && /^\s*[=+\-@]/.test(input)
 
@@ -846,8 +832,8 @@ function writes(text: string, v: number): boolean {
   })
 }
 
-/** a duration of a day or more (`want`: the format it is typed as) in a cell of format `fmt`, which would show it as a time of day or a date */
-const hidesHours = (want: string, fmt: string) => want === DURATION && isDateFormat(fmt) && !countsOn(fmt)
+/** a duration of a day or more (`want`: the format it is typed as), or a time below zero, in a cell of format `fmt`, which would show it as a time of day or a date */
+const hidesHours = (want: string, fmt: string, v: number) => isDateFormat(fmt) && !countsOn(fmt) && (want === DURATION || (v < 0 && !(timeOnly(fmt) && !/[ap]m?\//i.test(fmt))))
 
 /** the format of a date or a time typed (as `typed`) into a column of dates of the format `fmt`, where that one does not show it */
 const besideColumn = (typed: string, fmt: string): string | undefined =>
@@ -902,7 +888,7 @@ function parseInput(input: string, style: number, ctx: InputContext): { e: Entry
   const dated = isDateFormat(ctx.fmt)
   if (general || dated || ctx.year !== 0) {
     const date = readDateTime(t, ctx)
-    if (date && (general || dated || !/^(?:d-mmm|mmm-yy)$/.test(date.fmt) || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt) ? undefined : date.fmt }
+    if (date && (general || dated || !/^(?:d-mmm|mmm-yy)$/.test(date.fmt) || /\p{L}/u.test(t))) return { e: [T_NUM, date.serial, style], want: ctx.column ? besideColumn(date.fmt, ctx.fmt) : dated && !hidesHours(date.fmt, ctx.fmt, date.serial) ? undefined : date.fmt }
   }
   return { e: [T_STR, input, style] }
 }
@@ -949,7 +935,7 @@ function readInput(input: string, read: unknown, style: number, fmt: string, boo
     case 'n':
       if (typeof v !== 'number' || !Number.isFinite(v) || typeof want !== 'string' || want.length > 255) return text
       // (a format given to the cell meanwhile stays; but a date stays a date in a cell with a number format, and a duration one)
-      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt)) || hidesHours(want, fmt)) ? want : undefined }
+      return { e: [T_NUM, v, style], want: want && (!fmt || /^general$/i.test(fmt) || (isDateFormat(want) && !isDateFormat(fmt)) || hidesHours(want, fmt, v)) ? want : undefined }
     case 'b':
       return typeof v === 'boolean' ? { e: [T_BOOL, v ? 1 : 0, style] } : text
     case 'e':
@@ -2731,7 +2717,7 @@ export class XlsxEditor {
       const said = new Map<string, string | undefined>()
       for (const { r, c, input } of formulas) {
         const st = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
-        const ctx = this.inputContext(st, opts, undefined, d)
+        const ctx = this.inputContext(st, opts)
         // (a cell formatted as Text takes a formula as the text it is)
         if (ctx.fmt === '@') continue
         if (!said.has(input)) said.set(input, (maybeOver(input) ? overExcelLimit(input, parseInput(input, st, ctx).f) : undefined) ?? faultOf(input, ctx.book!))
@@ -2816,15 +2802,10 @@ export class XlsxEditor {
     return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
-  /**
-   * `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`); `on`: its
-   * sheet, where what is typed is read here and now, and a formula may ask what its cells hold (`Book.number`)
-   */
-  private inputContext(st: number, opts: SetOptions, d?: SheetData, on = d): InputContext {
+  /** `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`) */
+  private inputContext(st: number, opts: SetOptions, d?: SheetData): InputContext {
     const fmt = this.wb.styles.xfs[st]?.numFmt ?? ''
-    const book = this.wb.formulaBook()
-    if (on) book.number = (at) => at.sheet === undefined && getEntry(on, at.r0, at.c0)?.[0] === T_NUM
-    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book }
+    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */
@@ -3440,7 +3421,7 @@ export class XlsxEditor {
           e = p.e
           f = p.f
           quote = !!p.quote
-          if (p.want && !x.numFmt && (general || hidesHours(p.want, ctx.fmt))) st = styles.derive(st, { numFmt: p.want })
+          if (p.want && !x.numFmt && (general || hidesHours(p.want, ctx.fmt, Number(e?.[1])))) st = styles.derive(st, { numFmt: p.want })
         }
         if (e && e[0] !== T_EMPTY && quote !== !!xfs[base]?.quote) st = styles.quoted(st, quote)
         if (x.look || x.text.includes('\n')) st = styles.derive(st, { ...x.look, ...(x.text.includes('\n') ? { wrap: true } : {}) })

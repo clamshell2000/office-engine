@@ -1443,7 +1443,8 @@ const countsAlone = (sec: Section) => sec.toks.filter((t) => t.k === 'elapsed').
 
 /**
  * Whether section `sec` is one of hours, minutes and seconds, without a day, a month or the half of the day: a negative
- * number in it is a time with a minus (-1:30), which Excel shows as ####### where days are counted from 1900.
+ * number in it is a time with a minus (-1:30), which Excel shows as ####### where days are counted from 1900. (So is one
+ * of a day or more here, where the section does not count its hours on: -12 is no 0:00, but a date that was forgotten.)
  */
 const timeAlone = (sec: Section) => {
   const fields = sec.toks.flatMap((t) => (t.k === 'date' || t.k === 'elapsed' ? [t.v] : []))
@@ -1473,7 +1474,7 @@ function inSection(v: number, val: number, sec: Section, date1904: boolean, sign
   if (sec.isDate) {
     // (a time may be negative, and where days are counted from 1904 a date: that of the number without its sign, with a
     // minus before it unless the section is the one for negative numbers)
-    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !timeAlone(sec))) return { text: '#'.repeat(8), invalid: true }
+    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !(v >= -2958465 && timeAlone(sec) && (v > -1 || sec.toks.some((t) => t.k === 'elapsed'))))) return { text: '#'.repeat(8), invalid: true }
     const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
     return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }

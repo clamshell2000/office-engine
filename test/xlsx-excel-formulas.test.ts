@@ -70,11 +70,14 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=ROUND(D2/3,1)', 'ROUND(D2/3,1)', '2.7'],
     ['=ROUND(D2/3,)', 'ROUND(D2/3,)', '3'],
     // values that are worked out first
-    ['=COUNTIF(A1:B2*2,">4")', 'SUM(IFERROR(--(A1:B2*2&gt;4),0))', '2'],
-    ['=SUMIF(MOD(A1:D1,2),1,A2:D2)', 'SUM(IF(IFERROR(MOD(A1:D1,2)=1,FALSE),A2:D2))', '12'],
-    ['=1/COUNTIF(MOD(A1:D1,2),D2-C1*2)', '1/SUM(IFERROR(--(MOD(A1:D1,2)=D2-C1*2),0))', '#DIV/0!'],
-    ['=10/AVERAGEIF(MOD(A1:D1,2),1,A2:D2)', '10/(SUM(IF(IFERROR(MOD(A1:D1,2)=1,FALSE),A2:D2))/SUM(IFERROR((MOD(A1:D1,2)=1)*ISNUMBER(A2:D2),0)))', '1.666666667'],
-    ['=COUNTIF(A1:D1,COUNTIF(A1:D1+0,">3"))', 'COUNTIF(A1:D1,SUM(IFERROR(--(A1:D1+0&gt;3),0)))', '1'],
+    ['=COUNTIF(A1:B2*2,">4")', 'SUM(IFERROR(--(A1:B2*2&gt;4),0*ROWS(A1:B2)))', '2'],
+    ['=SUMIF(MOD(A1:D1,2),1,A2:D2)', 'SUM(IF(IFERROR(MOD(A1:D1,2)=1,ROWS(A1:D1)=0),A2:D2))', '12'],
+    ['=1/COUNTIF(MOD(A1:D1,2),2*3-4)', '1/SUM(IFERROR(--(MOD(A1:D1,2)=(2*3-4)),0*ROWS(A1:D1)))', '#DIV/0!'],
+    ['=10/AVERAGEIF(MOD(A1:D1,2),1,A2:D2)', '10/AVERAGE(IF(IFERROR(MOD(A1:D1,2)=1,ROWS(A1:D1)=0)*(1-ISBLANK(A2:D2)),A2:D2))', '1.666666667'],
+    ['=COUNTIF(A1:D1,COUNTIF(A1:D1*1,">3"))', 'COUNTIF(A1:D1,SUM(IFERROR(--(A1:D1*1&gt;3),0*ROWS(A1:D1))))', '1'],
+    ['=COUNTIF(MOD(A1:D1,A2:D2),"<>1")', 'SUM(IFERROR(--(MOD(A1:D1,A2:D2)&lt;&gt;1),1+0*ROWS(A1:D1)*ROWS(A2:D2)))', '3'],
+    ['=COUNTIF(TEXT(A1:D1,"yyyy-mm"),"1900-01")', 'SUM(IFERROR(--(TEXT(A1:D1,"yyyy-mm")="1900-01"),0*ROWS(A1:D1)))', '4'],
+    ['=COUNTIF(YEAR(A1:D1),YEAR(TODAY()))', 'SUM(IFERROR(--(YEAR(A1:D1)=YEAR(TODAY())),0*ROWS(A1:D1)))', '0'],
     ['=COUNTIF(A1:D1,">2")', 'COUNTIF(A1:D1,"&gt;2")', '2'],
   ]
   for (const [input, f, shown] of READ) {
@@ -97,6 +100,17 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=COUNTIF(LEFT(A1:A2,1),"a*")', 'COUNTIF: This argument'],
     ['=COUNTIF(YEAR(A:A),"<>2026")', 'COUNTIF: This argument'],
     ['=COUNTIF({1,2,3},1)', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1*2,C1)', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1*2,">"&B1)', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1-A2:D2,0)', 'COUNTIF: This argument'],
+    ['=COUNTIF(TEXT(A1:D1,"hh:mm"),"0:00")', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1&"","12:00")', 'COUNTIF: This argument'],
+    // (a name of LET that is a function too)
+    ['=LET(round,LAMBDA(x,x*2),round(5))', 'ROUND: Too few'],
+    ['=LET(countif,LAMBDA(x,y,7),countif(A1:D1*2,4))', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1&"",1234567890123456)', 'COUNTIF: This argument'],
+    ['=COUNTIF(COUNTIF(A1:D1,A1:D1),1)', 'COUNTIF: This argument'],
+    ['=SUMIF(A1:D1&"",1)', 'SUMIF: This argument'],
     ['=SUBTOTAL(9,FILTER(A1:A2,A1:A2>0))', 'SUBTOTAL: This argument'],
     ['=LET(x,1,x,2,x)', 'LET: The same name'],
     ['=LET(1,2,3)', 'LET: A name'],
@@ -178,14 +192,33 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     }
   })
 
-  test('a criterion in a cell is taken where the cell holds a number', async () => {
+  test('what is wrong with the cells themselves is no count of 0', async () => {
     const o = await openBook(await sheets())
-    await o.set(0, 'H1', 'text')
-    await o.set(0, 'H2', '=1+1')
-    for (const ref of ['H1', 'H3', 'T2!A1']) expect([ref, await validated(o, `=COUNTIF(A1:D1*2,${ref})`)]).toEqual([ref, expect.stringContaining('COUNTIF: This argument')])
-    for (const [ref, n] of [['B2', '1'], ['$B$2', '1'], ['B2+0', '1'], ['">"&B1', '3']]) {
-      expect(await validated(o, `=COUNTIF(A1:D1*2,${ref})`)).toBe('')
-      expect([ref, await o.shown(0, 0, 5)]).toEqual([ref, n])
+    const list = [['COUNTIF(YEAR(#),2026)', '0'], ['COUNTIF(#*2,"<>2")', '3'], ['SUMIF(#*2,4)', '4'], ['SUMIF(MOD(#,2),1,A2:D2)', '12'], ['COUNTIF(MOD(#,A2:D2),1)', '1']]
+    for (const [f, shown] of list) {
+      await o.set(0, 'F1', '=' + f.replace('#', 'A1:D1'))
+      expect([f, await o.shown(0, 0, 5)]).toEqual([f, shown])
+      // (a sheet there is none of)
+      await o.set(0, 'F1', '=' + f.replace('#', 'Gone!A1:D1'))
+      expect([f, await o.shown(0, 0, 5)]).toEqual([f, '#REF!'])
+    }
+    // a name there is none of
+    await o.set(0, 'F1', '=COUNTIF(YEAR(Daets),2026)')
+    expect([await o.formula(0, 0, 5), await o.shown(0, 0, 5)]).toEqual(['=SUM(IFERROR(--(YEAR(Daets)=2026),0*ROWS(Daets)))', '#NAME?'])
+    // the cells are deleted
+    await o.set(0, 'F4', '=COUNTIF(T2!A1:A3*2,20)')
+    expect(await o.shown(0, 3, 5)).toBe('1')
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'deleteCols', at: 0, n: 1 }])
+    expect(await o.shown(0, 3, 5)).toBe('#REF!')
+  })
+
+  test('the total of an amount typed so is shown as an amount', async () => {
+    const o = await openBook(await sheets())
+    await o.set(0, 'A2', '$5')
+    for (const f of ['SUMIF(MOD(A1:D1,2),1,A2:D2)', 'AVERAGEIF(MOD(A1:D1,2),1,A2:D2)']) {
+      await o.set(0, 'F1', '')
+      await o.set(0, 'F1', `=${f}`)
+      expect([f, await o.shown(0, 0, 5)]).toEqual([f, expect.stringContaining('$')])
     }
   })
 
@@ -314,15 +347,15 @@ describe('in a room', () => {
     expect(ops()).toBe(0)
     await a.client.call('xlsx.set', 0, [{ r: 0, c: 5, input: '=LET(x1,A1,SUM (x1,1))' }], { validate: true })
     await settle()
-    // (a formula that is written in another way, by what the cells hold here, is written so once: where it is typed)
+    // (a formula that is written in another way is written so once: where it is typed)
     await Promise.all([
-      a.client.call('xlsx.set', 0, [{ r: 0, c: 6, input: '=COUNTIF(A1:D1*2,C1)' }, { r: 1, c: 6, input: '-1:30' }, { r: 2, c: 6, input: '=ROUND(D2/3)' }], { validate: true }),
+      a.client.call('xlsx.set', 0, [{ r: 0, c: 6, input: '=COUNTIF(A1:D1*2,6)' }, { r: 1, c: 6, input: '-1:30' }, { r: 2, c: 6, input: '=ROUND(D2/3)' }], { validate: true }),
       b.client.call('xlsx.set', 0, [{ r: 0, c: 2, input: 'x' }]),
     ])
     await settle()
     for (const { client } of [a, b]) {
       const held = await Promise.all([0, 1, 2].map((r) => client.call('xlsx.cell', 0, r, 6) as Promise<{ formula?: string; text?: string }>))
-      expect(held.map((x) => x.formula)).toEqual(['=SUM(IFERROR(--(A1:D1*2=C1),0))', undefined, '=ROUND(D2/3,0)'])
+      expect(held.map((x) => x.formula)).toEqual(['=SUM(IFERROR(--(A1:D1*2=6),0*ROWS(A1:D1)))', undefined, '=ROUND(D2/3,0)'])
       expect(await client.call('xlsx.stats', 0, { r0: 1, c0: 6, r1: 1, c1: 6 })).toMatchObject({ sum: -0.0625, sumText: '-1:30' })
     }
     for (const { client, collab } of [a, b]) {

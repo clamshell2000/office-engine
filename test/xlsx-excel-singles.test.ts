@@ -79,7 +79,7 @@ test('functions of the Analysis ToolPak work through a range of several cells an
   all('dates', [
     ...['MROUND(TRUE,2)', 'GCD(TRUE,4)', 'LCM(TRUE,4)', 'EDATE(A1,TRUE)', 'EDATE(A1,A1:B1=1)'].map((f): [string, string] => [f, f.includes(':') ? '#VALUE! #VALUE!' : '#VALUE!']),
     ['EDATE(A1:B1,1)', '46068 46096'], ['EOMONTH(A1:B1,0)', '46053 46081'], ['WEEKNUM(A1:B1)', '3 8'], ['QUOTIENT(C1:D1,2)', '4 2'], ['DEC2BIN(C1:D1)', '1001 100'], ['ISEVEN(C1:D1)', 'FALSE TRUE'], ['CONVERT(C1:D1,"m","km")', '0.009 0.004'],
-    ['SUMPRODUCT(EDATE(A1:B1,1))', 46068 + 46096], ['NETWORKDAYS(A1:B1,B1)', '22 0'], ['WORKDAY(A1:B1,1)', '46038 46069'], ['NETWORKDAYS.INTL(A1:B1,B1,1)', '22 0'], ['WORKDAY.INTL(A1:B1,1,{1;7})', '46038 46069, 46040 46069'], ['FVSCHEDULE(C1:D1,{1;1})', '36 16'], ['SERIESSUM(C1:D1,1,1,{1,1})', '90 20'],
+    ['DATE(2026,1E300,1)', '#NUM!'], ['DATE(2026,1,-1E300)', '#NUM!'], ['SUMPRODUCT(EDATE(A1:B1,1))', 46068 + 46096], ['NETWORKDAYS(A1:B1,B1)', '22 0'], ['WORKDAY(A1:B1,1)', '46038 46069'], ['NETWORKDAYS.INTL(A1:B1,B1,1)', '22 0'], ['WORKDAY.INTL(A1:B1,1,{1;7})', '46038 46069, 46040 46069'], ['FVSCHEDULE(C1:D1,{1;1})', '36 16'], ['SERIESSUM(C1:D1,1,1,{1,1})', '90 20'],
     ['WEEKNUM(+A1:B1)', '3 8'], ['EDATE(A1,1)', 46068], ['EDATE(+A1:B1,1)', '46068 46096'], ['GCD(C1:D1)', 1], ['GCD(8,C1:D1)', 1], ['LCM(C1:D1)', 36], ['ISEVEN({1,2})', 'FALSE TRUE'], ['NETWORKDAYS(A1,B1,C1:D1)', 22], ['XNPV(0.1,C1:D1,A1:B1)', 12.96775135112028],
   ])
 })

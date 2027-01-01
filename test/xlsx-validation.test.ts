@@ -230,8 +230,8 @@ describe('xlsx data validation', () => {
     expect(await failure(type(o, 'H1', nest(70)))).toContain('64')
     expect(await failure(type(o, 'H1', args(300)))).toContain('255')
     expect(await failure(type(o, 'H1', text(8180)))).toContain('8,192')
-    // (within it as it is typed, and not as it is written for Excel: in parts)
-    expect(await failure(type(o, 'H1', text(8170)))).toContain('8,192')
+    // (within it as it is typed, and not in parts, as it would be written for Excel: the long text is named)
+    expect(await failure(type(o, 'H1', text(8170)))).toContain('255')
     expect(await o.shown(0, 0, 7)).toBe('')
     // at each limit: let through
     expect(await failure(type(o, 'H1', nest(64)))).toBeNull()
