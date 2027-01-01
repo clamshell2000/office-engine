@@ -169,7 +169,7 @@ export const TEXT: Record<string, FnDef> = {
     if (n === null) throw ERR.VALUE
     return n
   }),
-  TEXT: S(2, 2, ([v, f]) => formatText(v, str(f))),
+  TEXT: S(2, 2, ([v, f]) => within(formatText(v, str(f)), typeof v === 'string' ? v.length : 0, str(f).length)),
   CHAR: S(1, 1, ([x]) => {
     const n = whole(x)
     if (n < 1 || n > 255) throw ERR.VALUE
@@ -213,7 +213,7 @@ export const TEXT: Record<string, FnDef> = {
     const grp = a.length > 2 ? str(a[2]) : dec[0] === ',' ? '.' : ','
     return numberValue(str(a[0]), dec, grp)
   }),
-  VALUETOTEXT: S(1, 2, (a) => valueText(a[0], strict(opt(a, 1, 0)))),
+  VALUETOTEXT: S(1, 2, (a) => within(valueText(a[0], strict(opt(a, 1, 0))))),
   ARRAYTOTEXT: A(1, 2, (a, ev) => {
     const quoted = strict(a.length > 1 ? num(ev.scalar(a[1])) : 0)
     const d = ev.toArray(a[0])
@@ -246,7 +246,7 @@ export const TEXT: Record<string, FnDef> = {
   }),
   FINDB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, false)),
   SEARCHB: S(2, 3, (a) => find(str(a[0]), str(a[1]), a.length > 2 ? whole(a[2]) : 1, true)),
-  ASC: S(1, 1, ([x]) => toHalfWidth(str(x))),
+  ASC: S(1, 1, ([x]) => within(toHalfWidth(str(x)), str(x).length)),
   DBCS: S(1, 1, ([x]) => toFullWidth(str(x))),
   JIS: S(1, 1, ([x]) => toFullWidth(str(x))),
   // the reading of a text is kept by the file for Japanese only: any other text reads as itself

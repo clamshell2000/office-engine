@@ -7,7 +7,7 @@
  */
 import { formatValue } from '../numfmt'
 import { tokenize } from './lexer'
-import type { Ast } from './parser'
+import { parseFormula, type Ast } from './parser'
 import { MAX_COL, MAX_ROW } from './types'
 import { parseNumberText } from './values'
 
@@ -68,36 +68,44 @@ function known(a: Ast): boolean {
       return known(a.arg)
     case 'binary':
       return known(a.left) && known(a.right)
-    case 'call':
-      return (ONE_NUMBER.has(a.name) || a.name === 'IF' || a.name === 'IFERROR' || a.name === 'IFNA' || KINDS.some(([, of]) => of.has(a.name))) && a.args.every(known)
+    case 'call': {
+      if (!a.args.every(known)) return false
+      if (ONE_NUMBER.has(a.name) || KINDS.some(([, of]) => of.has(a.name))) return true
+      if ((a.name !== 'IF' && a.name !== 'IFERROR' && a.name !== 'IFNA') || !a.args.length) return false
+      // (`IF(E1>5,A1:A4*1,0)` is four values, or one)
+      const of = sizes(a.args[0])
+      return a.args.slice(1).every((x) => [...sizes(x)].every((s) => s !== '?' && of.has(s)))
+    }
     default:
       return false
   }
 }
 
-/** rows × columns of the ranges `a` works through, where they are all alike; undefined: of none, of several sizes, or not known */
-function size(a: Ast): string | undefined {
-  const seen = new Set<string>()
-  const go = (x: Ast): void => {
-    switch (x.type) {
-      case 'ref':
-        if (x.ref.r0 !== x.ref.r1 || x.ref.c0 !== x.ref.c1) seen.add(`${x.ref.r1 - x.ref.r0}x${x.ref.c1 - x.ref.c0}`)
-        break
-      case 'name':
-        seen.add(COLUMN.exec(x.name)?.[1].toLowerCase() ?? '?')
-        break
-      case 'unary':
-      case 'percent':
-        return go(x.arg)
-      case 'binary':
-        go(x.left)
-        return go(x.right)
-      case 'call':
-        if (!ONE_NUMBER.has(x.name)) x.args.forEach(go)
-    }
+/** the sizes of the ranges `a` works through, each as rows × columns less one; of a column of a table, its table; `?`: of a name, not known */
+function sizes(a: Ast, seen = new Set<string>()): Set<string> {
+  switch (a.type) {
+    case 'ref':
+      if (a.ref.r0 !== a.ref.r1 || a.ref.c0 !== a.ref.c1) seen.add(`${a.ref.r1 - a.ref.r0}x${a.ref.c1 - a.ref.c0}`)
+      break
+    case 'name':
+      seen.add(COLUMN.exec(a.name)?.[1].toLowerCase() ?? '?')
+      break
+    case 'unary':
+    case 'percent':
+      return sizes(a.arg, seen)
+    case 'binary':
+      sizes(a.left, seen)
+      return sizes(a.right, seen)
+    case 'call':
+      if (!ONE_NUMBER.has(a.name)) for (const x of a.args) sizes(x, seen)
   }
-  go(a)
-  return seen.size === 1 && !seen.has('?') ? [...seen][0] : undefined
+  return seen
+}
+
+/** the size of the ranges `a` works through, where they are all alike; undefined: of none, of several sizes, or not known */
+function size(a: Ast): string | undefined {
+  const [one, other] = sizes(a)
+  return other === undefined && one !== '?' ? one : undefined
 }
 
 /** whether `a` may work through whole columns or rows, or to the last one there can be (a name: not known) */
@@ -210,11 +218,13 @@ function asked(c: Ast, src: string): Asked | undefined {
 
 /**
  * Whether the texts `a` gives are the criterion `text` only where they are written as it is. One that reads as a number
- * or a date is equal to all that read as the same one ("0:00" to "00:00"): it has to be what `TEXT` writes of that.
+ * or a date is equal to all that read as the same one ("0:00" to "00:00"): it has to be what `TEXT` writes of that. (And
+ * as a number no text is equal to it: all of them are `<>` to it.)
  */
-function writtenAlike(a: Ast, text: string): boolean {
+function writtenAlike(a: Ast, text: string, op: string): boolean {
   const n = parseNumberText(text)
   if (n === null) return true
+  if (op === '<>') return false
   const code = a.type === 'call' && a.name === 'TEXT' ? a.args[1] : undefined
   return code?.type === 'str' && formatValue(n, code.value, false).text === text
 }
@@ -238,22 +248,39 @@ export function countedCall(name: string, args: Ast[], src: string[]): string | 
   if (kind !== ask.kind) {
     // (a text that reads as a number is one to a number asked for, but is none to `>5`, and is counted by `<>5`. Of more
     // than 15 digits it is one to the very same text alone.)
-    if (kind !== 'text' || ask.kind !== 'number' || ask.op !== '=' || /\d{16}/.test(ask.to.replace('.', ''))) return undefined
+    if (kind !== 'text' || ask.kind !== 'number' || ask.op !== '=' || !PLAIN.test(ask.to) || /\d{16}/.test(ask.to.replace('.', ''))) return undefined
     values = `--${a.type === 'binary' ? `(${src[0]})` : src[0]}`
   } else if (kind !== 'number' && !equal) return undefined
-  else if (ask.text !== undefined && !writtenAlike(a, ask.text)) return undefined
-  const rows = [...new Set(tokenize(src[0]).flatMap((t) => (t.t === 'ref' || t.t === 'name' ? [`ROWS(${src[0].slice(t.s, t.e)})`] : [])))].join('*')
+  else if (ask.text !== undefined && !writtenAlike(a, ask.text, ask.op)) return undefined
+  // the cells and the names in what is counted, each as it is written
+  const read = new Map<string, string | undefined>()
+  for (const t of tokenize(src[0])) {
+    if (t.t !== 'ref' && t.t !== 'name') continue
+    const text = src[0].slice(t.s, t.e)
+    read.set(text, size(parseFormula(text)))
+  }
   // (of constants alone nothing is worked out)
-  if (!rows) return undefined
+  if (!read.size) return undefined
   // (an error is not equal to anything)
   const not = ask.op === '<>'
   const fits = `${values}${ask.op}${ask.to}`
+  const rows = [...read.keys()].map((x) => `ROWS(${x})`).join('*')
   if (name === 'COUNTIF') return `SUM(IFERROR(--(${fits}),${not ? '1+' : ''}0*${rows}))`
-  const test = `IFERROR(${fits},${rows}${not ? '>' : '='}0)`
-  // (a text or TRUE in a cell adds nothing to a sum, and one that is no longer in a cell may)
-  if (!cells) return kind === 'number' ? `${name === 'SUMIF' ? 'SUM' : 'AVERAGE'}(IF(${test},${src[0]}))` : undefined
+  // (`""`: of one value AVERAGE takes FALSE for a 0)
+  const total = (test: string, of: string) => (name === 'SUMIF' ? `SUM(IF(${test},${of}))` : `AVERAGE(IF(${test},${of},""))`)
+  // (a text or TRUE in a cell adds nothing to a sum, and one that is no longer in a cell may. And an average of one cell
+  // is that, or says that there is none to take one of.)
+  if (!cells) return kind === 'number' && (name === 'SUMIF' || size(a) !== undefined) ? total(`IFERROR(${fits},${rows}${not ? '>' : '='}0)`, src[0]) : undefined
   // (they take as many cells from there on as there are values)
-  if ((cells.type !== 'ref' && cells.type !== 'name') || size(cells) === undefined || size(cells) !== size(a)) return undefined
+  const as = cells.type === 'ref' || cells.type === 'name' ? size(cells) : undefined
+  if (as === undefined || as !== size(a)) return undefined
+  // Divided by TRUE. Where rows are deleted so that the ranges are no longer of one size, an error: one value would be
+  // taken for all rows. (A column stays one.)
+  const ways = as.startsWith('0x') ? ['COLUMNS'] : /^\d+x[1-9]/.test(as) ? ['ROWS', 'COLUMNS'] : ['ROWS']
+  const alike = [...read].flatMap(([x, of]) =>
+    of === undefined ? [`(ROWS(${x})>0)`] : ways.map((f) => `(${f}(${x})=${f}(${src[2]}))`),
+  )
+  const test = `IFERROR(${fits},${not ? 'TRUE' : 'FALSE'})/${alike.join('/')}`
   // (an empty cell is no 0 in an average)
-  return name === 'SUMIF' ? `SUM(IF(${test},${src[2]}))` : `AVERAGE(IF(${test}*(1-ISBLANK(${src[2]})),${src[2]}))`
+  return total(name === 'SUMIF' ? test : `${test}*(1-ISBLANK(${src[2]}))`, src[2])
 }

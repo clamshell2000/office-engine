@@ -371,8 +371,8 @@ const PASTE_SPARE = 1000
 /** the functions that give a date: a cell without a format shows their result as one */
 const DATE_FUNCTIONS = new Set(['TODAY', 'DATE', 'DATEVALUE', 'EDATE', 'EOMONTH', 'WORKDAY'])
 
-/** the arguments of a total: of `SUM(IF(…, cells))` the cells */
-const ofCases = (args: Ast[]) => args.map((a) => (a.type === 'call' && a.name === 'IF' && a.args[1]) || a)
+/** the arguments of a total: of `SUM(IF(…, cells))` the cells, where there are none for the other case */
+const ofCases = (args: Ast[]) => args.map((a) => (a.type === 'call' && a.name === 'IF' && (!a.args[2] || a.args[2].type === 'str' || a.args[2].type === 'num') && a.args[1]) || a)
 
 /** the functions whose result is in the unit of what they read, each with the arguments that hold it (left out: all) */
 const SAME_UNIT: Record<string, ((args: Ast[]) => Ast[]) | null> = dict({

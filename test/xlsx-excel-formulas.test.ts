@@ -9,7 +9,7 @@ import { MemoryTransport } from '../src/collab/transport'
 import { DocumentClient } from '../src/core/worker/client'
 import { excelFormula } from '../src/core/legacy/odf/ods-formula'
 import { parseFormula } from '../src/core/xlsx/formula/parser'
-import { at, book, openBook, rows, type Opened } from './xlsx-builder'
+import { at, book, openBook, rows, type Opened, type CellSpec } from './xlsx-builder'
 
 const SHEET = 'xl/worksheets/sheet1.xml'
 
@@ -71,15 +71,16 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=ROUND(D2/3,)', 'ROUND(D2/3,)', '3'],
     // values that are worked out first
     ['=COUNTIF(A1:B2*2,">4")', 'SUM(IFERROR(--(A1:B2*2&gt;4),0*ROWS(A1:B2)))', '2'],
-    ['=SUMIF(MOD(A1:D1,2),1,A2:D2)', 'SUM(IF(IFERROR(MOD(A1:D1,2)=1,ROWS(A1:D1)=0),A2:D2))', '12'],
+    ['=SUMIF(MOD(A1:D1,2),1,A2:D2)', 'SUM(IF(IFERROR(MOD(A1:D1,2)=1,FALSE)/(COLUMNS(A1:D1)=COLUMNS(A2:D2)),A2:D2))', '12'],
     ['=1/COUNTIF(MOD(A1:D1,2),2*3-4)', '1/SUM(IFERROR(--(MOD(A1:D1,2)=(2*3-4)),0*ROWS(A1:D1)))', '#DIV/0!'],
-    ['=10/AVERAGEIF(MOD(A1:D1,2),1,A2:D2)', '10/AVERAGE(IF(IFERROR(MOD(A1:D1,2)=1,ROWS(A1:D1)=0)*(1-ISBLANK(A2:D2)),A2:D2))', '1.666666667'],
+    ['=10/AVERAGEIF(MOD(A1:D1,2),1,A2:D2)', '10/AVERAGE(IF(IFERROR(MOD(A1:D1,2)=1,FALSE)/(COLUMNS(A1:D1)=COLUMNS(A2:D2))*(1-ISBLANK(A2:D2)),A2:D2,""))', '1.666666667'],
     ['=COUNTIF(A1:D1,COUNTIF(A1:D1*1,">3"))', 'COUNTIF(A1:D1,SUM(IFERROR(--(A1:D1*1&gt;3),0*ROWS(A1:D1))))', '1'],
     ['=COUNTIF(MOD(A1:D1,A2:D2),"<>1")', 'SUM(IFERROR(--(MOD(A1:D1,A2:D2)&lt;&gt;1),1+0*ROWS(A1:D1)*ROWS(A2:D2)))', '3'],
     ['=COUNTIF(TEXT(A1:D1,"yyyy-mm"),"1900-01")', 'SUM(IFERROR(--(TEXT(A1:D1,"yyyy-mm")="1900-01"),0*ROWS(A1:D1)))', '4'],
     ['=COUNTIF(YEAR(A1:D1),YEAR(TODAY()))', 'SUM(IFERROR(--(YEAR(A1:D1)=YEAR(TODAY())),0*ROWS(A1:D1)))', '0'],
     ['=COUNTIF(IF(A1:D1>2,"yes","no"),"yes")', 'SUM(IFERROR(--(IF(A1:D1&gt;2,"yes","no")="yes"),0*ROWS(A1:D1)))', '2'],
     ['=COUNTIF(IF(A1>0,A1:D1,A2:D2),2)', 'COUNTIF(IF(A1&gt;0,A1:D1,A2:D2),2)', '1'],
+    ['=SUMIF(IF(A1>5,A1:D1*1,0),0,A2:D2)', 'SUMIF(IF(A1&gt;5,A1:D1*1,0),0,A2:D2)', '5'],
     ['=COUNTIF((A1:D1),2)', 'COUNTIF((A1:D1),2)', '1'],
     ['=COUNTIF(A1:D1,">2")', 'COUNTIF(A1:D1,"&gt;2")', '2'],
   ]
@@ -113,6 +114,9 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=LET(countif,LAMBDA(x,y,7),countif(A1:D1*2,4))', 'COUNTIF: This argument'],
     ['=COUNTIF(A1:D1&"",1234567890123456)', 'COUNTIF: This argument'],
     ['=COUNTIF(COUNTIF(A1:D1,A1:D1),1)', 'COUNTIF: This argument'],
+    ['=COUNTIF(TEXT(A1:D1,"h:mm"),"<>0:00")', 'COUNTIF: This argument'],
+    ['=COUNTIF(A1:D1&"",0.1+0.2)', 'COUNTIF: This argument'],
+    ['=AVERAGEIF(YEAR(A1),1999)', 'AVERAGEIF: This argument'],
     ['=SUMIF(A1:D1&"",1)', 'SUMIF: This argument'],
     ['=SUBTOTAL(9,FILTER(A1:A2,A1:A2>0))', 'SUBTOTAL: This argument'],
     ['=LET(x,1,x,2,x)', 'LET: The same name'],
@@ -215,6 +219,35 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     expect(await o.shown(0, 3, 5)).toBe('#REF!')
   })
 
+  test('a total whose ranges are no longer of one size, or are gone, is an error and no other number', async () => {
+    const dates: CellSpec[][] = [[46043, 46079, 1, 2], [46085, 46100, 10, 20], [46120, 45000, 100, 200]]
+    const open = async () => openBook(await book({ sheets: [{ name: 'S', rows: rows([[1]]) }, { name: 'D', rows: rows(dates) }, { name: 'T', rows: rows([[1], [2], [3]]) }] }))
+    const list: [string, string, [number, string, number, number][], string][] = [
+      // (each: typed, its value, what is deleted on which sheet, and the value then)
+      ['SUMIF(YEAR(D!A1:B3),2026,D!C1:D3)', '133', [[1, 'deleteCols', 1, 1]], '#DIV/0!'],
+      ['AVERAGEIF(YEAR(D!A1:B3),2026,D!C1:D3)', '26.6', [[1, 'deleteCols', 1, 1]], '#DIV/0!'],
+      ['SUMIF(YEAR(D!A1:B2),2026,D!C1:D2)', '33', [[1, 'deleteCols', 3, 1]], '#DIV/0!'],
+      ['SUMIF(YEAR(D!A1:A2),2026,T!A1:A2)', '3', [[1, 'deleteRows', 1, 1]], '#DIV/0!'],
+      ['SUMIF(YEAR(D!A1:A3),2026,D!C1:C3)', '111', [[1, 'deleteRows', 1, 1]], '101'],
+      ['SUMIF(YEAR(D!A1:A3),2026,D!C1:C3)', '111', [[1, 'deleteRows', 1, 2]], '1'],
+      ['SUMIF(YEAR(D!A1:A3),2024,D!C1:C3)', '0', [[1, 'deleteCols', 2, 1]], '#REF!'],
+      ['SUMIF(YEAR(D!A1:A3),2024,D!C1:C3)', '0', [[1, 'deleteCols', 0, 1]], '#REF!'],
+      ['AVERAGEIF(YEAR(D!A1:A3),2024,D!C1:C3)', '#DIV/0!', [[1, 'deleteCols', 2, 1]], '#REF!'],
+      ['SUMIF(YEAR(D!A1:A3)*T!A1,2026,D!C1:C3)', '111', [[2, 'deleteRows', 0, 1]], '#REF!'],
+    ]
+    for (const [f, before, edits, after] of list) {
+      const o = await open()
+      expect([f, await validated(o, `=${f}`), await o.shown(0, 0, 5)]).toEqual([f, '', before])
+      for (const [sheet, op, at, n] of edits) await o.engine.call('xlsx.sheetOp', [sheet, { op, at, n }])
+      expect([f, await o.shown(0, 0, 5)]).toEqual([f, after])
+    }
+    // an average of which one row is left, and none is asked for
+    const o = await open()
+    await o.set(0, 'F1', '=AVERAGEIF(YEAR(D!A2:A3),2024,D!C2:C3)')
+    await o.engine.call('xlsx.sheetOp', [1, { op: 'deleteRows', at: 2, n: 1 }])
+    expect(await o.shown(0, 0, 5)).toMatch(/^#(?:VALUE|DIV\/0)!$/)
+  })
+
   test('the total of an amount typed so is shown as an amount', async () => {
     const o = await openBook(await sheets())
     await o.set(0, 'A2', '$5')
@@ -223,6 +256,11 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
       await o.set(0, 'F1', `=${f}`)
       expect([f, await o.shown(0, 0, 5)]).toEqual([f, expect.stringContaining('$')])
     }
+    // (not where the other case has a unit of its own)
+    await o.set(0, 'A3', '50%')
+    await o.set(0, 'F1', '')
+    await o.set(0, 'F1', '=SUM(IF(A1:D1>9,A3:D3,A2:D2))')
+    expect(await o.shown(0, 0, 5)).not.toContain('%')
   })
 
   test('the name of a function Excel does not have stays as typed: an add-in may have it, and a row put in above does not change that', async () => {

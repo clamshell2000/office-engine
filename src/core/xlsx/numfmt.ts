@@ -1474,7 +1474,7 @@ function inSection(v: number, val: number, sec: Section, date1904: boolean, sign
   if (sec.isDate) {
     // (a time may be negative, and where days are counted from 1904 a date: that of the number without its sign, with a
     // minus before it unless the section is the one for negative numbers)
-    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !(v >= -2958465 && timeAlone(sec) && (v > -1 || sec.toks.some((t) => t.k === 'elapsed'))))) return { text: '#'.repeat(8), invalid: true }
+    if (!finite || v > 2958465 || (date1904 ? v <= -2957004 : v < 0 && !(v >= -2958465 && timeAlone(sec) && (v > -1 + 0.5 / 86400 || sec.toks.some((t) => t.k === 'elapsed'))))) return { text: '#'.repeat(8), invalid: true }
     const shown = formatDate(Math.abs(v), sec, date1904, signs.decimal)
     return { text: (val < 0 ? '-' : '') + shown, color: sec.color }
   }

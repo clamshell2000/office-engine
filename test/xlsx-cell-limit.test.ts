@@ -127,6 +127,10 @@ describe('an entry longer than a cell holds', () => {
       ['LEN(REGEXREPLACE(REPT("a",32767),"a","bb"))', '#VALUE!'],
       // (never half a character)
       ['LEN(A1)', '32766'],
+      ['LEN(TEXT(A1,"@@"))', '#VALUE!'],
+      ['VALUETOTEXT(A1,1)', '#VALUE!'],
+      ['LEN(ASC(REPT("ガ",20000)))', '#VALUE!'],
+      ['LEN(TEXT(A1&"bc","@"))', '32768'],
     ]
     await engine.call('xlsx.set', [0, [{ r: 0, c: 0, input: '=REPT("a",32766)&UNICHAR(128512)' }, ...list.map(([f], i) => ({ r: i + 1, c: 0, input: `=${f}` }))]])
     const block = (await engine.call('xlsx.block', [0, 0, 20])) as BlockOut

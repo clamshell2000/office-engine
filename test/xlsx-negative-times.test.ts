@@ -26,6 +26,8 @@ describe('negative times and dates', () => {
   test('counted from 1900 a time alone may be negative, a date or an hour of a day not', () => {
     for (const [fmt, want] of [['h:mm', '-12:00'], ['[h]:mm', '-12:00'], ['h:mm:ss', '-12:00:00'], ['h:mm;@', '-12:00'], ['h:mm AM/PM', '########'], ['dd/mm/yyyy', '########'], ['dd/mm/yyyy h:mm', '########']]) expect([fmt, f(-0.5, fmt, false)]).toEqual([fmt, want])
     expect([f(-1.5, '[h]:mm', false), f(-0.0625, 'h:mm', false)]).toEqual(['-36:00', '-1:30'])
+    // (a day less some noise of the sum is a day)
+    expect([f(-0.9999999999, 'h:mm', false), f(-0.9999, 'h:mm', false)]).toEqual(['########', '-23:59'])
     // a day or more only where the hours are counted on, and as far back as dates go the other way
     expect([f(-1, 'h:mm', false), f(-1.5, 'h:mm', false), f(-1.5, '[mm]:ss', false), f(-2958465, '[h]', false), f(-2958466, '[h]', false)]).toEqual(['########', '########', '-2160:00', '-71003160', '########'])
   })
