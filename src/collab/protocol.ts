@@ -485,8 +485,14 @@
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did
+ * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
+ *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
+ *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
+ *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds how
+ *   it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or to
+ *   none (`RunSet`). A copy of before writes neither
  */
-export const OPS_REV = 164
+export const OPS_REV = 165
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
