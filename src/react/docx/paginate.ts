@@ -792,6 +792,23 @@ function cutPages(
    */
   const kept = (s: Shape, k: number, j: number) =>
     !s.ps || !((s.ps.keepLines && s.inkEnd <= avail + EPS) || (s.ps.widowControl !== false && ((k === 0 && j < 2) || s.n - j < 2)))
+  /** a paragraph that keeps its lines together and is longer than a page: it begins at the top of one and is cut there */
+  const tooLong = (s: Shape) => !!s.ps?.keepLines && s.inkEnd > avail + EPS
+  /**
+   * Whether block `i` has the top of its column, or nothing above it there but what keeps with it: a paragraph longer
+   * than a page begins there. (One after a table that keeps with it stays with the table.)
+   */
+  const leads = (i: number) => {
+    if (y <= lead + EPS) return true
+    const top = cur.cols?.[cur.cols.length - 1]?.[0] ?? cur.start
+    for (let m = i - 1; m >= top; m--) {
+      const b = blocks[m]
+      if (gone(blocks, m) || b.t === 'sect' || (wraps && rides(b) && anchorComes(blocks, m, count, (j) => gone(blocks, j)))) continue
+      if (b.t === 'tbl') return rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)
+      if (b.t !== 'p' || !b.ps.keepNext) return false
+    }
+    return true
+  }
   /** the height of the smallest first part of a block (whole when it cannot be cut) */
   const firstPart = (s: Shape) => {
     for (let j = 1; j < s.n; j++) if (cuts(s, j) && kept(s, 0, j)) return s.l ? endBefore(s.l, j) : s.ys[j]
@@ -800,9 +817,10 @@ function cutPages(
   /**
    * Keep with next: what block `i` needs on its page, with the paragraphs after it that keep with the next one too and
    * the first part of the block after them; `end`: that block. Infinity when that would not fit a page either: such a
-   * chain is let go, its paragraphs are cut like the others (no page is pushed on forever).
+   * chain is let go, its paragraphs are cut like the others (no page is pushed on forever). `fresh`: it ends at a
+   * paragraph that begins at the top of a page (see `tooLong`), with the chain above it.
    */
-  const chain = (i: number, kept = i): { need: number; end: number } => {
+  const chain = (i: number, kept = i): { need: number; end: number; fresh?: boolean } => {
     let need = 0
     /** how far below its paragraph's top what floats before it reaches: the paragraph takes that much with it */
     let low = 0
@@ -836,6 +854,10 @@ function cutPages(
         const { box, left, width } = column()
         const mine = floatsOf(b)
         down = takenDown(b, LINE, left, width, box, (x) => tallOf(x, mine.find((f) => f.x === x)?.o, plain.l))
+      }
+      if (m > i && tooLong(s)) {
+        need += Math.max(firstPart(s) + down, low)
+        return { need: need > avail + EPS ? Infinity : need, end: m, fresh: true }
       }
       /** nothing after this block is kept with it */
       let last = false
@@ -1135,7 +1157,7 @@ function cutPages(
       if (k === 0 && i >= loose && s.ps?.keepNext) {
         const c = chain(i)
         if (c.need === Infinity) loose = c.end
-        else if (!atTop() && c.need > room + EPS) {
+        else if (!atTop() && (c.need > room + EPS || (c.fresh && !leads(i)))) {
           next(0)
           continue
         }
@@ -1168,6 +1190,11 @@ function cutPages(
         if (stop === n) break
         at = undefined
         k = stop
+        continue
+      }
+      // one that keeps its lines together goes on whole, or begins the next page and is cut there
+      if (k === 0 && tooLong(s) && !leads(i)) {
+        next(0)
         continue
       }
       // the most lines / rows that fit
