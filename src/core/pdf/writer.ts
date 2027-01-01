@@ -852,9 +852,18 @@ class PdfWriter {
     if (it.paint) {
       // the gradient painted through the glyphs as a clip
       ops.push('q')
-      this.glyphs(it, ctx, font, code, width, 7)
-      await this.gradientAlpha(ctx, it.paint)
-      ops.push(`/${this.shading(ctx, it.paint)} sh`, 'Q')
+      // (not of a font that is not in the file: pdf.js has no outlines of it to clip with, and would show nothing)
+      const name = typeof it.font === 'string' ? this.pattern(ctx, it.paint) : null
+      if (name) {
+        await this.gradientAlpha(ctx, it.paint)
+        ops.push(`/Pattern cs /${name} scn`)
+        this.glyphs(it, ctx, font, code, width, 0)
+      } else {
+        this.glyphs(it, ctx, font, code, width, 7)
+        await this.gradientAlpha(ctx, it.paint)
+        ops.push(`/${this.shading(ctx, it.paint)} sh`)
+      }
+      ops.push('Q')
       if (!line) return
     }
     if (line?.paint) {
