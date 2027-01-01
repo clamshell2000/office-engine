@@ -275,10 +275,10 @@ export function countedCall(name: string, args: Ast[], src: string[]): string | 
   const as = cells.type === 'ref' || cells.type === 'name' ? size(cells) : undefined
   if (as === undefined || as !== size(a)) return undefined
   // Divided by TRUE. Where rows are deleted so that the ranges are no longer of one size, an error: one value would be
-  // taken for all rows. (A column stays one.)
+  // taken for all rows. (A column stays one; and cells that one number is made of may be fewer.)
   const ways = as.startsWith('0x') ? ['COLUMNS'] : /^\d+x[1-9]/.test(as) ? ['ROWS', 'COLUMNS'] : ['ROWS']
   const alike = [...read].flatMap(([x, of]) =>
-    of === undefined ? [`(ROWS(${x})>0)`] : ways.map((f) => `(${f}(${x})=${f}(${src[2]}))`),
+    of !== as ? [`(ROWS(${x})>0)`] : ways.map((f) => `(${f}(${x})=${f}(${src[2]}))`),
   )
   const test = `IFERROR(${fits},${not ? 'TRUE' : 'FALSE'})/${alike.join('/')}`
   // (an empty cell is no 0 in an average)
