@@ -508,6 +508,8 @@
  *   that works on arrays
  *   DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of
  *   before counts them (#NUM!), and gives an empty field as 0
+ *   TIME with an hour, minute or second above 32767 (or below -32768) is #NUM!, as in Excel. A copy of before gives
+ *   a time. One past 24 hours has other last digits
  */
 export const OPS_REV = 165
 
