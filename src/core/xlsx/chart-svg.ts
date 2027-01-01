@@ -722,23 +722,20 @@ export function extent(g: ChartGroup, blanks: ChartModel['blanks'] = 'gap'): [nu
 /** whether a series is drawn as a smooth line: its own word, over the chart's style */
 const isSmooth = (g: ChartGroup, s: ChartSeries) => !g.three && (s.smooth ?? (g.type === 'scatter' && (g.scatterStyle === 'smooth' || g.scatterStyle === 'smoothMarker')))
 
-/** `values`, and the highest and lowest of the smooth line through them where it turns past them (`linePath`) */
+/**
+ * `values`, and the smooth line through them (`linePath`) at a third, half and two thirds of the way between two points:
+ * there Excel looks at it for the ends of its axis, and not where it turns
+ */
 function curved(g: ChartGroup, s: ChartSeries, values: (number | null)[]): (number | null)[] {
   const v = isSmooth(g, s) ? values.filter((x): x is number => x !== null) : []
   if (v.length < 3) return values
-  const turns: number[] = []
+  const between: number[] = []
   for (let k = 0; k < v.length - 1; k++) {
-    const [p1, p2] = [v[k], v[k + 1]]
-    // the control points, from p1 on, and where the curve's slope a·t² + b·t + c is zero
-    const c = (p2 - v[Math.max(0, k - 1)]) / 6
-    const d = p2 - p1 - (v[Math.min(v.length - 1, k + 2)] - p1) / 6
-    const a = p2 - p1 + 3 * (c - d)
-    const b = 2 * (d - 2 * c)
-    const root = Math.sqrt(b * b - 4 * a * c)
-    for (const t of a ? [(-b + root) / (2 * a), (-b - root) / (2 * a)] : [-c / b])
-      if (t > 0 && t < 1) turns.push(p1 + 3 * (1 - t) * t * ((1 - t) * c + t * d) + t ** 3 * (p2 - p1))
+    const [a, b, c, d] = [v[Math.max(0, k - 1)], v[k], v[k + 1], v[Math.min(v.length - 1, k + 2)]]
+    // (added up first: a curve that comes to 0 is not a hair below it)
+    between.push((21 * b + 9 * c - 2 * a - d) / 27, (9 * b + 9 * c - a - d) / 16, (9 * b + 21 * c - a - 2 * d) / 27)
   }
-  return values.concat(turns)
+  return values.concat(between)
 }
 
 /** where the parts of stacked bars end: those above zero on top of each other, those below it downward */
