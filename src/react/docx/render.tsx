@@ -1484,7 +1484,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
    */
   /** how wide the text of a cell is (px), where a float or a table in the cell asks: as its columns say */
   const textWidthOf = (c: TableCell) => {
-    if (!c.blocks.some((b) => (b.t === 'p' ? b.runs.some(wrapsText) : b.t === 'tbl' && b.fit?.grid))) return undefined
+    if (!c.blocks.some((b) => (b.t === 'p' ? b.runs.some(wrapsText) : b.t === 'tbl' && (b.fit?.grid || b.fit?.wide)))) return undefined
     const g = gridCached(t).cells.find((x) => x.cell === c)?.g
     return g === undefined ? undefined : (columnWidths({ cols: t.cols, fit: widthIn(ctx) === undefined && !fit?.pt ? undefined : fit }, (widthIn(ctx) ?? 0) / PX).slice(g, g + c.colSpan).reduce((a, b) => a + b, 0) - c.pad[1] - c.pad[3]) * PX
   }

@@ -3874,6 +3874,16 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
   setOrdered(pr, el(W + 'tcW', { [W + 'w']: w, [W + 'type']: type === 'pct' && was ? 'pct' : 'dxa' }), 'tcW', TCPR_ORDER)
 }
 
+/** Says in the properties `pr` of a cell that it is `now` twips wide, in a table of `all`, whatever it said: as a share of it where it said one. */
+function ownWidth(pr: RNode, W: string, now: number, all: number) {
+  const old = kidOf(pr, 'tcW')
+  const [w, type] = [old && (getAttr(old, W + 'w') ?? ''), old && getAttr(old, W + 'type')]
+  if (type === 'auto' || type === 'nil') return
+  const share = type === 'pct' || /%/.test(w ?? '')
+  if (!share && Math.abs(Number(w) - now) <= 1) return
+  setOrdered(pr, el(W + 'tcW', { [W + 'w']: share ? String(Math.round((now / all) * 5000)) : String(now), [W + 'type']: share ? 'pct' : 'dxa' }), 'tcW', TCPR_ORDER)
+}
+
 /** how wide the text is (pt) in the section that body item `item` is in: of the first column, where there are several */
 function widthAt(doc: DocxDocument, item: number): number {
   for (let i = item; i < doc.items.length; i++) {
@@ -3984,6 +3994,10 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       setAttr(tblW, W + 'type', 'dxa')
     }
   }
+  // (its cells say other widths than it has, as it is fitted into its own. Once one of them is written, all are: the first
+  // cell of a column would count, and some of them had another measure)
+  const asRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && !r.made && r.cells.length === cellsOf[i].length && r.cells.every((c) => c.src && !c.made))
+  const anew = !!fit && !undone && !(asRows && cols.length === shown.length && cols.every((w, i) => Math.abs(w - shown[i]) <= 1))
   const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
 
   // the items of repeating sections the rows are in
@@ -4078,7 +4092,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     }
     // (a cell past the last column of the grid keeps the width it has)
     // (a new cell says its width, though what it is made like says none)
-    if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(hadCols, at.g, at.span) : undefined, widthOf(cols, g, span))
+    if (g < cols.length && anew) ownWidth(pr, W, widthOf(cols, g, span), now)
+    else if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(hadCols, at.g, at.span) : undefined, widthOf(cols, g, span))
     const { shd } = cell
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
@@ -4235,7 +4250,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     let g = before ? columnsBefore(getAttr(before, val, true), oldCols.length) : 0
     // (a damaged value goes: with another grid it might be one that counts)
     if (before && !g && count(getAttr(before, val, true))) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
-    const was = widthOf(hadCols, 0, g)
+    const was = anew ? undefined : widthOf(hadCols, 0, g)
     if (before && g && row.before !== undefined && row.before !== g) {
       // (columns put in or taken out among them)
       g = Math.max(0, count(row.before))
@@ -4361,7 +4376,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (!n) removeKids(trPr!, (l) => l === 'wAfter' || l === 'gridAfter')
       else {
         setAttr(after!, W + 'val', String(n))
-        if (tail && widthOf(cols, g, n) !== widthOf(hadCols, hadCols.length - had, had)) {
+        if (tail && (anew || widthOf(cols, g, n) !== widthOf(hadCols, hadCols.length - had, had))) {
           setAttr(tail, W + 'w', String(widthOf(cols, g, n)))
           setAttr(tail, W + 'type', 'dxa')
         }

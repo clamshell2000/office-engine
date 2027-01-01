@@ -125,7 +125,8 @@ export function saidFit(grid: number[], cells: { g: number; span: number; w: Sai
   const set = cols.reduce((a, b) => a + b, 0)
   const as = cols.map((w) => w / set)
   const total: SaidWidth = table.pt || table.pct ? table : { pt: Math.min(WIDEST, set) }
-  if (cols.some((w, k) => w !== grid[k])) return { ...total, cols: as }
+  // (about as wide as its grid: as that, as above)
+  if (cols.some((w, k) => w !== grid[k])) return total.pct ? { ...total, cols: as, wide: sum } : { pt: table.pt && !apart(table.pt, sum) ? sum : total.pt, cols: as }
   let least = 0
   if (!fixed) for (const c of cells) least = Math.max(least, (c.least() * sum) / has(c.g, c.span))
   if (total.pct) return { ...total, cols: as, grid: { least } }
@@ -135,8 +136,10 @@ export function saidFit(grid: number[], cells: { g: number; span: number; w: Sai
 /** the widths a table goes by instead of its grid where the text is `width` pt wide */
 export function fitIn(t: Pick<Table, 'cols' | 'fit'>, width: number): TableFit | undefined {
   const { fit } = t
+  const said = (fit?.pct ?? 1) * width
+  if (fit?.wide) return apart(said, fit.wide) ? { pct: fit.pct, cols: fit.cols } : { pt: fit.wide, cols: fit.cols }
   if (!fit?.grid) return fit
-  const [has, said] = [t.cols.reduce((a, b) => a + b, 0), (fit.pct ?? 1) * width]
+  const has = t.cols.reduce((a, b) => a + b, 0)
   return apart(said, has) && (said > has || said >= fit.grid.least) ? { pct: fit.pct, cols: fit.cols } : undefined
 }
 

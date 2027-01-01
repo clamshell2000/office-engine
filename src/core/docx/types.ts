@@ -973,6 +973,8 @@ export interface TableFit {
   cols: number[]
   /** the grid of the file counts where the table would not be much wider or narrower than that, or too narrow for its words (pt): see `fitIn` */
   grid?: { least: number }
+  /** the width of the grid (pt): the table is as wide as that where it says about the same */
+  wide?: number
 }
 
 export interface Table {

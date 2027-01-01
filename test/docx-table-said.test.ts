@@ -79,6 +79,12 @@ describe('with a fixed layout', () => {
     // (a cell over two columns says nothing of one; a column no cell speaks of is as the grid has it)
     expect(await cols(tbl([2000, 2000, 2000], [[cell(dxa(6000), undefined, '<w:gridSpan w:val="2"/>'), cell()], [cell(dxa(3000)), cell(), cell()]], '', FIXED))).toEqual([150, 100, 100])
   })
+  test('a table that is about as wide as its grid is as wide as that, whatever its cells say', async () => {
+    const cells = [[cell(dxa(1500)), cell(dxa(6000)), cell(dxa(2076))]]
+    // (Word until 2013: wider than the text by the margins of its cells)
+    for (const w of [pct(5000), dxa(9360)]) expect(await cols(tbl([3192, 3192, 3192], cells, w, FIXED))).toEqual([75, 300, 103.8])
+    expect((await cols(tbl([3192, 3192, 3192], cells, pct(2500), FIXED))).reduce((a, b) => a + b, 0)).toBeCloseTo(234, 1)
+  })
   test('not without one', async () => {
     expect(await cols(tbl([3000, 3000, 3000], said, dxa(9000)))).toEqual([150, 150, 150])
   })
@@ -126,9 +132,26 @@ describe('a change of such a table', () => {
     expect(await saved(tbl([4680, 4680], half, 'w:w="0" w:type="auto"'), drag(100, 200))).toMatchObject({ tblW: ['0 auto'], shown: [100, 200] })
   })
 
+  test('of one column says the widths of the others too, where the cells had another measure', async () => {
+    const wider = (t: Table) => ({ ...t, cols: t.cols.map((w, i) => (i === 2 ? w + 30 : w)) })
+    const rows = (w: (n: number) => string) => [[cell(w(1000)), cell(w(4000)), cell(w(1000))], [cell(w(2000)), cell(w(2000)), cell(w(2000))]]
+    for (const [tblW, more] of [[pct(5000), FIXED], [dxa(9360), FIXED], [pct(2500), '']]) {
+      const x = await saved(tbl([3120, 3120, 3120], rows(dxa), tblW, more), wider)
+      expect(x.shown.map((w, i) => Math.abs(w - Number(x.grid[i]) / 20)).every((d) => d < 0.6)).toBe(true)
+      expect(x.tcW).toEqual([...x.grid, ...x.grid].map((w) => `${w} dxa`))
+    }
+    // (a row put in, one taken out)
+    const [first, second] = [(t: Table): Table => ({ ...t, rows: [t.rows[1]] }), (t: Table): Table => ({ ...t, rows: [{ ...t.rows[1], src: undefined, made: true, cells: t.rows[1].cells.map((c) => ({ ...c, src: undefined, made: true })) } as Table['rows'][number], ...t.rows] })]
+    for (const change of [first, second]) expect((await saved(tbl([3120, 3120, 3120], rows(dxa), dxa(9360), FIXED), change)).shown).toEqual([78, 312, 78])
+    // (shares of the table stay shares)
+    const y = await saved(tbl([3120, 3120, 3120], [[cell(pct(1000)), cell(pct(3000)), cell(pct(1000))]], pct(5000), FIXED), (t) => ({ ...t, cols: [93.6, 140.4, 93.6] }))
+    expect(y).toMatchObject({ tblW: ['3500 pct'], tcW: ['1429 pct', '2143 pct', '1429 pct'] })
+    expect(y.shown.map(Math.round)).toEqual([94, 140, 94])
+  })
+
   test('undone in a room, leaves the file as it was: the table has the grid of the file then', async () => {
     const back = (xml: string) => saved(xml, (t) => t, 468, true)
-    expect(await back(tbl([2468, 2068], [[cell(pct(2500)), cell(pct(2500))]], pct(2500), FIXED))).toMatchObject({ tblW: ['2500 pct'], grid: ['2468', '2068'], tcW: ['2500 pct', '2500 pct'], shown: [117, 117] })
+    expect(await back(tbl([2468, 2068], [[cell(pct(2500)), cell(pct(2500))]], pct(2500), FIXED))).toMatchObject({ tblW: ['2500 pct'], grid: ['2468', '2068'], tcW: ['2500 pct', '2500 pct'], shown: [113.4, 113.4] })
     expect(await back(tbl([4680, 4680], half, dxa(4680)))).toMatchObject({ tblW: ['4680 dxa'], grid: ['4680', '4680'], shown: [117, 117] })
     expect(await back(tbl([100, 100], [[cell(pct(1250)), cell(pct(3750))]], pct(5000)))).toMatchObject({ tblW: ['5000 pct'], tcW: ['1250 pct', '3750 pct'], shown: [117, 351] })
   })
