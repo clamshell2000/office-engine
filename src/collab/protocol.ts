@@ -518,6 +518,8 @@
  *   shape that grows to its text gets the size that takes after a format of the shape (operation `fit`, a part of the
  *   step before it) and with a new width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every
  *   copy keeps the shape and the way from its corner, and no new shape gets the id of a shape a comment goes with
+ *   a Visio drawing whose text has a double line through it is converted with both lines, where it had one
+ *   (each copy converts the upload itself)
  */
 export const OPS_REV = 165
 
