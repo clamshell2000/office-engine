@@ -821,7 +821,7 @@ class SlideDrawer {
     // the lines there is no room for are left out, where the shape says so (one that grows to its text has room for all)
     let shown = paras
     let last: number | undefined
-    if (t.over && t.autofit !== 'shape' && room > 0) {
+    if (t.over && t.autofit !== 'shape') {
       last = lastLine(out, cols?.n ?? 1, room)
       if (last !== undefined && t.over === 'ellipsis') {
         const k = out.scale
