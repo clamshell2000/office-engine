@@ -205,22 +205,24 @@ const imageOf = (layer: string) => layer.slice(0, layer.indexOf('") ') + 2)
 const placeOfLayer = (layer: string): string[] => layer.slice(imageOf(layer).length + 1).split(/ \/ | (?=repeat-|border-box)/)
 
 /**
- * The box around a run (w:bdr). It takes no room of the line: what it adds on a side goes off its margin there. `l`,
- * `r`: the text before or after it has the same box, which goes on around it.
+ * The box around a run (w:bdr). Its lines, with their distance from the text, take room on all four sides, as in Word:
+ * the line is higher by them (not one of an exact height). `l`, `r`: the text before or after it has the same box, which
+ * goes on around it.
  */
-function runBoxCss(b: Border, l: boolean, r: boolean): CSSProperties {
+function runBoxCss(b: Border, l: boolean, r: boolean, exact?: boolean): CSSProperties {
   const sides = (['top', 'bottom', ...(l ? [] : ['left']), ...(r ? [] : ['right'])] as LineSide[]).map((side) => screenBorder(b, side))
   const line = sides[0].border
   const layers = sides.flatMap((s) => s.layer ?? [])
   const space = b.space ?? 0
-  const out = `${-(b.w + space)}pt`
   return {
     // (sides of the line, not of the page: the text of a cell can be turned)
     borderBlock: line,
     paddingBlock: `${space}pt`,
+    // (the height of a line of `.de-p`, see the style sheet, with the box in it)
+    ...(exact ? {} : { lineHeight: `max(var(--docx-least, 0pt), calc(var(--docx-lh, 1) * (var(--docx-ratio, 1.17) * 1em + ${2 * (b.w + space)}pt)))` }),
     ...(layers.length ? { backgroundImage: layers.map(imageOf).join(', '), backgroundPosition: layers.map((x) => placeOfLayer(x)[0]).join(', '), backgroundSize: layers.map((x) => placeOfLayer(x)[1]).join(', '), backgroundRepeat: layers.map((x) => placeOfLayer(x)[2]).join(', '), backgroundOrigin: 'border-box', backgroundClip: 'border-box' } : {}),
-    ...(l ? {} : { borderInlineStart: line, paddingInlineStart: `${space}pt`, marginInlineStart: out }),
-    ...(r ? {} : { borderInlineEnd: line, paddingInlineEnd: `${space}pt`, marginInlineEnd: out }),
+    ...(l ? {} : { borderInlineStart: line, paddingInlineStart: `${space}pt` }),
+    ...(r ? {} : { borderInlineEnd: line, paddingInlineEnd: `${space}pt` }),
     boxDecorationBreak: 'clone',
     WebkitBoxDecorationBreak: 'clone',
   }
@@ -239,9 +241,9 @@ function boxSides(runs: Inline[], i: number): string {
 }
 const boxOf = (x: Inline | undefined): Border | undefined => (x && (x.t === 'text' || x.t === 'ref' || x.t === 'field') ? x.s.bdr : undefined)
 /** the style of a run with its box, `sides` of which its neighbours go on with */
-const boxed = (css: CSSProperties, s: RunStyle, sides = ''): CSSProperties => {
+const boxed = (css: CSSProperties, s: RunStyle, sides = '', exact?: boolean): CSSProperties => {
   if (!s.bdr) return css
-  const box = runBoxCss(s.bdr, sides.includes('l'), sides.includes('r'))
+  const box = runBoxCss(s.bdr, sides.includes('l'), sides.includes('r'), exact)
   if (!box.backgroundImage) return { ...css, ...box }
   // (drawn lines are images over the run's fill)
   const { background, ...rest } = css
@@ -948,8 +950,9 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const span = (
         <span
           data-o={o}
+          data-bdr={s.bdr ? '' : undefined}
           lang={x.s.lang}
-          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text)) : runCss(s, ctx.sz, x.text), exact, s), s, box)}
+          style={boxed(inExact(tc ? trackCss(tc, runCss(s, ctx.sz, x.text)) : runCss(s, ctx.sz, x.text), exact, s), s, box, exact)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
@@ -972,7 +975,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
       const s = wholeLook(x.s)
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box)}>
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} style={boxed(inExact(runCss(s, ctx.sz, String(v)), exact, s), s, box, exact)}>
           {letters(s, String(v), exact)}
         </span>
       )
@@ -991,7 +994,7 @@ function InlineView({ x, ctx, o, pieces, tabs, box, exact, bare, later }: { x: I
         x.note,
         named,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : runCss(s, ctx.sz, x.text), exact, s), s, box)}>
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : runCss(s, ctx.sz, x.text), exact, s), s, box, exact)}>
           {x.ruby ? (
             <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
