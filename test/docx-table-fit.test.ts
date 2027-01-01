@@ -80,22 +80,21 @@ describe('the widths of a table with placeholders for a grid', () => {
     expect(columnWidths(inner, 200)).toEqual([100, 100])
     // ten columns of 10 pt fill a cell of 100 pt: a grid
     const ten = tbl(Array(10).fill(200), [Array(10).fill(cell(pct(500)))], pct(5000))
-    expect(((await read(tbl([2000, 7000], [[cell(dxa(2000), '', ten + para('')), cell(dxa(7000))]], pct(5000)))).rows[0].cells[0].blocks[0] as Table).fit).toBeUndefined()
+    const inTen = (await read(tbl([2000, 7000], [[cell(dxa(2000), '', ten + para('')), cell(dxa(7000))]], pct(5000)))).rows[0].cells[0].blocks[0] as Table
+    expect(columnWidths(inTen, 100)).toBe(inTen.cols)
   })
 })
 
-test('a grid is gone by as before, whatever the table and the cells say', async () => {
+test('a grid is gone by where the table and its cells agree with it, or say nothing of use', async () => {
   const cells = (w: string) => [[cell(w), cell(w)]]
   for (const t of [
     tbl([4680, 4680], cells(dxa(4680)), pct(5000)),
     tbl([4680, 4680], cells(pct(1250)), pct(2500)),
-    tbl([1000, 100], cells(dxa(4680)), pct(5000)),
     // (thin columns, and many of them, that the table and the cells agree with)
     tbl([100, 100], cells(dxa(100)), dxa(200)),
     tbl(Array(58).fill(160), [Array(58).fill(cell())], pct(5000)),
   ]) {
     const x = await read(t)
-    expect(x.fit).toBeUndefined()
     expect(columnWidths(x, 468)).toBe(x.cols)
   }
 })

@@ -25,7 +25,8 @@ import { dropUnused } from './unused'
 import { svgBlipExt } from '../ooxml'
 import { APART, TCPR_ORDER, textFor, vMergeOf, withoutGone } from './changes'
 import { docxCommentFiles, fixCommentMarks, markEnd, markStart, numbering as commentNumbering, refsIn, writeDocxComments, type DocxCommentFile } from './comments'
-import { noGrid } from './table-fit'
+import { columnsIn, sidesOf } from './sections'
+import { columnWidths, noGrid, saidAs } from './table-fit'
 import { columnsOf, partsAt, placeCells } from './table-look'
 import { columnsBefore, fileTable, goneWith, isBlockId, markId, PAGE_FIELD, paraSpec, placeOfTable, tableId, tableOf, TRACK_SLOT } from './spec'
 import { farFields, partFieldList, partLines, type FarField, type PartLine } from './hf-fields'
@@ -3873,6 +3874,17 @@ function cellWidth(pr: RNode, W: string, was: number | undefined, now: number) {
   setOrdered(pr, el(W + 'tcW', { [W + 'w']: w, [W + 'type']: type === 'pct' && was ? 'pct' : 'dxa' }), 'tcW', TCPR_ORDER)
 }
 
+/** how wide the text is (pt) in the section that body item `item` is in: of the first column, where there are several */
+function widthAt(doc: DocxDocument, item: number): number {
+  for (let i = item; i < doc.items.length; i++) {
+    const xml = /<(?:\w+:)?sectPr[\s>/]/.test(doc.items[i]) ? parseXml(`<x>${doc.items[i]}</x>`, undefined, DOCX_UNDERSTOOD) : undefined
+    const find = (el: XEl | undefined): XEl | undefined => el && (el.n === 'sectPr' ? el : el.n === 'tbl' ? undefined : el.c.map(find).find(Boolean))
+    const sect = find(xml)
+    if (sect) return columnsIn({ ...sidesOf(pageSetup(sect, doc.margins)), ...doc.pageSet })[0].w
+  }
+  return columnsIn({ ...sidesOf(doc.page), ...doc.pageSet })[0].w
+}
+
 /**
  * Writes a table the editor changed as a whole, from its model, keeping the source of every row and cell that is still
  * there (see `rewrite`): a row none of the change reached comes out as the file has it, what is new is made from what it
@@ -3953,6 +3965,23 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
   // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
   const placeholders = noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
+  // (the widths it was shown with: the grid's, or those the table and its cells say)
+  const fit = spec.item === undefined ? undefined : doc.tableFits.get(spec.item)
+  const tblW = kidOf(tblPr, 'tblW')
+  const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
+  const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
+  const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
+  const hadCols = placeholders ? oldCols : shown
+  // (a table made wider or narrower says so: Word goes by that, not by the grid)
+  const now = widthOf(cols, 0, cols.length)
+  if (tblW && oldCols.length && Math.abs(now - widthOf(shown, 0, shown.length)) > 20) {
+    const share = room && now / 20 / room
+    if (said.pct && share > 0 && share <= 2) setAttr(tblW, W + 'w', /%/.test(getAttr(tblW, W + 'w') ?? '') ? `${+(share * 100).toFixed(2)}%` : String(Math.round(share * 5000)))
+    else if (said.pt || said.pct) {
+      setAttr(tblW, W + 'w', String(now))
+      setAttr(tblW, W + 'type', 'dxa')
+    }
+  }
   const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
 
   // the items of repeating sections the rows are in
@@ -4047,7 +4076,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     }
     // (a cell past the last column of the grid keeps the width it has)
     // (a new cell says its width, though what it is made like says none)
-    if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(oldCols, at.g, at.span) : undefined, widthOf(cols, g, span))
+    if (g < cols.length) cellWidth(pr, W, at && !placeholders && (same || kidOf(pr, 'tcW')) ? widthOf(hadCols, at.g, at.span) : undefined, widthOf(cols, g, span))
     const { shd } = cell
     if (shd !== undefined) setOrdered(pr, shd ? el(W + 'shd', { [val]: 'clear', [W + 'color']: 'auto', [W + 'fill']: officeHex(shd) ?? 'auto' }) : undefined, 'shd', TCPR_ORDER)
     if (cell.borders) {
@@ -4204,7 +4233,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     let g = before ? columnsBefore(getAttr(before, val, true), oldCols.length) : 0
     // (a damaged value goes: with another grid it might be one that counts)
     if (before && !g && count(getAttr(before, val, true))) removeKids(trPr!, (l) => l === 'wBefore' || l === 'gridBefore')
-    const was = widthOf(oldCols, 0, g)
+    const was = widthOf(hadCols, 0, g)
     if (before && g && row.before !== undefined && row.before !== g) {
       // (columns put in or taken out among them)
       g = Math.max(0, count(row.before))
@@ -4330,7 +4359,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       if (!n) removeKids(trPr!, (l) => l === 'wAfter' || l === 'gridAfter')
       else {
         setAttr(after!, W + 'val', String(n))
-        if (tail && widthOf(cols, g, n) !== widthOf(oldCols, oldCols.length - had, had)) {
+        if (tail && widthOf(cols, g, n) !== widthOf(hadCols, hadCols.length - had, had)) {
           setAttr(tail, W + 'w', String(widthOf(cols, g, n)))
           setAttr(tail, W + 'type', 'dxa')
         }

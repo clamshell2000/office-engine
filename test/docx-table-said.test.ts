@@ -1,0 +1,134 @@
+/** a table whose grid is real, but is not as wide as the table or its cells say (#1621) */
+import { describe, expect, test } from 'bun:test'
+import type { DrawItem } from '../src/core/draw/types'
+import { docxPages, readDocx } from '../src/core/docx/layout'
+import { DocxDocument } from '../src/core/docx/parser'
+import { tableSpec } from '../src/core/docx/spec'
+import { columnWidths } from '../src/core/docx/table-fit'
+import type { Block, Table } from '../src/core/docx/types'
+import { FontBook } from '../src/core/font'
+import { OpcPackage } from '../src/core/opc'
+import { BlobSource } from '../src/core/source'
+import { Engine } from '../src/core/worker/engine'
+import { ZipArchive } from '../src/core/zip'
+import { insertCol } from '../src/react/docx/tables'
+import { bareDocx, para } from './docx-builder'
+import { testFont } from './font-builder'
+
+const dxa = (w: number | string) => `w:w="${w}" w:type="dxa"`
+const pct = (w: number | string) => `w:w="${w}" w:type="pct"`
+const cell = (w = '', inside = para('x'), more = '') => `<w:tc><w:tcPr>${w && `<w:tcW ${w}/>`}${more}</w:tcPr>${inside}</w:tc>`
+const FIXED = '<w:tblLayout w:type="fixed"/>'
+const tbl = (grid: number[], rows: string[][], tblW = '', more = '') =>
+  `<w:tbl><w:tblPr>${tblW && `<w:tblW ${tblW}/>`}${more}</w:tblPr><w:tblGrid>${grid.map((w) => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${rows.map((r) => `<w:tr>${r.join('')}</w:tr>`).join('')}</w:tbl>`
+const half = [[cell(), cell()]]
+
+async function open(src: Blob) {
+  const events: { event: string; data: any }[] = []
+  const engine = new Engine((event, data) => events.push({ event, data }))
+  await engine.open(src, {})
+  await engine.call('docx.start', [])
+  const blocks: Block[] = events.filter((e) => e.event === 'docx:blocks').flatMap((e) => e.data)
+  return { engine, table: blocks.find((b): b is Table => b.t === 'tbl')! }
+}
+/** the columns in a text `width` pt wide */
+const cols = async (xml: string, width = 468) => columnWidths((await open(await bareDocx(xml + para('end')))).table, width)
+
+describe('the width a table says', () => {
+  test('counts before that of its grid, the columns in proportion', async () => {
+    expect(await cols(tbl([4680, 4680], half, pct(2500)))).toEqual([117, 117])
+    expect(await cols(tbl([4680, 4680], half, pct('50%')))).toEqual([117, 117])
+    expect(await cols(tbl([6000, 3000], half, dxa(4500)))).toEqual([150, 75])
+    expect(await cols(tbl([1500, 1500], half, dxa(9000)))).toEqual([225, 225])
+    // (shares of the cells are shares of the table)
+    expect(await cols(tbl([4680, 4680], [[cell(pct(2500)), cell(pct(2500))]], pct(2500)))).toEqual([117, 117])
+    // (half of a wider page: the grid has that)
+    expect(await cols(tbl([4680, 4680], half, pct(2500)), 936)).toEqual([234, 234])
+  })
+
+  test('does not count where it is about the grid, as Word writes it', async () => {
+    // (until Word 2013 a table as wide as the text is wider by the margins of its cells)
+    expect(await cols(tbl([4788, 4788], half, pct(5000)))).toEqual([239.4, 239.4])
+    expect(await cols(tbl([4700, 4700], half, dxa(9360)))).toEqual([235, 235])
+    for (const auto of ['w:w="0" w:type="auto"', '', pct(0), dxa('x')]) expect(await cols(tbl([3000, 1000], half, auto))).toEqual([150, 50])
+  })
+
+  test('does not count where the cells add up to the grid: its columns were dragged here', async () => {
+    expect(await cols(tbl([3000, 1000], [[cell(dxa(3000)), cell(dxa(1000))]], pct(5000)))).toEqual([150, 50])
+    expect(await cols(tbl([3000, 1000], [[cell(dxa(3000)), cell(dxa(1000))]], dxa(9000), FIXED))).toEqual([150, 50])
+    expect(await cols(tbl([3000, 3000], [[cell(pct(1600)), cell(pct(1600))]], pct(5000)))).toEqual([150, 150])
+  })
+
+  test('does not count where a word would not fit, without a fixed layout: Word made the table wider for it', async () => {
+    const long = [[cell('', para('x'.repeat(60))), cell()]]
+    expect(await cols(tbl([7000, 2000], long, dxa(5000)))).toEqual([350, 100])
+    expect(await cols(tbl([7000, 2000], long, pct(2500)))).toEqual([350, 100])
+    expect(await cols(tbl([7000, 2000], long, dxa(4500), FIXED))).toEqual([175, 50])
+    // (words that can be broken apart are not one)
+    expect(await cols(tbl([6000, 3000], [[cell('', para('many short words '.repeat(9))), cell('', para('報告書'.repeat(40)))]], dxa(4500)))).toEqual([150, 75])
+  })
+})
+
+describe('with a fixed layout', () => {
+  const said = [[cell(dxa(1500)), cell(dxa(6000)), cell(dxa(1500))], [cell(dxa(3000)), cell(dxa(3000)), cell(dxa(3000))]]
+  test('a column is as wide as the first cell in it says', async () => {
+    expect(await cols(tbl([3000, 3000, 3000], said, dxa(9000), FIXED))).toEqual([75, 300, 75])
+    expect(await cols(tbl([3000, 3000, 3000], said, '', FIXED))).toEqual([75, 300, 75])
+    expect(await cols(tbl([3000, 3000, 3000], said, dxa(4500), FIXED))).toEqual([37.5, 150, 37.5])
+    expect(await cols(tbl([4500, 4500], [[cell(pct(1250)), cell(pct(3750))]], pct(5000), FIXED))).toEqual([117, 351])
+    // (a cell over two columns says nothing of one; a column no cell speaks of is as the grid has it)
+    expect(await cols(tbl([2000, 2000, 2000], [[cell(dxa(6000), undefined, '<w:gridSpan w:val="2"/>'), cell()], [cell(dxa(3000)), cell(), cell()]], '', FIXED))).toEqual([150, 100, 100])
+  })
+  test('not without one', async () => {
+    expect(await cols(tbl([3000, 3000, 3000], said, dxa(9000)))).toEqual([150, 150, 150])
+  })
+})
+
+test('the pages of a PDF have these widths, in a cell and in a section of columns too', async () => {
+  const two = (a: string, b: string, more = '') => tbl([4680, 4680], [[cell('', para(a) + more), cell('', para(b))]], pct(2500))
+  const body = two('A', 'B') + tbl([3000, 3000, 3000], [[cell(dxa(1500), para('C')), cell(dxa(6000), para('D')), cell(dxa(1500), para('E'))]], dxa(9000), FIXED) +
+    tbl([9360], [[cell('', two('F', 'G') + para(''))]], dxa(9360)) + '<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:pPr></w:p>' + two('H', 'I') + para('end')
+  const pkg = new OpcPackage(await ZipArchive.open(new BlobSource(await bareDocx(body, { rPrDefault: '<w:rFonts w:ascii="Test Em" w:hAnsi="Test Em"/><w:sz w:val="20"/>', sectPr: '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:cols w:num="2" w:space="720"/>' }))))
+  const pages = await docxPages(await readDocx(await DocxDocument.open(pkg, (await pkg.mainPart()).path)), { fonts: new FontBook([{ family: 'Test Em', src: testFont({ family: 'Test Em', advance: 1000, space: 500 }) }]), part: async () => null, onWarning: () => {} })
+  const at = new Map<string, number>()
+  const walk = (items: DrawItem[]) => items.forEach((x) => (x.t === 'group' ? walk(x.items) : x.t === 'text' && at.set(x.text, x.x * 0.75)))
+  pages.forEach((p) => walk(p.items))
+  const from = (a: string, b: string) => Math.round(at.get(b)! - at.get(a)!)
+  expect([from('A', 'B'), from('C', 'D'), from('D', 'E'), from('F', 'G'), from('H', 'I')]).toEqual([117, 75, 300, Math.round((468 - 10.8) / 4), 54])
+})
+
+describe('a change of such a table', () => {
+  async function saved(xml: string, change: (t: Table) => Table, width = 468) {
+    const { engine, table } = await open(await bareDocx(xml + para('end')))
+    // (as the editor starts a change: see `tableAt`)
+    const t = change({ ...table, cols: columnWidths(table, width), fit: undefined, tid: 9_100_001 })
+    await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
+    const blob = (await engine.call('save', [])) as Blob
+    const out = await (await ZipArchive.open(new BlobSource(blob))).text('word/document.xml')
+    const all = (tag: string) => [...out.matchAll(new RegExp(`<w:${tag} w:w="([^"]*)"(?: w:type="(\\w+)")?`, 'g'))].map((m) => (m[2] ? `${m[1]} ${m[2]}` : m[1]))
+    return { tblW: all('tblW'), grid: all('gridCol'), tcW: all('tcW'), shown: columnWidths((await open(blob)).table, width) }
+  }
+  const shade = (t: Table): Table => ({ ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, shd: '#ff0000', set: { ...c.set, shd: true } })) })) as Table['rows'] })
+
+  test('that leaves its width leaves what it says', async () => {
+    expect(await saved(tbl([4680, 4680], half, pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], grid: ['2340', '2340'], shown: [117, 117] })
+    expect(await saved(tbl([4680, 4680], [[cell(pct(2500)), cell(pct(2500))]], pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], tcW: ['2500 pct', '2500 pct'], shown: [117, 117] })
+    expect(await saved(tbl([3000, 3000, 3000], [[cell(dxa(1500)), cell(dxa(6000)), cell(dxa(1500))]], dxa(9000), FIXED), shade)).toMatchObject({ tblW: ['9000 dxa'], grid: ['1500', '6000', '1500'], tcW: ['1500 dxa', '6000 dxa', '1500 dxa'] })
+  })
+
+  test('of its width is said in the file, and shown when it is opened again', async () => {
+    const drag = (...w: number[]) => (t: Table) => ({ ...t, cols: w })
+    expect(await saved(tbl([4680, 4680], half, pct(2500)), drag(100, 251))).toMatchObject({ tblW: ['3750 pct'], shown: [100, 251] })
+    expect(await saved(tbl([4680, 4680], half, pct('100%')), drag(117, 117))).toMatchObject({ tblW: ['50% pct'], shown: [117, 117] })
+    expect(await saved(tbl([4680, 4680], half, dxa(9360)), drag(100, 200))).toMatchObject({ tblW: ['6000 dxa'], shown: [100, 200] })
+    expect(await saved(tbl([3000, 3000], [[cell(dxa(1500)), cell(dxa(4500))]], dxa(6000), FIXED), drag(75, 100))).toMatchObject({ tblW: ['3500 dxa'], tcW: ['1500 dxa', '2000 dxa'], shown: [75, 100] })
+    // (one that leaves it to Word goes on leaving it)
+    expect(await saved(tbl([4680, 4680], half, 'w:w="0" w:type="auto"'), drag(100, 200))).toMatchObject({ tblW: ['0 auto'], shown: [100, 200] })
+  })
+
+  test('of its columns', async () => {
+    const x = await saved(tbl([4680, 4680], half, pct(2500)), (t) => insertCol(t, 0, true, () => ({ t: 'p' as const, ps: {}, runs: [], pid: 9_200_000, edited: true })))
+    expect(x.shown.length).toBe(3)
+    expect(x.shown.map((w, i) => Math.abs(w - Number(x.grid[i]) / 20)).every((d) => d < 2)).toBe(true)
+  })
+})
