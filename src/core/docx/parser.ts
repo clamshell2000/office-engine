@@ -2306,6 +2306,7 @@ export class DocxDocument {
       doc.unbalanced = !doc.modern && on(path(settings, 'compat', 'noColumnBalance'))
       doc.splitMark = !doc.modern && on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.oldTables = !doc.modern
+      doc.strict = on(kid(settings, 'strictFirstAndLastChars'))
       doc.gridCells = on(path(settings, 'compat', 'adjustLineHeightInTable'))
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
@@ -2370,6 +2371,8 @@ export class DocxDocument {
   oldTables = true
   /** the lines in table cells are on the line grid too (w:adjustLineHeightInTable) */
   gridCells = false
+  /** see `DocxMeta.strict` */
+  strict = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2655,6 +2658,7 @@ export class DocxDocument {
       ...(this.unbalanced ? { unbalanced: true } : {}),
       ...(this.modern ? { modern: true } : {}),
       ...(this.oldTables ? { oldTables: true } : {}),
+      ...(this.strict ? { strict: true } : {}),
       ...(this.gridCells ? { gridCells: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }

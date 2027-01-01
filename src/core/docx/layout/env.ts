@@ -34,6 +34,8 @@ export interface Env {
   oldTables?: boolean
   /** in a text box */
   boxed?: boolean
+  /** no line starts with a small kana or the sign of a long vowel (`DocxMeta.strict`) */
+  strict?: boolean
   /** told of text no font file serves (set in Helvetica); `lost`: characters of it that Helvetica has not either */
   missing(font: string, lost?: string[]): void
   warn(text: string): void
@@ -45,6 +47,8 @@ export interface Env {
   cell?: number
   /** the height (px) of a page's body, of the section that has the least */
   tall?: number
+  /** the language of the document's text (`DocxMeta.lang`) */
+  lang?: string
   /** the line grid of the section */
   grid?: Grid
   /** in a cell of an exact height that its text does not go into around its floats: no text goes around them */

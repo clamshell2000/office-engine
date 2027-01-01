@@ -22,7 +22,7 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
-import { eaFont, lineParts, ownFace, type EaMetrics } from '../east-asian'
+import { eaFont, inWord, isKorean, lineParts, ownFace, type EaMetrics } from '../east-asian'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
 import { capitals, smallCapParts, smallCapSize } from '../capitals'
@@ -75,6 +75,8 @@ export interface TextSeg {
   gap: number
   /** those are of an East Asian font (`east-asian.ts`) */
   ea?: boolean
+  /** text of a Korean document or run */
+  ko?: boolean
   underline?: { kind: string; pos: number; th: number; color: Rgba }
   /** how much of `rise` is asked for by itself (w:position), px */
   pos?: number
@@ -229,8 +231,12 @@ export interface MPara {
   ulTrail?: boolean
   /** the spaces of a justified line may be made narrower for one more word (`Env.modern`) */
   tighten?: boolean
+  /** (see `Env.strict`) */
+  strict?: boolean
   /** its lines are on a grid of so many px (`Env.grid`) */
   grid?: number
+  /** its Latin words are cut where the line ends, as its East Asian text (w:wordWrap 0) */
+  cut?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -340,7 +346,9 @@ function softAt(text: string): number[] {
 /** characters a line breaks around: CJK ideographs, kana, Hangul */
 const isCjk = (cp: number) => (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xff00 && cp <= 0xffef) || (cp >= 0x20000 && cp <= 0x323af)
 /** characters a CJK line does not start with (kinsoku), and does not end with */
-const NO_START = new Set([...'、。，．・：；？！ー’”）〕］｝〉》」』】々ぁぃぅぇぉっゃゅょァィゥェォッャュョ…‥,.:;?!)]}%'])
+const NO_START = new Set([...'、。，．・：；？！’”）〕］｝〉》」』】々…‥,.:;?!)]}%'])
+/** nor with these, in a document that says so (`Env.strict`) */
+const SMALL = new Set([...'ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ'])
 const NO_END = new Set([...'‘“（〔［｛〈《「『【([{'])
 /** the hyphens and dashes a line can end after, whatever stands before them (Word): not the slash, nor the no-break hyphen */
 const DASHES = new Set('-\u05be\u2010\u2012\u2013\u2014\u058a')
@@ -512,6 +520,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     desc: metrics.desc,
     gap: metrics.gap,
     ...(ea ? { ea: true } : {}),
+    ...(isKorean(s.lang ?? env.lang) ? { ko: true } : {}),
     ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: tcColor ?? color(s.uc) ?? fg } } : {}),
     ...(s.pos ? { pos: s.pos * PX } : {}),
     ...(s.bdr ? { bdr: s.bdr } : {}),
@@ -1006,6 +1015,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   const ek = ef ? markLook.size / ef.unitsPerEm : 0
   const ea = eaFont(markLook.font)
   const empty = ea ? { asc: ea.asc * markLook.size, desc: ea.desc * markLook.size, gap: 0 } : elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
+  const cuts = ps.wordWrap === false && segs.some((s) => s.k === 'text' && s.ea) && !segs.some((s) => s.k === 'text' && s.ea && s.ko)
   const out: MPara = {
     p,
     segs,
@@ -1021,6 +1031,8 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     breakShort: env.breakShort,
     ulTrail: env.ulTrail,
     tighten: env.modern,
+    ...(env.strict ? { strict: true } : {}),
+    ...(cuts ? { cut: true } : {}),
     ...(env.grid?.pitch && ps.snapToGrid !== false ? { grid: env.grid.pitch } : {}),
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
@@ -1425,6 +1437,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   let end = avail
   /** the width of the spaces since the last tab, where they can be made narrower for one more word */
   const tighten = !!m.tighten && m.p.ps.align === 'justify'
+  const starts = (c: string) => !NO_START.has(c) && !(m.strict && SMALL.has(c))
   let spaces = 0
   /** of those, the ones before the line's last text */
   let gaps = 0
@@ -1489,10 +1502,12 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       need = x + shut
       gaps = spaces
       any = true
-      if (!s.text || !NO_START.has(nextChar(segs, k + 1))) opportunity({ pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length })
+      if (!s.text || starts(nextChar(segs, k + 1))) opportunity({ pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length })
       continue
     }
     const t = s.text
+    /** a character a line ends beside: not in Korean words */
+    const ends = (cp: number, ch: string) => isCjk(cp) && (m.p.ps.wordWrap === false || !inWord(ch, s.ko))
     let ptabUsed = false
     for (let i = k === start.s ? start.i : 0; i < t.length; i++) {
       const c = t[i]
@@ -1558,10 +1573,11 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
         continue
       }
       // a break before an ideograph (not before a character a line does not start with)
-      if (isCjk(cp) && any && !NO_START.has(c) && !NO_END.has(prevChar(segs, k, i))) opportunity({ pos: { s: k, i }, inked, tabs: tabs.length })
+      const alone = ends(cp, c)
+      if ((alone || m.cut) && any && starts(c) && !NO_END.has(prevChar(segs, k, i))) opportunity({ pos: { s: k, i }, inked, tabs: tabs.length })
       if (late) return settled(late)
       // (ideographs are not set by the width of spaces)
-      const over = end === avail && !isCjk(cp) ? Math.max(0.01, spaces * TIGHT) : 0.01
+      const over = end === avail && !alone ? Math.max(0.01, spaces * TIGHT) : 0.01
       const shut = close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0
       if (x + w + shut > end + over && any) {
         if (part) return without()!
@@ -1582,9 +1598,9 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       }
       // after hyphens and dashes, and after ideographs, a line can end
       if (DASHES.has(c) && !WITH_DASH.has(t[i + 1] ?? nextChar(segs, k + 1))) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
-      else if (isCjk(cp) && !NO_END.has(c)) {
+      else if (alone && !NO_END.has(c)) {
         const nx = t[i + 1] ?? nextChar(segs, k + 1)
-        if (!NO_START.has(nx)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
+        if (starts(nx)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length })
       }
     }
   }

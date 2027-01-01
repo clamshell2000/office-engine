@@ -12,10 +12,16 @@
  * Line grid (w:docGrid of a type, a section's; without a type it says nothing). Every line takes whole steps of the grid
  * (`linePitch`): as many as its text needs, at least as many as its multiple asks for (1.5 lines of a grid of 18 pt are
  * 27 pt high), and its text stands in the middle. "At least" is taken after that, an exact height is not touched. The
- * grid is for all text of the section, Latin too, with its footnotes and text boxes. Not in it: headers and footers,
- * paragraphs that say so (w:snapToGrid), and table cells, but for documents with w:adjustLineHeightInTable. What is
- * empty below the text of a line may be past the foot of the page. With the type `linesAndChars` each character is wider
- * by w:charSpace, in table cells too; the cells of `snapToChars` are not laid out.
+ * grid is for all text of the section, Latin too, with its footnotes and text boxes (also those in table cells). Not in
+ * it: headers and footers, paragraphs that say so (w:snapToGrid), and table cells, but for documents with
+ * w:adjustLineHeightInTable. What is empty below the text of a line may be past the foot of the page. With the type
+ * `linesAndChars` each character is wider by w:charSpace, in table cells too; the cells of `snapToChars` are not laid out.
+ *
+ * Where lines end. Chinese and Japanese lines end between any two characters, but for the signs no line begins or ends
+ * with (small kana are among them only where the document says so: w:strictFirstAndLastChars). Korean ones end at spaces,
+ * unless the paragraph turns that off (w:wordWrap 0): then between any two syllables. What is Korean: Hangul, and all
+ * East Asian characters in text whose language is Korean. A paragraph that turns it off has its Latin words cut too, not
+ * in Korean text. (Word does that to one of Latin text alone as well; here such a paragraph is left as it is.)
  */
 import { fontFamilies } from '../fonts'
 import { dict } from '../dict'
@@ -85,7 +91,7 @@ export const ownFace = ({ asc, desc }: EaMetrics): EaMetrics => {
   return { asc: asc - more, desc: desc - more }
 }
 
-const hangul = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff]/
+export const hangul = /[\u1100-\u11ff\u3130-\u318f\ua960-\ua97f\uac00-\ud7ff]/
 
 /** a part of a run's text of one look, `ea`: whose lines are those of an East Asian font */
 export interface LinePart extends ScriptPart {
@@ -119,3 +125,9 @@ export function lineParts(text: string, s: RunStyle, usual?: string): LinePart[]
   }
   return out
 }
+
+/** whether a text is Korean, by its language (that of its run, else the document's) */
+export const isKorean = (lang: string | undefined): boolean => /^ko\b/i.test(lang ?? '')
+
+/** an East Asian character no line ends beside but at a space, unless the paragraph turns that off (w:wordWrap 0) */
+export const inWord = (ch: string, korean: boolean | undefined): boolean => !!korean || hangul.test(ch)

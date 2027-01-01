@@ -1,6 +1,6 @@
-// Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are, and the
-// line grid of a section (`src/core/docx/east-asian.ts`).
-// Measured in PDFs of Word: #1614, #1542
+// Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are, the line grid
+// of a section, and where they end (`src/core/docx/east-asian.ts`).
+// Measured in PDFs of Word: #1614, #1542, #1615
 import { describe, expect, test } from 'bun:test'
 import { eaFont, lineParts } from '../src/core/docx/east-asian'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -52,6 +52,7 @@ function linesOf(page: Page): { s: string; y: number }[] {
   for (const t of texts(page.items)) by.set(near(t.y - 96), [...(by.get(near(t.y - 96)) ?? []), t])
   return [...by].sort((a, b) => a[0] - b[0]).map(([y, ts]) => ({ y, s: ts.sort((a, b) => a.x - b.x).map((t) => t.text).join('').trim() }))
 }
+const words = async (body: string, parts?: DocxParts) => (await layout(body, parts)).map((page) => linesOf(page).map((l) => l.s))
 /** how far each line of the first page is below the one before */
 const steps = async (body: string, parts?: DocxParts) => {
   const ys = linesOf((await layout(body, parts))[0]).map((l) => l.y)
@@ -274,5 +275,37 @@ describe('the line grid of a section (#1542)', () => {
     const pages = (await layout(body)).map((page) => linesOf(page))
     expect(pages.map((lines) => lines.map((l) => l.s))).toEqual([['国', '国', '国'], ['国10', '国', '国']])
     expect(pages.map((lines) => lines.slice(1).map((l, i) => near(l.y - lines[i].y)))).toEqual([[30, 30], [30, 30]])
+  })
+})
+
+describe('where a line of East Asian text ends (#1615)', () => {
+  test('a Korean one at a space, one of the other two between any two characters', async () => {
+    expect(await words(p(r('가나다라 마바사아', KO)) + sect(130, 900))).toEqual([['가나다라', '마바사아']])
+    expect(await words(p(r('国国国国 国国国国')) + sect(130, 900))).toEqual([['国国国国国国', '国国']])
+    // (Hangul in text that says nothing of its language is Korean too)
+    expect(await words(p(r('가나다라 마바사아')) + sect(130, 900))).toEqual([['가나다라', '마바사아']])
+    // (and ideographs in Korean text are)
+    expect(await words(p(r('東京都市 東京都市', KO)) + sect(130, 900))).toEqual([['東京都市', '東京都市']])
+  })
+
+  test('a word longer than the line is cut, and one that says so (w:wordWrap 0)', async () => {
+    expect(await words(p(r('가나다라마바사아', KO)) + sect(130, 900))).toEqual([['가나다라마바', '사아']])
+    expect(await words(p(r('가나다라 마바사아', KO), '<w:wordWrap w:val="0"/>') + sect(130, 900))).toEqual([['가나다라마바', '사아']])
+    // (the language of the text is another: Latin words are cut as well; not in a paragraph of Latin text alone)
+    expect(await words(p(r('国 water water'), '<w:wordWrap w:val="0"/>') + sect(100, 900))).toEqual([['国 water wa', 'ter']])
+    expect(await words(p(r('国 water water')) + sect(100, 900))).toEqual([['国 water', 'water']])
+    expect(await words(p(r('가 water water', KO), '<w:wordWrap w:val="0"/>') + sect(100, 900))).toEqual([['가 water', 'water']])
+    expect(await words(p(r('a water water'), '<w:wordWrap w:val="0"/>') + sect(100, 900))).toEqual([['a water', 'water']])
+  })
+
+  test('after a hyphen between syllables too', async () => {
+    expect(await words(p(r('가나-다라마', KO)) + sect(95, 900))).toEqual([['가나-', '다라마']])
+  })
+
+  test('a small kana begins a line, but not in a document that forbids it', async () => {
+    const text = p(r('国国国国国国っ国')) + sect(125, 900)
+    expect(await words(text)).toEqual([['国国国国国国', 'っ国']])
+    expect(await words(text, { settings: '<w:strictFirstAndLastChars/>' })).toEqual([['国国国国国', '国っ国']])
+    expect(await words(p(r('国国国国国国。国')) + sect(125, 900))).toEqual([['国国国国国', '国。国']])
   })
 })

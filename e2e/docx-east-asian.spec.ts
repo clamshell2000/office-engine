@@ -1,6 +1,6 @@
 /**
  * Chinese, Japanese and Korean text on screen has the lines and the pages of the PDF (`src/core/docx/east-asian.ts`): how
- * high its lines are and the line grid of a section. Both set the text from the fonts made here.
+ * high its lines are, the line grid of a section, where lines end. Both set the text from the fonts made here.
  */
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -310,4 +310,20 @@ test('the empty foot of a line may be past the foot of the page; a picture that 
   const pictures = await v.page.evaluate(() => [...document.querySelectorAll('.de-pages .de-page-inner')].map((page) => page.querySelectorAll('.de-on-grid').length))
   expect(pictures.slice(0, 2)).toEqual([0, 1])
   expect(v.errors).toEqual([])
+})
+
+/** a paragraph `w` px wide */
+const narrow = (text: string, w: number, rPr = '') => p(r(text, rPr), `<w:ind w:right="${8504 - w * 15}"/>`)
+
+test('lines end between Korean words; beside Chinese or Japanese ones too, which end anywhere', async () => {
+  const body = narrow('우리 회사는 내년도', 100, KOREAN) + narrow('会社の報告会社の報告 회사는사용량', 100) + narrow('会社会社会社エー社', 100)
+  const want = ['우리회사는', '내년도', '会社の報告会社', 'の報告', '회사는사용량', '会社会社会社エ', 'ー社']
+  for (const strict of [false, true]) {
+    const blob = await files(body, PAGE, strict ? { settings: '<w:strictFirstAndLastChars/>' } : {})
+    const lines = strict ? [...want.slice(0, 5), '会社会社会社', 'エー社'] : want
+    expect(await printed(blob)).toEqual([lines])
+    const v = await open(blob)
+    expect(await shown(v)).toEqual([lines])
+    expect(v.errors).toEqual([])
+  }
 })

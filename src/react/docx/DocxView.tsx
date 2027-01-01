@@ -988,7 +988,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   })
   const renderStart = performance.now()
   // (a font that arrives has its own line height: what is drawn is drawn again, with a context of its own)
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, stale: () => void (staleBoxes.current = true), editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, gridCells: meta?.gridCells, float: 'body' }), [client, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.gridCells, fonts.gen])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, stale: () => void (staleBoxes.current = true), editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, lang: meta?.lang, gridCells: meta?.gridCells, float: 'body' }), [client, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.lang, meta?.gridCells, fonts.gen])
 
   // (a text box in a cell was of another height than its cell was laid out by: laid out again, before it is read)
   const staleBoxes = useRef(false)
@@ -1629,6 +1629,8 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
     '--docx-tab': meta?.tab ? `${meta.tab}pt` : undefined,
     '--docx-decimal': meta?.decimal ? `"${meta.decimal}"` : undefined,
     '--docx-ul-trail': meta?.ulTrail ? 'none' : undefined,
+    // (said for every language: left to itself a browser goes by that)
+    lineBreak: meta?.strict ? 'strict' : 'normal',
     ...inkOver(meta?.back),
   } as CSSProperties
 
@@ -1659,7 +1661,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
           const fmt = n && sectionAt(i).sx?.pgFmt
           const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
             kind === 'PAGE' ? pageNumber(n?.number ?? 1, numFormat(instr, fmt)) : pageNumber((pages.length && (isSectionPages(instr) ? n?.sectionPages : n?.docPages)) || 1, numFormat(instr, undefined))
-          return { client, page: i, pages: pages.length, field, measuring: false, editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, web: true, t: str }
+          return { client, page: i, pages: pages.length, field, measuring: false, editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, lang: meta?.lang, web: true, t: str }
         }
         const partOf = (part: Block[], i: number) => {
           const n = numbered[i]
@@ -2813,8 +2815,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, gridCells: meta?.gridCells, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes, float: 'body', inLine: !!section.widths }
-  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.gridCells, !!section.widths, web, colResize, str, noteIds, !!notes, fontGen])
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, lang: meta?.lang, gridCells: meta?.gridCells, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes, float: 'body', inLine: !!section.widths }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.lang, meta?.gridCells, !!section.widths, web, colResize, str, noteIds, !!notes, fontGen])
   const noteCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, edge: true, colResize: undefined, noteId: undefined, notes: false, float: undefined }), [ctx])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true, float: 'hf' }), [ctx])

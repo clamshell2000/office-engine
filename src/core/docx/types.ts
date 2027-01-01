@@ -125,6 +125,8 @@ export interface ParaStyle {
   contextual?: boolean
   /** false: its lines are not on the section's line grid (w:snapToGrid) */
   snapToGrid?: boolean
+  /** false: Korean text is cut between any two syllables, not at its spaces only (w:wordWrap) */
+  wordWrap?: boolean
   /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
@@ -1180,6 +1182,8 @@ export interface DocxMeta {
    * line with the text around the table, its margin and line outside (see `tableReach`); absent: the line is in line
    */
   oldTables?: boolean
+  /** no line starts with a small kana or the sign of a long vowel (w:strictFirstAndLastChars) */
+  strict?: boolean
   /** the lines in table cells are on the line grid too (w:adjustLineHeightInTable) */
   gridCells?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
