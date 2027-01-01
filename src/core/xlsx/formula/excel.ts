@@ -468,7 +468,8 @@ function counted(f: string, book?: Book): string {
     } catch {
       continue
     }
-    const now = isValue(asts[0]) ? countedCall(t.v, asts, src) : undefined
+    // (cells themselves are of no known kind, and stay. `IF(A1:A9>5,"yes","no")` is none: Excel takes it, as it may give cells, and has #VALUE!)
+    const now = countedCall(t.v, asts, src)
     if (now === undefined) continue
     f = f.slice(0, t.s) + now + f.slice(toks[close[i + 1]].e)
   }

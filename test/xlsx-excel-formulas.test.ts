@@ -78,6 +78,9 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=COUNTIF(MOD(A1:D1,A2:D2),"<>1")', 'SUM(IFERROR(--(MOD(A1:D1,A2:D2)&lt;&gt;1),1+0*ROWS(A1:D1)*ROWS(A2:D2)))', '3'],
     ['=COUNTIF(TEXT(A1:D1,"yyyy-mm"),"1900-01")', 'SUM(IFERROR(--(TEXT(A1:D1,"yyyy-mm")="1900-01"),0*ROWS(A1:D1)))', '4'],
     ['=COUNTIF(YEAR(A1:D1),YEAR(TODAY()))', 'SUM(IFERROR(--(YEAR(A1:D1)=YEAR(TODAY())),0*ROWS(A1:D1)))', '0'],
+    ['=COUNTIF(IF(A1:D1>2,"yes","no"),"yes")', 'SUM(IFERROR(--(IF(A1:D1&gt;2,"yes","no")="yes"),0*ROWS(A1:D1)))', '2'],
+    ['=COUNTIF(IF(A1>0,A1:D1,A2:D2),2)', 'COUNTIF(IF(A1&gt;0,A1:D1,A2:D2),2)', '1'],
+    ['=COUNTIF((A1:D1),2)', 'COUNTIF((A1:D1),2)', '1'],
     ['=COUNTIF(A1:D1,">2")', 'COUNTIF(A1:D1,"&gt;2")', '2'],
   ]
   for (const [input, f, shown] of READ) {
