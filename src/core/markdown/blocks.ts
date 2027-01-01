@@ -805,6 +805,9 @@ export function frontLines(lines: string[]): number {
   return 0
 }
 
+/** whether the text begins with a `---` line and has another (or `...`) below: all to that one was front matter before revision 164 of the shared operations */
+export const ruledFront = (lines: string[]): boolean => /^---[ \t]*$/.test(lines[0] ?? '') && lines.some((l, k) => k > 0 && /^(---|\.\.\.)[ \t]*$/.test(l))
+
 /** `open`, the quotes and brackets of YAML that are open before `text`, made those that are behind it */
 function opened(text: string, open: string[]) {
   let before = open.length ? '' : ','

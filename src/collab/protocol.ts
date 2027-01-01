@@ -484,7 +484,8 @@
  *   Roman 14, where they were 7 in every font: a copy of before has narrower columns, and writes a width set by hand
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
- *   frozen rows or columns are deleted, one stays frozen, where none did
+ *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
+ *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
  */
 export const OPS_REV = 164
 
@@ -506,6 +507,9 @@ export const MARKDOWN_HTML_REV = 138
 
 /** the same for a Markdown file with a heading as the text of a list item (`OpenResult.itemHeads`): one paragraph since, two before */
 export const MARKDOWN_ITEM_REV = 162
+
+/** the same for a Markdown file that begins with a rule (`OpenResult.firstRule`): the text down to the next rule is of the document since */
+export const MARKDOWN_RULE_REV = 164
 
 /**
  * The same for a file with Mermaid or PlantUML diagrams: a diagram file, a Markdown or HTML file with a block of one
@@ -533,7 +537,7 @@ export const CSV_REV = 107
 export const DATES_REV = 129
 
 /** what a client that edits this document needs of the operations a room holds (0: any): the highest of what applies */
-export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
+export const needsRev = (info: { imported?: string; kind?: string; readAnew?: boolean; readHtml?: boolean; itemHeads?: boolean; firstRule?: boolean; umlBlocks?: boolean; dateColumns?: string } | undefined): number => {
   const from = info?.imported
   return Math.max(
     info?.umlBlocks || from === 'mermaid' || from === 'plantuml' ? DRAWN_REV : 0,
@@ -541,6 +545,7 @@ export const needsRev = (info: { imported?: string; kind?: string; readAnew?: bo
     info?.readAnew ? CSV_REV : 0,
     info?.readHtml ? MARKDOWN_HTML_REV : 0,
     info?.itemHeads ? MARKDOWN_ITEM_REV : 0,
+    info?.firstRule ? MARKDOWN_RULE_REV : 0,
     from === 'markdown' ? MARKDOWN_REV : 0,
     from === 'graphviz' ? DIAGRAM_REV : 0,
     from === 'html' && info?.kind === 'docx' ? HTML_REV : 0,

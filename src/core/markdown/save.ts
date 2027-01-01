@@ -15,7 +15,7 @@ import { awayWords, cleanAddress, cleanAlt, refusedAddress } from '../docx/away'
 import { bare, safeHref } from '../url'
 import type { Block, Inline } from '../docx/types'
 import { BOLD, CODE, ITALIC, key, marksKey, nothing, numberOf, ownLine, pictureId, same, settle, STRIKE, SUB, SUP, unitsOfDoc, unitsOfSource, type DocUnit, type PictureIds, type Run, type SourceNote, type SourceUnit, type SourceUnits, type Unit, type Unsaid } from './held'
-import { frontLines, htmlBlockLines } from './blocks'
+import { frontLines, htmlBlockLines, ruledFront } from './blocks'
 import { rulesApart, saysNothing, type RuleNumbers } from './rules'
 import { mergeSource, type MadeTable } from '../plainmerge'
 import { paragraphOrder, type ImportPara } from '../convert'
@@ -166,13 +166,14 @@ function inline(runs: Run[], pictures: Known, cell = false, html = false, head =
       // (an address that would take what follows it into itself stands in angle brackets: `<http://a.com>x`)
       const own = !!r.href && !r.link && r.raw === undefined && bare(r.t, r.href) && !titleOf(r, pictures.table)
       const angle = own && !link && !html && (r.angle || !startsThere(r, runs[i - 1]) || !endsThere(runs, i + 1)) && (r.href === r.t || r.href === 'mailto:' + r.t) && !/[\s<>]/.test(r.t)
-      if (angle) {
-        out += `<${r.t}>`
+      // (bold, or in an element, that is not written yet: that goes around the brackets)
+      if (angle && !MARKS.some(([bit]) => r.m & bit & ~used) && !within(r, around)) {
+        out += `<${cell ? r.t.replace(/\|/g, '\\|') : r.t}>`
         i++
         continue
       }
       // (the address of an `<a>` is in its tag)
-      if (!link && r.href && !(own && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
+      if (!link && r.href && !angle && !(own && (html || startsThere(r, runs[i - 1])) && endsThere(runs, i + 1)) && !r.wraps?.some((w) => w.href)) {
         let j = i
         // (a formula and a footnote's mark have no address of their own; the link of the file goes around them)
         const within = (x: Run) => x.link === r.link && (x.href === r.href || (!!r.link && !!(x.math || x.note)))
@@ -313,11 +314,11 @@ function respaced(text: string, runs: Run[]): string {
   return (out + text.slice(taken)).replace(/^ +/, '')
 }
 
-/** whether an address written bare before the runs at `from` ends where it does: what follows would not be read into it */
+/** whether an address written bare before the runs at `from` ends where it does: what follows would not be read into it (of a `*`, the backslash before it would) */
 function endsThere(runs: Run[], from: number): boolean {
   let next = ''
   for (let i = from; i < runs.length && !/\s/.test(next); i++) next += runs[i].math || runs[i].pic !== undefined ? '$' : runs[i].t
-  return /^[?!.,:*_~'"]*(\s|<|$)/.test(next)
+  return /^[?!.,:'"]*(\s|<|$)/.test(next)
 }
 
 /** the label of a mark `[^label]`, as labels compare */
@@ -760,8 +761,9 @@ function followed(runs: Run[], addresses: Addresses, table: Constructs): Run[] {
     let b = g.to + g.right.length
     for (let k = a; k < b; k++) to.set(k, {})
     while (a < b && /[("'[{]/.test(text[a])) a++
-    while (b > a && /[.,;:!?'"\]}]/.test(text[b - 1])) b--
-    while (b > a && text[b - 1] === ')' && text.slice(a, b).split(')').length > text.slice(a, b).split('(').length) b--
+    let open = 0
+    for (let k = a; k < b; k++) open += text[k] === '(' ? 1 : text[k] === ')' ? -1 : 0
+    for (; b > a && (/[.,;:!?'"\]}]/.test(text[b - 1]) || (text[b - 1] === ')' && open < 0)); b--) if (text[b - 1] === ')') open++
     const inner = text.slice(a, b)
     const mail = /^[\w.+-]+@[\w-]+(?:\.[\w-]+)+$/.test(inner)
     const href = mail ? `mailto:${inner}` : /^[a-z][a-z0-9+.-]{1,31}:[^\s<>]*$/i.test(inner) ? safeHref(inner) : undefined
@@ -1345,9 +1347,10 @@ function write(file: File, doc: DocUnit[], tie: (number | undefined)[], levels: 
   }
   // (a rule `---` as the first line may begin front matter the file did not have, and what follows would not show; one
   // that was not the first is not left there for other programs either, some take it for that whatever follows)
-  const rule = /^---[ \t]*$/
-  const closed = () => out.some((l, k) => k > 0 && /^(---|\.\.\.)[ \t]*$/.test(l.text))
-  if (!file.front && rule.test(out[0]?.text ?? '') && (rule.test(file.lines[0] ?? '') ? frontLines(out.map((l) => l.text)) > 0 : closed())) out[0] = { ...out[0], text: '***' }
+  if (!file.front && /^---[ \t]*$/.test(out[0]?.text ?? '')) {
+    const now = out.map((l) => l.text)
+    if (/^---[ \t]*$/.test(file.lines[0] ?? '') ? frontLines(now) > 0 : ruledFront(now)) out[0] = { ...out[0], text: '***' }
+  }
   const usual = file.eols.find((e) => e) ?? '\n'
   const ended = !file.eols.length || !!file.eols[file.eols.length - 1]
   return { text: out.map((l, i) => l.text + (i < out.length - 1 ? l.eol || usual : ended ? l.eol || usual : '')).join(''), ranges, texts, made }
@@ -2005,10 +2008,8 @@ function savedText(source: string, blocks: Block[], images: Map<string, string>,
         }
         // (angle brackets left around what the text no longer gives as an address would make a link of it)
         const own = moved.has(doc[k]) ? links(want[0]) : null
-        if (own) {
-          const now = links(got_[0])
-          if (got_[0].made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && (now.get(c.target!) ?? 0) > (own.get(c.target!) ?? 0))) wrong[k] = true
-        }
+        // (not counted: one with a full stop typed behind it is text here, and a link of the file again)
+        if (own && got_[0].made.some((c) => c.kind === 'link' && c.lit.startsWith('<') && !own.has(c.target!))) wrong[k] = true
         const shownAl = doc[k].shownAl
         unaligned[k] = shownAl !== undefined && got_.some((x) => alignmentOf(x) !== shownAl)
         const g = got_[0]

@@ -168,6 +168,8 @@ export interface OpenResult {
   readHtml?: true
   /** a Markdown file with a heading as the text of a list item (`- ## Fruit`), which was an empty item and a heading below it before revision 162 (see `MARKDOWN_ITEM_REV`) */
   itemHeads?: true
+  /** a Markdown file that begins with a rule (`---`), whose text down to the next one was front matter, not shown, before revision 164 (see `MARKDOWN_RULE_REV`) */
+  firstRule?: true
   /** a Markdown or HTML file with a block of Mermaid or PlantUML, drawn or not (see `DRAWN_REV`) */
   umlBlocks?: true
   /**
