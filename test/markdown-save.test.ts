@@ -595,6 +595,34 @@ describe('a link that was its own address follows its text', () => {
     d.client.destroy()
   })
 
+  test('bold, or in an element, it stays so in brackets; a bar in it stays in its cell', async () => {
+    for (const [md, old, now, saved] of [
+      ['Go **https://a.com/x** now\n', 'com/x', 'bc', 'Go **<https://a.com/x>bc** now\n'],
+      ['Go ~~https://a.com/x~~ now\n', 'com/x', 'bc', 'Go ~~<https://a.com/x>bc~~ now\n'],
+      ['*https://a.com/x* now\n', ' ', '', '<em><https://a.com/x></em>now\n'],
+      ['Go <a href="https://a.com/x">https://a.com/x</a> now\n', ' now', 'now', 'Go <a href="https://a.com/x">https://a.com/x</a>now\n'],
+      ['| a |\n|---|\n| x https://a.com/a\\|b y |\n', ' y', 'y', '| a |\n|---|\n| x <https://a.com/a\\|b>y |\n'],
+      // (`www.` is no address in brackets)
+      ['Go www.a.com/x now\n', 'Go ', 'Go', 'Go[www.a.com/x](http://www.a.com/x) now\n'],
+    ] as const)
+      expect(await edit(md, old, now, now !== 'bc')).toEqual({ text: saved, lost: [] })
+  })
+
+  test('the star of a note in bold text, and a full stop before the bracket that closes, are not of it', async () => {
+    expect(await edit('**See http://b.org the page** now\n', 'b.org', '*', false)).toEqual({ text: '**See <http://b.org>\\* the page** now\n', lost: [] })
+    expect(await edit('Go (see <https://a.com/x>) now\n', 'com/x', '.', false)).toEqual({ text: 'Go (see <https://a.com/x>.) now\n', lost: [] })
+  })
+
+  test('a full stop typed behind one that the paragraph also has in brackets: the other lines stay', async () => {
+    const md = '**See** <https://a.com/x> and\nhttps://a.com/x now\n'
+    const d = await open(md)
+    const [pa, p] = find(d, 'https')
+    opInsert(d.ed, at(pa, textOf(p).lastIndexOf('com/x') + 5), '.')
+    await d.settled()
+    expect(await save(md, d)).toEqual({ text: md.replace('x now', 'x. now'), lost: [] })
+    d.client.destroy()
+  })
+
   test('typed past the punctuation after it, it keeps its address', async () => {
     const out = await edit('see <https://a.com/p>?\n', '?', ' Ω'.trim(), false)
     expect(out).toEqual({ text: 'see <https://a.com/p>?Ω\n', lost: [] })
