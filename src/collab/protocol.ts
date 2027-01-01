@@ -518,6 +518,12 @@
  *   converted with both lines, where it had one (each copy converts the upload itself). Another layout for a slide
  *   gives a picture, a table or a chart the frame of its new place: a copy of before leaves it where it stands, and
  *   crops no picture that has a frame of its own
+ *   MATCH, XMATCH, VLOOKUP, HLOOKUP, LOOKUP and XLOOKUP take two numbers for equal only when they are the same one
+ *   to the last binary digit, as Excel does: 0.1+0.2 is not found among 0.1, 0.2, 0.3. A copy of before finds it. So that they
+ *   find what was typed, 7.2% typed or read from text is 0.072 (it was 0.07200000000000001), a day with its time is the
+ *   sum of both, and MROUND, FLOOR and CEILING (.MATH, .PRECISE, ISO.) give the multiple with all its digits. A
+ *   series of days with a time, and the dates and times of an .ods and a .numbers file, have all their digits too: the
+ *   cells of a copy of before hold other last digits, and its digest of such an opened file is another
  */
 export const OPS_REV = 165
 
