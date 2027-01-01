@@ -491,6 +491,9 @@
  *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds how
  *   it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or to
  *   none (`RunSet`). A copy of before writes neither
+ *   a page break or a column break in a table cell of a document is a character of its paragraph. It was none, and
+ *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others.
+ *   And the empty paragraph that ends a section has no list number and is not counted
  */
 export const OPS_REV = 165
 
