@@ -315,6 +315,17 @@ describe('text', () => {
     expect(arr('SPLIT("a, b",", ",FALSE)')).toEqual([['a', 'b']])
     expect(ev('JOIN("-",{1,2,3},"a")')).toBe('1-2-3-a')
   })
+
+  test('TEXTBEFORE, TEXTAFTER and TEXTSPLIT keep positions when İ lowercases to two units (#1973)', () => {
+    // "İ".toLowerCase() is two UTF-16 units, so positions from toLowerCase() do not slice the original text
+    expect(ev('TEXTAFTER("İzmir x Ankara"," X ",1,1)')).toBe('Ankara')
+    expect(ev('TEXTBEFORE("İzmir x Ankara"," X ",1,1)')).toBe('İzmir')
+    expect(arr('TEXTSPLIT("İzmir x Ankara x Bursa"," X ",,,1)')).toEqual([['İzmir', 'Ankara', 'Bursa']])
+    // case-sensitive mode and a plain I already return the expected text
+    expect(ev('TEXTAFTER("İzmir x Ankara"," X ")')).toEqual(E('#N/A'))
+    expect(ev('TEXTAFTER("Izmir x Ankara"," X ",1,1)')).toBe('Ankara')
+    expect(ev('TEXTBEFORE("Izmir x Ankara"," X ",1,1)')).toBe('Izmir')
+  })
 })
 
 describe('dates', () => {
