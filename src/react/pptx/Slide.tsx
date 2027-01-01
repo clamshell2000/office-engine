@@ -492,9 +492,9 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   // (a block centred between the sides, `anchorCtr`, is one of its own too: as wide as its widest line)
   const centred = !!text.anchorCtr && !text.vert
   const anchored = (!!cols && !text.vert) || centred
-  if (cols && !anchored) Object.assign(style, { display: 'block', columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto' })
+  if (cols && !anchored) Object.assign(style, { display: 'block', columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', orphans: 1, widows: 1 })
   const colsStyle: CSSProperties | undefined = anchored
-    ? { ...(!text.wrap && !cols ? { display: 'flex', flexDirection: 'column' } : {}), ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', maxHeight: '100%', flexShrink: 0 } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
+    ? { ...(!text.wrap && !cols ? { display: 'flex', flexDirection: 'column' } : {}), ...(cols ? { columnCount: cols.n, columnGap: cols.spc, columnFill: 'auto', orphans: 1, widows: 1, maxHeight: '100%', flexShrink: 0 } : {}), ...(centred ? { alignSelf: 'center', maxWidth: '100%', minWidth: '1em' } : {}), ...(edit ? { outline: 'none' } : {}) }
     : undefined
   // the lines a shape has no room for are left out where it says so: all of them while the text is edited, and where it
   // grows to its text
