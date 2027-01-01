@@ -61,6 +61,21 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     ['=SUM\uff08A1\uff0cT2!A1\uff09\uff0b1', 'SUM(A1,T2!A1)+1', '12'],
     ['=SUM \uff08A1\uff1aB1\uff09', 'SUM(A1:B1)', '3'],
     ['=SUM(T2!A1:A3)', 'SUM(T2!A1:A3)', '60'],
+    // what other programs let one leave out
+    ['=ROUND(D2/3)', 'ROUND(D2/3,0)', '3'],
+    ['=ROUND(D2/3', 'ROUND(D2/3,0)', '3'],
+    ['=ROUNDUP(A1/3)+ROUNDDOWN( D2/3 )', 'ROUNDUP(A1/3,0)+ROUNDDOWN( D2/3 ,0)', '3'],
+    ['=CEILING(A1/3)', 'CEILING(A1/3,1)', '1'],
+    ['=FLOOR(ROUND(-D2/3))', 'FLOOR(ROUND(-D2/3,0),1)', '-3'],
+    ['=ROUND(D2/3,1)', 'ROUND(D2/3,1)', '2.7'],
+    ['=ROUND(D2/3,)', 'ROUND(D2/3,)', '3'],
+    // values that are worked out first
+    ['=COUNTIF(A1:B2*2,">4")', 'SUM(IFERROR(--(A1:B2*2&gt;4),0))', '2'],
+    ['=SUMIF(MOD(A1:D1,2),1,A2:D2)', 'SUM(IF(IFERROR(MOD(A1:D1,2)=1,FALSE),A2:D2))', '12'],
+    ['=1/COUNTIF(MOD(A1:D1,2),D2-C1*2)', '1/SUM(IFERROR(--(MOD(A1:D1,2)=D2-C1*2),0))', '#DIV/0!'],
+    ['=10/AVERAGEIF(MOD(A1:D1,2),1,A2:D2)', '10/(SUM(IF(IFERROR(MOD(A1:D1,2)=1,FALSE),A2:D2))/SUM(IFERROR((MOD(A1:D1,2)=1)*ISNUMBER(A2:D2),0)))', '1.666666667'],
+    ['=COUNTIF(A1:D1,COUNTIF(A1:D1+0,">3"))', 'COUNTIF(A1:D1,SUM(IFERROR(--(A1:D1+0&gt;3),0)))', '1'],
+    ['=COUNTIF(A1:D1,">2")', 'COUNTIF(A1:D1,"&gt;2")', '2'],
   ]
   for (const [input, f, shown] of READ) {
     test(input, async () => {
@@ -73,12 +88,14 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
   const REFUSED: [string, string][] = [
     ['=IF(D2>10,"Many","Few","Other")', 'IF: Too many'],
     ['=SUM()', 'SUM: Too few'],
-    ['=ROUND(C4/3)', 'ROUND: Too few'],
-    ['=ROUND(C4/3', 'ROUND: Too few'],
+    ['=ROUND()', 'ROUND: Too few'],
+    ['=MROUND(C4/3', 'MROUND: Too few'],
     ['=VLOOKUP(1,A1:B2)', 'VLOOKUP: Too few'],
     ['=SUMIFS(A1:A2,B1:B2,1,C1:C2)', 'SUMIFS: Too few'],
     ['=SUMIF("a",1)', 'SUMIF: This argument'],
-    ['=COUNTIF(YEAR(A1:A2),2026)', 'COUNTIF: This argument'],
+    ['=COUNTIFS(YEAR(A1:A2),2026)', 'COUNTIFS: This argument'],
+    ['=COUNTIF(LEFT(A1:A2,1),"a*")', 'COUNTIF: This argument'],
+    ['=COUNTIF(YEAR(A:A),"<>2026")', 'COUNTIF: This argument'],
     ['=COUNTIF({1,2,3},1)', 'COUNTIF: This argument'],
     ['=SUBTOTAL(9,FILTER(A1:A2,A1:A2>0))', 'SUBTOTAL: This argument'],
     ['=LET(x,1,x,2,x)', 'LET: The same name'],
@@ -128,7 +145,7 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
     })
   }
 
-  for (const input of ['-5:00', '+7:00', '-1:30', '=-5:00', '=(1,2)', '=A1:5', '=SUM(A1:IFERROR(B1,0))', '=SUM((A1,SUM(1)))', '=0E-400', '=0E400', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1',
+  for (const input of ['+7:00', '=-5:00', '=(1,2)', '=A1:5', '=SUM(A1:IFERROR(B1,0))', '=SUM((A1,SUM(1)))', '=0E-400', '=0E400', '=A1+A2:(A1+1)', '=A1\u2248B1', '=$A', '=C+1',
     // (signs of running text are mended in a formula only: they do not make one)
     '+A1\u2013B1', '-5\u201310', '+10\u201315', '+49\u201389\u20131234567', '+1\u2013800\u2013555\u20131234', '- Q1\u2013Q4', '-A1\u00d7B1']) {
     test(`${input} stays a text`, async () => {
@@ -137,6 +154,40 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
       expect(got.file).not.toContain('<f')
     })
   }
+
+  test('a text longer than Excel takes in a formula is written in parts, and is the same text', async () => {
+    const o = await openBook(await sheets())
+    const long = (n: number, of = 'y') => of.repeat(n)
+    const list: [string, string, string][] = [
+      [`=LEN("${long(600)}")`, `LEN("${long(255)}"&amp;"${long(255)}"&amp;"${long(90)}")`, '600'],
+      // (a doubled quote and a character of two units stay whole: 127 of them to a part)
+      [`=LEN("${long(150, '""')}")`, `LEN("${long(127, '""')}"&amp;"${long(23, '""')}")`, '150'],
+      [`=LEN("${long(150, '\u{1F600}')}")`, `LEN("${long(127, '\u{1F600}')}"&amp;"${long(23, '\u{1F600}')}")`, '300'],
+      // beside what binds closer than a join does
+      [`=-"${long(256, '0')}"+5`, `-("${long(255, '0')}"&amp;"0")+5`, '5'],
+      [`="${long(256, '0')}"%+5`, `("${long(255, '0')}"&amp;"0")%+5`, '5'],
+      [`=1+"${long(256, '0')}"`, `1+("${long(255, '0')}"&amp;"0")`, '1'],
+      [`="${long(256)}"="${long(256)}"`, `"${long(255)}"&amp;"y"="${long(255)}"&amp;"y"`, 'TRUE'],
+      [`=LEN("a"&"${long(256)}"&"b")`, `LEN("a"&amp;"${long(255)}"&amp;"y"&amp;"b")`, '258'],
+      [`=LEN("${long(255)}")`, `LEN("${long(255)}")`, '255'],
+    ]
+    for (const [input, file, shown] of list) {
+      expect(await validated(o, input)).toBe('')
+      const got = await typed(o, input)
+      expect([got.shown, got.file]).toEqual([shown, expect.stringContaining(`>${file}</f>`)])
+    }
+  })
+
+  test('a criterion in a cell is taken where the cell holds a number', async () => {
+    const o = await openBook(await sheets())
+    await o.set(0, 'H1', 'text')
+    await o.set(0, 'H2', '=1+1')
+    for (const ref of ['H1', 'H3', 'T2!A1']) expect([ref, await validated(o, `=COUNTIF(A1:D1*2,${ref})`)]).toEqual([ref, expect.stringContaining('COUNTIF: This argument')])
+    for (const [ref, n] of [['B2', '1'], ['$B$2', '1'], ['B2+0', '1'], ['">"&B1', '3']]) {
+      expect(await validated(o, `=COUNTIF(A1:D1*2,${ref})`)).toBe('')
+      expect([ref, await o.shown(0, 0, 5)]).toEqual([ref, n])
+    }
+  })
 
   test('the name of a function Excel does not have stays as typed: an add-in may have it, and a row put in above does not change that', async () => {
     const rule = '<dataValidations count="1"><dataValidation type="custom" sqref="H2"><formula1>BDP(A2)&gt;0</formula1></dataValidation></dataValidations>'
@@ -258,11 +309,22 @@ describe('in a room', () => {
       await Promise.all([a.collab.session.idle(), b.collab.session.idle()])
     }
     const ops = () => hub.rooms.get('r')!.log.length
-    await expect(a.client.call('xlsx.set', 0, [{ r: 0, c: 5, input: '=ROUND(1)' }], { validate: true })).rejects.toThrow('ROUND: Too few')
+    await expect(a.client.call('xlsx.set', 0, [{ r: 0, c: 5, input: '=MROUND(1)' }], { validate: true })).rejects.toThrow('MROUND: Too few')
     await settle()
     expect(ops()).toBe(0)
     await a.client.call('xlsx.set', 0, [{ r: 0, c: 5, input: '=LET(x1,A1,SUM (x1,1))' }], { validate: true })
     await settle()
+    // (a formula that is written in another way, by what the cells hold here, is written so once: where it is typed)
+    await Promise.all([
+      a.client.call('xlsx.set', 0, [{ r: 0, c: 6, input: '=COUNTIF(A1:D1*2,C1)' }, { r: 1, c: 6, input: '-1:30' }, { r: 2, c: 6, input: '=ROUND(D2/3)' }], { validate: true }),
+      b.client.call('xlsx.set', 0, [{ r: 0, c: 2, input: 'x' }]),
+    ])
+    await settle()
+    for (const { client } of [a, b]) {
+      const held = await Promise.all([0, 1, 2].map((r) => client.call('xlsx.cell', 0, r, 6) as Promise<{ formula?: string; text?: string }>))
+      expect(held.map((x) => x.formula)).toEqual(['=SUM(IFERROR(--(A1:D1*2=C1),0))', undefined, '=ROUND(D2/3,0)'])
+      expect(await client.call('xlsx.stats', 0, { r0: 1, c0: 6, r1: 1, c1: 6 })).toMatchObject({ sum: -0.0625, sumText: '-1:30' })
+    }
     for (const { client, collab } of [a, b]) {
       expect(((await client.call('xlsx.cell', 0, 0, 5)) as { formula?: string }).formula).toBe('=LET(x1_,A1,SUM(x1_,1))')
       collab.close()
@@ -277,7 +339,8 @@ describe('what is in a workbook by another way is written as Excel reads it', ()
 
   test('formulas of another program or of an older version', () => {
     expect(file('SPLIT(A2," ")')).toEqual({ f: '_xludf.SPLIT(A2," ")' })
-    expect(file('ROUND(C4)')).toEqual({ f: '_xludf.ROUND(C4)' })
+    expect(file('ROUND(C4)')).toEqual({ f: 'ROUND(C4,0)' })
+    expect(file('MROUND(C4)')).toEqual({ f: '_xludf.MROUND(C4)' })
     expect(file('_xlfn.XLOOKUP(1)')).toEqual({ f: '_xludf.XLOOKUP(1)' })
     expect(file('COUNTIF(IFERROR(A1:A3,0),1)')).toEqual({ f: '_xludf.COUNTIF(IFERROR(A1:A3,0),1)' })
     expect(file('IFS(A1>0,1,2)')).toEqual({ f: '_xludf.IFS(A1>0,1,2)' })

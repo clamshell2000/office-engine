@@ -3,14 +3,15 @@
  * it repair the whole file. One gate on the way in (`asExcel`, then `excelFault`) and one on the way out
  * (`formulaForFile`). The rules are those of ECMA-376 part 1, 18.17, [MS-XLSX] and the documentation of the functions.
  */
+import { countedCall } from './counted'
 import { excelArity, MACRO_NAMES } from './excel-names'
 import { FUNCTIONS } from './functions'
 import { stripFnPrefix, tokenize, type Token } from './lexer'
 import { INTERSECT, parseFormula, type Ast, type Callable } from './parser'
-import { colIndex, isR1C1, quotePrefix, THIS_BOOK } from './refs'
+import { colIndex, isR1C1, quotePrefix, THIS_BOOK, type RefAddr } from './refs'
 import { withFunctionPrefixes } from './transform'
 import { MAX_COL, MAX_ROW } from './types'
-import { EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST } from '../types'
+import { EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT } from '../types'
 
 /** functions whose arguments come in pairs: an odd count (1) or an even one (0) */
 const PAIRS: Record<string, number> = { COUNTIFS: 0, IFS: 0, SUMIFS: 1, AVERAGEIFS: 1, MAXIFS: 1, MINIFS: 1, LET: 1, SORTBY: 1 }
@@ -70,6 +71,8 @@ export interface Book {
   links?: { has(n: number): boolean }
   /** the names that can be called with their sheet before them (see `parseFormula`) */
   callable?: Callable
+  /** whether a cell holds a number now, where that is known */
+  number?(cell: RefAddr): boolean
 }
 
 // ---------------------------------------------------------------- the signs as they are meant
@@ -407,8 +410,85 @@ function marked(written: string, argument: boolean, book: Book): string | undefi
   return argument && excelArity(name.toUpperCase()) ? `_xleta.${name}` : undefined
 }
 
-/** a formula as it is taken from typing: what was meant, written as Excel reads it */
-export const asExcel = (f: string, book?: Book): string => capitalFunctions(renameCellNames(plainSigns(f, book)), book)
+// ---------------------------------------------------------------- what Excel does not take and has a way to say
+
+/** the argument other programs let one leave out of these, and Excel does not */
+const DEFAULTS: Record<string, string> = { ROUND: ',0', ROUNDUP: ',0', ROUNDDOWN: ',0', CEILING: ',1', FLOOR: ',1' }
+
+/** `f` with the arguments `defaults` has for a call that gives one only */
+function withDefaults(f: string, defaults: Record<string, string>): string {
+  const r = f.includes('(') ? read(f) : undefined
+  const edits = new Map<Token, string>()
+  r?.toks.forEach((t, i) => {
+    if (t.t !== 'func' || !Object.hasOwn(defaults, t.v) || argsOf(r.toks, r.close, i)?.length !== 1) return
+    const end = r.toks[r.close[i + 1]]
+    edits.set(end, defaults[t.v] + ')')
+  })
+  return edits.size ? splice(f, edits) : f
+}
+
+/** the operators a text joined from two goes beside without brackets of its own */
+const LOOSE = new Set(['&', '=', '<>', '<', '>', '<=', '>='])
+
+/** `f` with a text too long for a formula of Excel as several joined: `"…"&"…"`. (One in an array stays: nothing is joined there.) */
+function inParts(f: string): string {
+  const r = f.length > EXCEL_TEXT ? read(f) : undefined
+  if (!r) return f
+  const edits = new Map<Token, string>()
+  const tight = (t: Token | undefined) => t?.t === 'op' && !LOOSE.has(t.v)
+  let past = -1
+  r.toks.forEach((t, i) => {
+    if (t.t === 'punc' && t.v === '{') past = Math.max(past, r.close[i])
+    if (t.t !== 'str' || t.e - t.s - 2 <= EXCEL_TEXT || i < past) return
+    const text = f.slice(t.s + 1, t.e - 1)
+    // (a doubled quote, and a character of two units, stay whole)
+    const most = /["\ud800-\udfff]/.test(text) ? EXCEL_TEXT >> 1 : EXCEL_TEXT
+    const parts = text.match(new RegExp(`(?:""|[\\ud800-\\udbff][\\udc00-\\udfff]|[^"]){1,${most}}`, 'g'))!
+    const joined = parts.map((p) => `"${p}"`).join('&')
+    edits.set(t, tight(r.toks[i - 1]) || tight(r.toks[i + 1]) ? `(${joined})` : joined)
+  })
+  return edits.size ? splice(f, edits) : f
+}
+
+/** `f` with a COUNTIF, SUMIF or AVERAGEIF over values that are worked out first as a formula that Excel has (see `countedCall`) */
+function counted(f: string, book?: Book): string {
+  // (from the last call on: one inside another is written first)
+  for (let i = read(f)?.toks.length ?? 0; i-- > 0; ) {
+    const { toks, close } = read(f)!
+    const t = toks[i]
+    if (t?.t !== 'func' || (t.v !== 'COUNTIF' && t.v !== 'SUMIF' && t.v !== 'AVERAGEIF')) continue
+    const args = argsOf(toks, close, i)
+    if (!args?.length || args.some(([from, to]) => from === to)) continue
+    const src = args.map(([from, to]) => f.slice(toks[from].s, toks[to - 1].e))
+    let asts: Ast[]
+    try {
+      asts = src.map((s) => parseFormula(s, undefined, book?.callable))
+    } catch {
+      continue
+    }
+    const now = isValue(asts[0]) ? countedCall(t.v, asts, src, book?.number) : undefined
+    if (now === undefined) continue
+    const end = toks[close[i + 1]].e
+    // (a quotient in a product or a power)
+    const [before, after] = [toks[i - 1], toks[close[i + 1] + 1]]
+    const apart = t.v === 'AVERAGEIF' && [before, after].some((x) => x?.t === 'op' && !LOOSE.has(x.v) && x.v !== '+')
+    f = f.slice(0, t.s) + (apart ? `(${now})` : now) + f.slice(end)
+  }
+  return f
+}
+
+/** a formula that says what Excel has no word for, or takes in another way only, as it takes it */
+function said(f: string, book?: Book): string {
+  let out = inParts(f)
+  if (/\b(?:ROUND(?:UP|DOWN)?|CEILING|FLOOR)\s*\(/i.test(out)) out = withDefaults(out, DEFAULTS)
+  return /\b(?:COUNT|SUM|AVERAGE)IF\s*\(/i.test(out) ? counted(out, book) : out
+}
+
+/** a formula that reads, as it is taken from typing: what was meant, written as Excel reads it (`plainSigns` comes before) */
+export const asMeant = (f: string, book?: Book): string => said(capitalFunctions(renameCellNames(f), book), book)
+
+/** `asMeant`, of a formula as typed */
+export const asExcel = (f: string, book?: Book): string => asMeant(plainSigns(f, book), book)
 
 // ---------------------------------------------------------------- what cannot be a formula of Excel
 
@@ -652,18 +732,7 @@ export function formulaForFile(f: string, book: Book = {}, table?: string): { f:
 }
 
 /** the argument LibreOffice leaves out and Excel needs, as LibreOffice writes it into a workbook of its own */
-const LEFT_OUT: Record<string, string> = { ROUND: ',0', ROUNDUP: ',0', ROUNDDOWN: ',0', IF: ',TRUE()' }
-
-function withArguments(f: string): string {
-  const r = f.includes('(') ? read(f) : undefined
-  const edits = new Map<Token, string>()
-  r?.toks.forEach((t, i) => {
-    if (t.t !== 'func' || !Object.hasOwn(LEFT_OUT, t.v) || argsOf(r.toks, r.close, i)?.length !== 1) return
-    const end = r.toks[r.close[i + 1]]
-    edits.set(end, LEFT_OUT[t.v] + ')')
-  })
-  return xludf(edits.size ? splice(f, edits) : f)
-}
+const LEFT_OUT: Record<string, string> = { ...DEFAULTS, IF: ',TRUE()' }
 
 /**
  * The commas between cells taken before the signs around them, as Excel does and our parser does not: `(A2,A2+1)`, which
@@ -726,7 +795,7 @@ function overLimits(f: string): boolean {
 export function foreignFormula(f: string): string | undefined {
   // (a function that is an argument, `BYROW(B2:C4,_xleta.SUM)`, keeps its mark: a sheet holds it without, a file does not)
   const marks = new Set(Array.from(f.matchAll(/\b_xleta\.([\w.]+)/gi), (m) => m[1].toLowerCase()))
-  const out = withArguments(withFunctionPrefixes(f, undefined, marks))
+  const out = xludf(withDefaults(inParts(withFunctionPrefixes(f, undefined, marks)), LEFT_OUT))
   // (in brackets: a name may stand for cells joined by commas without any)
   const joined = commasFirst(`(${out})`)
   const fault = joined === undefined ? { kind: 'grammar' as const } : excelFault(joined)

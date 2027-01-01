@@ -524,7 +524,7 @@ describe('ods → xlsx: formulas and number formats', () => {
       ['_xlfn.byrow([.B2:.C4];_xleta.sum)', '_XLFN.BYROW(B2:C4,_xleta.sum)'],
       ['COM.MICROSOFT.LET(x;[.B2:.C4];_xlfn.byrow(x;_xleta.sum))', '_xlfn.LET(_xlpm.x,B2:C4,_XLFN.BYROW(_xlpm.x,_xleta.sum))'],
       // (as far as Excel's limits go)
-      [`LEN("${'x'.repeat(300)}")`, `LEN("${'x'.repeat(300)}")`],
+      [`LEN("${'x'.repeat(300)}")`, `LEN("${'x'.repeat(255)}"&"${'x'.repeat(45)}")`],
       [`SUM(${Array(255).fill(1).join(';')})`, `SUM(${Array(255).fill(1).join(',')})`],
       ['ABS('.repeat(65) + '1' + ')'.repeat(65), 'ABS('.repeat(65) + '1' + ')'.repeat(65)],
       [Array(70).fill('ABS(1)').join('+'), Array(70).fill('ABS(1)').join('+')],

@@ -72,7 +72,7 @@ import { rowSays,
   ROW_KEEP,
 } from './workbook'
 import { ofAnotherBook, quoteSheet, THIS_BOOK } from './formula/refs'
-import { asExcel, capitalFunctions, excelFault, formulaForFile, plainSigns, renameCellNames, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
+import { asExcel, asMeant, excelFault, formulaForFile, plainSigns, ruleForFile, SIGNED_TIME, type Book } from './formula/excel'
 import { MarkFlags, MarkTracker, type MarkOwner } from './marks'
 import { COPY_LARGE, COPY_LONG, EXCEL_ARGS, EXCEL_CHARS, EXCEL_NEST, EXCEL_TEXT, HIDDEN_BELOW, HIDDEN_MERGE, HIDDEN_PASTE, LIMIT_MESSAGE, LINK_LONG, LINK_PART, LINKS_FULL, MAX_JOINED, MAX_LINK, MAX_LINKED, TABLE_HEADER, TABLE_FILTER, TABLE_OVERLAP, FAULT_MESSAGE } from './types'
 import { clearedClip, cutBlock, cutFrom, relocationBack, withCleared } from './clip'
@@ -616,7 +616,7 @@ function closedFormula(f: string, book?: Book): string | undefined {
   for (let closed = 0; closed <= 64; closed++) {
     try {
       parseFormula(text, undefined, book?.callable)
-      return capitalFunctions(renameCellNames(text), book)
+      return asMeant(text, book)
     } catch (e) {
       if (!(e instanceof FormulaSyntaxError)) return text
       // an open text, a mistake or a token where none may be: as typed it is no formula that reads
@@ -708,7 +708,8 @@ const maybeOver = (input: string) => input.length > 2 * EXCEL_NEST && /^\s*[=+\-
 function overExcelLimit(input: string, f: string | undefined): string | undefined {
   if (f === undefined && !input.startsWith('=')) return undefined
   // (before the parse: a text the parser gives up on is still over the limit)
-  if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS) return LIMIT_MESSAGE.chars
+  // (nor after: what is written in another way to be taken can be longer)
+  if ((input.startsWith('=') ? input.length : input.trim().length) > EXCEL_CHARS || (f?.length ?? 0) >= EXCEL_CHARS) return LIMIT_MESSAGE.chars
   const text = f ?? input.slice(1)
   try {
     const r = excelLimits(parseFormula(text, undefined, () => f !== undefined))
@@ -2730,7 +2731,7 @@ export class XlsxEditor {
       const said = new Map<string, string | undefined>()
       for (const { r, c, input } of formulas) {
         const st = getEntry(d, r, c)?.[2] ?? this.lockStyleAt(d, r, c)
-        const ctx = this.inputContext(st, opts)
+        const ctx = this.inputContext(st, opts, undefined, d)
         // (a cell formatted as Text takes a formula as the text it is)
         if (ctx.fmt === '@') continue
         if (!said.has(input)) said.set(input, (maybeOver(input) ? overExcelLimit(input, parseInput(input, st, ctx).f) : undefined) ?? faultOf(input, ctx.book!))
@@ -2815,10 +2816,15 @@ export class XlsxEditor {
     return r === undefined ? null : { r, c: c0, message: HIDDEN_BELOW }
   }
 
-  /** `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`) */
-  private inputContext(st: number, opts: SetOptions, d?: SheetData): InputContext {
+  /**
+   * `d`: its sheet, where the format of the cell may be of a column of dates (see `InputContext.column`); `on`: its
+   * sheet, where what is typed is read here and now, and a formula may ask what its cells hold (`Book.number`)
+   */
+  private inputContext(st: number, opts: SetOptions, d?: SheetData, on = d): InputContext {
     const fmt = this.wb.styles.xfs[st]?.numFmt ?? ''
-    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book: this.wb.formulaBook() }
+    const book = this.wb.formulaBook()
+    if (on) book.number = (at) => at.sheet === undefined && getEntry(on, at.r0, at.c0)?.[0] === T_NUM
+    return { fmt, ...(d && (d.form ?? this.wb.form) && (ofDateColumn(fmt) || /^h+:mm(:ss)?( AM\/PM)?$/i.test(fmt)) ? { column: true } : {}), date1904: this.wb.date1904, locale: opts.locale, year: opts.year ?? new Date().getFullYear(), book }
   }
 
   /** `opts.locale`: the BCP 47 tag the numbers among `inputs` were typed in (undefined: a decimal point; formulas are never read in it) */

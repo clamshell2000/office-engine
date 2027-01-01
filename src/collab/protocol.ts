@@ -517,7 +517,12 @@
  *   and the way from its corner, and no new shape gets the id of a shape a comment goes with. A Visio drawing whose
  *   text has a double line through it is converted with both lines, where it had one (each copy converts the upload
  *   itself). Another layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of
- *   before leaves it where it stands, and crops no picture that has a frame of its own. A lookup of a whole number of
+ *   before leaves it where it stands, and crops no picture that has a frame of its own. A number in a formula has all
+ *   its digits, where those after the 15th were 0 (1234567890123456-1234567890123450 is 6). A text joined in a formula
+ *   may be longer than a cell holds, and is looked up whole: a copy of before cuts it at 32767 characters, and has
+ *   #VALUE! for one of more than 255. BETA.INV of 0 and 1 and NEGBINOM.DIST of the chance 0 have a result, EDATE, WORKDAY
+ *   and the others of the Analysis ToolPak one for each cell of a range, and TEXT one for a unit without quotes
+ *   ("0 pcs") and for a negative time: each of these is an error in a copy of before. A lookup of a whole number of
  *   16 digits finds the very one before one that differs in the last digit. 7.2% typed or read from text is 0.072 (it
  *   was 0.07200000000000001), and a day with its time is the sum of both. A series of days with a time, and the dates
  *   and times of an .ods and a .numbers file, have all their digits too: the cells of a copy of
@@ -525,8 +530,8 @@
  *   so that the cells of a conditional format or a validation read on in more ways than one, the formula is that of the
  *   most of them: a copy of before takes the one of the first cell. A cell of an `.ods` file whose formula is none of
  *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
- *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
- *   the upload itself)
+ *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them, and a text of more
+ *   than 255 characters in a formula as several joined (each copy reads the upload itself)
  */
 export const OPS_REV = 165
 
