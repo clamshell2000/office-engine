@@ -514,6 +514,10 @@
  *   a time. One past 24 hours has other last digits
  *   a column deleted from a table that a query fills goes into the list of deleted fields of the query
  *   (`queryTableDeletedFields`): the saved file of a copy of before has no such list
+ *   a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list); a
+ *   shape that grows to its text gets the size that takes after a format of the shape (operation `fit`, a part of the
+ *   step before it) and with a new width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every
+ *   copy keeps the shape and the way from its corner, and no new shape gets the id of a shape a comment goes with
  */
 export const OPS_REV = 165
 
