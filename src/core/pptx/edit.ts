@@ -5,7 +5,7 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
-import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
+import { cropFor, matchHolders, NO_PLACE, sameFrame, type Crop, type Frame, type Holds, type Placeholder } from './holders'
 import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
@@ -214,6 +214,11 @@ function setXfrm(node: RNode, box: Box, A: string, P: string) {
   x.self = false
   host.self = false
 }
+
+/** `b`, in EMU, in px */
+const pxBox = (b: Box): Box => ({ ...b, x: b.x / EMU_PER_PX, y: b.y / EMU_PER_PX, w: b.w / EMU_PER_PX, h: b.h / EMU_PER_PX })
+
+const samePlace = (a: Box, b: Box) => (['x', 'y', 'w', 'h'] as const).every((k) => Math.abs(a[k] - b[k]) < 0.5)
 
 /** where `shape` itself says it stands, in EMU (a placeholder may say nothing) */
 function emuBox(shape: RNode): Box | undefined {
@@ -1527,10 +1532,34 @@ async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, f
   ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
 }
 
+/** whether a picture in the frame `was` is the whole of a place `to`, and cropped for it */
+const fillsPlace = (was: Box | undefined, to: Placeholder) => to.type === 'pic' && !was?.rot
+
+/**
+ * The frame of what had a frame of its own (`was`), in the placeholder `place` of a new layout, which is at `to`: a chart,
+ * and an upright picture in a picture place, are the whole of it, a table is as wide and keeps its height, and anything else is
+ * as large as fits, in the middle.
+ */
+function frameIn(shape: RNode, was: Box, to: Frame, place: Placeholder): Box {
+  // (a turned picture would stand over a place it fills)
+  const fill = fillsPlace(was, place) || kidsOf(kidOf(shape, 'graphic')).some((d) => kidOf(d, 'chart'))
+  const box = { ...was, x: to.x, y: to.y, w: to.w, h: to.h }
+  if (fill) return box
+  if (findEl(shape, 'tbl')) return { ...box, h: was.h }
+  if (!(was.w > 0 && was.h > 0)) return box
+  // (what a turned one takes up)
+  const a = ((was.rot ?? 0) * Math.PI) / 180
+  const [sin, cos] = [Math.abs(Math.sin(a)), Math.abs(Math.cos(a))]
+  const k = Math.min(to.w / (was.w * cos + was.h * sin), to.h / (was.w * sin + was.h * cos))
+  const [w, h] = [was.w * k, was.h * k]
+  return { ...box, x: to.x + (to.w - w) / 2, y: to.y + (to.h - h) / 2, w, h }
+}
+
 /**
  * Gives slide `index` the layout `layout`, as PowerPoint's *Layout* does: its placeholders take the types and numbers of
- * the layout's that match them (`matchHolders`), and with them their places, where they say none of their own, a picture
- * cropped for its new one; one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
+ * the layout's that match them (`matchHolders`), and with them their places: a text where it says none of its own, a
+ * picture, a table or a chart always, unless the layout has the place where it was (`frameIn`; with no frame of its own a
+ * picture is cropped for the new one); one with no match keeps its place and what it holds, with a number no place has (`NO_PLACE`),
  * an empty one goes; the layout's others are added, empty.
  */
 async function changeLayout(pres: PptxPresentation, index: number, layout: string, want?: unknown): Promise<SlideModel> {
@@ -1551,13 +1580,22 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), box: emuBox(all[0]), to: undefined as Placeholder | undefined, from: undefined as Box | undefined }] : []
+    if (!ph) return []
+    const [holds, box] = [holdsOf(all[0], holderOf(ph)), emuBox(all[0])]
+    const sits = box && holds !== 'text' ? (to: Placeholder, at: Frame) => sameFrame(box, frameIn(all[0], box, at, to)) : undefined
+    return [{ top, all, ph: holderOf(ph), holds, empty: all.every(emptyShape), box, sits, to: undefined as Placeholder | undefined, from: undefined as Box | undefined, held: undefined as Box | undefined }]
   })
   const places = await layoutHolders(pres, layout)
   matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))
   const free = places.filter((f) => !slide.some((s) => s.to === f))
-  // (the frames the pictures are in, before the layout is another)
-  for (const s of slide) if (s.to && s.holds === 'picture' && !s.all.some(emuBox)) s.from = await pres.placeOf(index, idOf(s.top)!)
+  // (the frames of the pictures and objects, and of their places, before the layout is another)
+  for (const s of slide) {
+    if (!s.to || s.holds === 'text') continue
+    const own = s.all.map(emuBox).find((b) => b)
+    s.from = own ? pxBox(own) : await pres.placeOf(index, idOf(s.top)!)
+    // (one that is in no place of its layout was in none before either, whatever the master has)
+    if (own && s.ph.idx !== NO_PLACE) s.held = await pres.heldAt(index, idOf(s.top)!)
+  }
 
   let prefixes: Set<string> | undefined
   const rels = await pres.pkg.rels(path)
@@ -1599,13 +1637,20 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
   pres.pkg.setPart(path, gen)
   await setLayoutRel(pres, path, layout)
   pres.touched = true
-  // the frames of the new layout are known now: a picture that takes one is cropped for it
+  // the frames of the new layout are known now: what takes one is fitted to it
   let after = gen
   const moved = slide.filter((s) => s.from)
   if (moved.length) {
     for (const s of moved) {
-      const to = await pres.placeOf(index, idOf(s.top)!)
-      if (to) for (const b of s.all) await cropPicture(pres, path, b, s.from!, to, A)
+      const to = await pres.heldAt(index, idOf(s.top)!)
+      // (what was moved by hand stays there, where the layouts have the same place; nothing goes into a place without a size)
+      if (!to || !(to.w > 0 && to.h > 0) || (s.held && samePlace(s.held, to))) continue
+      for (const b of s.all) {
+        const own = emuBox(b)
+        const next = own && frameIn(b, pxBox(own), to, s.to!)
+        if (next) setXfrm(b, sizeTable(b, next, undefined), A, P)
+        if (!next || fillsPlace(own, s.to!)) await cropPicture(pres, path, b, s.from!, to, A)
+      }
     }
     after = serialize(nodes)
     pres.pkg.setPart(path, after)

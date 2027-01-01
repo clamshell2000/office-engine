@@ -485,7 +485,9 @@
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
- *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`. Another
+ *   layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of before leaves it where
+ *   it stands, and crops no picture that has a frame of its own
  * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
  *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
  *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
