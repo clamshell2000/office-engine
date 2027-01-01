@@ -134,6 +134,8 @@ export interface TRun {
   i?: boolean
   u?: boolean
   strike?: boolean
+  /** struck through by two lines (`strike` is true too) */
+  dstrike?: boolean
   color?: string
   /** the outline of the characters: its width in px and its color */
   line?: { w: number; c: string }
@@ -189,6 +191,7 @@ export interface Bullet {
   b?: boolean
   i?: boolean
   strike?: boolean
+  dstrike?: boolean
   spc?: number
   /** a picture bullet: the picture's part. It is drawn in the text's place, which shows where it cannot be */
   img?: string

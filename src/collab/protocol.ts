@@ -473,8 +473,10 @@
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
+ * - 163: a Visio drawing whose text has a double line through it is converted with both lines, where it had one
+ *   (each copy converts the upload itself)
  */
-export const OPS_REV = 162
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

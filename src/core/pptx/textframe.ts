@@ -95,11 +95,12 @@ export const spaceAbove = (p: Pick<TPara, 'spcBef'>, i: number): number => (i ? 
  * mark through with its text, and draws a number bold, slanted and spaced as the text is. Not underlined, not in capitals,
  * not raised, not highlighted.
  */
-export const markLook = (r: Partial<Pick<TRun, 'b' | 'i' | 'strike' | 'spc'>> | undefined, number: boolean): Pick<Bullet, 'b' | 'i' | 'strike' | 'spc'> => ({
+export const markLook = (r: Partial<Pick<TRun, 'b' | 'i' | 'strike' | 'dstrike' | 'spc'>> | undefined, number: boolean): Pick<Bullet, 'b' | 'i' | 'strike' | 'dstrike' | 'spc'> => ({
   ...(number && r?.b ? { b: true } : {}),
   ...(number && r?.i ? { i: true } : {}),
   ...(number && r?.spc ? { spc: r.spc } : {}),
   ...(r?.strike ? { strike: true } : {}),
+  ...(r?.dstrike ? { dstrike: true } : {}),
 })
 
 /**
