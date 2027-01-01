@@ -82,6 +82,8 @@ export interface Read {
   away?: boolean
   /** a paste's, whose tables are made as tables: a cell has its background itself, not its text, and the columns their widths */
   cells?: boolean
+  /** a paste's: the declarations of an element, those of its page's style sheet first */
+  css?: (el: HElement) => string[]
   /** how the page aligns the text of the table cell being read (a file's: `place`) */
   align?: Align
   /** whether that text runs right to left (a file's: `place`) */
@@ -115,7 +117,12 @@ export interface PastedCell {
   fill?: string
   /** of a paste: where its text stands, when it says so or its row has a height (a page's cell then has it in the middle) */
   vAlign?: 'top' | 'middle' | 'bottom'
+  /** of a paste: its lines (`0.5pt solid #000000`, `none`), when its table says something of them */
+  borders?: Record<Side, string>
 }
+
+/** the sides of a cell, as `TableCell.borders` has them */
+type Side = 't' | 'r' | 'b' | 'l'
 
 /** what a paste says of a row of its table: the height in points (`exact`: and no more), and whether it is one of the header */
 export interface PastedRow {
@@ -238,7 +245,7 @@ function lookOf(st: HStyle): HStyle {
  *    text of the document it is pasted into
  *  - the look of a heading: the document's heading style gives it
  */
-function pastedLook(page: HNode): (el: HElement) => HStyle {
+function pastedLook(page: HNode): { look: (el: HElement) => HStyle; css: (el: HElement) => string[] } {
   const sheets = styleSheets(page)
   const rules = rulesFor(sheets)
   const read = new Map<string, HStyle>()
@@ -250,7 +257,8 @@ function pastedLook(page: HNode): (el: HElement) => HStyle {
   const sheet = (el: { tagName: string; getAttribute(name: string): string | null }): HStyle => Object.assign({}, ...rules!(el).map(said))
   const normal = rules && sheets.some((css) => css.includes('.MsoNormal')) ? sheet({ tagName: 'P', getAttribute: (n) => (n === 'class' ? 'MsoNormal' : null) }) : undefined
   const seen = new WeakMap<HElement, HStyle>()
-  return (el) => {
+  const css = (el: HElement) => [...(rules?.(el) ?? []), el.getAttribute('style') ?? '']
+  const look = (el: HElement) => {
     let out = seen.get(el)
     if (out) return out
     out = rules ? sheet(el) : {}
@@ -260,6 +268,7 @@ function pastedLook(page: HNode): (el: HElement) => HStyle {
     seen.set(el, out)
     return out
   }
+  return { look, css }
 }
 
 /** which way an element of a paste or a mail says its text runs (a file's: `place`); an explicit ltr ends an inherited rtl */
@@ -671,13 +680,14 @@ export function htmlToParas(html: string, dom = true, rich?: { tables: boolean; 
   const page = dom && typeof DOMParser !== 'undefined' ? new DOMParser().parseFromString(html, 'text/html') : null
   const body: HNode = page ? page.body : parseHtml(html)
   // (Excel and Word write their style sheet in the head)
-  const look = rich?.paste ? pastedLook(page?.documentElement ?? body) : undefined
+  const { look, css } = rich?.paste ? pastedLook(page?.documentElement ?? body) : {}
   const size = look && textAround(body)
   return convert(body, look ? { paste: true, look, ...(size ? { sz: given(size), page: size } : {}) } : {}, !!rich, !!rich?.tables, !!rich?.layout, {
     bidi: page ? bidiOf(page.body, look?.(page.body)) ?? bidiOf(page.documentElement, look?.(page.documentElement)) : undefined,
     picture: rich?.picture,
     outside: rich?.pictures,
     cells: rich?.cells,
+    css,
     standard: !rich?.paste && /^\s*(?:<!--(?:[^-]|-(?!->))*-->\s*)*<!doctype\s/i.test(html),
   })
 }
@@ -936,7 +946,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
           continue
         }
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
-        const table = tableOf(el, c, rich, layout, bidi, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, standard: read.standard, align: (says(el, c) ?? align) || undefined })
+        const table = tableOf(el, c, rich, layout, bidi, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, css: read.css, standard: read.standard, align: (says(el, c) ?? align) || undefined })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
         if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table, c.paste ? hidden : undefined), ...(c.paste ? { rows: rowsOf(el, hidden!) } : {}) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
@@ -1238,6 +1248,139 @@ function rowsOf(table: HElement, hidden: (el: HElement) => boolean | 'unseen'): 
   })
 }
 
+const SIDES = ['t', 'r', 'b', 'l'] as const
+const SIDE_NAMES: Record<string, Side> = { top: 't', right: 'r', bottom: 'b', left: 'l' }
+const LINE_STYLES = /^(?:solid|dashed|dotted|double|groove|ridge|inset|outset)$/
+/** the widths of CSS that have a name, and its lengths, in points */
+const LINE_WIDTHS: Record<string, number> = { thin: 0.75, medium: 2.25, thick: 3.75 }
+const LENGTHS: Record<string, number> = { '': 0.75, px: 0.75, pt: 1, pc: 12, in: 72, cm: 72 / 2.54, mm: 7.2 / 2.54 }
+
+/** a color this does not read (`oklch()`, `color-mix()`, a variable): the lines of most pages are light, and none is black */
+const SOME_COLOR = '#bfbfbf'
+
+/** the color of a line, as it looks on white where it is partly seen; 'none' for one not seen, undefined for that of the text */
+function lineColor(css: string): string | undefined {
+  if (css === 'transparent') return 'none'
+  let solid = css
+  let seen = 1
+  const digits = /^(#(?:...){1,2})(..?)$/.exec(css)
+  const call = /^([a-z]+)\(([^()]+)\)$/.exec(css)
+  if (digits) [solid, seen] = [digits[1], parseInt(digits[2], 16) / (digits[2].length > 1 ? 255 : 15)]
+  else if (call) {
+    const v = call[2].trim().split(/\s*[,/]\s*|\s+/)
+    const alpha = v[call[2].includes('/') ? v.length - 1 : 3]
+    if (alpha) [solid, seen] = [`${call[1]}(${v.slice(0, 3).join(' ')})`, parseFloat(alpha) / (alpha.endsWith('%') ? 100 : 1)]
+  }
+  if (!(seen > 0)) return 'none'
+  const color = hex(solid)
+  if (!color || seen >= 1) return color ?? (css.includes('(') ? SOME_COLOR : undefined)
+  return '#' + [1, 3, 5].map((i) => Math.round(255 - (255 - parseInt(color.slice(i, i + 2), 16)) * seen).toString(16).padStart(2, '0')).join('')
+}
+
+/** what declarations say of the lines of a box; a side they say nothing of is left out */
+function bordersOf(css: string[]): Partial<Record<Side, string>> {
+  /** of each side its width, style and color */
+  const said: Partial<Record<Side, { w?: number; style?: string; color?: string }>> = {}
+  /** the lines Word says it means: a page cannot have the width of them all */
+  const meant: Partial<Record<Side | 'all', string>> = {}
+  const width = (v: string) => {
+    const m = /^(\d*\.?\d+)([a-z]*)$/.exec(v)
+    return LINE_WIDTHS[v] ?? (m && LENGTHS[m[2]] !== undefined ? Number(m[1]) * LENGTHS[m[2]] : undefined)
+  }
+  const words = (v: string) => v.match(/[a-z-]+\((?:[^()]|\([^()]*\))*\)|\S+/g) ?? []
+  const read = (v: string) => {
+    const of: { w?: number; style?: string; color?: string } = {}
+    for (const x of words(v)) {
+      const w = width(x)
+      if (w !== undefined) of.w = w
+      else if (LINE_STYLES.test(x)) of.style = x
+      else of.color = lineColor(x)
+    }
+    return of
+  }
+  const text = ({ w = 2.25, style, color = '#000000' }: { w?: number; style?: string; color?: string }) => (style && w && color !== 'none' ? `${Math.round(w * 100) / 100}pt ${style} ${color}` : 'none')
+  for (const body of css)
+    for (const decl of body.toLowerCase().split(';')) {
+      const k = decl.indexOf(':')
+      const m = k > 0 && /^(mso-)?border(?:-(top|right|bottom|left))?(?:-(width|style|color|alt))?$/.exec(decl.slice(0, k).trim())
+      const v = decl.slice(k + 1).replace(/!\s*important\s*$/, '').trim()
+      if (!m || !v || !!m[1] !== (m[3] === 'alt')) continue
+      const [, , name, part] = m
+      // (a variable says nothing here but where it can only be the color)
+      if (v.includes('var(') && part !== 'color' && !words(v).some((x) => LINE_STYLES.test(x))) continue
+      if (part === 'alt') {
+        meant[name ? SIDE_NAMES[name] : 'all'] = text(read(v))
+        continue
+      }
+      const each = words(v)
+      for (const [i, side] of SIDES.entries()) {
+        if (name && SIDE_NAMES[name] !== side) continue
+        // (one to four values: top, right, bottom, left)
+        const x = name ? v : (each[i] ?? each[i - 2] ?? each[0])
+        if (!part) said[side] = read(v)
+        else if (part === 'width') said[side] = { ...said[side], w: width(x) }
+        else if (part === 'style') said[side] = { ...said[side], style: LINE_STYLES.test(x) ? x : undefined }
+        else said[side] = { ...said[side], color: lineColor(x) }
+      }
+    }
+  const out: Partial<Record<Side, string>> = {}
+  for (const side of SIDES) {
+    const line = meant[side] ?? (said[side] && text(said[side]) !== 'none' ? meant.all : undefined) ?? (said[side] && text(said[side]))
+    if (line) out[side] = line
+  }
+  return out
+}
+
+/**
+ * The lines of the cells of a pasted table: their own, else those of `<table border>`, and at its edges those of the
+ * table and of a row, as the page shows them. Undefined where nothing in the table says a word of lines.
+ */
+function linesOf(table: HElement, rows: ShownRow[], css: (el: HElement) => string[]): Map<HElement, Record<Side, string>> | undefined {
+  const known = new Map<string, Partial<Record<Side, string>>>()
+  const of = (el: HElement | undefined) => {
+    if (!el) return {}
+    const all = css(el)
+    const key = all.join(';')
+    let had = known.get(key)
+    if (!had) known.set(key, (had = bordersOf(all)))
+    return had
+  }
+  const attr = table.getAttribute('border')
+  const around = of(table)
+  let some = attr !== null || Object.keys(around).length > 0 || /(?:^|\s)Mso/.test(table.getAttribute('class') ?? '')
+  const drawn = attr !== null && !/^\s*0/.test(attr) ? '0.5pt solid #000000' : undefined
+  // (rows and their groups have lines only where cells share them)
+  const shared = /(?:^|;)\s*border-collapse:\s*collapse/i.test(css(table).join(';'))
+  const out = new Map<HElement, Record<Side, string>>()
+  const ends: number[] = []
+  const width = Math.max(0, ...rows.map((r) => r.cells.reduce((n, c) => n + c.colSpan, 0)))
+  rows.forEach(({ tr, part, cells }, y) => {
+    const row = shared ? of(tr) : {}
+    const group = shared ? of(part) : {}
+    some ||= Object.keys(row).length > 0 || Object.keys(group).length > 0
+    let g = 0
+    for (const { el, colSpan, rowSpan } of cells) {
+      while (ends[g] > y) g++
+      const from = g
+      for (; g < from + colSpan; g++) ends[g] = y + rowSpan
+      const own = of(el)
+      some ||= Object.keys(own).length > 0
+      const last = Math.min(y + rowSpan, rows.length) - 1
+      const under = shared ? of(rows[last].tr) : {}
+      const at = { l: from === 0, r: g >= width, t: y === 0, b: last === rows.length - 1 }
+      const side = (s: Side): string => {
+        const line = own[s] ?? drawn
+        if (line && line !== 'none') return line
+        // (the line of a row goes along all its cells)
+        const wide = [s === 't' || at[s] ? row[s] : undefined, s === 'b' && under.b, s === 't' ? rows[y - 1]?.part !== part && group.t : s === 'b' ? rows[last + 1]?.part !== part && group.b : at[s] && group[s], at[s] && around[s]]
+        return wide.find((x): x is string => !!x && x !== 'none') ?? 'none'
+      }
+      out.set(el, { t: side('t'), r: side('r'), b: side('b'), l: side('l') })
+    }
+  })
+  return some ? out : undefined
+}
+
 /** whether a row or a cell of a paste is one of its table: a cell that is only not visible keeps its place, empty */
 const inTable = (el: HElement, hidden: boolean | 'unseen' | undefined) => !hidden || (hidden === 'unseen' && el.tagName !== 'TR' && !/^T(?:HEAD|BODY|FOOT)$/.test(el.tagName))
 
@@ -1341,6 +1484,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
   const back = (el: HElement) => background(el, c.look?.(el) ?? el.style)
   const stands = (el: HElement | undefined) => (el ? /^\s*(top|middle|bottom)\s*$/i.exec((c.look?.(el) ?? el.style).verticalAlign || (el.getAttribute('valign') ?? ''))?.[1].toLowerCase() : undefined) as PastedCell['vAlign']
   const rows = own && c.paste ? rowsOf(table, read.hidden!) : undefined
+  const lines = rows && read.css ? linesOf(table, shownRows(table, (el) => inTable(el, read.hidden!(el))), read.css) : undefined
   /** what an element of the table gives the text in it */
   const within = (el: HElement, base: Ctx): Ctx => {
     if (layout) return styleIn(el, base, true)
@@ -1384,7 +1528,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
         if (look) for (const p of paras) p.blank ??= look
       }
       const vAlign = rows && (stands(el) ?? stands(tr) ?? stands(part) ?? (rows[ri].h ? 'middle' : undefined))
-      return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(vAlign ? { vAlign } : {}), ...(file ? { el: el as LElement } : {}) }
+      return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(vAlign ? { vAlign } : {}), ...(lines ? { borders: lines.get(el)! } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })
 }

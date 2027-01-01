@@ -320,6 +320,8 @@ export interface CellSeed {
   /** the cell's own background */
   fill?: string
   vAlign?: TableCell['vAlign']
+  /** its lines; none: those of a new table */
+  borders?: TableCell['borders']
 }
 
 /**
@@ -375,7 +377,7 @@ export function tableFromRows(seeds: CellSeed[][], width: number, mk: () => Para
   const occ: boolean[][] = []
   const rows: Table['rows'] = []
   const nCols = columnsIn(seeds)
-  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill } : {}), ...(c.vAlign ? { vAlign: c.vAlign } : {}), ...(c.fill || c.vAlign ? { set: { ...(c.fill ? { shd: true } : {}), ...(c.vAlign ? { vAlign: true } : {}) } } : {}) })
+  const cell = (c: CellSeed): TableCell => ({ blocks: c.blocks.length ? c.blocks : [mk()], colSpan: c.colSpan, rowSpan: c.rowSpan, borders: c.borders ?? { t: border, r: border, b: border, l: border }, pad: [0, 5.4, 0, 5.4], ...(c.fill ? { shd: c.fill } : {}), ...(c.vAlign ? { vAlign: c.vAlign } : {}), ...(c.borders ? { own: { borders: c.borders } } : {}), ...(c.fill || c.vAlign || c.borders ? { set: { ...(c.fill ? { shd: true } : {}), ...(c.vAlign ? { vAlign: true } : {}), ...(c.borders ? { borders: true } : {}) } } : {}) })
   seeds.forEach((row, ri) => {
     const cells: TableCell[] = []
     let g = 0

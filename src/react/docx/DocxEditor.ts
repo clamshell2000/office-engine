@@ -5724,7 +5724,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (lists && q.list) inList(pd, lists.of.get(q))
           return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align, q.bidi)
         })
-    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill, ...(c.vAlign ? { vAlign: c.vAlign } : {}) }))), this.widthAt(bi), mk, cols, own)), tid: this.nextPid++ }
+    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill, ...(c.vAlign ? { vAlign: c.vAlign } : {}), ...(c.borders ? { borders: c.borders } : {}) }))), this.widthAt(bi), mk, cols, own)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)

@@ -1311,7 +1311,8 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
         const row = (r: Cell[], ri: number) => `<tr${clip && i.of[ri].h ? ` style="height:${Number(i.of[ri].h)}pt${i.of[ri].exact ? ';mso-height-rule:exactly' : ''}"` : ''}>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`
         const rows = i.rows.map(row)
         if (clip && i.heads) rows.splice(0, i.heads, `<thead>${rows.slice(0, i.heads).join('\n')}</thead>`)
-        out.push(`<table${clip ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${rows.join('\n')}\n</table>`)
+        // (each cell says the lines it has: one that says nothing has none)
+        out.push(`<table${clip ? ' border="0" style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${rows.join('\n')}\n</table>`)
       }
       continue
     }
