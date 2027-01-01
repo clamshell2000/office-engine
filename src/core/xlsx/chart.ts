@@ -1639,18 +1639,19 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     if (cap) for (const s of g.series) s.catLevels = s.catLevels?.map((l) => l.map((x) => cased(x, cap)))
   }
   shareCats(groups)
-  // a title without text of its own is Excel's automatic one: the name of a lone series that has one, else "Chart Title";
-  // a chart of one series without a title element has that automatic title too unless it was deleted
-  // (one left of several has none: it would come and go with a column)
-  const single = all.length === 1
+  // A title without text of its own is the automatic one: the name of the one series shown (of a pie the first, the
+  // only one it draws), else "Chart Title". A chart without a title has that name over it too, unless it was deleted.
   const titleEl = kid(chart, 'title')
-  const size = fontSize * 1.2
+  const shown = all.filter((s) => !gone.has(s) && !unseen.has(s))
+  const named = shown.length === 1 || (shown.length && groups.length === 1 && groups[0].type === 'pie') ? shown[0] : undefined
+  // (without a size of text in the chart they are as large as its other texts, and 18 pt in a file of Office 2007)
+  const size = base?.size ? fontSize * 1.2 : left ? fontSize : 18
   const auto = (): ChartText => {
     const { cap, ...look } = textLookOf(titleEl, ctx) ?? {}
-    return capText({ text: single && !groups[0].series[0].unnamed ? groups[0].series[0].name : 'Chart Title', size, bold: true, ...look }, cap)
+    return capText({ text: named && !named.unnamed ? named.name : 'Chart Title', size, bold: true, ...look }, cap)
   }
   let title = titleEl ? (richText(titleEl, ctx, size, true) ?? (await referencedText(titleEl, ctx, src, size, true)) ?? auto()) : undefined
-  if (!titleEl && single && !groups[0].series[0].unnamed && !on(kid(chart, 'autoTitleDeleted'), left) && groups[0].type !== 'scatter') title = auto()
+  if (!titleEl && named && !named.unnamed && !on(kid(chart, 'autoTitleDeleted'), left)) title = auto()
   if (title) {
     title.color ??= textColor
     if (on(kid(titleEl, 'overlay'), !!titleEl && left)) title.overlay = true
