@@ -4,6 +4,7 @@
  */
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
+import { acrossOf } from '../../core/pptx/direction'
 import type { TextSize } from '../../core/pptx/fit'
 import { frameOfText, heightFor, type Framed } from '../../core/pptx/textframe'
 import type { SlideEl, SlideModel, TextBody } from '../../core/pptx/types'
@@ -12,15 +13,19 @@ import { SlideView } from './Slide'
 
 type ShapeEl = Extract<SlideEl, { t: 'shape' }>
 
-/** whether a shape is given the size of its text: vertical text and columns are left as the file has them */
-export const growsToText = (body: TextBody) => body.autofit === 'shape' && !body.vert && !(body.cols && body.cols.n > 1)
+/**
+ * Whether a shape turned by `rot` is given the size of its text: vertical text, columns and text that stays upright in a
+ * shape on its side are left as the file has them
+ */
+export const growsToText = (body: TextBody, rot?: number) =>
+  body.autofit === 'shape' && !body.vert && !(body.cols && body.cols.n > 1) && !(body.upright && acrossOf(rot).side)
 
 /** a shape that grows to its text */
 export type Growing = ShapeEl & { sid: number; top: number; text: TextBody }
 
 /** the shapes of slide `model` that grow to their text, of the elements `tops` */
 export const growing = (model: SlideModel | undefined, tops: number[]) =>
-  (model?.els ?? []).filter((e): e is Growing => e.t === 'shape' && e.sid !== undefined && !!e.text && e.top !== undefined && tops.includes(e.top) && growsToText(e.text))
+  (model?.els ?? []).filter((e): e is Growing => e.t === 'shape' && e.sid !== undefined && !!e.text && e.top !== undefined && tops.includes(e.top) && growsToText(e.text, e.box.rot))
 
 /**
  * What the text drawn in `box` (a `.de-txt`) takes in `shape` (measured in a copy, which no box holds in). Where the

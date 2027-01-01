@@ -14,7 +14,7 @@ import type { DocComment } from '../src/core/comments'
 import type { TextSize } from '../src/core/pptx/fit'
 import type { Box, ShapeOp, SlideEl, SlideModel } from '../src/core/pptx/types'
 import { DocumentClient } from '../src/core/worker/client'
-import { differ, growing, textKey } from '../src/react/pptx/measure'
+import { differ, growing, growsToText, textKey } from '../src/react/pptx/measure'
 import { flipBox, topsOf } from '../src/react/pptx/shapes'
 
 const SAMPLE = unzipSync(new Uint8Array(readFileSync(`${import.meta.dir}/../playground/public/samples/sample.pptx`)))
@@ -714,6 +714,12 @@ describe('in a room', () => {
     // (only the step before it is taken back)
     expect([boxOf(await read(c), 3), boxOf(await read(c), 2)[3]]).toEqual([[140, 120, 200, 60], 70])
     leave(a)
+  })
+
+  test('text that stays upright in a shape on its side leaves the shape as it is', () => {
+    const body = { autofit: 'shape', upright: true } as Parameters<typeof growsToText>[0]
+    expect([undefined, 0, 30, 90, 180, 270].map((rot) => growsToText(body, rot))).toEqual([true, true, true, false, true, false])
+    expect(growsToText({ ...body, upright: false }, 90)).toBe(true)
   })
 
   test('a size goes with its step when a deleted slide takes that out of what can be taken back', async () => {
