@@ -424,7 +424,9 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     expect(await first(TEXT, 2187 / 15)).toBe('aa bb cc')
     // (older modes, none said, and text that is not justified)
     for (const settings of [MODE(14), MODE(12), '', undefined]) expect((await lines(para(TEXT, both), 148, settings ?? '')).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
-    for (const jc of ['', '<w:jc w:val="left"/>', '<w:jc w:val="center"/>', '<w:jc w:val="right"/>', '<w:jc w:val="distribute"/>']) expect((await lines(para(TEXT, jc), 148)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
+    for (const jc of ['', '<w:jc w:val="left"/>', '<w:jc w:val="center"/>', '<w:jc w:val="right"/>']) expect((await lines(para(TEXT, jc), 148)).map((l) => l.text)).toEqual(['aa bb cc', 'dd ee ff'])
+    // (a distributed paragraph gives way too)
+    expect((await lines(para(TEXT, '<w:jc w:val="distribute"/>'), 148)).map((l) => l.text)).toEqual(['aa bb cc dd', 'ee ff'])
   })
 
   const shape = (px: number) => `<w:r><w:drawing><wp:inline><wp:extent cx="${px * 9525}" cy="152400"/><wp:docPr id="2" name="S"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spPr><a:prstGeom prst="rect"/></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`
@@ -563,11 +565,8 @@ describe('the spaces of a justified line give way for one more word (#1326)', ()
     expect(got[0].spaces).toEqual([8, 8, 8])
   })
 
-  test('a line with no spaces, ideographs and a word cut by the width are as they were', async () => {
-    // (at 110 px one more ideograph would ask for an eighth of the spaces)
-    for (const [text, w] of [['aaaabbbbccccdddd', 100], ['漢字 漢字 漢字 漢字 漢字', 100], ['漢字 漢字 漢字 漢字 漢字', 110]] as const) {
-      const get = async (mode: number) => (await lines(para(text, both), w, MODE(mode))).map((l) => [l.text, l.end])
-      expect(await get(15)).toEqual(await get(14))
-    }
+  test('a line with no spaces and a word cut by the width are as they were', async () => {
+    const get = async (mode: number) => (await lines(para('aaaabbbbccccdddd', both), 100, MODE(mode))).map((l) => [l.text, l.end])
+    expect(await get(15)).toEqual(await get(14))
   })
 })

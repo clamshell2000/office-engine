@@ -28,6 +28,17 @@
  * quarter of the size in East Asian fonts. None beside punctuation, signs, full-width letters and spaces. Which
  * characters have one (`LETTER`, `WESTERN`) is what Word did with some 450 of them. It is no character, and none is left
  * where a line ends at it. (Programs that read a PDF take it for a space, in those of Word too.)
+ *
+ * Justified lines. The room left goes to the spaces first, up to half of their width more. Then the gaps grow to twice
+ * their width. What is still left is shared by all of them and all East Asian characters alike. Korean lines stretch
+ * their spaces only. In a distributed paragraph every character of such a line has its share, Latin and Korean too, and
+ * one that is alone stands in the middle.
+ *
+ * Where Word makes the spaces of a line narrower for one more word (from Word 2013 on), one more character is taken into it
+ * as well: each space gives up to a quarter of its width, then each gap up to half, also the gap that the end of the line
+ * takes away. It is taken where that asks for a smaller share of what they can give than the line without it would take of
+ * what it has room for: half of each space, all of each gap, and 1.45 % of the size for each East Asian character that is
+ * not Korean (for every character in a distributed paragraph). In the PDF only: a browser has no such lines.
  */
 import { fontFamilies } from '../fonts'
 import { dict } from '../dict'

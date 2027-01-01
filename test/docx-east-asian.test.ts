@@ -1,6 +1,6 @@
 // Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are, the line grid
-// of a section, where they end, and the gaps beside Latin letters (`src/core/docx/east-asian.ts`).
-// Measured in PDFs of Word: #1614, #1542, #1615, #1616
+// of a section, where they end, the gaps beside Latin letters, and how a full line is filled (`src/core/docx/east-asian.ts`).
+// Measured in PDFs of Word: #1614, #1542, #1615, #1616, #1617
 import { describe, expect, test } from 'bun:test'
 import { eaFont, gapsIn, gapWidth, lineParts } from '../src/core/docx/east-asian'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -386,5 +386,97 @@ describe('the gap between East Asian and other text (#1616)', () => {
     const [page] = await layout(p(r('国国国国国abc')) + sect(103, 900))
     expect(linesOf(page).map((l) => l.s)).toEqual(['国国国国国', 'abc'])
     expect(near(texts(page.items).find((t) => t.text.startsWith('a'))!.x - 96)).toBe(0)
+  })
+})
+
+describe('full lines of East Asian text (#1617)', () => {
+  /** the characters of a line with what stands after each besides its own width, and where the line ends */
+  const line = async (text: string, jc: string, width: number, n = 0, rPr = '', parts?: DocxParts) => {
+    const [page] = await layout(p(r(text, rPr), `<w:jc w:val="${jc}"/>`) + sect(width, 900), parts)
+    const ys = [...new Set(texts(page.items).map((t) => t.y))].sort((a, b) => a - b)
+    const chars = texts(page.items)
+      .filter((t) => t.y === ys[n])
+      .flatMap((t) => {
+        let x = t.x
+        return t.glyphs.map((_, i) => ({ ch: t.text[t.clusters[i]], x: (x += t.advances[i]) - t.advances[i], w: t.text[t.clusters[i]] === ' ' ? 5 : t.text[t.clusters[i]] < '\u0100' ? 10 : 20 }))
+      })
+      .sort((a, b) => a.x - b.x)
+    while (chars.at(-1)?.ch === ' ') chars.pop()
+    const last = chars.at(-1)!
+    return { s: chars.map((c) => c.ch).join(''), start: near(chars[0].x - 96), end: near(last.x + last.w - 96), more: chars.slice(1).map((c, i) => near(c.x - chars[i].x - chars[i].w)) }
+  }
+
+  test('a line of ideographs ends at the margin, its room shared by all of them; the last one is not stretched', async () => {
+    expect(await line('国国国国国国国国', 'both', 125)).toEqual({ s: '国国国国国国', start: 0, end: 125, more: [1, 1, 1, 1, 1] })
+    expect(await line('国国国国国国国国', 'both', 125, 1)).toEqual({ s: '国国', start: 0, end: 40, more: [0] })
+    expect((await line('国国国国国国国国', 'left', 125)).end).toBe(120)
+  })
+
+  test('spaces take up to half of their width, then the gaps grow to twice theirs, then all have the same', async () => {
+    // (a space of 5, with the 1 that is left, then with 2.5 and its share)
+    expect((await line('国国国 国国国国国国', 'both', 126)).more).toEqual([0, 0, 6, 0, 0])
+    expect((await line('国国国 国国国国国国', 'both', 133.5)).more).toEqual([1, 1, 9.5, 1, 1])
+    // (two gaps of 5 beside the letter: 100 + 10 + 10, then 6 more, 5 each, and 1 for each of 5 places)
+    expect((await line('国国a国国国国国', 'both', 126)).more).toEqual([0, 8, 8, 0, 0])
+    expect((await line('国国a国国国国国', 'both', 135)).more).toEqual([1, 11, 11, 1, 1])
+  })
+
+  test('a Korean line stretches its spaces only', async () => {
+    const { more, end } = await line('가나 다라 마바사아', 'both', 100, 0, KO)
+    expect([more, end]).toEqual([[0, 20, 0], 100])
+  })
+
+  test('a distributed paragraph: every character has its share, in its last line too; one alone is in the middle', async () => {
+    expect((await line('国ab', 'distribute', 65)).more).toEqual([17.5, 7.5])
+    expect((await line('가나다', 'distribute', 80, 0, KO)).more).toEqual([10, 10])
+    expect((await line('国', 'distribute', 80)).start).toBe(30)
+    // (one of Latin text alone has its spaces stretched, as before)
+    expect((await line('ab ab', 'distribute', 80)).more).toEqual([0, 0, 35, 0])
+  })
+
+  describe('where Word makes the spaces of a line narrower for one more word', () => {
+    const NEW: DocxParts = { settings: '<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat>' }
+    const full = (text: string, width: number, parts: DocxParts | undefined = NEW) => line(text, 'both', width, 0, '', parts)
+
+    test('an ideograph is taken as a word is: a space gives a quarter, a gap half', async () => {
+      // (6 ideographs and a space of 5: 125)
+      expect((await full('国国 国国国国国', 124)).s).toBe('国国国国国国')
+      expect((await full('国国 国国国国国', 123.5)).s).toBe('国国国国国')
+      // (5 ideographs, a letter and two gaps of 5: 120, and 115 at the least)
+      expect(await full('国国a国国国国', 116)).toEqual({ s: '国国a国国国', start: 0, end: 116, more: [0, 3, 3, 0, 0] })
+      expect((await full('国国a国国国国', 114)).s).toBe('国国a国国')
+      // (not in a document of Word 2010, nor one aligned left)
+      expect((await line('国国a国国国国', 'both', 116)).s).toBe('国国a国国')
+      expect((await line('国国a国国国国', 'left', 116, 0, '', NEW)).s).toBe('国国a国国')
+    })
+
+    test('a distributed paragraph has such lines too, and room beside every character', async () => {
+      const spread = (text: string, width: number) => line(text, 'distribute', width, 0, '', NEW)
+      expect(await spread('国国a国国国国', 116)).toEqual({ s: '国国a国国国', start: 0, end: 116, more: [0, 3, 3, 0, 0] })
+      // (8 letters are 115, 7 are 100: the line with 8 asks for 5.35 of the 8.75 its spaces can give, the one with 7 has 9.65
+      // to fill, where its spaces take 15; the letters of a distributed one take a little too)
+      expect((await full('a a a a a a a a a a', 109.65)).s).toBe('a a a a a a a a')
+      expect((await spread('a a a a a a a a a a', 109.65)).s).toBe('a a a a a a a')
+      expect((await spread('a a a a a a a a a a', 110)).s).toBe('a a a a a a a a')
+    })
+
+    test('the spaces give first', async () => {
+      // (from a space of 5 and two gaps of 5: 105)
+      expect((await full('国 国a国国国国', 104)).more).toEqual([4, 5, 5, 0])
+      expect((await full('国 国a国国国国', 101.75)).more).toEqual([3.75, 4, 4, 0])
+    })
+
+    test('the gap that the end of the line takes away counts', async () => {
+      // (two ideographs, a gap and the letter: 55. The gap gives 4, which is half of both gaps and not of the one)
+      expect(await full('国国a国国', 51)).toEqual({ s: '国国a', start: 0, end: 51, more: [0, 1] })
+      expect((await full('国国a国国', 49)).s).toBe('国国')
+      expect((await full('国国a', 51)).s).toBe('国国')
+    })
+
+    test('not where the line without it has the room in its gaps', async () => {
+      // (160 with the last ideograph, its six gaps giving up to 15; 140 without it, and they take up to 30)
+      expect((await full('国a国a国a国国国', 155)).s).toBe('国a国a国a国国')
+      expect((await full('国a国a国a国国国', 150)).s).toBe('国a国a国a国')
+    })
   })
 })

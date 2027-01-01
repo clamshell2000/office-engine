@@ -1412,8 +1412,18 @@ function tabStop(m: MPara, x: number, first: boolean, avail: number, left: numbe
  */
 const TIGHT = 0.25
 const WIDER = 2
-/** and how much wider at least where what would go into it is only the part of a word before its soft hyphen (118 such ends of lines) */
-const LOOSE = 0.5
+/**
+ * and how much room is left at least, as a share of `more` of a `Break` (so its spaces would be half as wide again), where
+ * what would go into the line is only the part of a word before its soft hyphen (118 such ends of lines)
+ */
+const LOOSE = 1
+/**
+ * The same of a gap between East Asian and other text, and how much room an East Asian character takes (a share of its
+ * size; each character in a distributed paragraph): with all three, 3,650 of 3,674 full lines of Japanese and Chinese text
+ * end where those of Word do, and 21 of the others at a punctuation mark that Word makes narrower.
+ */
+const TIGHT_GAP = 0.5
+const WIDER_EAST = 0.0145
 
 /** where a line can end, and what is on it up to there */
 interface Opening {
@@ -1424,10 +1434,15 @@ interface Opening {
   marker?: boolean
 }
 
-/** the same with what its text needs of the line (see `fill`), and how wide the spaces between that are */
+/**
+ * the same with what its text needs of the line (see `fill`), by how much the spaces and gaps in that can get narrower at
+ * most (`less`), and how much room they and its East Asian characters take before one more word, asking for all of `less`,
+ * is better (`more`)
+ */
 interface Break extends Opening {
-  gaps: number
   need: number
+  less: number
+  more: number
 }
 
 /**
@@ -1443,27 +1458,28 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
   let inked = 0
   /** the line's tabs so far (a break opportunity keeps how many it had) */
   const tabs: [string, TabW][] = []
-  /** after the last break opportunity (`gaps`: the spaces it counts, as below) */
+  /** after the last break opportunity (`less`, `more`: of what is before its last character, as below) */
   let brk = null as Break | null
   let any = false
   /** where the line ends: further out for the text at such a stop */
   let end = avail
-  /** the width of the spaces since the last tab, where they can be made narrower for one more word */
-  const tighten = !!m.tighten && m.p.ps.align === 'justify'
+  /** where its spaces can be made narrower for one more word: `less` and `more` of a `Break`, of what is on it since the last tab */
+  const spread = m.p.ps.align === 'distribute'
+  const tighten = !!m.tighten && (spread || m.p.ps.align === 'justify')
   const starts = (c: string) => !NO_START.has(c) && !(m.strict && SMALL.has(c))
-  let spaces = 0
-  /** of those, the ones before the line's last text */
-  let gaps = 0
+  const give = { less: 0, more: 0 }
+  /** the same up to the line's last text */
+  const held = { ...give }
   /** `inked`, but with the end of the box only where the box ends there: what a line has to have room for */
   let need = 0
-  const tooWide = (to = need) => gaps > 0 && end === avail && to > avail + 0.01
+  const tooWide = (to = need) => held.less > 0 && end === avail && to > avail + 0.01
   /** the last one that is not at a soft hyphen: a word that can be taken whole is not cut */
   let whole = null as Break | null
   /** the first ones after text that needs narrower spaces for its place: after a word, and at a soft hyphen in it */
   let late = null as Break | null
   let part = null as Break | null
   const opportunity = (at: Opening, to = need) => {
-    const b = { ...at, gaps, need: to }
+    const b = { ...at, ...held, need: to }
     if (tooWide(to)) {
       if (at.hyphen) part ??= b
       else late ??= b
@@ -1474,15 +1490,15 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     // (the hyphen alone was too wide: the letters after it are not)
     part = null
   }
-  /** how much wider the spaces of a line that ends at `at` get, as a share of their width */
-  const wider = (at: Break) => (avail - at.need) / at.gaps
-  /** whether text that needs `need` is better taken into the line, over `gaps`, than left out of it */
-  const worth = (need: number, gaps: number, without: Break | null) => !without || wider(without) >= (WIDER * (need - avail)) / gaps
+  /** the room left on a line that ends at `at`, as a share of what it can take */
+  const wider = (at: Break) => (avail - at.need) / at.more
+  /** whether text that needs `need` is better taken into the line, whose spaces give up to `less`, than left out of it */
+  const worth = (need: number, less: number, without: Break | null) => !without || wider(without) >= (need - avail) / less
   const ended = (at: Break, tight = false) => ({ to: at.pos, next: skipSpaces(segs, at.pos), inked: tight ? at.need : at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen, ...(tight ? { tight } : {}) })
   /** the line without the word that does not go into it, or with the part of it before a soft hyphen */
-  const without = () => (part && brk && (brk.hyphen || wider(brk) >= LOOSE) && worth(part.need, part.gaps, brk) ? ended(part, true) : brk && ended(brk))
+  const without = () => (part && brk && (brk.hyphen || wider(brk) >= LOOSE) && worth(part.need, part.less, brk) ? ended(part, true) : brk && ended(brk))
   /** the line with the word that ends at `late`, or without it */
-  const settled = (late: Break) => (worth(late.need, late.gaps, whole) ? null : without()) ?? ended(late, true)
+  const settled = (late: Break) => (worth(late.need, late.less, whole) ? null : without()) ?? ended(late, true)
   /**
    * The box around the text so far, and the room of its end, which is drawn wherever the line ends. A word at the end of
    * the box needs that room; where the box goes on on the next line its end stands past the text, as a browser has it
@@ -1513,7 +1529,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       x += s.w
       inked = x + close
       need = x + shut
-      gaps = spaces
+      Object.assign(held, give)
       any = true
       if (!s.text || starts(nextChar(segs, k + 1))) opportunity({ pos: { s: k + 1, i: 0 }, inked, tabs: tabs.length })
       continue
@@ -1526,7 +1542,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     for (let i = k === start.s ? start.i : 0; i < t.length; i++) {
       const c = t[i]
       if (c === '\n' || c === '\r') {
-        const short = tooWide() && !worth(need, gaps, whole) ? without() : null
+        const short = tooWide() && !worth(need, held.less, whole) ? without() : null
         if (short) return short
         return { to: { s: k, i }, next: { s: k, i: i + 1 }, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
       }
@@ -1562,7 +1578,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
           if (brk) return { to: at.pos, next: at.pos, inked: at.inked, tabs: new Map(tabs.slice(0, at.tabs)), last: false, hyphen: at.hyphen }
         }
         tabs.push([`${k}:${i}`, stop.ld ? { w, ld: stop.ld } : { w }])
-        spaces = gaps = 0
+        give.less = give.more = held.less = held.more = 0
         x += w
         inked = x + close
         need = x
@@ -1581,7 +1597,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       if (isSpace(c)) {
         x += w
         any = true
-        if (tighten && c === ' ') spaces += w
+        if (tighten && c === ' ') (give.less += w * TIGHT), (give.more += w * TIGHT * WIDER)
         const next = t[i + 1]
         if (next === undefined || !isSpace(next)) opportunity({ pos: { s: k, i: i + 1 }, inked, tabs: tabs.length, marker: s.marker })
         continue
@@ -1590,8 +1606,10 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       const alone = ends(cp, c)
       if ((alone || m.cut) && any && starts(c) && !NO_END.has(prevChar(segs, k, i))) opportunity({ pos: { s: k, i }, inked, tabs: tabs.length })
       if (late) return settled(late)
-      // (ideographs are not set by the width of spaces)
-      const over = end === avail && !alone ? Math.max(0.01, spaces * TIGHT) : 0.01
+      // (the gap after it counts also where it ends the line, and is not there)
+      const gap = between?.get(i) ?? 0
+      const less = give.less + (tighten ? gap * TIGHT_GAP : 0)
+      const over = end === avail ? Math.max(0.01, less) : 0.01
       const shut = close && clusterEnd(s, i, t.length) >= t.length && shuts(k) ? close : 0
       if (x + w + shut > end + over && any) {
         if (part) return without()!
@@ -1602,10 +1620,12 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       x += w
       inked = x + close
       need = x + shut
-      gaps = spaces
+      held.less = less
+      held.more = give.more
       any = true
-      // (a gap after it is not there where the line ends)
-      x += between?.get(i) ?? 0
+      x += gap
+      give.less = less
+      if (tighten) give.more += gap * TIGHT_GAP * WIDER + (spread || (isCjk(cp) && !inWord(c, s.ko)) ? s.size * WIDER_EAST : 0)
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
       if (soft && x + soft.w <= end + over) {
@@ -1621,7 +1641,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
     }
   }
   const to: Pos = { s: segs.length, i: 0 }
-  const short = tooWide() && !worth(need, gaps, whole) ? without() : null
+  const short = tooWide() && !worth(need, held.less, whole) ? without() : null
   if (short) return short
   return { to, next: to, ...(tooWide() ? { inked: need, tight: true } : { inked }), tabs: new Map(tabs), last: true }
 }
@@ -1683,19 +1703,29 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       }
   })
   const stretchy = (si: number, i: number) => cmp({ s: si, i }, lastTab) > 0 && cmp({ s: si, i }, inkEnd) < 0
+  /** the line has more text after the character */
+  const before = (s: TextSeg, si: number, i: number) => cmp({ s: si, i: clusterEnd(s, i, s.text.length) }, inkEnd) < 0
   let spaces = 0
   // (a distributed paragraph stretches its last line too, as the viewer's `text-align-last: justify`)
   let wide = 0
-  if (ln.tight || align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))) {
+  let gaps = 0
+  const full = ln.tight || align === 'distribute' || (align === 'justify' && !(ln.last && (m.breakShort || isParaEnd(m, ln))))
+  if (full) {
     forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
-      if (s.k === 'text') for (let i = a; i < b; i++) if (s.text[i] === ' ' && stretchy(si, i)) spaces++, (wide += s.adv[i])
+      if (s.k === 'text') for (let i = a; i < b; i++) if (stretchy(si, i)) {
+        if (s.text[i] === ' ') spaces++, (wide += s.adv[i])
+        if (ln.tight && before(s, si, i)) gaps += m.gaps?.get(si)?.get(i) ?? 0
+      }
     })
   }
-  const stretch = spaces ? extra / spaces : 0
-  /** by how much of its width each space is narrower */
+  const inner = (s: TextSeg, si: number, i: number) => stretchy(si, i) && before(s, si, i)
+  const shares = full && !ln.tight ? eastShares(m, ln, extra, align === 'distribute', inner) : undefined
+  const stretch = !shares && spaces ? extra / spaces : 0
+  /** by how much of its width each space is narrower, then each gap: the spaces give first, as they take first */
   const less = ln.tight && wide ? Math.min(TIGHT, (ln.inked - ln.w) / wide) : 0
+  const lessGap = ln.tight && gaps ? Math.max(0, ln.inked - ln.w - less * wide) / gaps : 0
   // (a line of a justified right-to-left paragraph that is not stretched begins at the right too)
-  let x = x0 + ln.x + (align === 'center' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
+  let x = x0 + ln.x + (align === 'center' || shares === 'one' ? extra / 2 : align === 'right' || (rtl && align === 'justify' && !stretch) ? extra : 0)
   // the line's runs in the order they are drawn: a right-to-left paragraph's from its end (its runs' own order kept)
   let parts: [PSeg, number, number, number][] = []
   forEachSeg(m, ln.from, ln.to, (s, a, b, si) => void parts.push([s, a, b, si]))
@@ -1741,13 +1771,12 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     }
     box = undefined
   }
-  /** the line has more text after the character */
-  const before = (s: TextSeg, si: number, i: number) => cmp({ s: si, i: clusterEnd(s, i, s.text.length) }, inkEnd) < 0
-  /** what stands after a character besides its own width: a gap between East Asian and other text, and a space's share of a full line */
+  /** what stands after a character besides its own width: a gap between East Asian and other text, and its share of a full line */
   const extraAt = (s: TextSeg, si: number) => {
     const gaps = m.gaps?.get(si)
-    if (!stretch && !less && !gaps) return () => 0
-    return (i: number) => (gaps?.has(i) && before(s, si, i) ? gaps.get(i)! : 0) + ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0)
+    if (!stretch && !less && !gaps && !shares) return () => 0
+    return (i: number) =>
+      (gaps?.has(i) && before(s, si, i) ? gaps.get(i)! * (stretchy(si, i) ? 1 - lessGap : 1) : 0) + (typeof shares === 'function' ? shares(s, si, i) : (stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0)
   }
   for (const [s, a, b, si] of parts) {
     const bdr = b > a ? s.bdr : undefined
@@ -1775,6 +1804,36 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     if (tags) Tagger.mark(tags, out, from, s)
   }
   close(x)
+}
+
+/**
+ * What the characters of a full line with East Asian text get of the room left on it, as `east-asian.ts` says it.
+ * `inner`: the character is after the line's last tab, and more of the line's text after it. Undefined: such a line has
+ * its spaces stretched, as one of Latin text ('one': it is distributed and has one character, which stands in the middle).
+ */
+function eastShares(m: MPara, ln: Line, extra: number, spread: boolean, inner: (s: TextSeg, si: number, i: number) => boolean): ((s: TextSeg, si: number, i: number) => number) | 'one' | undefined {
+  let [east, korean] = [false, false]
+  forEachSeg(m, ln.from, ln.to, (s, a, b) => {
+    if (s.k === 'text' && s.ea) for (let i = a; i < b && !korean; i++) if (isCjk(s.text.codePointAt(i)!)) inWord(s.text[i], false) ? (korean = true) : (east = true)
+  })
+  if (korean ? !spread : !east) return undefined
+  const gapOf = (si: number, i: number) => m.gaps?.get(si)?.get(i) ?? 0
+  const takes = (s: TextSeg, si: number, i: number) => !!s.starts[i] && inner(s, si, i) && (spread || s.text[i] === ' ' || gapOf(si, i) > 0 || isCjk(s.text.codePointAt(i)!))
+  let [n, spaces, gaps] = [0, 0, 0]
+  forEachSeg(m, ln.from, ln.to, (s, a, b, si) => {
+    if (s.k !== 'text') return
+    for (let i = a; i < b; i++) {
+      if (!takes(s, si, i)) continue
+      n++
+      if (s.text[i] === ' ') spaces += s.adv[i]
+      gaps += gapOf(si, i)
+    }
+  })
+  if (!n) return spread ? 'one' : undefined
+  const wider = spaces ? Math.min(0.5, extra / spaces) : 0
+  const grown = gaps ? Math.min(1, (extra - wider * spaces) / gaps) : 0
+  const each = Math.max(0, extra - wider * spaces - grown * gaps) / n
+  return (s, si, i) => (takes(s, si, i) ? each + (s.text[i] === ' ' ? wider * s.adv[i] : 0) + grown * gapOf(si, i) : 0)
 }
 
 /**
