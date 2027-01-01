@@ -286,6 +286,12 @@ function flowSections(input: FlowInput): Section[] {
   })
 }
 
+/** the last paragraph of a chain of keep-with-next ones too long for a page, from `i` on: all of it is let go */
+function chainEnd(blocks: Block[], i: number): number {
+  for (let n = blocks[i + 1]; n?.t === 'p' && n.ps.keepNext; n = blocks[i + 1]) i++
+  return i
+}
+
 class Flow {
   pages: PageState[] = []
   page!: PageState
@@ -845,10 +851,12 @@ class Flow {
         last = true
       } else {
         const mine = end === from && own
-        last = !b.ps.keepNext
+        // (the last of a section has nothing to keep with)
+        last = !b.ps.keepNext || end === blocks.length - 1
         const bb = mine && !last ? mine : await this.box(b, blocks, end, frame, null)
         if (end > from && this.tooLong(b, bb)) {
           need += Math.max(this.firstPart(b, bb) + this.pushed(b, bb), low)
+          if (need > limit + 0.01 && !last) end = chainEnd(blocks, end)
           return { need, end, fresh: true }
         }
         h = last ? this.firstPart(b, bb) : partH(bb, 0, bb.lines.length)
@@ -862,7 +870,10 @@ class Flow {
         done = true
         break
       }
-      if (need > limit + 0.01) break
+      if (need > limit + 0.01) {
+        end = chainEnd(blocks, end)
+        break
+      }
     }
     // (the chain ended within the page: each paragraph of it knows what follows it)
     if ((done || end >= blocks.length) && need <= limit + 0.01) {
@@ -1004,10 +1015,10 @@ class Flow {
           continue
         }
         // keep with next: the chain of paragraphs that keep with the next and the first part of the block after them
-        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose) && !this.atTop) {
+        if (p.ps.keepNext && !(this.looseIn === blocks && i <= this.loose)) {
           const { need, end, fresh } = await this.chainNeed(blocks, i, i, pb)
           if (need > this.bottom - frame.top + 0.01) (this.loose = end), (this.looseIn = blocks)
-          else if (need > this.room + 0.01 || (fresh && !this.leads(blocks, i))) {
+          else if (!this.atTop && (need > this.room + 0.01 || (fresh && !this.leads(blocks, i)))) {
             unplace()
             await this.advance()
             continue

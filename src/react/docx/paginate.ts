@@ -823,7 +823,8 @@ function cutPages(
         while (r < s.n - 1 && (keeps[r] || r < s.head)) r++
         last = !keeps[r]
         need += last && r < s.n - 1 ? s.ys[r + 1] : s.h
-      } else if (s.ps?.keepNext) need += Math.max(s.h + down, low)
+      } else if (s.ps?.keepNext && blocks[m + 1] && blocks[m + 1].t !== 'sect') need += Math.max(s.h + down, low)
+      // (the last of a section has nothing to keep with)
       else {
         need += Math.max(firstPart(s) + down, low)
         last = true

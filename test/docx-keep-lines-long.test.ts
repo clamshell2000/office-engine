@@ -105,6 +105,11 @@ const CASES: [string, Spec[], string[], number?][] = [
   ['it keeps with the next one too', [plain(4), both(24), plain(2)], ['0', '1:0-10', '1:10-20', '1:20-24 2']],
   ['a heading before one that keeps with the next too', [plain(4), head(), both(24), plain(2)], ['0', '1 2:0-9', '2:9-19', '2:19-24 3']],
   ['headings that take the page: the chain is let go', [plain(4), head(9), kept(24)], ['0 1:0-6', '1:6-9 2:0-7', '2:7-17', '2:17-24']],
+  ['paragraphs that keep with the next, longer than a page with it: all of them are let go', [plain(6), head(12), head(4), kept(11)], ['0 1:0-4', '1:4-12 2:0-2', '2:2-4 3:0-8', '3:8-11']],
+  ['the same before a paragraph without the setting', [plain(6), head(12), head(4), plain(4)], ['0 1:0-4', '1:4-12 2:0-2', '2:2-4 3']],
+  ['the same from the top of a page on', [head(4), head(4), head(4), plain(2)], ['0 1 2:0-2', '2:2-4 3']],
+  ['one that keeps with the next and is the last has nothing to keep with', [plain(3), head(9)], ['0 1:0-7', '1:7-9']],
+  ['the one before it does not stay alone', [plain(9), head(), head(5)], ['0', '1 2']],
   ['after a table', [table(3), kept(24)], ['0', '1:0-10', '1:10-20', '1:20-24']],
   ['after a table that keeps with it: it stays with the table', [plain(2), table(3, true), kept(24)], ['0 1 2:0-5', '2:5-15', '2:15-24']],
   ['a heading at the top that ends a section on the page: both stay', [{ ...head(), sect: true }, kept(24)], ['0 1:0-9', '1:9-19', '1:19-24']],
@@ -135,6 +140,15 @@ describe('keep lines together, longer than a page (#1732)', () => {
       expect({ d, specs, pages: await pdf(specs, cols) }).toEqual({ d, specs, pages: got })
       // (nothing is lost, and no page is left empty)
       expect(got.every(Boolean)).toBe(true)
+    }
+  })
+
+  test('so too with long headings, more of them than a page holds, and at the end of the document', async () => {
+    let seed = 31003
+    const rnd = (n: number) => (seed = (seed * 48271) % 2147483647) % n
+    for (let d = 0; d < 200; d++) {
+      const specs = Array.from({ length: 3 + rnd(6) }, () => [plain, head, head, both, kept][rnd(5)]([1, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 15, 21][rnd(13)]))
+      expect({ d, specs, pages: await pdf(specs) }).toEqual({ d, specs, pages: view(specs) })
     }
   })
 })
