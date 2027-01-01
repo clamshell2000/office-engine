@@ -50,6 +50,8 @@ describe('the width a table says', () => {
     // (until Word 2013 a table as wide as the text is wider by the margins of its cells)
     expect(await cols(tbl([4788, 4788], half, pct(5000)))).toEqual([239.4, 239.4])
     expect(await cols(tbl([4700, 4700], half, dxa(9360)))).toEqual([235, 235])
+    // (and by the room between them: a file of Word 2010)
+    expect(await cols(tbl([9681], [[cell()]], pct(5000), '<w:tblCellSpacing w:w="20" w:type="dxa"/>'), 467.75)).toEqual([484.05])
     for (const auto of ['w:w="0" w:type="auto"', '', pct(0), dxa('x')]) expect(await cols(tbl([3000, 1000], half, auto))).toEqual([150, 50])
   })
 
@@ -104,10 +106,10 @@ test('the pages of a PDF have these widths, in a cell and in a section of column
 })
 
 describe('a change of such a table', () => {
-  async function saved(xml: string, change: (t: Table) => Table, width = 468, undone = false) {
+  async function saved(xml: string, change: (t: Table) => Table, width = 468) {
     const { engine, table } = await open(await bareDocx(xml + para('end')))
     // (as the editor starts a change: see `tableAt`)
-    const t = change({ ...table, ...(undone ? {} : { cols: columnWidths(table, width), fit: undefined }), tid: 9_100_001 })
+    const t = change({ ...table, cols: columnWidths(table, width), fit: undefined, tid: 9_100_001 })
     await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
     const blob = (await engine.call('save', [])) as Blob
     const out = await (await ZipArchive.open(new BlobSource(blob))).text('word/document.xml')
@@ -117,9 +119,9 @@ describe('a change of such a table', () => {
   const shade = (t: Table): Table => ({ ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, shd: '#ff0000', set: { ...c.set, shd: true } })) })) as Table['rows'] })
 
   test('that leaves its width leaves what it says', async () => {
-    expect(await saved(tbl([4680, 4680], half, pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], grid: ['2340', '2340'], shown: [117, 117] })
+    expect(await saved(tbl([4680, 4680], half, pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], grid: ['4680', '4680'], shown: [117, 117] })
     expect(await saved(tbl([4680, 4680], [[cell(pct(2500)), cell(pct(2500))]], pct(2500)), shade)).toMatchObject({ tblW: ['2500 pct'], tcW: ['2500 pct', '2500 pct'], shown: [117, 117] })
-    expect(await saved(tbl([3000, 3000, 3000], [[cell(dxa(1500)), cell(dxa(6000)), cell(dxa(1500))]], dxa(9000), FIXED), shade)).toMatchObject({ tblW: ['9000 dxa'], grid: ['1500', '6000', '1500'], tcW: ['1500 dxa', '6000 dxa', '1500 dxa'] })
+    expect(await saved(tbl([3000, 3000, 3000], [[cell(dxa(1500)), cell(dxa(6000)), cell(dxa(1500))]], dxa(9000), FIXED), shade)).toMatchObject({ tblW: ['9000 dxa'], grid: ['3000', '3000', '3000'], tcW: ['1500 dxa', '6000 dxa', '1500 dxa'], shown: [75, 300, 75] })
   })
 
   test('of its width is said in the file, and shown when it is opened again', async () => {
@@ -149,11 +151,18 @@ describe('a change of such a table', () => {
     expect(y.shown.map(Math.round)).toEqual([94, 140, 94])
   })
 
-  test('undone in a room, leaves the file as it was: the table has the grid of the file then', async () => {
-    const back = (xml: string) => saved(xml, (t) => t, 468, true)
-    expect(await back(tbl([2468, 2068], [[cell(pct(2500)), cell(pct(2500))]], pct(2500), FIXED))).toMatchObject({ tblW: ['2500 pct'], grid: ['2468', '2068'], tcW: ['2500 pct', '2500 pct'], shown: [113.4, 113.4] })
-    expect(await back(tbl([4680, 4680], half, dxa(4680)))).toMatchObject({ tblW: ['4680 dxa'], grid: ['4680', '4680'], shown: [117, 117] })
-    expect(await back(tbl([100, 100], [[cell(pct(1250)), cell(pct(3750))]], pct(5000)))).toMatchObject({ tblW: ['5000 pct'], tcW: ['1250 pct', '3750 pct'], shown: [117, 351] })
+  test('to equal columns, which the grid of the file had, is in the file', async () => {
+    const x = await saved(tbl([1568, 1568, 1568], [[cell(dxa(1196)), cell(dxa(1987)), cell(dxa(1522))]], dxa(4705), FIXED), (t) => ({ ...t, cols: [78.4, 78.4, 78.4] }))
+    expect(x).toMatchObject({ tcW: ['1568 dxa', '1568 dxa', '1568 dxa'], shown: [78.4, 78.4, 78.4] })
+  })
+
+  test('that takes out the row the widths came from leaves them', async () => {
+    const without = (t: Table): Table => ({ ...t, rows: [t.rows[1]] })
+    // (shown by the grid, as the first row does not add up to the table: the second does)
+    const some = tbl([2355, 2355, 2355], [[cell(pct(2581)), cell(pct(2002)), cell()], [cell(pct(1666)), cell(pct(1667)), cell(pct(1667))]], pct(2500))
+    expect(await cols(some)).toEqual([117.8, 117.8, 117.8].map((w) => w - 0.05))
+    expect((await saved(some, without)).shown.map(Math.round)).toEqual([118, 118, 118])
+    expect((await saved(tbl([3000, 3000], [[cell(dxa(1500)), cell(dxa(4500))], [cell(dxa(3000)), cell(dxa(3000))]], dxa(6000), FIXED), without)).shown).toEqual([75, 225])
   })
 
   test('of its columns', async () => {

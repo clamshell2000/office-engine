@@ -1438,14 +1438,16 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   if (!t.rows.length) return null
   const fit = fitHere(t, ctx)
   const total = fit ? 1 : t.cols.reduce((a, b) => a + b, 0)
-  /** a width of the columns in CSS: those of `fit` are shares of the table's */
-  const css = (w: number) => (fit ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
-  const shown = fit?.cols ?? t.cols
-  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   const gap = t.look?.gap ?? 0
+  // (shares hold no room between the cells: in points, where it is known how wide the text is)
+  const sizes = gap && fit && !ctx.flow && (fit.pt || widthIn(ctx)) ? columnWidths({ cols: t.cols, fit }, (widthIn(ctx) ?? 0) / PX) : undefined
+  /** a width of the columns in CSS: those of `fit` are shares of the table's */
+  const css = (w: number) => (fit && !sizes ? `${+(w * 100).toFixed(3)}%` : `${w}pt`)
+  const shown = sizes ?? fit?.cols ?? t.cols
+  /** cells that stand apart: the columns of the grid hold the room around them, half of it on each side but at the table's edge */
   // (in a page that reflows the columns are shares of the table, which is as wide as there is room)
   const colW = (w: number, i: number) => {
-    const own = fit || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
+    const own = (fit && !sizes) || !gap ? w : Math.max(0, w - gap - (i ? 0 : gap / 2) - (i < shown.length - 1 ? 0 : gap / 2))
     return ctx.flow && !fit && total ? `${+((own / total) * 100).toFixed(3)}%` : css(own)
   }
   const frame = tableFrame(t)
@@ -1649,7 +1651,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
     }
     const move = (ev: PointerEvent) => {
       const cols = widths(ev.clientX - x0)
-      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && !fit ? colW(cols[k], k) : `${cols[k]}pt`))
+      tbl.querySelectorAll('col').forEach((c, k) => ((c as HTMLElement).style.width = gap && (!fit || sizes) ? colW(cols[k], k) : `${cols[k]}pt`))
       tbl.style.width = `${cols.reduce((a, b) => a + b, 0)}pt`
     }
     const up = (ev: PointerEvent) => {

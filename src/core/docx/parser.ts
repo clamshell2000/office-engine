@@ -1884,7 +1884,7 @@ export class Converter {
     const said = saidWidth(kid(tblPr, 'tblW'))
     const fixed = kid(tblPr, 'tblLayout')?.a.type === 'fixed'
     const fit = hasGrid
-      ? saidFit(cols, grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said, least: () => leastWidth(c.blocks, this.styles.docRs.sz ?? 10) + 10.8 }))), said, fixed)
+      ? saidFit(cols, grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said, least: () => leastWidth(c.blocks, this.styles.docRs.sz ?? 10) + 10.8 }))), said, fixed, 6 * (saidWidth(kid(tblPr, 'tblCellSpacing')).pt ?? 0))
       : tableFit(cols, [...grid.flatMap((r) => r.cells.map((c) => ({ g: c.gs, span: c.colSpan, w: c.said }))), ...blanks], said, fixed, this.room)
     const alt = kid(tblPr, 'tblDescription')?.a.val || kid(tblPr, 'tblCaption')?.a.val
     return dressTable({

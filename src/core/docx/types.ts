@@ -975,6 +975,8 @@ export interface TableFit {
   grid?: { least: number }
   /** the width of the grid (pt): the table is as wide as that where it says about the same */
   wide?: number
+  /** how much more than usual these two may differ, for the room between the cells (pt) */
+  room?: number
 }
 
 export interface Table {

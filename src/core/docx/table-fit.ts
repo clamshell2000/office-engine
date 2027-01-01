@@ -87,9 +87,10 @@ export function tableFit(grid: number[], cells: { g: number; span: number; w: Sa
 
 /**
  * Whether two widths of a table are far enough apart for the one it says to count, and not the one its grid has: Word's
- * own grids are not exact, and until Word 2013 a table as wide as the text reached over it by the margins of its cells.
+ * own grids are not exact, and until Word 2013 a table as wide as the text reached over it by the margins of its cells, and by the room between them
+ * (`room`).
  */
-const apart = (a: number, b: number) => Math.abs(a - b) > Math.max(NARROW, 0.03 * Math.max(a, b))
+export const apart = (a: number, b: number, room = 0) => Math.abs(a - b) > Math.max(NARROW, 0.03 * Math.max(a, b)) + room
 
 /**
  * The widths of a table with a grid, where the table says others: some programs write equal columns and put the real
@@ -100,9 +101,10 @@ const apart = (a: number, b: number) => Math.abs(a - b) > Math.max(NARROW, 0.03 
  * else: so this editor left a table whose columns were dragged. And without a fixed layout where a word would not fit
  * (`least`): Word makes a table wider then, and its grid says how wide.
  */
-export function saidFit(grid: number[], cells: { g: number; span: number; w: SaidWidth; least: () => number }[], table: SaidWidth, fixed: boolean): TableFit | undefined {
+export function saidFit(grid: number[], cells: { g: number; span: number; w: SaidWidth; least: () => number }[], table: SaidWidth, fixed: boolean, room = 0): TableFit | undefined {
   const n = grid.length
   const sum = grid.reduce((a, b) => a + b, 0)
+  const between = room ? { room } : {}
   if (!n || n > 1000 || !grid.every((w) => w > 0) || cells.some((c) => c.g + c.span > n)) return undefined
   const has = (g: number, span: number) => grid.slice(g, g + span).reduce((a, b) => a + b, 0)
   const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(1.5, 0.03 * b)
@@ -126,21 +128,21 @@ export function saidFit(grid: number[], cells: { g: number; span: number; w: Sai
   const as = cols.map((w) => w / set)
   const total: SaidWidth = table.pt || table.pct ? table : { pt: Math.min(WIDEST, set) }
   // (about as wide as its grid: as that, as above)
-  if (cols.some((w, k) => w !== grid[k])) return total.pct ? { ...total, cols: as, wide: sum } : { pt: table.pt && !apart(table.pt, sum) ? sum : total.pt, cols: as }
+  if (cols.some((w, k) => w !== grid[k])) return total.pct ? { ...total, cols: as, wide: sum, ...between } : { pt: table.pt && !apart(table.pt, sum, room) ? sum : total.pt, cols: as }
   let least = 0
   if (!fixed) for (const c of cells) least = Math.max(least, (c.least() * sum) / has(c.g, c.span))
-  if (total.pct) return { ...total, cols: as, grid: { least } }
-  return apart(total.pt!, sum) && (total.pt! > sum || total.pt! >= least) ? { ...total, cols: as } : undefined
+  if (total.pct) return { ...total, cols: as, grid: { least }, ...between }
+  return apart(total.pt!, sum, room) && (total.pt! > sum || total.pt! >= least) ? { ...total, cols: as } : undefined
 }
 
 /** the widths a table goes by instead of its grid where the text is `width` pt wide */
 export function fitIn(t: Pick<Table, 'cols' | 'fit'>, width: number): TableFit | undefined {
   const { fit } = t
   const said = (fit?.pct ?? 1) * width
-  if (fit?.wide) return apart(said, fit.wide) ? { pct: fit.pct, cols: fit.cols } : { pt: fit.wide, cols: fit.cols }
+  if (fit?.wide) return apart(said, fit.wide, fit.room) ? { pct: fit.pct, cols: fit.cols } : { pt: fit.wide, cols: fit.cols }
   if (!fit?.grid) return fit
   const has = t.cols.reduce((a, b) => a + b, 0)
-  return apart(said, has) && (said > has || said >= fit.grid.least) ? { pct: fit.pct, cols: fit.cols } : undefined
+  return apart(said, has, fit.room) && (said > has || said >= fit.grid.least) ? { pct: fit.pct, cols: fit.cols } : undefined
 }
 
 /** about how wide the longest word of a cell is, with what stands in the line (pt): what its column is at least, without a fixed layout */
