@@ -1029,20 +1029,20 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
   if (!empty) {
     forEachSeg(m, from, to, (s, a, b) => {
-      // (and the box around it, above and below)
+      // (and the box around it, above and below; it is raised or lowered with its text)
       const box = exact ? 0 : boxRoom(s.bdr)
       if (s.k === 'obj') {
         obj = Math.max(obj, s.asc)
         if (s.text) {
           const rise = exact ? 0 : s.text.pos
-          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + box + Math.max(0, rise)), Math.max(desc, s.text.desc + box - Math.min(0, rise)), Math.max(gap, s.text.gap)]
+          ;[asc, desc, gap] = [Math.max(asc, s.text.asc + Math.max(0, rise + box)), Math.max(desc, s.text.desc + Math.max(0, box - rise)), Math.max(gap, s.text.gap)]
         }
       } else if (b > a || s.text.length === 0) {
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
         const rise = exact ? 0 : (s.pos ?? 0)
-        asc = Math.max(asc, s.asc + box + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise))
-        desc = Math.max(desc, s.desc + box + (exact ? 0 : (s.marks?.down ?? 0)) - Math.min(0, rise))
+        asc = Math.max(asc, s.asc + (exact ? 0 : (s.marks?.up ?? 0)) + Math.max(0, rise + box))
+        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) + Math.max(0, box - rise))
         gap = Math.max(gap, s.gap)
       }
     })
@@ -1165,8 +1165,8 @@ export function atDecimal(m: MPara, lines: Line[], width: number): Line[] {
     if (!ln.last || !startsLine(m, ln.from)) return ln
     // (a hanging indent is a stop too: see `tabStop`)
     if (pos <= ln.x + 0.01 || (!k && m.indFirst < 0 && ln.x < m.indL - 0.01 && pos > m.indL)) return ln
-    const gap = pos - ln.x - following(m, ln.from, true)
-    const free = ln.w - following(m, ln.from, false)
+    const gap = pos - ln.x - following(m, ln.from, true, true)
+    const free = ln.w - following(m, ln.from, false, true)
     const beside = ln.x + ln.w < width - m.padR - 0.01
     const by = gap > free && beside ? 0 : Math.min(gap, free)
     return by > 0 ? { ...ln, x: ln.x + by, w: ln.w - by } : ln
@@ -1186,12 +1186,12 @@ function startsLine(m: MPara, at: Pos): boolean {
 }
 
 /** the width of what follows a tab up to the next tab, line break or the end (to the decimal symbol for a decimal tab) */
-function following(m: MPara, at: Pos, decimal: boolean): number {
+function following(m: MPara, at: Pos, decimal: boolean, line?: boolean): number {
   let w = 0
   // (how many characters of it to go)
   let left = decimal ? decimalAt(textAfter(m, at), m.decimal) : -1
-  // (the box it begins in, whose start is before the tab)
-  let box = m.segs[at.s]?.bdr
+  // (the box it begins in, whose start is before the tab; on a line of its own it is part of it)
+  let box = line ? undefined : m.segs[at.s]?.bdr
   for (let k = at.s; k < m.segs.length; k++) {
     const s = m.segs[k]
     if (s.k === 'obj') {

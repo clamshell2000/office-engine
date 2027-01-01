@@ -1,7 +1,7 @@
 import { awayLabel } from '../../core/docx/away'
 import type { Cur, RowBreak, RowUnits } from './rowcut'
 import { cellDecimal } from '../../core/docx/cell-decimal'
-import { gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
+import { drawsNothing, gone, goneBlock, goneParagraph, goneRow } from '../../core/docx/hidden'
 import { cloneElement, Fragment, isValidElement, memo, useMemo, useReducer, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { autoInk, cssColor, runFill } from '../../core/color'
 import { effectOf, fontFeatures } from '../../core/docx/charlook'
@@ -232,8 +232,8 @@ function boxSides(runs: Inline[], i: number): string {
   const own = JSON.stringify(boxOf(runs[i]))
   const same = (step: number) => {
     let k = i + step
-    // (a run with nothing in it is not between the two)
-    while (runs[k]?.t === 'text' && !(runs[k] as { text: string }).text) k += step
+    // (a run with nothing in it, or with hidden text, is not between the two)
+    while (runs[k] && ((runs[k].t === 'text' && !(runs[k] as { text: string }).text) || drawsNothing(runs[k]))) k += step
     const b = boxOf(runs[k])
     return !!b && JSON.stringify(b) === own
   }

@@ -59,6 +59,17 @@ test('the line is higher by the box, above and below its text, and no other line
   expect(least.at('bb').y - least.at('aa').y).toBe(60)
 })
 
+test('a box is raised or lowered with its text: the line is higher by what of it stands out', async () => {
+  const gaps = async (pos: number) => {
+    const { at } = await page(p(r('before')) + p(r('mid ') + r('box', `<w:position w:val="${pos}"/>${B}`)) + p(r('after')))
+    return [+(at('mid').y - at('before').y).toFixed(1), +(at('after').y - at('mid').y).toFixed(1)]
+  }
+  expect(await gaps(0)).toEqual([20.5, 20.5])
+  expect(await gaps(12)).toEqual([26.5, 15])
+  expect(await gaps(4)).toEqual([22.5, 18.5])
+  expect(await gaps(-12)).toEqual([15, 26.5])
+})
+
 test('a box over two lines is closed on each, its end past the text where it goes on', async () => {
   // 300 pt: 49 characters behind the start of the box, then a space; its end stands in the margin, as in the browser
   const { texts, boxes } = await page(p(r('abcd '.repeat(12).trim(), B) + r(' end')))
@@ -94,6 +105,13 @@ test('at a right, a centred and a decimal tab the box counts', async () => {
   expect((await page(p(r('a') + T + r('box', B) + r('cd'), tab('right')))).at('cd').end).toBe(200)
   expect((await page(p(r('a') + T + r('box', B), tab('center')))).boxes[0]).toEqual({ l: 200 - 14.5, r: 200 + 14.5 })
   expect((await page(p(r('a') + T + r('12.5', B), tab('decimal')))).at('12.5').x).toBe(200 - 12)
+})
+
+test('a boxed number in a cell has its point at the decimal stop, without a tab too', async () => {
+  const cell = (rPr: string) => `<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/></w:tcPr>${p(r('12.5', rPr), '<w:tabs><w:tab w:val="decimal" w:pos="1200"/></w:tabs>')}</w:tc></w:tr></w:tbl>${p('')}`
+  const x = async (rPr: string) => (await page(cell(rPr))).at('12.5').x
+  expect(await x('')).toBe(60 - 12)
+  expect(await x(B)).toBe(60 - 12)
 })
 
 test('at the right margin and in the middle, the box is part of the line', async () => {
