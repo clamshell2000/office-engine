@@ -156,6 +156,14 @@ describe('a change of such a table', () => {
     expect(x).toMatchObject({ tcW: ['1568 dxa', '1568 dxa', '1568 dxa'], shown: [78.4, 78.4, 78.4] })
   })
 
+  test('back to the widths it is shown with leaves the file as it is', async () => {
+    for (const grid of [[100, 100, 100, 100], [2000, 2000, 2000, 2000]]) {
+      const row = [cell(), cell(dxa(2200)), cell(dxa(2702), para('x'), '<w:gridSpan w:val="2"/>')]
+      const x = await saved(tbl(grid, [row], pct(2991)), (t) => ({ ...t, cols: columnWidths(t, 468).map((w) => Math.round(w * 20) / 20), fit: undefined }))
+      expect(x).toMatchObject({ grid: grid.map(String), tblW: ['2991 pct'], tcW: ['2200 dxa', '2702 dxa'] })
+    }
+  })
+
   test('that takes out the row the widths came from leaves them', async () => {
     const without = (t: Table): Table => ({ ...t, rows: [t.rows[1]] })
     // (shown by the grid, as the first row does not add up to the table: the second does)

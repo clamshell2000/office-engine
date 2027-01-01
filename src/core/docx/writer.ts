@@ -3988,7 +3988,8 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const left = !!fit && sameCols && sameRows
   // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
   const placeholders = !left && noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
-  const hadCols = placeholders ? oldCols : shown
+  // (a share of a width is no whole number: a column that differs by the rounding alone is as wide as it was)
+  const hadCols = placeholders ? oldCols : fit ? shown.map((w, i) => (cols.length === shown.length && Math.abs(w - cols[i]) <= 1 ? cols[i] : Math.round(w))) : shown
   /** whether what the file says of the widths may come to others than these, since a width, a row or a cell is another */
   const anew = !!oldCols.length && !placeholders && !(sameCols && sameRows)
   if (!left && (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i])))) {
