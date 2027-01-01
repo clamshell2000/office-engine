@@ -104,12 +104,13 @@ describe('charts in Word documents', () => {
     expect(svg).not.toContain('NaN')
   })
 
-  test('in a file of a later Office than 2007 what the chart leaves out is on: its axes are deleted', async () => {
+  test('a file of a later Office than 2007 is told by its version: empty cells are zero where the chart says nothing; its axes are shown in both', async () => {
     const of = async (version: string) => {
       const blocks = await blocksOf(await ofVersion(await docx(inline, chartPart([3, 7, 5])), version))
-      return (inlines(blocks).find((x) => x.t === 'shape' && x.label === 'Chart') as Extract<Inline, { t: 'shape' }>).chart!.axes.map((a) => a.deleted)
+      return (inlines(blocks).find((x) => x.t === 'shape' && x.label === 'Chart') as Extract<Inline, { t: 'shape' }>).chart!
     }
-    expect([await of('12.0000'), await of('16.0000')]).toEqual([[false, false], [true, true]])
+    const [old, later] = [await of('12.0000'), await of('16.0000')]
+    expect([old, later].map((m) => [m.blanks, ...m.axes.map((a) => a.deleted)])).toEqual([['gap', false, false], ['zero', false, false]])
   })
 
   test('data labels taken from cells are the texts saved with the chart', async () => {
@@ -181,15 +182,16 @@ describe('charts on slides', () => {
     expect(slide.els.some((e) => e.t === 'placeholder' && e.label === 'Chart' && e.top === 902)).toBe(true)
   })
 
-  test('in a file of a later Office than 2007 what the chart leaves out is on: its axes are deleted', async () => {
+  test('a file of a later Office than 2007 is told by its version: empty cells are zero where the chart says nothing; its axes are shown in both', async () => {
     const of = async (version: string, app: string) => {
       const engine = new Engine(() => {})
       await engine.open(await ofVersion(await pptx(frame('rIdChart1', 901), chartPart([10, 20, 15, 30])), version, app), {})
       const slide = (await engine.call('pptx.slide', [0])) as SlideModel
-      return (slide.els.find((e) => e.t === 'chart') as Extract<SlideModel['els'][number], { t: 'chart' }>).model.axes.map((a) => a.deleted)
+      return (slide.els.find((e) => e.t === 'chart') as Extract<SlideModel['els'][number], { t: 'chart' }>).model
     }
     const office = 'Microsoft Office PowerPoint'
-    expect([await of('12.0000', office), await of('16.0000', office), await of('12.0000', 'Other')]).toEqual([[false, false], [true, true], [true, true]])
+    const models = [await of('12.0000', office), await of('16.0000', office), await of('12.0000', 'Other')]
+    expect(models.map((m) => [m.blanks, ...m.axes.map((a) => a.deleted)])).toEqual([['gap', false, false], ['zero', false, false], ['zero', false, false]])
   })
 
   async function chartOn(files: Record<string, (xml: string) => string>, chart: string) {

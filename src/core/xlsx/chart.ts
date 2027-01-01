@@ -694,15 +694,18 @@ async function labelsOf(el: XEl | undefined, ctx: ChartCtx, src: Sources, date19
 
 /** what a point's label may say that leaves what it shows to the labels of its series */
 const LOOKS = new Set(['idx', 'layout', 'tx', 'numFmt', 'spPr', 'txPr', 'extLst'])
+/** the parts a label can show */
+const PARTS = ['showVal', 'showPercent', 'showCatName', 'showSerName', 'showBubbleSize']
 
 /**
- * A `c:dLbls` or `c:dLbl` element's labels, the look it leaves out taken from `under`. What it does not say to show is
- * not shown in a file of Office 2007, and is in a later one. (There a point's label that says no more than its look
- * shows what its series' do.)
+ * A `c:dLbls` or `c:dLbl` element's labels, the look it leaves out taken from `under`. Labels that say which parts they
+ * show have those and no others; a point's label that names no part shows what its series' do. Labels that only say
+ * what they do not show have every other part, but in a file of Office 2007, where they have none.
  */
 function labelOf(el: XEl, ctx: ChartCtx, under: DataLabels | undefined): DataLabels {
-  const same = !ctx.left && el.c.every((c) => LOOKS.has(c.n)) ? under : undefined
-  const flag = (n: string, def = ctx.left) => on(kid(el, n), def)
+  const same = (ctx.left ? !PARTS.some((n) => kid(el, n)) : el.c.every((c) => LOOKS.has(c.n))) ? under : undefined
+  const rest = ctx.left && !same && !PARTS.some((n) => on(kid(el, n)))
+  const flag = (n: string, def = rest) => on(kid(el, n), def)
   const text = textLookOf(el, ctx) ?? under?.text
   const spPr = kid(el, 'spPr')
   const shape = spPr ? { fill: fullFill(spPr, ctx, null), line: ownLine(spPr, ctx, 0.75) ?? null } : under?.shape
@@ -1095,6 +1098,8 @@ interface SeriesCtx {
   markers: boolean
   /** a 3D group: its lines are ribbons, filled */
   three: boolean
+  /** a bar chart on a slide, not of Office 2007: its bars are inverted below zero, and vary their colors, where it says nothing */
+  barOfSlide?: boolean
   /** on a slide: the outline of an inverted bar */
   invertLine?: string
   /** the series read whose cells are all hidden, in a chart of visible cells only */
@@ -1184,6 +1189,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
   // lines, scatter, stock and radar draw lines; a filled radar draws areas as bars and areas do; a 3D line is a ribbon,
   // filled with its fill (or its line's color)
   const lined = (type === 'line' && !sc.three) || type === 'scatter' || type === 'stock' || (type === 'radar' && sc.radarStyle !== 'filled')
+  const inverts = on(kid(ser, 'invertIfNegative'), sc.barOfSlide)
   const fill = lined ? null : ownFill === undefined ? (sc.three && type === 'line' ? (lineOwn?.color ?? color) : color) : ownFill
   const line =
     lineOwn === null
@@ -1230,7 +1236,7 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
       ...points[k],
       ...(c || none ? { color: c } : {}),
       ...(edge !== undefined ? { line: edge } : {}),
-      invertIfNegative: on(kid(dPt, 'invertIfNegative'), ctx.left),
+      invertIfNegative: on(kid(dPt, 'invertIfNegative'), ctx.left && inverts),
       ...invertFillOf(dPt, ctx),
       ...(pl ? { look: pl } : {}),
       ...(kid(dPt, 'explosion') ? { explosion: num(val(kid(dPt, 'explosion')), 0) } : {}),
@@ -1268,9 +1274,9 @@ async function seriesOf(ser: XEl, i: number, type: ChartType, varyColors: boolea
     ...(look && fill !== null ? { look } : {}),
     line,
     marker,
-    ...(kid(ser, 'smooth') || (ctx.left && lined && type !== 'radar') ? { smooth: on(kid(ser, 'smooth'), ctx.left) } : {}),
+    ...(kid(ser, 'smooth') ? { smooth: on(kid(ser, 'smooth')) } : {}),
     ...(kid(ser, 'shape') ? { shape: val(kid(ser, 'shape'), 'box') } : {}),
-    invertIfNegative: on(kid(ser, 'invertIfNegative'), ctx.left && type === 'bar'),
+    invertIfNegative: inverts,
     ...invertFillOf(ser, ctx),
     ...(sc.invertLine ? { invertLine: sc.invertLine } : {}),
     points,
@@ -1354,8 +1360,8 @@ function trendsOf(ser: XEl, ctx: ChartCtx, ink: string, color: string): Trendlin
         forward: within(n('forward', 0), 0, 1e12, 0),
         backward: within(n('backward', 0), 0, 1e12, 0),
         ...(intercept !== undefined && Number.isFinite(intercept) ? { intercept } : {}),
-        equation: on(kid(t, 'dispEq'), ctx.left),
-        rSquared: on(kid(t, 'dispRSqr'), ctx.left),
+        equation: on(kid(t, 'dispEq')),
+        rSquared: on(kid(t, 'dispRSqr')),
         ...(name ? { name: name.slice(0, 500) } : {}),
         line: own === null ? null : { color: own?.color ?? (own ? color : ink), width: own?.width ?? 0.75, ...(own?.dash ? { dash: own.dash } : {}) },
         ...(numFmt?.a.formatCode && numFmt.a.formatCode !== 'General' ? { format: numFmt.a.formatCode } : {}),
@@ -1377,7 +1383,7 @@ async function errorsOf(ser: XEl, type: ChartType, ctx: ChartCtx, ink: string, s
       kind,
       value: Number.isFinite(value) ? value : 0,
       ...(kind === 'cust' ? { plus: await amounts('plus'), minus: await amounts('minus') } : {}),
-      cap: !on(kid(e, 'noEndCap'), ctx.left),
+      cap: !on(kid(e, 'noEndCap')),
       line: ownLine(kid(e, 'spPr'), ctx, 0.75) === null ? null : (ownLine(kid(e, 'spPr'), ctx, 0.75) ?? { color: ink, width: 0.75 }),
     })
   }
@@ -1429,7 +1435,7 @@ function axisOf(el: XEl, ctx: ChartCtx, defSize: number): ChartAxis {
     ...(el.n === 'catAx' && on(kid(el, 'auto'), ctx.left) ? { auto: true } : {}),
     kind: el.n === 'catAx' ? 'cat' : el.n === 'dateAx' ? 'date' : el.n === 'serAx' ? 'ser' : 'val',
     pos: val(kid(el, 'axPos'), 'b')!,
-    deleted: on(kid(el, 'delete'), ctx.left),
+    deleted: on(kid(el, 'delete')),
     // (a minimum above the maximum: the axis is upside down)
     reverse: (val(kid(scaling, 'orientation')) === 'maxMin') !== turned,
     logBase: num(val(kid(scaling, 'logBase'))),
@@ -1483,9 +1489,10 @@ export interface ChartOptions {
    */
   slides?: boolean
   /**
-   * An element that says yes or no says yes where the file leaves it out (the axis is deleted, the legend lies over the
-   * plot, every part of a label is shown), as Office takes the files of its versions since 2010 and those of other
-   * programs (`OpcPackage.ofOffice2007`); else it says no.
+   * The file is not one of Office 2007 (`OpcPackage.ofOffice2007`): hidden cells, empty ones, the lines of the table, the
+   * automatic title and the like are then on where the file leaves their element out. Never so what would hide a part of
+   * the chart or change what it shows: an axis is deleted, a legend or a title lies over the plot, a line is smooth,
+   * a trend line has its equation, and (but on a slide) a bar is hollow below zero only where the file says so.
    */
   left?: boolean
 }
@@ -1518,9 +1525,9 @@ export const variesColors = (type: ChartType | 'ofPie', count: number): boolean 
  * Whether the legend of a chart names the points of its one shown series, as Excel does where the colors vary by point.
  * Lines, scatter charts and radars count too, which are drawn in one color here.
  */
-function listsPoints(plot: XEl, shown: ChartSeries[], left: boolean): boolean {
+function listsPoints(plot: XEl, shown: ChartSeries[]): boolean {
   const [g, ...more] = plot.c.filter((x) => GROUPS[x.n] && kid(x, 'ser'))
-  if (!g || more.length || shown.length !== 1 || shown[0].trends?.length || !on(kid(g, 'varyColors'), left)) return false
+  if (!g || more.length || shown.length !== 1 || shown[0].trends?.length || !on(kid(g, 'varyColors'))) return false
   const type = GROUPS[g.n]
   return type === 'bar' || type === 'line' || type === 'scatter' || type === 'bubble' || (type === 'radar' && val(kid(g, 'radarStyle')) !== 'filled')
 }
@@ -1566,13 +1573,14 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
     const grouping = val(kid(g, 'grouping'), type === 'bar' ? 'clustered' : 'standard') as Grouping
     const radarStyle = type === 'radar' ? val(kid(g, 'radarStyle'), 'marker') : undefined
     const series: ChartSeries[] = []
-    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || left) && variesColors(type, count)
+    const barOfSlide = left && !!opts.slides && type === 'bar'
+    const varyColors = on(kid(g, 'varyColors'), type === 'pie' || type === 'doughnut' || barOfSlide) && variesColors(type, count)
     // a line chart marks its points unless it says not to; a scatter chart of style line or smooth has no markers
     const scatterStyle = val(kid(g, 'scatterStyle'))
     const markers = type === 'scatter' ? scatterStyle !== 'line' && scatterStyle !== 'smooth' : on(kid(g, 'marker'), true)
     const three = g.n.includes('3D')
     const ofPie = g.n === 'ofPieChart' ? g : undefined
-    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, oneLevel: () => (level ??= oneLevel(plot, src.read)), pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, unseen, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
+    const sc: SeriesCtx = { ctx, read: src, plotVisOnly, oneLevel: () => (level ??= oneLevel(plot, src.read)), pivot, date1904: opts.date1904, style, count, radarStyle, markers, three, ofPie, barOfSlide, unseen, ...(opts.slides ? { invertLine: scheme('tx1', [], ctx, '#000000') } : {}) }
     // drawn, stacked and listed in their plot order (`c:order`); their colors go by `c:idx`
     const places: number[] = []
     const inFile = seriesIndex
@@ -1654,7 +1662,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
   if (!titleEl && named && !named.unnamed && !on(kid(chart, 'autoTitleDeleted'), left)) title = auto()
   if (title) {
     title.color ??= textColor
-    if (on(kid(titleEl, 'overlay'), !!titleEl && left)) title.overlay = true
+    if (on(kid(titleEl, 'overlay'))) title.overlay = true
   }
   // An automatic axis is one of dates where the categories of its first series are dates, be they another's that it
   // shares. (A table of values under the plot has a column for each category, not for each day; a label on every n-th
@@ -1687,7 +1695,7 @@ async function readModel(root: XEl | undefined, opts: ChartOptions & { date1904:
       ? {
           pos: val(kid(legend, 'legendPos'), 'r')!,
           // (one that names the points of a series has its own room in Excel, whatever the file says; not in Word and PowerPoint)
-          overlay: on(kid(legend, 'overlay'), left) && (!!opts.saved || !listsPoints(plot, groups.flatMap((g) => g.series), left)),
+          overlay: on(kid(legend, 'overlay')) && (!!opts.saved || !listsPoints(plot, groups.flatMap((g) => g.series))),
           deleted: kids(legend, 'legendEntry')
             .filter((e) => on(kid(e, 'delete')))
             .map((e) => num(val(kid(e, 'idx')), -1)!)
