@@ -515,7 +515,7 @@ describe('visio: fills, lines and text', () => {
     expect(xml).toContain('<a:prstDash val="sysDot"/>')
   })
 
-  test('text with a double line through it: another document than with one line or none (`OPS_REV` 163)', async () => {
+  test('text with a double line through it: another document than with one line or none (`OPS_REV` 165)', async () => {
     const drawing = async (cells: object) => {
       const { engine, slides } = await open(await onePage(shape({ id: 1, style: STYLE.NORMAL, box: [2, 6, 1, 1], sections: rows('Character', [{ Size: 10 / 72, ...cells }]) + relRect(), text: "<cp IX='0'/>one\n" })))
       const run = shapes(slides[0]).find((e) => e.text)!.text!.paras[0].runs[0]
@@ -526,7 +526,7 @@ describe('visio: fills, lines and text', () => {
     expect(two.digest).toMatch(/^[0-9a-f]{16}$/)
     expect(again.digest).toBe(two.digest)
     expect(new Set([none, one, two].map((d) => d.digest)).size).toBe(3)
-    expect(OPS_REV).toBeGreaterThanOrEqual(163)
+    expect(OPS_REV).toBeGreaterThanOrEqual(165)
   })
 
   test('text: its own block in the shape (place, size, turn), margins, alignment, spacing, cases, positions', async () => {
