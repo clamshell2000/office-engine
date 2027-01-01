@@ -51,6 +51,10 @@ describe('in a PDF', () => {
     expect(await lines({ paras, over: 'clip' }, PX * 8, LINE * 1.74)).toHaveLength(1)
     expect(await lines({ paras, over: 'clip' }, PX * 8, 4)).toEqual(['aaaa bbb'])
     expect(await lines({ paras, over: 'ellipsis' }, PX * 8, 4)).toEqual(['aaaa…'])
+    // (a box without a height, or one lower than its insets)
+    expect(await lines({ paras, over: 'clip' }, PX * 8, 0)).toEqual(['aaaa bbb'])
+    expect(await lines({ paras, over: 'ellipsis', ins: [0, 5, 0, 5] }, PX * 8, 8)).toEqual(['aaaa…'])
+    expect(await lines({ paras, over: 'clip', cols: { n: 2, spc: 0 } }, PX * 16, 0)).toEqual(['aaaa bbb', 'cccc ddd'])
   })
 
   test('of lines further apart a quarter of the text may be below, not of what is above it; the first line is where it is without clip', async () => {
