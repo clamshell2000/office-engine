@@ -1552,6 +1552,8 @@ class Flow {
       const from = at?.ri ?? 0
       const used = at?.used ?? 0
       const limit = this.bottom - page.top
+      // (a page of its own, which a row moves to: without the footnotes here, or the sections above)
+      const whole = page.bottom - page.top
       // (a chain too long for a page, the table in it, is cut as any text)
       const loose = this.looseIn === blocks && i <= this.loose
       const keeps = loose ? [] : this.keptOf(t, tb, limit)
@@ -1565,7 +1567,7 @@ class Flow {
         await this.advance()
         continue
       }
-      const part = tb.take(at, this.room, { force: atTop, upto }, tb.head, this.tableNotes)
+      const part = tb.take(at, this.room, { force: atTop, upto, page: whole - (repeatsHead(headH, whole) ? headH : 0) }, tb.head, this.tableNotes)
       // (not the header rows alone at the foot of a page)
       const headOnly = !atTop && !!part.next && part.next.ri <= tb.head && part.next.ri > (at?.ri ?? 0) && part.next.ri !== stop
       if (!part.none && !headOnly) {

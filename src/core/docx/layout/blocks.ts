@@ -238,6 +238,8 @@ export interface Take {
   force?: boolean
   /** a row of exact height ends here: the line that crosses the end is taken too, to be clipped */
   over?: boolean
+  /** a table of the body: how high a row can be on a page of its own, below the header rows */
+  page?: number
 }
 
 export interface Note {
@@ -500,6 +502,8 @@ export interface RowBox {
   line: number
   /** the cells starting in this row */
   cells: CellBox[]
+  /** the least height the file asks for, 0: none */
+  want: number
   header: boolean
   cantSplit: boolean
   exact: boolean
@@ -694,7 +698,7 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
     if (!cells.length) h = 0
     const want = (row.h ?? 0) * PX + (apart && row.h ? (ri ? apart / 2 : apart) + (ri === t.rows.length - 1 ? apart : apart / 2) : 0)
     h = row.exact && want > 0 ? want : Math.max(h, want)
-    rows.push({ h, line: lines[ri], cells, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
+    rows.push({ h, line: lines[ri], cells, want, header: !!row.header, cantSplit: !!row.cantSplit || !!row.exact, exact: !!row.exact })
   }
   /** how high the rows of a cell are, without the room around its text */
   const inside = (c: CellBox) => rows.slice(c.ri, c.ri + Math.max(1, c.cell.rowSpan)).reduce((a, x) => a + x.h, 0) - c.pad[0] - c.pad[2]
@@ -975,7 +979,10 @@ export async function tableBox(env: Env, t: Table, width: number, f: FieldValues
         return found
       }
       let found: ReturnType<typeof cut> | undefined
-      if (forced || (!row.cantSplit && ri >= head && avail > 0)) {
+      // (nor is a row begun where its least height does not go in, be there room for its text or not, as in Word; but for
+      // one higher than a page, and the first one below the header rows at the top of a page)
+      const low = row.want > avail - foot + 0.01 && row.want <= (how.page ?? 0) && !(how.force && ri === head)
+      if (forced || (!row.cantSplit && !low && ri >= head && avail > 0)) {
         found = search(false)
         // (at the top of a page something is taken: the lines no page holds, and if their notes have no room, those go on)
         if (!found && forced) found = search(true) ?? cut(avail, true)

@@ -1486,6 +1486,19 @@ describe('tables', () => {
     expect(pageText(pages[0])).not.toContain('L1')
     expect(pageText(pages[1])).toContain('L1')
   })
+
+  test('a row is not begun where its least height does not go in, though its text would', async () => {
+    const tall = (n: number) => Array.from({ length: n }, (_, i) => `L${i + 1}`).join('\n')
+    const least = (h: number) => ({ trPr: () => `<w:trHeight w:val="${h}"/>` })
+    const first = async (n: number, h: number) => (await layout(many(40) + table([[tall(n)]], least(h)))).findIndex((p) => texts(p.items).some((t) => t.text === 'L1'))
+    // (the page has room for a few lines more)
+    expect(await first(1, 200)).toBe(0)
+    expect(await first(1, 7200)).toBe(1)
+    expect(await first(30, 200)).toBe(0)
+    expect(await first(30, 7200)).toBe(1)
+    // (one higher than a page is begun)
+    expect(await first(1, 30000)).toBe(0)
+  })
 })
 
 const HDR = (kind: 'header' | 'footer', body: string) => wordPart(kind === 'header' ? 'hdr' : 'ftr', body)
@@ -1564,6 +1577,28 @@ const noteParts = (notes: string[]): DocxParts => ({
 const noteRef = (id: number) => `<w:r><w:footnoteReference w:id="${id}"/></w:r>`
 /** the words of a page, footnote numbers left out */
 const words = (p: Page) => texts(p.items).map((t) => t.text).filter((t) => /^[A-Za-z]+\d*$/.test(t))
+
+test('a row of a least height goes to a page that has room for it, whatever stands on this one: sections, footnotes, header rows', async () => {
+  // (a page holds 54 lines of 240)
+  const row = (text: string, lines: number, trPr = '') => tr(tc(para(text)), `<w:trHeight w:val="${lines * 240}"/>${trPr}`)
+  const on = async (body: string, parts?: DocxParts) => (await layout(body, parts)).map((p) => words(p).filter((t) => /^(?:head|small|tall)$/.test(t)).join(' '))
+  const notes = noteParts([Array.from({ length: 9 }, (_, i) => para(`n${i}`)).join('')])
+  const noted = `<w:p><w:r><w:t>a</w:t></w:r>${noteRef(1)}</w:p>`
+  const section = `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/>${sect()}</w:sectPr></w:pPr></w:p>`
+  const next = { sectPr: `<w:type w:val="continuous"/>${sect()}` }
+  expect(await on(many(9) + section + tbl(row('tall', 46), [4000]), next)).toEqual(['', 'tall'])
+  expect(await on(noted + many(9) + tbl(row('tall', 46), [4000]), notes)).toEqual(['', 'tall'])
+  // (the note of a row above it on the page too)
+  const small = tr(tc(`<w:p><w:r><w:t>small</w:t></w:r>${noteRef(1)}</w:p>`))
+  expect(await on(many(9) + tbl(small + row('tall', 40), [4000]), notes)).toEqual(['small', 'tall'])
+  expect(await on(many(9) + tbl(small + row('tall', 30), [4000]), notes)).toEqual(['small tall'])
+  const head = (text: string) => tr(tc(text), '<w:trHeight w:val="960"/><w:tblHeader/>')
+  // (below the header rows of its page too; one with no room there is cut in any case)
+  expect(await on(many(9) + tbl(head(para('head')) + row('small', 1) + row('tall', 49), [4000]))).toEqual(['head small', 'head tall'])
+  expect(await on(many(9) + tbl(head(para('head')) + row('small', 1) + row('tall', 52), [4000]))).toEqual(['head small tall', 'head'])
+  // (at the top of a page the header rows do not stand alone for it)
+  expect(await on(tbl(head(`<w:p><w:r><w:t>head</w:t></w:r>${noteRef(1)}</w:p>`) + row('tall', 49), [4000]), notes)).toEqual(['head tall', 'head'])
+})
 
 describe('what is higher than what is left of a page', () => {
   test('a cell merged over several rows goes on on the next page with the rows (#662)', async () => {

@@ -1287,7 +1287,10 @@ function cutPages(
         const left = room - pieceH(k, r + 1, { cur: [], h: 0, used: 0, rest: 0 }) - before
         /** nothing but it, and header rows, on the page: what may not be cut is, when it is higher than a page */
         const force = atTop() && r === first
-        const whole = row.exact || (row.cantSplit && !(force && row.h > avail - headH)) || (!force && i >= loose && !!keptOf(b as Table, s)[r])
+        // (a row is not begun where its least height does not go in, be there room for its text or not, as in Word; one
+        // higher than a page is)
+        const low = !force && row.want > left + EPS && row.want <= avail - headH
+        const whole = low || row.exact || (row.cantSplit && !(force && row.h > avail - headH)) || (!force && i >= loose && !!keptOf(b as Table, s)[r])
         let part = whole ? undefined : cutRow(row, r === k ? at : undefined, left, force)
         // (with the notes of the lines it takes: less of the row, until both go in)
         if (marks && part) {
