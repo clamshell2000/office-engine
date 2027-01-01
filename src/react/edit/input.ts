@@ -375,16 +375,22 @@ function planDelete<P extends RichPara>(host: RichHost<P>, sel: Sel): Plan<P> | 
 }
 
 export function opDelete(host: RichHost, sel: Sel, opts?: ReplaceOpts) {
+  takeOut(host, sel, opts)
+}
+
+/** Deletes what is selected, and says where the caret is then; undefined: that cannot go, and nothing did */
+export function takeOut(host: RichHost, sel: Sel, opts?: ReplaceOpts): Pos | undefined {
   const within = linkIn(host, sel)
   const held = heldIn(host, sel)
   const gone = goneFrom(host, sel)
   const plan = planDelete(host, sel)
-  if (!plan || plan.applied) return
+  if (!plan || plan.applied) return plan?.at
   const now = host.replace(plan.pas, plan.paras, caret(plan.at), { keep: plan.keep, ...opts })
   const at = now ? now.f : plan.at
   // (the caret is in the paragraph the deletion ended in: what is typed is like the text there)
   if (plan.whole) mend(host, at, undefined)
   else mend(host, at, within, held ?? null, gone)
+  return at
 }
 
 /**

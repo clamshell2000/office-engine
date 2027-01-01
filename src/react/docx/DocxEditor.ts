@@ -32,7 +32,7 @@ import { apartOf, controlsAt, joinedAs, mayJoinAt, onlyEnds } from '../edit/cont
 import { grownBy, insertedCells, insertedRows, insertedTable, markGoes, strikeCol, strikeRows, struck } from './strike'
 import { officePicture, refusedFormat } from '../edit/picture'
 import { Behind } from '../common/behind'
-import { holdsParas, linkFrom, lookBeside, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
+import { holdsParas, linkFrom, lookBeside, lookOver, lookTyped, markWhole, opDelete, opInsert, opInsertRuns, ordered, planAt, RichInput, takeOut, typedOver, type NoteMark, type ReplaceOpts, type RichHost } from '../edit/input'
 import { takesNoRoom } from '../../core/docx/layout/place'
 import { htmlToParas, isPartOfPara, type PastedCell, type PastedPara, type Pictures } from '../../core/html'
 import { docxBodyHtml, docxToText, type Copied } from '../file/text'
@@ -43,7 +43,7 @@ import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
 import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { mergeTable, tableShape } from './table-merge'
-import { added, changeSpans, deletion, goesOn, hasChanges, joinedLooks, moveVerdict, resolveBreaks, resolveMarks, resolveRanges, resolveRuns, reviewed, settledLooks, startsAs, startsPage, trackEdit, verdictOf, type Verdict } from './track'
+import { added, changeSpans, deletion, goesOn, hasChanges, joinedLooks, lookSaid, moveVerdict, resolveBreaks, resolveMarks, resolveRanges, resolveRuns, reviewed, settledLooks, startsAs, startsPage, trackEdit, verdictOf, type Verdict } from './track'
 import { hasScopeChanges, kindVerdict, type ChangeKind, type ReviewMark, type ReviewPara, type ReviewRange, type ReviewScope, type ReviewTableMark } from '../../collab/docx-scope'
 import { followedCells, keepCells, mergedInto } from './cells'
 import { Holds, QUOTE_MAX, quoteOf, type CommentRange, type TextHeld } from './held'
@@ -5165,10 +5165,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (this.tracksOnly && !inCell && clip.blocks.some((b) => b.t === 'tbl')) {
       const here = this.para(ordered(this, sel)[0].pa)
       if (!here) return
-      const { caret: _, ...look } = { ...here, pid: undefined, from: here.from ?? here.pid, orig: [], bm: undefined, bmAt: undefined, br: undefined, end: undefined }
-      // (none of them begins a page: that one does)
-      const pd = here.pb ? { ...look.pd, pageBreak: false } : look.pd
-      clip = { ...clip, whole: false, blocks: clip.blocks.map((b) => (b.t === 'p' ? { ...look, pb: undefined, pd, runs: b.runs } : b)) }
+      const look = this.lineLike(here)
+      clip = { ...clip, whole: false, blocks: clip.blocks.map((b) => (b.t === 'p' ? { ...look, runs: b.runs } : b)) }
     } else if (this.tracksOnly) {
       const clean = this.cleaner(clip, false)
       opInsertRuns(this, sel, textBlocks(clip.blocks).map((b) => clean(b as Paragraph) as RRun[]), { label: 'paste', want: true })
@@ -5202,7 +5200,11 @@ export class DocxEditor implements RichHost<Paragraph> {
       return
     }
     // (a cell holds no table of its own here: a table pasted into one is its paragraphs)
-    const items = pa.includes('.') ? textBlocks(clip.blocks) : clip.blocks
+    let items = pa.includes('.') ? textBlocks(clip.blocks) : clip.blocks
+    // (a suggested one of another look stands before the paragraph that is there: see `ownLine`)
+    const [one] = items
+    if (this.tracking && items.length === 1 && one.t === 'p' && clip.whole && !plen(p.runs as RRun[]) && this.takesKind(sel, { list: listOf(one) }) && lookSaid(one) !== lookSaid(p)) items = [one, { ...p, runs: [] }]
+    if (this.tracking) items = items.map((b) => (b.t === 'p' && !b.runs.length && this.leadsTo(b.sid, p) ? this.lineLike(p) : b))
     const tables = items.some((b) => b.t === 'tbl')
     // (tables are written without comparing the paragraphs, which is what marks inserted text: it is marked here)
     const clean = this.cleaner(clip, tables)
@@ -5231,8 +5233,8 @@ export class DocxEditor implements RichHost<Paragraph> {
     const mid = closed.map((b) => (b.t === 'tbl' ? this.broughtTable(b, clip, clean, adopt) : put(adopt(b as Paragraph, joined(b as Paragraph)))))
     const lead = closed[0]
     const c = this.container(pa)!
-    /** `p` stays the paragraph the text before the caret is in, as at an Enter */
-    const stays = (c.list[c.at - 1] as Paragraph | undefined)?.pid === p.pid || (plen(left) > 0 && (lead.t !== 'p' || alikeLook(lead, p)))
+    /** `p` stays the paragraph the text before the caret is in, as at an Enter (suggested, also with another look: see `onLine`) */
+    const stays = (c.list[c.at - 1] as Paragraph | undefined)?.pid === p.pid || (plen(left) > 0 && (this.tracking || lead.t !== 'p' || alikeLook(lead, p)))
     let out: Block[]
     let to: { i: number; o: number }
     if (stays) {
@@ -5246,8 +5248,9 @@ export class DocxEditor implements RichHost<Paragraph> {
     } else {
       const head = mid[0]
       if (head.t === 'p' && plen(left)) mid[0] = { ...head, runs: normalize([...left, ...(head.runs as RRun[])]) as Inline[], orig: this.origOf(p), caret: undefined }
-      // (pasted over paragraphs selected whole, up to the start of the next one: that one is there already)
-      const over = following !== undefined && !(tables && this.tracking) && !tail.length && !left.length && !right.length && !!this.para(shiftPa(pa, 1))
+      // (pasted over paragraphs selected whole, up to the start of the next one: that one is there already.
+      // Suggested, they stay, an empty one too)
+      const over = following !== undefined && !this.tracking && !tail.length && !left.length && !right.length && !!this.para(shiftPa(pa, 1))
       const rest: Paragraph = { ...this.withRuns(p, normalize([...tail, ...right])), ...(plen(left) ? { orig: [] } : {}) }
       out = over ? mid : [...mid, rest]
       if (tables && !over) this.movesText([p], [...(head.t === 'p' && plen(left) ? [mid[0] as Paragraph] : []), rest].map((x) => [x.pid!, linesOf([x])]), o)
@@ -5256,6 +5259,12 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (the text joined to the paragraph pasted into looks as that one's style says, as in Word and as without a table)
     if (tables) this.asTracked(() => this.replaceBlocks(c.at, 1, out, at(to.i, to.o), true, true))
     else this.replace([pa], out as Paragraph[], at(to.i, to.o), opts)
+  }
+
+  /** a new empty paragraph that looks as `p` (but begins no page where `p` does) */
+  private lineLike(p: Paragraph): Paragraph {
+    const { caret: _, ...look } = { ...p, pid: undefined, from: p.from ?? p.pid, orig: [], bm: undefined, bmAt: undefined, br: undefined, end: undefined }
+    return { ...look, pb: undefined, pd: p.pb ? { ...look.pd, pageBreak: false } : look.pd, runs: [] }
   }
 
   /**
@@ -5488,6 +5497,41 @@ export class DocxEditor implements RichHost<Paragraph> {
     this.together(() => this.putItems(sel, items, ours))
   }
 
+  /**
+   * Whether the last of `items`, a heading, an item or one aligned otherwise, gets a paragraph of its own, as in Word:
+   * suggested, its look goes with it when it is rejected. The paragraph pasted into, whose mark stays, would keep it.
+   */
+  private ownLine(sel: Sel, items: PastedPara[]): boolean {
+    const last = items[items.length - 1]
+    if (!this.tracking || this.tracksOnly) return false
+    const at = this.para(ordered(this, sel)[0].pa)!
+    const empty = !plen(at.runs as RRun[])
+    // (a line of ours says its alignment and its indent itself)
+    const { align, own: said } = last
+    const placed = (!!align && this.aligned(at, align) !== at) || (!!said && (said.indL !== undefined || (said.align ?? undefined) !== at.ps.align))
+    const style = this.styleOf(last)
+    const own = !!last.list || !!this.headingOf(last) || (empty && (placed || (!!style && style !== at.sid)))
+    return own && (items.length > 1 || (empty && this.takesKind(sel, last)))
+  }
+
+  /**
+   * Whether the suggested `p`, of which nothing is left, was put in before `b`, and is not the one an Enter made `b` from.
+   * (That of an empty heading is as what its style says comes next: nothing else says which of two empty lines was there.)
+   */
+  private putBefore(p: Paragraph, b: Paragraph): boolean {
+    return p.runs.length > 0 || !this.leadsTo(p.sid, b)
+  }
+
+  /**
+   * Whether an Enter in a paragraph of the style `id` makes one of the style `p` has, and no other of its own. An empty
+   * paragraph of it, suggested before `p`, would be taken for the one that was there (see `putBefore`), so a paste puts an
+   * empty line that looks as `p` in its place.
+   */
+  private leadsTo(id: string | undefined, p: Paragraph): boolean {
+    const next = this.styles.find((s) => s.id === id)?.next
+    return !!next && next !== id && next === p.sid
+  }
+
   /** what a paste at `sel` goes into */
   private groundAt(sel: Sel): Ground {
     const at = this.para(ordered(this, sel)[0].pa)!
@@ -5499,6 +5543,14 @@ export class DocxEditor implements RichHost<Paragraph> {
     if (!this.para(ordered(this, sel)[0].pa)) return
     const { near } = this.groundAt(sel)
     const lists = this.pastedLists(sel, items)
+    // (suggested over text from the start of a line: before what is struck out, as in Word. Behind it, the first line
+    // pasted would give its look to the one struck out, which stays when all is rejected)
+    if (this.tracking && !collapsed(sel) && items.length > 1 && !items.some((p) => p.table)) {
+      // (the caret it leaves, as the line the selection began in may be gone: one the author put in goes as a whole)
+      const at = takeOut(this, typedOver(this, sel).sel)
+      if (at) sel = { a: at, f: at }
+    }
+    if (this.ownLine(sel, items)) items = [...items, { runs: [], rest: true }]
     // a table needs the paragraph split where it goes: the selection is deleted first
     let tail: number | undefined
     if (items.some((p) => p.table) && !collapsed(sel)) {
@@ -5566,6 +5618,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   /** the one a pasted heading gets, if the document has it */
   private headingOf = (p: PastedPara | undefined) => (p?.heading ? this.headingId(p.heading) : undefined)
 
+  /** the style a pasted paragraph gets here: that of a heading; of another document of ours, the one of its name (see core/docx/own-para.ts) */
+  private styleOf = (p: PastedPara) => this.headingOf(p) ?? (p.own?.style ? this.styles.find((s) => s.name === p.own!.style)?.id : undefined)
+
   /** the paragraph running the way the pasted text does in its page, and aligned as that is (a Markdown file has none of it to give) */
   private aligned(p: Paragraph, align: PastedPara['align'], bidi?: boolean): Paragraph {
     if (this.client.info?.imported === 'markdown') return p
@@ -5583,13 +5638,14 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * Which of `n` pasted paragraphs become part of one that is there, and leave its look alone: none, but while changes
    * are tracked. Formatting is not tracked, so a paste that is rejected would leave the look of the paragraph that stays
-   * (see `looksOn`): the one text of the paragraph pasted into is behind, else the first one.
+   * (see `looksOn`): the one text of the paragraph pasted into is behind, else the first one. (Of several pasted into an
+   * empty one, the last: the others come before it.)
    */
   private keepsLook(sel: Sel, n: number): (i: number) => boolean {
     if (!this.tracking) return () => false
     const [s] = ordered(this, sel)
     const behind = splitRuns((this.para(s.pa)?.runs ?? []) as RRun[], s.o)[1] as Inline[]
-    const last = !collapsed(sel) || behind.some((r) => r.tc?.k !== 'ins')
+    const last = !collapsed(sel) || behind.some((r) => r.tc?.k !== 'ins') || (n > 1 && !s.o && !behind.length)
     return (i) => (i === 0 && !(last && !s.o && collapsed(sel))) || (i === n - 1 && last)
   }
 
@@ -5607,8 +5663,13 @@ export class DocxEditor implements RichHost<Paragraph> {
     // (tracked changes only: the paragraphs are as the one pasted into, whose look is not changed)
     const asText = (paras.length === 1 && !alone) || this.tracksOnly
     const last = paras.length - 1
-    // (of another document of ours, the style by its name: see core/docx/own-para.ts)
-    const styles = paras.map((p) => (asText ? undefined : (this.headingOf(p) ?? (p.own?.style ? this.styles.find((s) => s.name === p.own!.style)?.id : undefined))))
+    // (suggested, behind text that is there: it is of that line, which would be a heading or an item still once rejected)
+    const onLine = this.tracking && !behind && last > 0 && ordered(this, sel)[0].o > 0
+    const styles = paras.map((p, i) => {
+      if (asText || (!i && onLine)) return undefined
+      const id = this.styleOf(p)
+      return this.tracking && !p.runs.length && this.leadsTo(id, ground.at) ? undefined : id
+    })
     const dressed = new Map<RRun, RRun>()
     const props = paras.map((p, i) => {
       const style = styles[i]
@@ -5619,6 +5680,10 @@ export class DocxEditor implements RichHost<Paragraph> {
       if (asText) return undefined
       const { p: base, near, listed } = ground
       if (p.list) ground.listed = true
+      if (!i && onLine) return undefined
+      if (p.rest) return (q: Paragraph) => ({ ...onGround(q, ground.at), caret: undefined, edited: true })
+      // (suggested, the one that was there, whose mark stays: nothing of its look changes, or it would once it is rejected)
+      if (i && same(i)) return (q: Paragraph) => ({ ...onGround(q, ground.at), caret: undefined, edited: true })
       const { own } = p
       // a further paragraph of a list item stands where the item's text does (half an inch a level, as the lists made here)
       const under = p.under ? 36 * (Math.min(8, p.under.level ?? 0) + 1) : undefined
@@ -7130,7 +7195,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return { ...p, runs: resolveRuns(p.runs, a, b, accept, verdict), edited: true }
     })
     // (the page breaks inside the selection)
-    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(whole, accept), verdict), accept, (p) => breaks.has(p.br), verdict)
+    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(whole, accept), verdict, undefined, (i, b) => this.putBefore(this.para(whole[i])!, b)), accept, (p) => breaks.has(p.br), verdict)
     done += marks.filter((m, i) => m && verdict(this.para(whole[i])!.end!) !== this.para(whole[i])!.end).length + cut.filter((pa) => reviewed(this.para(pa)!, verdict).br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
     if (!done) return 0
     this.putReviewed(whole, next, s, label)
@@ -7266,7 +7331,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           : verdict
         const breaks = new Set(g.filter(({ pa }) => range(pa) && cut(pa)).map((x) => x.p.br))
         const next = resolveBreaks(
-          resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(pas, accept, verdict, ctx), endV),
+          resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(pas, accept, verdict, ctx), endV, undefined, (i, b) => this.putBefore(g[i].p, b)),
           accept,
           (p) => breaks.has(p.br),
           brV,

@@ -376,7 +376,7 @@ export interface Joins {
 const lookOf = ({ sid, ps, lst, ilvl, marker, markSz, markFont, code }: Omit<PriorLook, 'from' | 'pd' | 'author'>) => ({ sid, ps, lst, ilvl, marker, markSz, markFont, code })
 export const startsPage = (p: { pb?: boolean; br?: unknown }) => !!p.pb && !p.br
 /** a list, and the level in it, are no part of `ps` */
-const lookSaid = (p: Pick<Paragraph, 'sid' | 'ps' | 'lst' | 'ilvl' | 'marker' | 'pd'>) => stable([p.sid, { ...p.ps, pageBreakBefore: undefined }, p.pd?.list ?? p.lst ?? 'none', p.pd?.ilvl ?? p.ilvl ?? 0, p.pd?.restart?.id, p.marker?.list])
+export const lookSaid = (p: Pick<Paragraph, 'sid' | 'ps' | 'lst' | 'ilvl' | 'marker' | 'pd'>) => stable([p.sid, { ...p.ps, pageBreakBefore: undefined }, p.pd?.list ?? p.lst ?? 'none', p.pd?.ilvl ?? p.ilvl ?? 0, p.pd?.restart?.id, p.marker?.list])
 /** how a tracked change of its look found the paragraph; one of the file is only that of a join where `asJoined` finds it so */
 const priorOf = (p: Paragraph) => p.pd?.was ?? p.past
 /** whether `b` was one with `a`, the paragraph before it, when a tracked join gave that its look: an Enter cut it in two since */
@@ -670,6 +670,7 @@ export const looksOn = (b: Paragraph, accept: boolean) => accept || !added(b)
  * a paragraph leaves the break on the line it made.)
  * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, unless nothing
  * is left before it and it `mayGo`: its paragraph goes then. ('rest': not where that is the first of them.)
+ * `gone`: with nothing of the paragraph left, it was all put in before the one after it, which was there.
  */
 export function resolveMarks(
   paras: Paragraph[],
@@ -679,6 +680,7 @@ export function resolveMarks(
   mayGo: boolean | 'rest' = false,
   verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
   looks = looksOn,
+  gone?: (i: number, next: Paragraph) => boolean,
 ): Paragraph[] {
   if (paras.some(priorOf)) ({ paras } = asJoined(paras))
   const out: Paragraph[] = []
@@ -710,7 +712,7 @@ export function resolveMarks(
     const joined = join(p, b, normalize([...p.runs, ...b.runs] as RRun[]) as Inline[])
     // (over the edge of a content control the paragraph stands where `p` did, which of one made here only its template says)
     const placed = p.cc !== b.cc && p.from !== undefined && p.from !== p.pid
-    if (placed || !out.some((q) => q.pid === b.pid && looks(q, accept))) out[0] = joined
+    if (placed || !out.some((q) => q.pid === b.pid && (looks(q, accept) || (!p.runs.length && gone?.(i, b))))) out[0] = joined
     else {
       const page = !!b.pb && !b.br
       // (it has the id of the first, as `join` gives it, unless nothing of that is left: others may be typing there, and

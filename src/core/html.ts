@@ -50,6 +50,8 @@ export interface PastedPara {
   el?: LElement
   /** a file only: where the paragraph stands */
   place?: Place
+  /** of a paste, no paragraph of it: what is behind the caret, which stays as it is */
+  rest?: true
   /** of a paste, a mail or HTML in a document: how its lines are aligned, where the page says it (a file's: `place`) */
   align?: Align
   /** whether it runs right to left, where the page says it */

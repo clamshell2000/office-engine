@@ -531,8 +531,10 @@
  * - 166: accepting a deletion, a paragraph that goes whole and stands before a table is gone, where one of before leaves it
  *   empty; rejecting, also one with other paragraphs between it and a table before. Of a bookmark that began or ended in
  *   a paragraph that is gone, the end goes to what is left of its text, also where nothing else was written again
+ * - 167: rejecting, of two joined paragraphs of which nothing is left the second one says how the line looks, where one of
+ *   before takes the look of the first
  */
-export const OPS_REV = 166
+export const OPS_REV = 167
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
