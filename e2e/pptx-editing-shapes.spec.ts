@@ -453,8 +453,9 @@ describe('what is done right after the text got another look comes after that', 
       const { v, come } = await waiting(68)
       if (how === 'narrow') await v.page.keyboard.press('Shift+ArrowLeft')
       else {
+        // (all of the text is selected then: the arrow alone goes to its end, on every system)
         await v.page.keyboard.press('Enter')
-        await v.page.keyboard.press('ControlOrMeta+ArrowRight')
+        await v.page.keyboard.press('ArrowRight')
         await v.page.keyboard.type(' and more')
       }
       await v.page.waitForTimeout(900)
@@ -479,7 +480,7 @@ describe('what is done right after the text got another look comes after that', 
     come()
     const { h } = await there(v, 2)
     await v.page.waitForTimeout(300)
-    await v.page.keyboard.press('ControlOrMeta+ArrowRight')
+    await v.page.keyboard.press('ArrowRight')
     await v.page.keyboard.type(' x')
     await v.page.waitForTimeout(900)
     for (let i = 0; i < 4 && / x$/.test((await v.page.locator(css(2)).textContent())!.trimEnd()); i++) await v.page.keyboard.press('ControlOrMeta+z')
@@ -508,7 +509,7 @@ describe('what is done right after the text got another look comes after that', 
     expect((await box(v, 2)).h).toBe(68)
     await v.page.waitForFunction((css) => document.querySelector<HTMLElement>(css)!.offsetHeight > 100, css(2))
     const { h } = await box(v, 2)
-    await v.page.keyboard.press('ControlOrMeta+ArrowRight')
+    await v.page.keyboard.press('ArrowRight')
     await v.page.keyboard.type('x')
     await v.page.waitForTimeout(700)
     await v.page.keyboard.press('ControlOrMeta+z')
