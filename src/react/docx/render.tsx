@@ -612,11 +612,19 @@ function TurnedText({ turn, va, measuring, children }: { turn: 'lr' | 'rl'; va?:
   const host = useRef<HTMLDivElement>(null)
   useIsoLayoutEffect(() => {
     const el = host.current
-    const table = el?.closest('table')
-    // (the first of a table sees to all of them)
-    if (!el || !table || table.querySelector('.de-turn[data-wraps]') !== el) return
-    const all = [...table.querySelectorAll<HTMLElement>('.de-turn[data-wraps]')].filter((x) => x.closest('table') === table)
-    fitTurned(all)
+    let table = el?.closest('table')
+    for (let up = table; up; up = up.parentElement?.closest('table')) table = up
+    const all = [...(table?.querySelectorAll<HTMLElement>('.de-turn[data-wraps]') ?? [])]
+    // (the first of a table sees to all of them, also to those of tables in its cells)
+    if (!el || all[0] !== el) return
+    const own = new Map<Element, HTMLElement[]>()
+    for (const x of all) own.set(x.closest('table')!, [...(own.get(x.closest('table')!) ?? []), x])
+    /** how many tables `x` is in */
+    const depth = (x: Element | null | undefined): number => (x ? 1 + depth(x.parentElement?.closest('table')) : 0)
+    // (a table in a cell first: the cells beside it are as high as that)
+    const tables = [...own].sort(([a], [b]) => depth(b) - depth(a)).map(([, els]) => els)
+    const fit = () => tables.forEach(fitTurned)
+    fit()
     if (measuring || typeof ResizeObserver === 'undefined') return
     const seen = all.flatMap((x) => [x, ...x.children])
     const sizes = () => seen.map((x) => { const s = getComputedStyle(x); return `${s.width} ${s.height}` }).join()
@@ -624,7 +632,7 @@ function TurnedText({ turn, va, measuring, children }: { turn: 'lr' | 'rl'; va?:
     let was = sizes(), frame = 0
     const again = () => {
       frame = 0
-      fitTurned(all)
+      fit()
       was = sizes()
     }
     const watch = sizeObserver(el, () => {

@@ -66,3 +66,17 @@ test('the row grows while text is typed that its cell has not the room for, and 
   expect(Math.abs((await look(v)).rows[0] - 40)).toBeLessThan(2)
   expect(v.errors).toEqual([])
 })
+
+test('a table in a cell with turned text of its own: the cells of both have their lines (#1622)', async () => {
+  const small = (text: string, pr = '') => cell(text, pr).replace('2000', '900')
+  const inner = `<w:tbl><w:tblPr>${LINES}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="900"/><w:gridCol w:w="900"/></w:tblGrid>${row(small(LONG, UP) + small('n'), 30)}</w:tbl>`
+  const holds = `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>${inner}<w:p/></w:tc>`
+  const long = cell(`${LONG} ${LONG} ${LONG}`, DOWN)
+  const v = await open(tbl(row(holds + long + cell('x'), 20)) + para('between') + tbl(row(long + cell('x') + holds, 20)) + para('between') + tbl(row(holds + cell('x') + cell('y')), row(long + cell('x') + cell('y'), 40)) + para('after'))
+  const { rows, cells } = await look(v)
+  expect(cells.length).toBe(6)
+  for (const c of cells) expect(c.past).toBeLessThan(1.5)
+  // (the same whether the table in it stands before or after the turned text)
+  expect(Math.abs(rows[0] - rows[2])).toBeLessThan(1)
+  expect(v.errors).toEqual([])
+})
