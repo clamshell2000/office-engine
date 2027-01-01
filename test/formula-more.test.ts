@@ -667,7 +667,9 @@ describe('FORECAST.ETS', () => {
     expect(f('FORECAST.ETS.STAT(B1:B24,A1:A24,8)')).toBe(1)
     expect(f('FORECAST.ETS.STAT(B1:B24,A1:A24,7)') as number).toBeLessThan(0.5)
     expect(f('FORECAST.ETS.CONFINT(25,B1:B24,A1:A24)') as number).toBeGreaterThanOrEqual(0)
-    expect(f('FORECAST.ETS(20,B1:B24,A1:A24)')).toEqual(E('#NUM!'))
+    // (a date among the known ones has the forecast made for it, one before them has none: #1560)
+    expect(f('FORECAST.ETS(20,B1:B24,A1:A24)') as number).toBeCloseTo(10 + 38 + 2, 2)
+    expect(f('FORECAST.ETS(-1,B1:B24,A1:A24)')).toEqual(E('#NUM!'))
     expect(f('FORECAST.ETS(25,B1:B24,A1:A20)')).toEqual(E('#N/A'))
     expect(f('FORECAST.ETS.CONFINT(25,B1:B24,A1:A24,1.5)')).toEqual(E('#NUM!'))
   })
@@ -688,7 +690,8 @@ describe('FORECAST.ETS', () => {
       let v = 1
       for (let h = 2; h <= 400; h++) {
         const j = h - 1
-        const c = alpha * (1 + j * beta) + (m > 1 && j % m === 0 ? gamma * (1 - alpha) : 0)
+        // (Excel's own constants are those of a trend and a season that are not scaled by alpha: #1560)
+        const c = alpha + j * beta + (m > 1 && j % m === 0 ? gamma : 0)
         v += c * c
         if (h > 12 && h % 97) continue
         expect(g(`FORECAST.ETS.CONFINT(${24 + h},B1:B24,A1:A24,0.95,${m})`) / one).toBeCloseTo(Math.sqrt(v), 8)

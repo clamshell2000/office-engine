@@ -64,6 +64,33 @@ async function pixel(v: Viewer, ref: string, x: number): Promise<number[]> {
 }
 
 describe('xlsx: conditional formats', () => {
+  test('icons only, none for 0: the cell looks empty, its value is in the formula bar (#1601)', async () => {
+    const rule =
+      '<x14:cfRule type="iconSet" priority="1" id="{22614FA3-6814-43BC-85E4-CF5B29361B41}"><x14:iconSet showValue="0" custom="1"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>-1</xm:f></x14:cfvo><x14:cfvo type="num"><xm:f>1</xm:f></x14:cfvo>' +
+      '<x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="3Flags" iconId="0"/></x14:iconSet></x14:cfRule><xm:sqref>A1:A3</xm:sqref>'
+    const tail =
+      '<extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings>' +
+      `<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">${rule}</x14:conditionalFormatting></x14:conditionalFormattings></ext></extLst>`
+    const blob = await book({ sheets: [{ name: 'S', rows: rows([[1, 'Bolt'], [0, 'Nut'], [0, 'Washer']]), tail }] })
+    const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'flags.xlsx', editable: true })
+    await v.page.waitForSelector('.de-cf-icon')
+    /** the width of the value as it is seen (the text for a screen reader is one pixel wide) */
+    const seen = (row: number) => v.page.locator(`.de-cell[aria-rowindex="${row + 1}"][aria-colindex="2"] span`).evaluateAll((all) => Math.max(0, ...all.map((e) => e.getBoundingClientRect().width)) > 2)
+    expect([await v.page.locator('.de-cf-icon').count(), await seen(2), await seen(3)]).toEqual([1, false, false])
+    await v.clickCell('A2')
+    await v.page.waitForFunction(() => (document.querySelector('.de-fx-input') as HTMLTextAreaElement).value === '0')
+    // typed, the flag comes; the other way round it goes, and the number does not come back
+    await v.page.keyboard.type('1')
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-cf-icon').length === 2)
+    await v.clickCell('A1')
+    await v.page.keyboard.type('0')
+    await v.page.keyboard.press('Enter')
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-cf-icon').length === 1)
+    expect(await seen(1)).toBe(false)
+    expect(v.errors).toEqual([])
+  })
+
   test('a highlight, a color scale, a data bar, an icon set and a formula on empty cells are drawn; typing changes them', async () => {
     const v = await open()
     await v.page.waitForSelector('.de-cf-icon')

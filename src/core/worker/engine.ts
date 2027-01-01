@@ -511,7 +511,7 @@ export class Engine {
       case 'collab.xlsx.fields': {
         const p = (args[1] ?? {}) as { name?: string; sep?: string; encoding?: string; dateOrder?: DelimitedImport['dateOrder'] }
         const source = await ungzipped(await openSource(args[0] as DocSource, { signal: this.abort.signal }))
-        return readFields({ source, sep: p.sep, encoding: p.encoding, dateOrder: p.dateOrder, date1904: this.xlsx?.date1904, onWarning: (text) => this.emit('warning', { text }) }, p.name)
+        return readFields({ source, sep: p.sep, encoding: p.encoding, dateOrder: p.dateOrder, date1904: this.xlsx?.date1904, onWarning: (text) => this.emit('warning', { text }) }, p.name, this.xlsx?.styles.digit)
       }
       case 'collab.xlsx.holds':
         return this.xc().holds(args[0] as XOp)

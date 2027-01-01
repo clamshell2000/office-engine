@@ -546,11 +546,81 @@ describe('a link that was its own address follows its text', () => {
     }
   })
 
-  test('typed before it with no space, it is of the address while that reads as one', async () => {
-    expect(await edit('see <http://a.com>\n', 'see ', 'x', false)).toEqual({ text: 'see xhttp://a.com\n', lost: [] })
+  test('typed before it with no space, it stays the link it is on the page; its text changed, what that says', async () => {
+    expect(await edit('see <http://a.com>\n', 'see ', 'x', false)).toEqual({ text: 'see x<http://a.com>\n', lost: [] })
     const out = await edit('see http://a.com now\n', 'htt', 'ht')
     expect(out).toEqual({ text: 'see htp://a.com now\n', lost: [] })
     expect(links(out.text)).toEqual([])
+  })
+
+  test('text against it, put there or left there, stays text and it stays the link (#1763)', async () => {
+    const A = 'https://example.com/downloads'
+    // `old` taken out, or `now` typed behind it
+    for (const [md, old, now, saved] of [
+      [`See ${A} now\n`, ' ', '', `See<${A}> now\n`],
+      [`See ${A}\n`, 'loads', 'bc', `See <${A}>bc\n`],
+      [`See <${A}>\n`, 'loads', 'bc', `See <${A}>bc\n`],
+      [`${A} (now)\n`, ' ', '', `<${A}>(now)\n`],
+      [`${A} and ${A} and ${A}\n`, ' ', '', `<${A}>and ${A} and ${A}\n`],
+      [`See ${A}, then\n`, 'loads', '2', `See <${A}>2, then\n`],
+      [`> - **See** ${A}\n`, ' ', '', `> - **See**<${A}>\n`],
+      ['| a | b |\n|---|---|\n| Mail me@a.com | x |\n', 'Mail ', 'X', '| a | b |\n|---|---|\n| Mail X<me@a.com> | x |\n'],
+      ['Mail me@a.com or call\n', 'me@a.com', 'x', 'Mail <me@a.com>x or call\n'],
+      // (the star of a note, and beside another address in brackets)
+      [`See ${A} now\n`, 'loads', '*', `See ${A}* now\n`],
+      [`See <${A}> now\n`, 'loads', '*', `See <${A}>\\* now\n`],
+      [`<${A}> ${A} now\n`, ' ', '', `<${A}><${A}> now\n`],
+      // (bare where it is still read: behind an opening bracket, before punctuation)
+      [`See ${A} now\n`, 'See ', '(', `See (${A} now\n`],
+      [`See ${A} now\n`, 'loads', '!', `See ${A}! now\n`],
+      // (what an address goes on with makes it longer)
+      [`See ${A}\n`, 'loads', '/new', `See ${A}/new\n`],
+      [`See ${A}\n`, 'loads', '.html', `See ${A}.html\n`],
+    ] as const) {
+      const out = await edit(md, old, now, !now)
+      expect(out).toEqual({ text: saved, lost: [] })
+      const to = /^[/.]/.test(now) ? A + now : md.includes('me@') ? 'mailto:me@a.com' : A
+      expect([saved, [...new Set(links(out.text))]]).toEqual([saved, [to]])
+    }
+    // (beside another address in brackets the line break of the file stays too)
+    expect(await edit(`Mail <me@a.com> or\n${A} now\n`, 'or ', 'X', false)).toEqual({ text: `Mail <me@a.com> or\nX<${A}> now\n`, lost: [] })
+    expect(await edit(`Mail <me@a.com>\n<${A}> now\n`, 'loads', 'X', false)).toEqual({ text: `Mail <me@a.com>\n<${A}>X now\n`, lost: [] })
+    // (nor does the block under a heading written anew move away from it)
+    expect(await edit(`- # Get ${A}\n- Milk\n`, 'Get ', 'X', false)).toEqual({ text: `- # Get X<${A}>\n- Milk\n`, lost: [] })
+    expect(await edit(`# ${A}\nText\n`, 'loads', 'X', false)).toEqual({ text: `# <${A}>X\nText\n`, lost: [] })
+    const d = await open(`#### Releases\n\n<${A}>\n\nThe newest one.\n`)
+    opBackspace(d.ed, at(find(d, 'https')[0], 0))
+    await d.settled()
+    expect(await save(`#### Releases\n\n<${A}>\n\nThe newest one.\n`, d)).toEqual({ text: `#### Releases<${A}>\n\nThe newest one.\n`, lost: [] })
+    d.client.destroy()
+  })
+
+  test('bold, or in an element, it stays so in brackets; a bar in it stays in its cell', async () => {
+    for (const [md, old, now, saved] of [
+      ['Go **https://a.com/x** now\n', 'com/x', 'bc', 'Go **<https://a.com/x>bc** now\n'],
+      ['Go ~~https://a.com/x~~ now\n', 'com/x', 'bc', 'Go ~~<https://a.com/x>bc~~ now\n'],
+      ['*https://a.com/x* now\n', ' ', '', '<em><https://a.com/x></em>now\n'],
+      ['Go <a href="https://a.com/x">https://a.com/x</a> now\n', ' now', 'now', 'Go <a href="https://a.com/x">https://a.com/x</a>now\n'],
+      ['| a |\n|---|\n| x https://a.com/a\\|b y |\n', ' y', 'y', '| a |\n|---|\n| x <https://a.com/a\\|b>y |\n'],
+      // (`www.` is no address in brackets)
+      ['Go www.a.com/x now\n', 'Go ', 'Go', 'Go[www.a.com/x](http://www.a.com/x) now\n'],
+    ] as const)
+      expect(await edit(md, old, now, now !== 'bc')).toEqual({ text: saved, lost: [] })
+  })
+
+  test('the star of a note in bold text, and a full stop before the bracket that closes, are not of it', async () => {
+    expect(await edit('**See http://b.org the page** now\n', 'b.org', '*', false)).toEqual({ text: '**See <http://b.org>\\* the page** now\n', lost: [] })
+    expect(await edit('Go (see <https://a.com/x>) now\n', 'com/x', '.', false)).toEqual({ text: 'Go (see <https://a.com/x>.) now\n', lost: [] })
+  })
+
+  test('a full stop typed behind one that the paragraph also has in brackets: the other lines stay', async () => {
+    const md = '**See** <https://a.com/x> and\nhttps://a.com/x now\n'
+    const d = await open(md)
+    const [pa, p] = find(d, 'https')
+    opInsert(d.ed, at(pa, textOf(p).lastIndexOf('com/x') + 5), '.')
+    await d.settled()
+    expect(await save(md, d)).toEqual({ text: md.replace('x now', 'x. now'), lost: [] })
+    d.client.destroy()
   })
 
   test('typed past the punctuation after it, it keeps its address', async () => {
@@ -1656,6 +1726,32 @@ describe('a rule is never the first line of a file that had no front matter (#12
   test('a file with front matter keeps it, and its rule', async () => {
     const out = await after(`---\nt: 1\n---\n\n${MD}`, (d) => opDelete(d.ed, whole(d, 'Draft')))
     expect(out).toEqual({ text: '---\nt: 1\n---\n\n---\n\nFirst.\n\n---\n\nThank you.\n', lost: [] })
+  })
+})
+
+describe('a file that begins with a rule (#1662)', () => {
+  const MD = '---\n\n# Weekly report\n\nThe hall is open.\n\n---\n\n# Details\n'
+  test('it is front matter only with a key right below it, and YAML below that; else all of it shows', () => {
+    expect(shown(MD)).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
+    expect(shown(MD.replace('---\n\n#', '---\n\n...\n\n#'))).toEqual(['rule', 'p ...', 'h1 Weekly report', 'p The hall is open.', 'rule', 'h1 Details'])
+    expect(shown(MD.replace('\n\n---\n\n# D', '\n\n...\n\n# D'))).toEqual(['rule', 'h1 Weekly report', 'p The hall is open.', 'p ...', 'h1 Details'])
+    // no blank line, and no key of YAML in the first line that is no comment
+    for (const text of ['Weekly report', 'Weekly report\nNote: the hall is open.', '# Weekly report', '# Weekly report\n\nIt is open.', '- time: 10 h', '* time: 10 h', '1. time: 10 h', '**Note**: open', '> note: open', '[a]: http://b.c', '`a`: b', 'http://a.b/c', '10:30 the hall opens', '![a](b): c', 'Note: the hall is open.\n\nCome and see.', 'Agenda:\n\n# Budget\n\nThe hall.', 'To: Ann\nFrom: Bo\n\nHi Ann,\n\nthe hall is open.', 'Open: "now', 'Hours: |\n  10 h\nand later', '| a: b |\n| - |'])
+      expect([text, shown(`---\n${text}\n---\n\nEnd.\n`).length > 1]).toEqual([text, true])
+  })
+
+  test('front matter stays front matter', () => {
+    for (const yaml of ['title: x', 'title:', 'title: x\n\nauthor: y', 'tags:\n  - a\n  - b', 'tags:\n- a\n- b', '# a comment\ntitle: x', '# a comment\n\ntitle: x', '"my title": x', "'my title': x", 'my title: x', ' title: x', 'title:\tx', '{ title: x }', '{"title": "x"}', 'a.b-c_d: |\n  text\n\n  more', '<<: *all', '{\n  title: x\n}', '{\n"title": "x"\n}', 'title: "x\ny"\ntags: [a,\nb]', "title: 'it''s \n\nopen'", 'title: >-\n  "x\n  y: [\n\n  # z\ntags: [a]', 'title: x\n  "y\ntags:\n  - "a: b"', 'title: it\'s [\ntags: "a" # "b', 'über: x', '日付: x', '2026: x', 'title : x', '$schema: x', ''])
+      for (const end of ['---', '...', '--- '])
+        for (const eol of ['\n', '\r\n']) expect([yaml, end, shown(`---\n${yaml ? `${yaml}\n` : ''}${end}\n\n# Head\n`.replaceAll('\n', eol))]).toEqual([yaml, end, ['h1 Head']])
+    expect(shown('\uFEFF---\ntitle: x\n---\n\n# Head\n')).toEqual(['h1 Head'])
+  })
+
+  test('an edit keeps the rule as it is written; *** where what is typed would make a key of the line below it', async () => {
+    expect(await after(MD, (d) => opInsert(d.ed, at(find(d, 'hall')[0], 0), 'Yes. '))).toEqual({ text: MD.replace('The', 'Yes. The'), lost: [] })
+    const out = await after('---\nWeekly report\n---\n\nEnd.\n', (d) => opInsert(d.ed, at(find(d, 'Weekly')[0], 6), ':'))
+    expect(out).toEqual({ text: '***\nWeekly: report\n---\n\nEnd.\n', lost: [] })
+    expect(shown(out.text)).toEqual(['rule', 'h2 Weekly: report', 'p End.'])
   })
 })
 

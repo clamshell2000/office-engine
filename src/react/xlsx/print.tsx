@@ -2,12 +2,13 @@ import { Fragment, type CSSProperties, type ReactNode } from 'react'
 import { boxSize, CellBox } from './checkbox'
 import { byCell, sparklineEl } from './sparklines'
 import { drawingBox, PrintedDrawing, readDrawings, type ShownDrawing } from './drawings'
-import { rotated, tilted } from './turned'
+import { leaned, rotated, tilted } from './turned'
 import type { DocumentClient } from '../../core/worker/client'
 import type { ShownSigns } from '../../core/xlsx/numfmt'
-import type { CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
+import type { CellCss, CellOut, Merge, WorkbookMeta } from '../../core/xlsx/types'
 import type { Printable } from '../file/print'
 import { edgeBorder, facingBorder, lineOf, type BorderLine, type Side } from '../../core/xlsx/borders'
+import { leanBy, leanOf } from '../../core/xlsx/slant'
 import type { Axis } from './axis'
 import { condDecor, ICON_ROOM, lookAt, lookCss, type Looks } from './cond'
 import { fitCell, fontPx } from './fit'
@@ -15,7 +16,7 @@ import { indentOf } from '../../core/xlsx/fit'
 import { fontOf, lineWidth, rotatedHeight, runCss, wrapHeights } from './measure'
 import { oneLine, oneLineAt } from '../../core/xlsx/rowfit'
 import { ownColor } from '../../core/xlsx/styles'
-import { boxedHeight, cellAlign, cellPads, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, boxState } from '../../core/xlsx/textrun'
+import { boxedHeight, cellAlign, cellPads, crossedColumns, fills, fillTimes, mergedSpans, readsRtl, shrinkBy, spreadPitch, stopsOf, textPlace, textRoom, boxState } from '../../core/xlsx/textrun'
 import { cssColor, cssPaint } from '../../core/color'
 import { dict } from '../../core/dict'
 import { findLinks, openHref } from '../../core/url'
@@ -154,7 +155,7 @@ function neighbours(axis: Axis, last: number, max: number): { prev: Int32Array; 
  * same: left to collapsed CSS borders, the left or upper of two alike wins, a gridline beats a dotted line, and a
  * table's line is not told from a cell's. Undefined when nothing on the sheet has a border.
  */
-function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, CellOut[]>, looks: Looks, rowStyles: Map<number, number>, lastR: number, lastC: number) {
+function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, CellOut[]>, looks: Looks, rowStyles: Map<number, number>, lastR: number, lastC: number, leans: (r: number, c: number) => number) {
   const bordered = (css: object | undefined) => !!css && SIDES.some((side) => side in css)
   if (!meta.styles.some(bordered) && ![...looks.values()].some((runs) => runs.some((run) => bordered(run[2].css)))) return undefined
   const rows = neighbours(l.rowAxis, lastR, MAX_ROW)
@@ -171,6 +172,8 @@ function borderSettler(l: SheetLayout, meta: WorkbookMeta, data: Map<number, Cel
       out = styleLines(row.cells.get(c) ?? (row.rest || l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] || 0))
       const said = looks.size ? lookAt(looks.get(r), c)?.css : undefined
       if (said && bordered(said)) out = SIDES.map((side, i) => (said[side] !== undefined ? lineOf(said, side) : out![i]))
+      // (of a box that leans, only the bottom is on the edge of its place)
+      if (leans(r, c)) out = [undefined, out[1], undefined, undefined]
       row.lines[c] = out
     }
     return out
@@ -389,7 +392,38 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
   const colStyle = Array.from({ length: lastC + 1 }, (_, c) => l.colStyles?.find(([min, max]) => min <= c && c <= max)?.[2] ?? 0)
   /** the format of a place without a cell: that of its row, else of its column */
   const placeStyle = (r: number, c: number) => rowStyles.get(r) || colStyle[c]
-  const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC)
+  /** the format of a cell, with what the conditional formats say, and the degrees its box leans by: with a text, not merged (`slant.ts`) */
+  const lookAs = (r: number, x: CellOut) => lookCss(meta.styles[x[2]], lookAt(looks.get(r), x[0]))
+  const tilts = meta.styles.some((x) => x?.textRotate !== undefined)
+  const byColumn = new Map<number, Map<number, CellOut>>()
+  const cellAt = (r: number, c: number): CellOut | undefined => {
+    let row = byColumn.get(r)
+    if (!row) byColumn.set(r, (row = new Map(data.get(r)?.map((x) => [x[0], x]))))
+    return row.get(c)
+  }
+  const leans = (r: number, c: number): number => {
+    const x = tilts && !covered.has(key(r, c)) && !anchors.has(key(r, c)) ? cellAt(r, c) : undefined
+    return x && x[1] !== '' ? leanOf(lookAs(r, x)) : 0
+  }
+  const css = (b: BorderLine | undefined) => b && `${b.w}px ${b.style} ${b.color}`
+  /** the box of a cell that leans, under the texts of its row; the line between two that lean the same way is one */
+  const leanBox = (r: number, c: number, own: CellCss, rot: number): ReactNode => {
+    const at = cols.indexOf(c)
+    const [before, after] = [cols[at - 1], cols[at + 1]]
+    // (drawn with the right one of the two: its fill would lie over a line of the left one)
+    const last = before !== undefined && leans(r, before) === rot ? lookAs(r, cellAt(r, before)!) : undefined
+    const left = edgeBorder(lineOf(last, 'borderRight'), lineOf(own, 'borderLeft'))
+    const right = after !== undefined && leans(r, after) === rot ? undefined : lineOf(own, 'borderRight')
+    return (
+      <div
+        className="de-print-lean"
+        style={{ background: cssPaint(own.background) as string | undefined, transform: `skewX(${-Math.atan(leanBy(rot, 1))}rad)`, borderTop: css(lineOf(own, 'borderTop')), borderLeft: css(l.rtl ? right : left), borderRight: css(l.rtl ? left : right) }}
+      />
+    )
+  }
+  /** px the boxes that lean reach past the table */
+  let beyond = 0
+  const settle = borderSettler(l, meta, data, looks, rowStyles, lastR, lastC, leans)
   const base = meta.baseFont as Record<string, string>
   const basePx = fontPx(base.fontSize, 14.67)
   const tables: ReactNode[][] = []
@@ -410,7 +444,19 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
     const stops = stopsOf(data.get(r) ?? [])
     const spans = mergedSpans(mergedIn.get(r) ?? [])
     const tds: ReactNode[] = []
-    cols.forEach((c) => {
+    /** the columns whose gridline at the start is under a box that leans; undefined: none leans in this row */
+    let veiled: Set<number> | undefined
+    for (const x of tilts ? (data.get(r) ?? []) : []) {
+      const rot = l.colAxis.size(x[0]) ? leans(r, x[0]) : 0
+      if (!rot) continue
+      veiled ??= new Set()
+      const by = leanBy(rot, h) * (l.rtl ? -1 : 1)
+      const from = l.colAxis.pos(x[0]) + Math.min(0, by)
+      const to = from + l.colAxis.size(x[0]) + Math.abs(by)
+      for (const c of crossedColumns(-1, lastC + 1, from, to, (i) => l.colAxis.pos(i))) veiled.add(c)
+      beyond = Math.max(beyond, to - l.colAxis.pos(lastC + 1))
+    }
+    cols.forEach((c, nth) => {
       if (covered.has(key(r, c))) return
       const m = anchors.get(key(r, c))
       const cell = m ? data.get(m.r0)?.find((x) => x[0] === m.c0) : cells.get(c)
@@ -424,8 +470,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       const w = m ? l.colAxis.pos(Math.min(m.c1, lastC) + 1) - l.colAxis.pos(m.c0) : l.colAxis.size(c)
       const rot = Number(textRotate ?? 0)
       const tall = m ? l.rowAxis.pos(Math.min(m.r1, lastR) + 1) - l.rowAxis.pos(m.r0) : h
-      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
+      const fitted = !look?.hide && kind === 1 && raw ? fitCell(raw, { w: w - taken - indentOf(rest), h: tall, rot, format: look?.text === undefined ? meta.formats[si] : '0', px: fontPx(rest.fontSize, basePx), font: fontOf(rest, base, basePx), baseFont: fontOf({}, base, basePx), digit: meta.digit, out: leanOf(lookCss(meta.styles[si], look)) !== 0, free: 6, whole: !!shrinkToFit, decimal: signs?.decimal }) : undefined
       const own = (lookCss(meta.styles[si], look) ?? {}) as Record<string, string | number>
+      const lean = m ? 0 : leans(r, c)
       // (a place without a cell draws no box, as in the grid)
       const box = !cell || look?.hide || look?.text !== undefined ? undefined : boxState(own, kind, value, held)
       const text = look?.hide || box !== undefined ? '' : (fitted?.text ?? (whiteSpace ? raw : oneLine(raw)))
@@ -518,12 +565,18 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       // turned and stacked text: a box as high as the cell, set as the grid sets it
       if (text && rot) {
         const line = fontPx(own.fontSize, basePx) * 1.2
+        const width = () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined)
         const tilt = Math.abs(rot) < 90 && !whiteSpace && align === 'left'
-        const turned = tilt ? tilted(rot, line) : rotated(rot, () => lineWidth(text, own, base, basePx, inRuns ? parts.map((x) => ({ t: oneLine(x.t), css: runCss(x) })) : undefined), line)
+        const turned = tilt ? tilted(rot, line) : rotated(rot, width, line)
         // (a row of no height of its own grows for it, as the grid's does once it is seen)
         const high = !m && h === l.rowAxis.def ? Math.max(h, boxedHeight(rotatedHeight(text, own, base, basePx, rot), pads)) : tall
         const side = align === 'center' ? 'center' : (align === 'right') !== rtl ? 'flex-end' : 'flex-start'
-        content = (
+        content = lean ? (
+          // (over the columns beside it, not over the rows above and below)
+          <div className="de-print-leant">
+            <span style={leaned(lean, w, high, width(), line, side, alignItems as string | undefined, pads)}>{content}</span>
+          </div>
+        ) : (
           <div style={{ display: 'flex', height: high - 1, alignItems: (alignItems as string) ?? 'flex-end', justifyContent: side, overflow: tilt ? 'visible' : 'hidden' }}>
             <span style={{ display: 'inline-block', ...turned }}>{content}</span>
           </div>
@@ -561,6 +614,20 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           if (borderRight !== undefined) style.borderLeft = borderRight
         }
       }
+      // in a row with a box that leans the fills are apart from the texts: the box lies over those, under these
+      let behind: ReactNode
+      if (veiled) {
+        const [start, end] = l.rtl ? (['borderRight', 'borderLeft'] as const) : (['borderLeft', 'borderRight'] as const)
+        if (veiled.has(c) && style[start] === undefined) style[start] = 'none'
+        if (veiled.has(cols[nth + (m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : 1)] ?? lastC + 1) && style[end] === undefined) style[end] = 'none'
+        if (lean) behind = leanBox(r, c, own, lean)
+        else if (style.background !== undefined) behind = <div className="de-print-under" style={{ background: style.background }} />
+        if (lean) delete style.backgroundImage
+        if (behind) {
+          delete style.background
+          style.position = 'relative'
+        }
+      }
       const decor = look && (look.bar || look.icon) ? condDecor(look, l.rowAxis.size(r), align, alignItems as string | undefined, t) : undefined
       if (decor) style.position = 'relative'
       if (taken) style.paddingLeft = taken + 2
@@ -575,7 +642,9 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
       )
       let cut: Record<string, unknown> = text && !rot && !clip && (!spill || past !== undefined) ? { 'data-de-fit': kind === 1 ? '#' : inRuns ? 'runs' : '', 'data-de-over': past || undefined } : {}
       const on = over.get(key(r, c))
-      if (clip && !on) Object.assign(style, clip)
+      // (a clip of the `<td>` would put its fill over a box that leans into it: the text takes it)
+      if (clip && !on && behind) body = <div style={clip}>{body}</div>
+      else if (clip && !on) Object.assign(style, clip)
       if (on) {
         // (a clip or a direction of the `<td>` would cut or mirror what stands over it: the text takes them)
         const { direction: reads, paddingLeft = 3, paddingRight = 3 } = style
@@ -609,12 +678,13 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
           colSpan={m ? visibleIn(l.colAxis, m.c0, Math.min(m.c1, lastC)) : undefined}
           rowSpan={m ? visibleIn(l.rowAxis, m.r0, Math.min(m.r1, lastR)) : undefined}
         >
+          {behind}
           {body}
         </td>,
       )
     })
     trs.push(
-      <tr key={r} style={{ height: h }}>
+      <tr key={r} style={veiled ? { height: h, position: 'relative', zIndex: 0 } : { height: h }}>
         {tds}
       </tr>,
     )
@@ -623,7 +693,7 @@ export async function sheetPrintable(client: DocumentClient, sheet: () => number
 
   const width = cols.reduce((w, c) => w + l.colAxis.size(c), 0)
   // room for what reaches past the table (below it no row grows, so it stays as far past)
-  const right = boxes.reduce((n, { box }) => Math.max(n, box.x + box.w - width), 0)
+  const right = boxes.reduce((n, { box }) => Math.max(n, box.x + box.w - width), beyond)
   const bottom = boxes.reduce((n, { box }) => Math.max(n, box.y + box.h - l.rowAxis.pos(lastR + 1)), 0)
   const landscape = width + right > PORTRAIT_W
   const fit = Math.max(0.35, Math.min(1, (landscape ? LANDSCAPE_W : PORTRAIT_W) / Math.max(1, width + right)))

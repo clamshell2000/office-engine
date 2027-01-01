@@ -401,6 +401,43 @@ describe('chart axes: what is to be seen', () => {
     expect(await ends({ type: 'scatter', values: [[13.6, 67.6, 0.353, 13.1, 2.34]], x: [1, 2, 3, 4, 5], smooth: true, w: 300 })).toEqual([-10, 80, 10])
   })
 
+  test('the axis goes by the curve at a third, half and two thirds of the way between two points, as in Excel', async () => {
+    // the ends and steps of Excel's axes
+    const small: [Values, Ends][] = [
+      [[366, 376, 389, 335, 370, 325], [250, 400, 50]],
+      [[279, 242, 252, 283], [220, 300, 20]],
+      [[-33, 19, -19, 48, 50, -25], [-40, 80, 20]],
+      [[49, 13, 60, 1, 14], [0, 80, 20]],
+      [[399, 335, 351, 374], [300, 450, 50]],
+      [[165, 103, 146, 173, 189, 130], [0, 200, 50]],
+      [[-2, 14, 56, 45, 17], [-20, 60, 20]],
+      [[225, 202, 235, 229, 210, 197], [160, 240, 20]],
+      [[73, 73, 79, 137, 135, 77], [0, 200, 50]],
+      [[26, 36, -8, 30, -20], [-40, 40, 20]],
+      [[306, 302, 268, 320, 312], [240, 340, 20]],
+      [[371, 413, 351, 363], [300, 420, 20]],
+      [[22, 17, 0, 70, 53], [-20, 80, 20]],
+      [[308, 306, 277, 285], [260, 320, 20]],
+    ]
+    for (const [v, e] of small) expect([v, await ends(line(v, { w: 290, h: 145, smooth: true }))]).toEqual([v, e])
+    // (in the third the curve comes to 0, a third of the way from 2 to 10)
+    const large: [Values, Ends][] = [
+      [[344, 287, 302, 318], [0, 400, 50]],
+      [[18, 1, 87, 54, 25], [-10, 100, 10]],
+      [[3, 6, 5, 45, 2, 10, 42, 49], [0, 60, 10]],
+      [[16, 40, 26, 43, 22, 94, 81], [0, 120, 20]],
+    ]
+    for (const [v, e] of large) expect([v, await ends(line(v, { w: 440, h: 330, smooth: true }))]).toEqual([v, e])
+    // points at uneven places
+    for (const [v, x, e] of [
+      [[25, 40, 75, 17, 2, 57], [6, 8, 10, 17, 21, 23], [0, 80, 20]],
+      [[354, 389, 393, 335, 355, 402, 367], [1, 2, 8, 15, 24, 27, 29], [0, 500, 100]],
+      [[22, 0, 9, 37, 15, 43, 81], [5, 10, 13, 16, 23, 30, 37], [0, 100, 20]],
+    ]) expect([v, await ends({ type: 'scatter', values: [v], x, smooth: true, w: 290, h: 145 })]).toEqual([v, e as Ends])
+    // the curve goes 0.003 below zero just before the 0
+    expect((await ends(line([120, 0, 124, 122, 121], { w: 300, smooth: true })))[0]).toBe(0)
+  })
+
   test('empty cells drawn as zero are on the axis of columns and areas too', async () => {
     for (const type of ['bar', 'area']) {
       expect(await ends({ type, values: [[490, null, 500]], blanks: 'zero', w: 300 })).toEqual([0, 600, 100])

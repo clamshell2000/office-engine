@@ -15,7 +15,8 @@ import { fileBase } from '../names'
 import type { ByteSource } from '../source'
 import type { CellInput, ColInfo } from './types'
 import { joinCols, saysNothing } from './layout'
-import { DEFAULT_COL_W, MAX_CELL_TEXT } from './limits'
+import { columnPx } from './digits'
+import { MAX_CELL_TEXT } from './limits'
 import type { CellXtra } from './cellxtra'
 import { FormReader } from './dialect'
 import { followColumns, colName, MAX_COL, MAX_ROWS, SheetData, T_BOOL, T_NUM, T_STR } from './workbook'
@@ -128,6 +129,9 @@ export interface RowSink {
   rows: (unknown[] | undefined)[]
   maxRow: number
   maxCol: number
+  /** px of a digit of the workbook's font, and of a column without a width of its own (`SheetData`) */
+  digit: number
+  defaultColW: number
   /** how the fields are read; `styles`: the workbook's style of each of `FIELD_FORMATS` (left out: its place + 1); `used`: told which of them cells take */
   read?: FieldSigns & { styles?: number[]; styleOf?: (code: string) => number; used?: Map<number, string> }
 }
@@ -293,10 +297,10 @@ const PART_BYTES = 4 << 20
 
 /**
  * The cells `loadDelimited` makes of a file, for a shared session: the others have no file to stream, they are sent
- * what this copy read in it. A file that fits no sheet is refused.
+ * what this copy read in it. A file that fits no sheet is refused. `digit`: px of a digit of the workbook's font.
  */
-export async function readFields(imp: DelimitedImport, name?: string): Promise<FileFields> {
-  const d = new SheetData()
+export async function readFields(imp: DelimitedImport, name?: string, digit?: number): Promise<FileFields> {
+  const d = new SheetData(digit)
   // (all of them at once: there is no sheet to read the rest for later)
   await loadDelimited(d, { ...imp, budget: Infinity }, { chunk: async () => {}, reset: () => {} })
   if (d.maxRow >= MAX_ROWS) throw new Error(`The file has ${(d.maxRow + 1).toLocaleString('en-US')} rows: a sheet holds at most ${MAX_ROWS.toLocaleString('en-US')}, so it cannot be imported in a shared document. Nothing was added.`)
@@ -322,7 +326,7 @@ export async function readFields(imp: DelimitedImport, name?: string): Promise<F
     }
   }
   // (the widths are sent as set ones: what is there for a view to measure only is none, and nothing of it goes along)
-  return { name: importName(imp.source, name), parts, cols: d.colInfo.filter((c) => !saysNothing(c)).map(({ fit: _, ...c }) => c) }
+  return { name: importName(imp.source, name), parts, cols: d.colInfo.filter((c) => !saysNothing(c, d.defaultColW)).map(({ fit: _, ...c }) => c) }
 }
 
 async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, report: LoadReport, notes: string[]): Promise<void> {
@@ -384,7 +388,7 @@ async function parseStream(d: SheetData, imp: DelimitedImport, enc: Encoding, re
   const readPage = async (p: number): Promise<PageRows> => {
     const a = scanner.starts[p]
     const b = scanner.starts[p + 1]
-    const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1, read: d.read }
+    const sink: RowSink = { rows: [], maxRow: -1, maxCol: -1, digit: d.digit, defaultColW: d.defaultColW, read: d.read }
     const xtra = new Map<number, CellXtra>()
     const ps = new Parser(sink, sep, pool, false, form.again(xtra))
     const t = new TextDecoder(enc.label).decode(await src.read(a, b - a))
@@ -838,10 +842,11 @@ class Parser {
     const w = this.widths
     this.widths = null
     const info: ColInfo[] = []
+    const { digit, defaultColW } = this.sink
     w?.forEach((len, c) => {
-      // (the width is a guess from the digits of Calibri: the view measures the text in the font it draws with. A column
+      // (the width is a guess from the digits of the workbook's font: the view measures the text in the font it draws with. A column
       // of 8 or 9 characters keeps the default width here, and may want more there. One cut off at the cap stays.)
-      if (len > 7) info.push({ min: c, max: c, w: len > 9 ? Math.round(Math.min(MAX_WIDTH_CHARS, len + 2) * 7) : DEFAULT_COL_W, ...(len <= MAX_WIDTH_CHARS - 2 ? { fit: this.longest[c] } : {}) })
+      if (len > 7) info.push({ min: c, max: c, w: len > 9 ? columnPx(Math.min(MAX_WIDTH_CHARS, len + 2), digit) : defaultColW, ...(len <= MAX_WIDTH_CHARS - 2 ? { fit: this.longest[c] } : {}) })
     })
     this.longest = []
     return info

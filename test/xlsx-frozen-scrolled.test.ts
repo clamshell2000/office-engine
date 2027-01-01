@@ -1,4 +1,4 @@
-/** Rows frozen in a sheet that was saved scrolled down (`<sheetView topLeftCell>`): written, read, moved (#626) */
+/** Rows frozen in a sheet that was saved scrolled down (`<sheetView topLeftCell>`): written, read, moved (#626); one row stays frozen when all of them are deleted (#1711) */
 import { describe, expect, test } from 'bun:test'
 import { startCollab } from '../src/collab'
 import { CollabHub } from '../src/collab/hub'
@@ -69,7 +69,7 @@ describe('a file with rows frozen from another row on', () => {
     expect(res.layout.frozen).toEqual({ rows: 0, cols: 0 })
     expect(await viewOf(o)).not.toContain('<pane')
   })
-  test('in a room both have the same after rows put in and deleted at the same time, undo and another freeze', async () => {
+  test('in a room both have the same after rows put in and deleted at the same time, undo, another freeze and its row deleted', async () => {
     const hub = new CollabHub()
     const file = await book({ sheets: [{ name: 'S', head: `<sheetViews>${pane}</sheetViews>`, rows: rows(items) }] })
     const join = async (name: string) => {
@@ -98,6 +98,9 @@ describe('a file with rows frozen from another row on', () => {
     await a.client.call('xlsx.undo')
     await same('topLeftCell="A18"><pane ySplit="1" topLeftCell="A19"')
     await b.client.call('xlsx.sheetOp', 0, { op: 'freeze', rows: 1, cols: 0 })
+    await same('workbookViewId="0"><pane ySplit="1" topLeftCell="A2"')
+    // (both delete the only row frozen, one after the other's delete: the next one is, for both)
+    await Promise.all([a.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 0, n: 1 }), b.client.call('xlsx.sheetOp', 0, { op: 'deleteRows', at: 0, n: 2 })])
     await same('workbookViewId="0"><pane ySplit="1" topLeftCell="A2"')
     for (const c of [a, b]) {
       c.collab.close()
@@ -129,9 +132,49 @@ test('panes after rows move: above, among and below them, and all of them delete
   expect(shiftPanes(p, 'row', 19, 1)).toEqual({ rows: 21, cols: 0, top: 18 })
   expect(shiftPanes(p, 'row', 30, 5)).toEqual(p)
   expect(shiftPanes(p, 'row', 10, -9)).toEqual({ rows: 11, cols: 0, top: 10 })
-  expect(shiftPanes(p, 'row', 18, -2)).toEqual({ rows: 0, cols: 0 })
+  // (one is left frozen: the first one after them)
+  expect(shiftPanes(p, 'row', 18, -2)).toEqual({ rows: 19, cols: 0, top: 18 })
+  expect(shiftPanes(p, 'row', 0, -30)).toEqual({ rows: 1, cols: 0 })
   expect(shiftPanes(p, 'col', 0, 3)).toEqual(p)
   expect(shiftPanes({ rows: 2, cols: 0 }, 'row', 0, 1)).toEqual({ rows: 3, cols: 0 })
+})
+
+describe('the frozen rows or columns are deleted: one stays frozen, as in Excel (#1711)', () => {
+  const view = (pane: string) => `<sheetView workbookViewId="0">${pane}</sheetView>`
+  const paneOf = async (o: Awaited<ReturnType<typeof open>>) => /<pane [^>]*>/.exec((await viewOf(o)) ?? '')?.[0]
+  const both = '<pane xSplit="1" ySplit="1" topLeftCell="B2" activePane="bottomRight" state="frozen"/>'
+  const three = '<pane ySplit="3" topLeftCell="A4" activePane="bottomLeft" state="frozen"/>'
+  const one = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+  test('the title above the headings, and the first column', async () => {
+    for (const x of ['deleteRows', 'deleteCols']) {
+      const o = await open(view(both))
+      const res = (await op(o, { op: x, at: 0, n: 1 })) as { layout: { frozen: unknown } }
+      expect(res.layout.frozen).toEqual({ rows: 1, cols: 1 })
+      expect(await paneOf(o)).toBe(both)
+      await o.engine.call('xlsx.undo', [])
+      expect(await paneOf(o)).toBe(both)
+    }
+  })
+  test('of three: two deleted, all, and more than are frozen; undone, three again', async () => {
+    for (const [at, n] of [[1, 2], [0, 3], [0, 9], [2, 9]]) {
+      const o = await open(view(three))
+      await op(o, { op: 'deleteRows', at, n })
+      expect([at, n, await paneOf(o)]).toEqual([at, n, at === 2 ? three.replace('"3"', '"2"').replace('A4', 'A3') : one])
+      await o.engine.call('xlsx.undo', [])
+      expect(await paneOf(o)).toBe(three)
+      await o.engine.call('xlsx.redo', [])
+      expect(await paneOf(o)).toBe(at === 2 ? three.replace('"3"', '"2"').replace('A4', 'A3') : one)
+    }
+  })
+  test('nothing frozen: a deleted row freezes nothing, and rows below the frozen ones leave them', async () => {
+    let o = await open(view(''))
+    const res = (await op(o, { op: 'deleteRows', at: 0, n: 2 })) as { layout: { frozen: unknown } }
+    expect(res.layout.frozen).toEqual({ rows: 0, cols: 0 })
+    expect(await paneOf(o)).toBeUndefined()
+    o = await open(view(three))
+    await op(o, { op: 'deleteRows', at: 3, n: 5 })
+    expect(await paneOf(o)).toBe(three)
+  })
 })
 
 test('an axis whose first rows are out of view: they take no room, the others follow', () => {

@@ -12,6 +12,7 @@
  */
 import { packXlsx, Part, SML_CT as SML, SML_NS, SML_NS_R as NS, smlSharedStringsXml, smlVmlNotes, XML_HEAD, xlsxPack, type XlsxPackSheet } from '../../ooxml'
 import { escAttr, escText, xText } from '../../raw'
+import { digitPx } from '../../xlsx/digits'
 import { colIndex, nameFrom, parseFormula } from '../../xlsx/formula'
 import { colName } from '../../xlsx/workbook'
 import { child, children, descendants, isRtl, textContent, toHex, toPt, odfProps, type OdfPackage, type ONode } from './common'
@@ -429,6 +430,8 @@ class OdsConverter {
     const cols = this.columns(table)
     const { recs, header } = this.rows(table)
     const fmts = this.fmts
+    // (a width in the file counts digits of the workbook's font)
+    const digit = digitPx(fmts.base.name, fmts.base.sz)
 
     // the column of each index: its default cell style and that style's format
     const colAt = (c: number): ColRun | undefined => {
@@ -596,7 +599,7 @@ class OdsConverter {
       if (col.pageBreak && col.start > 0) colBreaks.push(col.start)
       const w = col.width ?? COL_W
       const xf = col.style ? fmts.xf(col.style) : 0
-      let key = ` width="${pt2(Math.min((w * 4) / 3 / 7, 255))}"${Math.abs(w - defW) > 0.05 ? ' customWidth="1"' : ''}`
+      let key = ` width="${pt2(Math.min((w * 4) / 3 / digit, 255))}"${Math.abs(w - defW) > 0.05 ? ' customWidth="1"' : ''}`
       if (xf) key += ` style="${xf}"`
       if (col.hidden) key += ' hidden="1"'
       if (col.level) key += ` outlineLevel="${Math.min(col.level, 7)}"`
@@ -665,7 +668,7 @@ class OdsConverter {
     if (rowsXml.length) rowBlobs.push(new Blob(rowsXml))
     const head =
       `${XML_HEAD}<worksheet ${NS}>${sheetPr}${dim}${view}` +
-      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / 7)}"/>` +
+      `<sheetFormatPr defaultRowHeight="${pt2(defH)}"${Math.abs(defH - ROW_H) > 0.05 ? ' customHeight="1"' : ''} defaultColWidth="${pt2((defW * 4) / 3 / digit)}"/>` +
       (colXml.length ? `<cols>${colXml.join('')}</cols>` : '') +
       '<sheetData>'
     const tail =

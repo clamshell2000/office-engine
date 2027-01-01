@@ -773,12 +773,63 @@ export function htmlBlockLines(md: string, math: boolean): Set<number> {
   }).parser.html!
 }
 
-/** front matter: a `---` line first, and another (or `...`) that closes it; how many lines it takes (0: none) */
-function frontLines(lines: string[]): number {
-  if (!/^---[ \t]*$/.test(lines[0] ?? '')) return 0
-  for (let k = 1; k < lines.length; k++) if (/^(---|\.\.\.)[ \t]*$/.test(lines[k])) return k + 1
+/**
+ * Front matter: a `---` line first, YAML right below it, and another `---` (or `...`) that closes it; how many lines it
+ * takes (0: none). Anything else between the two is text: the first `---` is a rule then, as any other. (Two `---` with
+ * nothing between are front matter without an entry.)
+ */
+export function frontLines(lines: string[]): number {
+  if (!/^---[ \t]*$/.test(lines[0] ?? '') || !(lines[1] ?? '').trim()) return 0
+  let yaml = false
+  // the quotes and brackets open at the start of a line, and the indent of a key whose text goes on in the lines below
+  const open: string[] = []
+  let deep = -1
+  for (let k = 1; k < lines.length; k++) {
+    const line = lines[k]
+    if (/^(---|\.\.\.)[ \t]*$/.test(line)) return (yaml || k === 1) && !open.length ? k + 1 : 0
+    if (open.length) {
+      opened(line, open)
+      continue
+    }
+    if (/^[ \t]*(#|$)/.test(line)) continue
+    const [, indent, item, rest] = /^([ \t]*)((?:-(?:[ \t]+|$))*)(.*)$/.exec(line)!
+    if (deep >= 0 && indent.length > deep) continue
+    // the first line that is no comment says it: `key: value`, or an open brace. Below it stand keys, items and what is indented
+    if (!yaml ? !isKey(line) && line.trim() !== '{' : !indent && !item && !isKey(line)) return 0
+    yaml = true
+    const key = /^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')[ \t]*:(?=[ \t]|$)/.exec(rest)?.[0].length ?? (/^["'[{]/.test(rest) ? 0 : rest.search(/:(?:[ \t]|$)/) + 1)
+    const value = rest.slice(key).replace(/^[ \t]*(?:[&!]\S*[ \t]*)*/, '')
+    if (/^["'[{]/.test(value)) opened(value, open)
+    deep = !value || /^["'[{#]/.test(value) ? -1 : indent.length - (key || item ? 0 : 1)
+  }
   return 0
 }
+
+/** whether the text begins with a `---` line and has another (or `...`) below: all to that one was front matter before revision 164 of the shared operations */
+export const ruledFront = (lines: string[]): boolean => /^---[ \t]*$/.test(lines[0] ?? '') && lines.some((l, k) => k > 0 && /^(---|\.\.\.)[ \t]*$/.test(l))
+
+/** `open`, the quotes and brackets of YAML that are open before `text`, made those that are behind it */
+function opened(text: string, open: string[]) {
+  let before = open.length ? '' : ','
+  for (let k = 0; k < text.length; k++) {
+    const c = text[k]
+    const last = open[open.length - 1]
+    if (last === '"' || last === "'") {
+      if (c === '\\' && last === '"') k++
+      else if (c === last) {
+        if (c === "'" && text[k + 1] === c) k++
+        else open.pop()
+      }
+    } else if (c === '#' && (!k || /[ \t]/.test(text[k - 1]))) break
+    else if (c === '[' || c === '{' || ((c === '"' || c === "'") && /[[{,:]|^$/.test(before))) open.push(c)
+    else if ((c === ']' && last === '[') || (c === '}' && last === '{')) open.pop()
+    if (!open.length) break
+    if (!/[ \t]/.test(c)) before = c
+  }
+}
+
+/** whether a line gives a key of YAML its value: `title: x`, `"a b":`, `{ title: x }`; not a list, a quote, bold text … */
+const isKey = (line: string) => /^[ \t]*(?![-+?][ \t]|\d+[.)][ \t])[^\s#:,[\]}&*!|>%@`~]/.test(line) && /:(?:[ \t]|$)/.test(line)
 
 /** the tree of a text and where its nodes stand in it: lines counted from 0, as the file has them */
 export interface Source {

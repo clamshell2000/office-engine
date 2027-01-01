@@ -22,6 +22,7 @@ import { describeBinary, isMhtml, isZip, pageInstead, unreadText } from './filet
 import { CODE_EXT, CODE_MIME, languageOfName, MORE_CODE_EXT } from './syntax'
 import { dataPicture, importParas } from './htmlimport'
 import { endOfText, heldText } from './markdown/control'
+import { ruledFront } from './markdown/blocks'
 import { titlesOf } from './markdown/titles'
 import { BOLD, CODE, HIGHLIGHT, ITALIC, SMALL, STRIKE, SUB, SUP, UNDER, unitsOfSource, type Run, type SourceUnit, type SourceUnits } from './markdown/held'
 
@@ -383,17 +384,18 @@ function unitParas(units: SourceUnit[], notes: ImportPara[][]): ImportPara[] {
   })
 }
 
-/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), and that an item of a list has a heading for its text (see `OpenResult.itemHeads`) */
+/** what is said of a Markdown file beside its document: the titles of its links and pictures (see markdown/titles), that an item of a list has a heading for its text, and that text between two rules at the start shows (see `OpenResult.itemHeads`, `OpenResult.firstRule`) */
 export interface MarkdownSays {
   titles?: Record<string, string>
   itemHeads?: true
+  firstRule?: true
 }
 
 /** Markdown: the document of the blocks the Markdown reader finds; the source of a diagram (```mermaid, ```plantuml, ```dot) as its drawing */
 export function markdownParas(md: string, says?: (of: MarkdownSays) => void): ImportPara[] {
   const read = unitsOfSource(heldText(md).text)
   const titles = says && titlesOf(read.marked)
-  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}) })
+  says?.({ ...(titles ? { titles } : {}), ...(read.units.some((u) => u.k === 'text' && !!u.h && !!u.list) ? { itemHeads: true } : {}), ...(!read.source.front && ruledFront(read.source.lines) ? { firstRule: true } : {}) })
   return markdownDocument(read)
 }
 

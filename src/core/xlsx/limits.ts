@@ -10,8 +10,6 @@ export const CELL_TOO_LONG = 'A cell holds at most 32,767 characters: nothing wa
  * version" ("Excel specifications and limits"), and 206 for what Office reads ([MS-OI29500] 2.1.713)
  */
 export const MAX_NUMBER_FORMATS = 206
-/** the width (px) of a column of a sheet that does not give its own */
-export const DEFAULT_COL_W = 64
 /** past the rows of any text file: what bounds a row of a sheet longer than Excel's (see `SheetData.rowLimit`) */
 export const MAX_TEXT_ROWS = 2 ** 31
 export const MAX_ROW_HEIGHT_PT = 409.5

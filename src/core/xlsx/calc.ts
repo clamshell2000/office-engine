@@ -1712,8 +1712,8 @@ export class Calc {
         const k = row ? colAt(row, c) : 0
         const xf = this.wb.styles.xfs[row && k < row.length && row[k] === c ? (row[k + 3] as number) : 0]
         // (not an element that says a text to measure and nothing else: that column has no width of its own)
-        const col = d?.colInfo.find((ci) => c >= ci.min && c <= ci.max && !saysNothing(ci))
-        return { format: xf?.numFmt, align: xf?.hAlign, locked: xf?.locked, width: col ? col.w / 7 : undefined }
+        const col = d?.colInfo.find((ci) => c >= ci.min && c <= ci.max && !saysNothing(ci, d.defaultColW))
+        return { format: xf?.numFmt, align: xf?.hAlign, locked: xf?.locked, width: col ? col.w / this.wb.styles.digit : undefined }
       },
     }
   }

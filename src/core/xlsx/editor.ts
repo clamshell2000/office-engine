@@ -31,6 +31,7 @@ import type { BorderLine, CellFormat, CellText, HeaderRename, BookOp, BorderKind
 import { filteredRow, inRuns, isRuns, listFor, rowsFrom, rowsLeft, runsOf, type RowRuns } from './filtered'
 import { criterionTest } from './criteria'
 import { ColumnLook, textKind } from './header'
+import { columnWidth } from './digits'
 import { FIRST_OWN_FORMAT, fitNumberFormats, savedTooMany, tooManyFormats } from './format-limit'
 import { CELL_TOO_LONG, MAX_CELL_TEXT, MAX_NUMBER_FORMATS } from './limits'
 import { LIST_REFUSED, LIST_SOURCE_BAD, listFormula, followValidations, mapValidations, placed, sortValidations, stops, validationAt, validationsXml, IN_EXT, withinRange, withoutRange, type DataValidation } from './validation'
@@ -7537,8 +7538,8 @@ export class XlsxEditor {
 
   /**
    * Sorts the rows of `range` by column `col`, in Excel's order: numbers, then text (as it compares in formulas: by
-   * letters, not by character codes; "item10" before "item2"), then FALSE and TRUE, then errors; cells without
-   * anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
+   * letters, not by character codes; "item10" before "item2"; an empty text, as of `=""`, before any other), then FALSE
+   * and TRUE, then errors; cells without anything last, in either direction. The cells are moved (see `Change.sort`), formulas reading their own row
    * with them, comments, links, validations and conditional formats with their cells. Hidden rows (by the filter, or by hand) stay where they are.
    */
   private async sort(sheet: number, d: SheetData, range: Range, col: number, desc: boolean, given?: number[]): Promise<XlsxEditResult> {
@@ -7575,12 +7576,12 @@ export class XlsxEditor {
       const e = d.dynamic.size && this.wb.calc.spilledAt(sheet, (range.r0 + i) * MAX_COL + col) ? undefined : getEntry(d, range.r0 + i, col)
       const t = e ? e[0] : T_EMPTY
       const v = e ? e[1] : ''
-      if (t === T_EMPTY || v === '' || v === undefined) rank[i] = 4
+      // (a formula never leaves its cell empty: what shows nothing is an empty text, the first of the texts)
+      if (t === T_EMPTY) [rank[i], vals[i]] = d.formulas.has((range.r0 + i) * MAX_COL + col) ? [1, ''] : [4, '']
       else if (t === T_NUM) [rank[i], vals[i]] = [0, v as number]
       else if (t === T_BOOL) [rank[i], vals[i]] = [2, !!v]
       else if (t === T_ERR) rank[i] = 3
       else [rank[i], vals[i]] = [1, t === T_SST ? (this.wb.sst[v as number] ?? '') : String(v)]
-      if (rank[i] === 1 && vals[i] === '') rank[i] = 4
     }
     const order = fixed ?? Array.from({ length: n }, (_, i) => i)
     if (!fixed) {
@@ -9538,13 +9539,13 @@ class RowPatcher {
     const P = this.P
     const cols = [...this.d.colInfo].sort((a, b) => a.min - b.min)
     if (!cols.length) return ''
-    const width = (c: ColInfo) => +((c.w || c.prevW || this.d.defaultColW) / 7).toFixed(4)
+    const width = (c: ColInfo) => columnWidth(c.w || c.prevW || this.d.defaultColW, this.d.digit)
     // Neighbours written alike are one `<col>`: the file says what the columns are, not how the list was cut by the edits
     // that made it (two replicas that reach the same columns by edits applied in another order, or rolled back and
     // applied again, write the same bytes).
     const runs: { min: number; max: number; body: string }[] = []
     for (const c of cols) {
-      if (saysNothing(c)) continue
+      if (saysNothing(c, this.d.defaultColW)) continue
       const body = ` width="${width(c)}" customWidth="1"${c.w ? '' : ' hidden="1"'}${attrsXml(c.x)}`
       const last = runs[runs.length - 1]
       if (last && last.max + 1 === c.min && last.body === body) last.max = c.max
