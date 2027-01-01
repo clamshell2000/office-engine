@@ -497,6 +497,8 @@
  *   the data validations and conditional formats of whole columns or rows that a file writes without their corners
  *   (`B:B`, `3:3`) are read, and follow their cells: a copy of before holds the workbook without the validations, and
  *   leaves both where they were (each copy reads the upload itself)
+ *   a PlantUML mind map or work breakdown written as a Markdown list is drawn with its levels, where every box hung
+ *   under the first (each copy reads the upload itself, and the picture is part of the document that copies compare)
  */
 export const OPS_REV = 165
 
