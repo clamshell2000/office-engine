@@ -185,3 +185,46 @@ test('the line through small capitals is at one height, also through deleted tex
   expect(rows[3]).toBe(0)
   expect(v.errors).toEqual([])
 })
+
+test('emphasis marks are in one row over (or under) letters of both sizes, as far from them as in the PDF', async () => {
+  const marked = (kind: string, line = '', text = 'Water of NATO') => p(r(text, `${SMALL}<w:em w:val="${kind}"/><w:sz w:val="40"/>`), line || '<w:spacing w:before="400" w:after="400"/>')
+  const EXACT = '<w:spacing w:before="400" w:after="400" w:line="800" w:lineRule="exact"/>'
+  const blob = await file(marked('dot') + marked('underDot') + marked('dot', EXACT) + marked('underDot', EXACT) + marked('dot', '', 'only small') + marked('dot', '', 'ONLY LARGE') + plain)
+  const v = await open(blob)
+  const shot = (await v.page.screenshot()).toString('base64')
+  const rows = await v.page.evaluate(async (b64) => {
+    const img = new Image()
+    img.src = `data:image/png;base64,${b64}`
+    await img.decode()
+    const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d')!
+    c.drawImage(img, 0, 0)
+    return [...document.querySelectorAll('.de-page-body [data-pa]')].slice(0, 6).map((el, i) => {
+      const under = i === 1 || i === 3
+      const range = document.createRange()
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      const rects: DOMRect[] = []
+      for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null)
+        for (let k = 0; k < n.length; k++) if (/\w/.test(n.data[k])) (range.setStart(n, k), range.setEnd(n, k + 1), rects.push(range.getBoundingClientRect()))
+      // (the run itself is as high as its capitals)
+      const edge = el.querySelector('[data-o]')!.getBoundingClientRect()[under ? 'bottom' : 'top']
+      const top = Math.round(under ? edge : edge - 20)
+      // how far from the letters the middle of the mark at each of them is, px
+      const at = rects.map((b) => {
+        const d = c.getImageData(Math.round((b.left + b.right) / 2) - 3, top, 7, 20).data
+        const ys = Array.from({ length: 20 }, (_, y) => y).filter((y) => Array.from({ length: 7 }, (_, x) => d[(y * 7 + x) * 4]).some((q) => q < 140))
+        return ys.length ? Math.abs(top + (ys[0] + ys.at(-1)! + 1) / 2 - edge) : NaN
+      })
+      return { at, h: el.getBoundingClientRect().height }
+    })
+  }, shot)
+  // (the page is a little larger than 100%)
+  const size = (40 / 2) * (4 / 3) * (await v.page.evaluate(() => { const e = document.querySelector('.de-pages .de-page-inner') as HTMLElement; return e.getBoundingClientRect().width / e.offsetWidth }))
+  for (const [i, { at }] of rows.entries()) {
+    expect(Math.max(...at) - Math.min(...at)).toBeLessThanOrEqual(1)
+    expect(Math.abs(at[0] - (i === 1 || i === 3 ? 0.3 : 0.22) * size)).toBeLessThan(0.12 * size)
+  }
+  // the marks have their room over letters that are all small too
+  expect(Math.abs(rows[4].h - rows[5].h)).toBeLessThan(0.5)
+  expect(v.errors).toEqual([])
+  await v.page.close()
+}, 60_000)

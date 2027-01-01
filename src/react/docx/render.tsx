@@ -180,7 +180,7 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   if (set.ligatures) css.fontVariantLigatures = 'common-ligatures'
   // (raised letters make their line higher, as in Word; smaller ones are raised from where they stand)
   if (s.pos) css.verticalAlign = s.va ? `calc(${s.va === 'sup' ? 0.51 : -0.31}em + ${s.pos}pt)` : `${s.pos}pt`
-  if (s.em) Object.assign(css, emphasis(s.em))
+  if (s.em) Object.assign(css, emphasis(s.em, inSmallCaps(s)))
   const fx = effectOf(s)
   if (fx) {
     if (fx.ink) css.color = fx.ink
@@ -190,8 +190,9 @@ export function runCss(s: RunStyle | undefined, usual = 10, text?: string): CSSP
   return css
 }
 
-const emphasis = (em: NonNullable<RunStyle['em']>): CSSProperties => ({
-  textEmphasis: em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot',
+/** `small`: of small capitals, where the marks are drawn by elements (see `marked`) and those of the browser only take their room */
+const emphasis = (em: NonNullable<RunStyle['em']>, small: boolean): CSSProperties => ({
+  textEmphasis: `${em === 'circle' ? 'open circle' : em === 'comma' ? 'filled sesame' : 'filled dot'}${small ? ' transparent' : ''}`,
   // (in turned text the sides have other names, see `.de-turn`)
   textEmphasisPosition: em === 'underDot' ? 'var(--de-under, under)' : 'var(--de-over, over)',
 })
@@ -263,14 +264,17 @@ const MARK = { dot: '\u2022', underDot: '\u2022', circle: '\u25e6', comma: '\ufe
 
 /**
  * Text with a mark at each letter that takes no room of its line, for lines of an exact height: `text-emphasis` makes a
- * line higher. (Elements in the line, not boxes: a line is broken where it is without them.)
+ * line higher; and for small capitals, whose marks it puts as high as each letter's size says. (Elements in the line, not
+ * boxes: a line is broken where it is without them.) `look`: how the text in it is drawn
  */
-function marked(node: ReactNode, em: NonNullable<RunStyle['em']>): ReactNode {
+function marked(node: ReactNode, em: NonNullable<RunStyle['em']>, look?: (text: string) => ReactNode): ReactNode {
   if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{marked(x as ReactNode, em)}</Fragment>)
   // (text of another script and text between tabs are elements in it)
   if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, marked(node.props.children, em))
-  if (typeof node !== 'string' || !MARKED.test(node)) return node
-  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined}>{t}</span> : t))
+  if (typeof node !== 'string') return node
+  const drawn = look ?? ((text: string) => text)
+  if (!MARKED.test(node)) return drawn(node)
+  return node.split(MARKED).map((t, i) => (i % 2 ? <span key={i} className="de-em" data-em={MARK[em]} data-under={em === 'underDot' ? '' : undefined} data-small={look && ''}>{drawn(t)}</span> : t && <Fragment key={i}>{drawn(t)}</Fragment>))
 }
 
 /** what stands in a run in capitals as it is typed: see `formParts` */
@@ -294,12 +298,13 @@ function inCapitals(node: ReactNode, s: RunStyle, usual: number): ReactNode {
   const css: CSSProperties = { fontSize: `${smallCapSize(sz) / sz}em`, lineHeight: 0, textTransform: 'uppercase' }
   // (Chrome leaves out the line under or through the spaces that end text of another size, as if the line ended there)
   const end = / *$/.exec(node)!.index
+  const small = (text: string) => <span style={css}>{form(text)}</span>
   return smallCapParts(node).map((p, i) => {
-    if (!p.small) return node.slice(p.from, p.to)
+    if (!p.small) return <Fragment key={i}>{s.em ? marked(node.slice(p.from, p.to), s.em) : node.slice(p.from, p.to)}</Fragment>
     const text = Math.min(p.to, Math.max(p.from, end))
     return (
       <Fragment key={i}>
-        {text > p.from && <span style={css}>{form(node.slice(p.from, text))}</span>}
+        {text > p.from && (s.em ? marked(node.slice(p.from, text), s.em, small) : small(node.slice(p.from, text)))}
         {p.to > text && <span style={{ ...css, textDecorationSkipSpaces: 'none' } as CSSProperties}>{node.slice(text, p.to)}</span>}
       </Fragment>
     )
@@ -320,7 +325,7 @@ function struck(s: RunStyle, text: ReactNode, gone?: boolean): ReactNode {
 
 /** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `exact`: in a line of an exact height; `usual`: see `runCss`; `gone`: deleted, as a tracked change */
 function letters(s: RunStyle, node: ReactNode, usual = 10, exact?: boolean, gone?: boolean): ReactNode {
-  const own = exact && s.em ? marked(node, s.em) : node
+  const own = exact && s.em && !inSmallCaps(s) ? marked(node, s.em) : node
   return struck(s, s.caps || s.smallCaps ? inCapitals(own, s, usual) : own, gone)
 }
 
