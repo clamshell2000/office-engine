@@ -151,3 +151,37 @@ test('what is copied is the text as typed', async () => {
   expect(await v.page.evaluate(() => navigator.clipboard.readText())).toBe('Water groß, ab')
   await v.page.close()
 }, 60_000)
+
+test('the line through small capitals is at one height, also through deleted text', async () => {
+  const del = `<w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:rPr>${SMALL}</w:rPr><w:delText>Deleted Words</w:delText></w:r></w:del>`
+  const v = await open(await file(p(r('Once Struck ', `${SMALL}<w:strike/>`) + r('plain', '<w:strike/>')) + p(r('Twice Struck', `${SMALL}<w:dstrike/><w:u w:val="single"/>`)) + p(del) + p(r('not struck')) + plain))
+  const shot = (await v.page.screenshot()).toString('base64')
+  /** for each of the first paragraphs: the rows (px) that are drawn on from end to end */
+  const rows = await v.page.evaluate(async (b64) => {
+    const img = new Image()
+    img.src = `data:image/png;base64,${b64}`
+    await img.decode()
+    const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }).getContext('2d')!
+    c.drawImage(img, 0, 0)
+    return [...document.querySelectorAll('.de-page-body [data-pa]')].slice(0, 4).map((el) => {
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const box = range.getBoundingClientRect()
+      const at = { x: Math.ceil(box.left) + 1, y: Math.floor(box.top), w: Math.floor(box.width) - 3, h: Math.ceil(box.height) }
+      const d = c.getImageData(at.x, at.y, at.w, at.h).data
+      let n = 0
+      for (let y = 0; y < at.h; y++) {
+        let all = true
+        for (let x = 0; x < at.w && all; x++) all = d[(y * at.w + x) * 4 + 1] < 200
+        if (all) n++
+      }
+      return n
+    })
+  }, shot)
+  // (in steps there would be no such row; struck twice and underlined: more of them)
+  expect(rows[0]).toBeGreaterThan(0)
+  expect(rows[1]).toBeGreaterThan(rows[0])
+  expect(rows[2]).toBeGreaterThan(0)
+  expect(rows[3]).toBe(0)
+  expect(v.errors).toEqual([])
+})
