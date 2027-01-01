@@ -98,10 +98,10 @@ test('the pages of a PDF have these widths, in a cell and in a section of column
 })
 
 describe('a change of such a table', () => {
-  async function saved(xml: string, change: (t: Table) => Table, width = 468) {
+  async function saved(xml: string, change: (t: Table) => Table, width = 468, undone = false) {
     const { engine, table } = await open(await bareDocx(xml + para('end')))
     // (as the editor starts a change: see `tableAt`)
-    const t = change({ ...table, cols: columnWidths(table, width), fit: undefined, tid: 9_100_001 })
+    const t = change({ ...table, ...(undone ? {} : { cols: columnWidths(table, width), fit: undefined }), tid: 9_100_001 })
     await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
     const blob = (await engine.call('save', [])) as Blob
     const out = await (await ZipArchive.open(new BlobSource(blob))).text('word/document.xml')
@@ -124,6 +124,13 @@ describe('a change of such a table', () => {
     expect(await saved(tbl([3000, 3000], [[cell(dxa(1500)), cell(dxa(4500))]], dxa(6000), FIXED), drag(75, 100))).toMatchObject({ tblW: ['3500 dxa'], tcW: ['1500 dxa', '2000 dxa'], shown: [75, 100] })
     // (one that leaves it to Word goes on leaving it)
     expect(await saved(tbl([4680, 4680], half, 'w:w="0" w:type="auto"'), drag(100, 200))).toMatchObject({ tblW: ['0 auto'], shown: [100, 200] })
+  })
+
+  test('undone in a room, leaves the file as it was: the table has the grid of the file then', async () => {
+    const back = (xml: string) => saved(xml, (t) => t, 468, true)
+    expect(await back(tbl([2468, 2068], [[cell(pct(2500)), cell(pct(2500))]], pct(2500), FIXED))).toMatchObject({ tblW: ['2500 pct'], grid: ['2468', '2068'], tcW: ['2500 pct', '2500 pct'], shown: [117, 117] })
+    expect(await back(tbl([4680, 4680], half, dxa(4680)))).toMatchObject({ tblW: ['4680 dxa'], grid: ['4680', '4680'], shown: [117, 117] })
+    expect(await back(tbl([100, 100], [[cell(pct(1250)), cell(pct(3750))]], pct(5000)))).toMatchObject({ tblW: ['5000 pct'], tcW: ['1250 pct', '3750 pct'], shown: [117, 351] })
   })
 
   test('of its columns', async () => {

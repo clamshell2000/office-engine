@@ -3970,7 +3970,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const tblW = kidOf(tblPr, 'tblW')
   const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
   const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
-  const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
+  // (a change that was undone in a room brings the table with the grid of the file: all stays as the file has it)
+  const undone = fit && cols.length === oldCols.length && cols.every((w, i) => w === Math.round(oldCols[i]))
+  const shown = undone ? oldCols : columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
   const hadCols = placeholders ? oldCols : shown
   // (a table made wider or narrower says so: Word goes by that, not by the grid)
   const now = widthOf(cols, 0, cols.length)
