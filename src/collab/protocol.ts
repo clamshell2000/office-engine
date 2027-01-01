@@ -484,7 +484,9 @@
  *   Roman 14, where they were 7 in every font: a copy of before has narrower columns, and writes a width set by hand
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
- *   frozen rows or columns are deleted, one stays frozen, where none did
+ *   frozen rows or columns are deleted, one stays frozen, where none did. Another layout for a slide gives a picture, a
+ *   table or a chart the frame of its new place: a copy of before leaves it where it stands, and crops no picture that
+ *   has a frame of its own
  */
 export const OPS_REV = 164
 

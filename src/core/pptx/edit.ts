@@ -5,7 +5,7 @@
 import { hash128Bytes, hexOf } from '../hash'
 import { officeHex } from '../color'
 import { svgBlipExt } from '../ooxml'
-import { cropFor, matchHolders, NO_PLACE, type Crop, type Holds, type Placeholder } from './holders'
+import { cropFor, matchHolders, NO_PLACE, sameFrame, type Crop, type Frame, type Holds, type Placeholder } from './holders'
 import { pictureInfo } from '../picture'
 import { dirOf, isSharedList, patchList, relOfType, relativeTarget, relsPathFor, relsOfType, resolvePath } from '../opc'
 import {
@@ -1532,12 +1532,17 @@ async function cropPicture(pres: PptxPresentation, path: string, shape: RNode, f
   ;['l', 't', 'r', 'b'].forEach((k, i) => setAttr(rect!, k, Math.round(next[i] * 100000) ? String(Math.round(next[i] * 100000)) : undefined))
 }
 
+/** whether a picture in the frame `was` is the whole of a place `to`, and cropped for it */
+const fillsPlace = (was: Box | undefined, to: Placeholder) => to.type === 'pic' && !was?.rot
+
 /**
- * The frame of what had a frame of its own (`was`), in the placeholder `to` of a new layout: a chart, and an upright
- * picture in a picture place, are the whole of it (`fill`), a table is as wide and keeps its height, and anything else is
+ * The frame of what had a frame of its own (`was`), in the placeholder `place` of a new layout, which is at `to`: a chart,
+ * and an upright picture in a picture place, are the whole of it, a table is as wide and keeps its height, and anything else is
  * as large as fits, in the middle.
  */
-function frameIn(shape: RNode, was: Box, to: Box, fill: boolean): Box {
+function frameIn(shape: RNode, was: Box, to: Frame, place: Placeholder): Box {
+  // (a turned picture would stand over a place it fills)
+  const fill = fillsPlace(was, place) || kidsOf(kidOf(shape, 'graphic')).some((d) => kidOf(d, 'chart'))
   const box = { ...was, x: to.x, y: to.y, w: to.w, h: to.h }
   if (fill) return box
   if (findEl(shape, 'tbl')) return { ...box, h: was.h }
@@ -1575,7 +1580,10 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!isNode(top)) return []
     const all = branches(top)
     const ph = all[0] && phElement(all[0])
-    return ph ? [{ top, all, ph: holderOf(ph), holds: holdsOf(all[0], holderOf(ph)), empty: all.every(emptyShape), box: emuBox(all[0]), to: undefined as Placeholder | undefined, from: undefined as Box | undefined, held: undefined as Box | undefined }] : []
+    if (!ph) return []
+    const [holds, box] = [holdsOf(all[0], holderOf(ph)), emuBox(all[0])]
+    const sits = box && holds !== 'text' ? (to: Placeholder, at: Frame) => sameFrame(box, frameIn(all[0], box, at, to)) : undefined
+    return [{ top, all, ph: holderOf(ph), holds, empty: all.every(emptyShape), box, sits, to: undefined as Placeholder | undefined, from: undefined as Box | undefined, held: undefined as Box | undefined }]
   })
   const places = await layoutHolders(pres, layout)
   matchHolders(slide, places, await layoutHolders(pres, current)).forEach((to, i) => (slide[i].to = to))
@@ -1585,7 +1593,8 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
     if (!s.to || s.holds === 'text') continue
     const own = s.all.map(emuBox).find((b) => b)
     s.from = own ? pxBox(own) : await pres.placeOf(index, idOf(s.top)!)
-    if (own) s.held = await pres.heldAt(index, idOf(s.top)!)
+    // (one that is in no place of its layout was in none before either, whatever the master has)
+    if (own && s.ph.idx !== NO_PLACE) s.held = await pres.heldAt(index, idOf(s.top)!)
   }
 
   let prefixes: Set<string> | undefined
@@ -1638,12 +1647,9 @@ async function changeLayout(pres: PptxPresentation, index: number, layout: strin
       if (!to || !(to.w > 0 && to.h > 0) || (s.held && samePlace(s.held, to))) continue
       for (const b of s.all) {
         const own = emuBox(b)
-        const chart = kidsOf(kidOf(b, 'graphic')).some((d) => kidOf(d, 'chart'))
-        // (a turned picture would stand over a place it fills)
-        const fill = s.to!.type === 'pic' && !own?.rot
-        const next = own && frameIn(b, pxBox(own), to, chart || fill)
+        const next = own && frameIn(b, pxBox(own), to, s.to!)
         if (next) setXfrm(b, sizeTable(b, next, undefined), A, P)
-        if (!next || fill) await cropPicture(pres, path, b, s.from!, to, A)
+        if (!next || fillsPlace(own, s.to!)) await cropPicture(pres, path, b, s.from!, to, A)
       }
     }
     after = serialize(nodes)
