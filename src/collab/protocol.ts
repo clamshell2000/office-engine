@@ -506,8 +506,9 @@
  *   result for each rank of an array (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with them: a copy of before has
  *   the first one alone. A formula with IFERROR or IFNA around a constant list is saved as one that works on arrays.
  *   DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of before
- *   counts them (#NUM!), and gives an empty field as 0. TIME with an hour, minute or second above 32767 (or below
- *   -32768) is #NUM!, as in Excel. A copy of before gives a time. One past 24 hours has other last digits. A column
+ *   counts them (#NUM!), and gives an empty field as 0. MOD takes a dividend of any size (#NUM! before), and decimals
+ *   that go in evenly leave no remainder: MOD(0.7,0.1) is 0 and QUOTIENT(0.3,0.1) is 3. INDEX with one number for
+ *   cells of several rows and columns gives the row, where it is #REF! in a copy of before. A column
  *   deleted from a table that a query fills goes into the list of deleted fields of the query
  *   (`queryTableDeletedFields`): the saved file of a copy of before has no such list. A copy of a shape, and a shape
  *   put in, are over all others of the slide (before the slide's extension list); a shape that grows to its text gets
@@ -516,12 +517,10 @@
  *   and the way from its corner, and no new shape gets the id of a shape a comment goes with. A Visio drawing whose
  *   text has a double line through it is converted with both lines, where it had one (each copy converts the upload
  *   itself). Another layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of
- *   before leaves it where it stands, and crops no picture that has a frame of its own. MATCH, XMATCH, VLOOKUP,
- *   HLOOKUP, LOOKUP and XLOOKUP take two numbers for equal only when they are the same one to the last binary digit, as
- *   Excel does: 0.1+0.2 is not found among 0.1, 0.2, 0.3. A copy of before finds it. So that they find what was typed,
- *   7.2% typed or read from text is 0.072 (it was 0.07200000000000001), a day with its time is the sum of both, and
- *   MROUND, FLOOR and CEILING (.MATH, .PRECISE, ISO.) give the multiple with all its digits. A series of days with a
- *   time, and the dates and times of an .ods and a .numbers file, have all their digits too: the cells of a copy of
+ *   before leaves it where it stands, and crops no picture that has a frame of its own. A lookup of a whole number of
+ *   16 digits finds the very one before one that differs in the last digit. 7.2% typed or read from text is 0.072 (it
+ *   was 0.07200000000000001), and a day with its time is the sum of both. A series of days with a time, and the dates
+ *   and times of an .ods and a .numbers file, have all their digits too: the cells of a copy of
  *   before hold other last digits, and its digest of such an opened file is another. Where rows are inserted or deleted
  *   so that the cells of a conditional format or a validation read on in more ways than one, the formula is that of the
  *   most of them: a copy of before takes the one of the first cell. A cell of an `.ods` file whose formula is none of

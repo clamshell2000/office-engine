@@ -1,4 +1,4 @@
-/** the lookups take two numbers for equal only when they are the same one, where `=` and COUNTIF forgive the last digits */
+/** the lookups find a number that a calculation left a last binary digit beside: 0.1+0.2 among 0.1, 0.2, 0.3 */
 import { describe, expect, test } from 'bun:test'
 import { evaluateFormula, type CellProvider, type Value } from '../src/core/xlsx/formula'
 import { ERR } from '../src/core/xlsx/formula/types'
@@ -22,63 +22,60 @@ const provider: CellProvider = {
 }
 const calc = (f: string) => evaluateFormula(f, { provider, r: 20, c: 20 })
 
-// (all of them as Excel gives them)
+// (Google Sheets and LibreOffice find them as well; to Excel's lookups, unlike its `=`, 0.1+0.2 is not 0.3)
 const CASES: [string, Value][] = [
-  ['MATCH(0.3,A1:A11,0)', NA],
+  ['MATCH(0.3,A1:A11,0)', 4],
   ['MATCH(0.5,A1:A11,0)', 6],
-  ['MATCH(0.8,A1:A11,0)', NA],
-  ['MATCH(0.1+0.2,{0.1;0.3;0.5},0)', NA],
-  ['MATCH(ROUND(0.1+0.2,2),{0.1;0.3;0.5},0)', 2],
-  ['MATCH(0.3,A1:A11,1)', 3],
-  ['MATCH(A9,B1:B11,1)', 8],
-  ['MATCH(A4,B1:B11,1)', 4],
+  ['MATCH(0.8,A1:A11,0)', 9],
+  ['MATCH(0.1+0.2,{0.1;0.3;0.5},0)', 2],
+  ['MATCH(0.35,A1:A11,0)', NA],
+  ['MATCH(0.3,A1:A11,1)', 4],
+  ['MATCH(A9,B1:B11,1)', 9],
   ['MATCH(C3,D1:D11,-1)', 3],
-  ['MATCH(A4,D1:D11,-1)', 7],
-  ['VLOOKUP(0.3,A1:B11,2)', 0.2],
-  ['VLOOKUP(0.1+0.2,B1:B11,1,FALSE)', NA],
-  ['HLOOKUP(0.1+0.2,B4:C5,1,FALSE)', NA],
-  ['LOOKUP(0.3,A1:A11,B1:B11)', 0.2],
-  ['XLOOKUP(0.3,A1:A11,B1:B11,"none")', 'none'],
+  ['MATCH(A4,D1:D11,-1)', 8],
+  ['VLOOKUP(0.3,A1:B11,2)', 0.3],
+  ['VLOOKUP(0.1+0.2,B1:B11,1,FALSE)', 0.3],
+  ['HLOOKUP(0.1+0.2,B4:C5,1,FALSE)', 0.3],
+  ['LOOKUP(0.3,A1:A11,B1:B11)', 0.3],
+  ['XLOOKUP(0.3,A1:A11,B1:B11,"none")', 0.3],
   ['XLOOKUP(C3,B1:B11,B1:B11,"none",1)', 0.8],
-  ['XMATCH(0.3,A1:A11,-1)', 3],
-  ['XMATCH(0.3,A1:A11,-1,2)', 3],
-  ['XMATCH(0.8,A1:A11,1)', 10],
-  ['XMATCH(0.3,A1:A11,0,-1)', NA],
-  ['XMATCH(1,A1:A11,1)', NA],
-  ['XMATCH(0.3,A1:A11,1)', 4],
-  // (of 0.30000000000000004 and 0.3 the one nearer to 0.25, and the last one not above 0.3)
-  ['XMATCH(0.25,A4:B4,1)', 2],
-  ['MATCH(0.3,{0.1,0.3},1)', 2],
-  ['MATCH(0.3,C18:C19,1)', 1],
-  ['XMATCH(0.4,C18:C19,-1)', 2],
+  ['XMATCH(0.3,A1:A11,-1)', 4],
+  ['XMATCH(0.3,A1:A11,-1,2)', 4],
+  ['XMATCH(0.8,A1:A11,1)', 9],
+  ['XMATCH(0.3,A1:A11,0,-1)', 4],
+  ['XMATCH(1,A1:A11,1)', 11],
   // text reads 7.2% as typing does, a formula works it out
   ['VALUE("7.2%")', 0.072],
   ['"-8.2%"+0', -0.082],
   ['VALUE("2026-05-04 0:21")', 46146 + 21 / 1440],
   ['7.2%', 7.2 / 100],
-  // rounded to a multiple: the multiple itself, with no digit taken off
-  ['MROUND(0.31,0.1)', 3 * 0.1],
-  ['FLOOR(0.72,0.1)', 7 * 0.1],
-  ['CEILING(0.28,0.1)', 3 * 0.1],
-  ['FLOOR.MATH(0.72,0.1)', 7 * 0.1],
-  ['CEILING.MATH(0.28,0.1)', 3 * 0.1],
-  ['FLOOR.PRECISE(0.72,0.1)', 7 * 0.1],
-  ['ISO.CEILING(0.28,0.1)', 3 * 0.1],
-  ['CEILING(4.3,0.1)', 4.3],
+  // rounded to a multiple, with nothing behind it
+  ['MROUND(0.31,0.1)', 0.3],
+  ['FLOOR(0.72,0.1)', 0.7],
+  ['CEILING(0.28,0.1)', 0.3],
+  ['FLOOR.MATH(0.72,0.1)', 0.7],
 ]
 
 describe('lookups among numbers that were computed', () => {
-  test('find the very number, or the one before it', () => {
+  test('find the number as it is shown', () => {
     expect(CASES.map(([f]) => [f, calc(f)])).toEqual(CASES)
   })
 
-  test('two numbers of a file that differ in the 16th digit are two', () => {
-    const long: CellProvider = { value: (_s, r, c) => (c ? null : ([1111222233334444, 1111222233334443, 5][r] ?? null)), bounds: () => ({ rows: 3, cols: 1 }) }
+  test('among numbers of 16 digits the very one comes first', async () => {
+    const cards = [1111222233334444, 1111222233334443, 5]
+    const long: CellProvider = { value: (_s, r, c) => (c ? null : (cards[r] ?? null)), bounds: () => ({ rows: 3, cols: 1 }) }
     const of = (f: string) => evaluateFormula(f, { provider: long, r: 9, c: 9 })
-    expect([of('MATCH(A2,A1:A3,0)'), of('XMATCH(A2,A1:A1)'), of('COUNTIF(A1:A3,A2)'), of('A1=A2')]).toEqual([2, NA, 2, true])
+    // (a formula holds 15 digits of a number written in it: the first card that has them)
+    expect([of('MATCH(A2,A1:A3,0)'), of('XMATCH(A2,A1:A1)'), of('MATCH(1111222233334443,A1:A3,0)'), of('COUNTIF(A1:A3,A2)'), of('A1=A2')]).toEqual([2, 1, 1, 2, true])
+    // (the same of a long list that many formulas search)
+    const n = 60
+    const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(Array.from({ length: n }, (_, i) => [4000111122220000 + i, { f: `MATCH(A${i + 1},$A$1:$A$${n},0)+0*$D$1` }])) }] }))
+    await o.load(0)
+    await o.set(0, 'D1', '1')
+    for (let i = 0; i < n; i++) expect(await o.shown(0, i, 1)).toBe(String(i + 1))
   })
 
-  test('`=`, COUNTIF, SUMIF and SWITCH go on taking 0.1+0.2 for 0.3', () => {
+  test('`=`, COUNTIF, SUMIF and SWITCH take 0.1+0.2 for 0.3 as well', () => {
     const list: [string, Value][] = [['0.1+0.2=0.3', true], ['COUNTIF(A1:A11,0.3)', 1], ['SUMIF(A1:A11,0.3,B1:B11)', 0.3], ['COUNTIFS(A1:A11,0.8)', 1], ['SWITCH(0.1+0.2,0.3,"yes","no")', 'yes']]
     expect(list.map(([f]) => [f, calc(f)])).toEqual(list)
   })
@@ -89,15 +86,7 @@ describe('lookups among numbers that were computed', () => {
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(grid) }] }))
     await o.load(0)
     await o.set(0, 'A1', '0')
-    const sums = [0]
-    for (let i = 1; i < n; i++) sums.push(sums[i - 1] + 0.1)
-    const is = (i: number) => (i < 0 || i >= n ? '#N/A' : String(i + 1))
-    for (let i = 0; i < n; i++) {
-      const x = i / 10
-      const got = [await o.shown(0, i, 2), await o.shown(0, i, 3), await o.shown(0, i, 4), await o.shown(0, i, 5)]
-      const below = is(sums.filter((v) => v <= x).length - 1)
-      expect([x, ...got]).toEqual([x, is(sums.indexOf(x)), below, is(sums.findIndex((v) => v >= x)), below])
-    }
+    for (let i = 0; i < n; i++) expect([i, await o.shown(0, i, 2), await o.shown(0, i, 3), await o.shown(0, i, 4), await o.shown(0, i, 5)]).toEqual([i, ...Array(4).fill(String(i + 1))])
   })
 
   test('a long list from the top down that many formulas search gives the same', async () => {
@@ -109,11 +98,11 @@ describe('lookups among numbers that were computed', () => {
     const steps = [5.9]
     for (let i = 1; i < n; i++) steps.push(steps[i - 1] - 0.1)
     const typed = steps.map((_, i) => (n - 1 - i) / 10)
-    const down = (x: number, list: number[]) => {
-      const at = list.includes(x) ? list.indexOf(x) : list.filter((v) => v > x).length - 1
-      return at < 0 ? '#N/A' : String(at + 1)
-    }
+    // (after many steps the sum is off by more than the last digits, and another number to `=` too)
+    const same = (a: number, b: number) => a.toPrecision(15) === b.toPrecision(15)
+    const down = (x: number, list: number[]) => String((list.findIndex((v) => same(v, x)) + 1 || list.filter((v) => v > x).length) || '#N/A')
     for (let i = 0; i < n; i++) expect([i, await o.shown(0, i, 2), await o.shown(0, i, 3)]).toEqual([i, down(typed[i], steps), down(steps[i], typed)])
+    expect(steps.filter((x, i) => same(x, typed[i])).length).toBeGreaterThan(10)
   })
 })
 

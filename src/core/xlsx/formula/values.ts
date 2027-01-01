@@ -279,6 +279,9 @@ export function numEq(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(Math.abs(a), Math.abs(b)) * 1e-14 && digits15(a) === digits15(b)
 }
 
+/** a whole number of 16 digits or more: `numEq` takes some of them for others */
+export const manyDigits = (x: Value): boolean => typeof x === 'number' && Math.abs(x) >= 1e15
+
 /**
  * Excel's text order: by letters, then accents, never by case; punctuation before digits before letters, and `đ`
  * between `d` and `e`. One collator for the whole run (building one costs far more than a comparison).
@@ -328,17 +331,7 @@ export function compare(a: Value, b: Value): number {
   return (a ? 1 : 0) - (b ? 1 : 0)
 }
 
-/**
- * `compare` as the lookups of Excel have it: two numbers are equal to them only when they are the same one to the last
- * binary digit. `=0.1+0.2=0.3` is TRUE, and COUNTIF finds it, but `MATCH(0.1+0.2,{0.3},0)` is #N/A, and the next step of a
- * scale begins at 0.3, not a hair before it.
- */
-export const compareExact = (a: Value, b: Value): number => (typeof a === 'number' && typeof b === 'number' ? (a < b ? -1 : a > b ? 1 : 0) : compare(a, b))
-
-/** Lookup equality (`compareExact`): same type, text case-insensitive. */
-export const sameValue = (a: Value, b: Value): boolean => (typeof a === 'number' && typeof b === 'number' ? a === b : valueEq(a, b))
-
-/** Equality of two values of the same type: numbers as `=` has them, text case-insensitive. */
+/** Lookup equality: same type, numbers as `=` has them, text case-insensitive. */
 export function valueEq(a: Value, b: Value): boolean {
   if (a === null || b === null) return a === b
   if (a instanceof FormulaError || b instanceof FormulaError) return false

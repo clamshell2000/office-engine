@@ -5,7 +5,7 @@ import { INTERSECT } from './parser'
 import { regexOf } from './regex'
 import { sameSheet, type RefAddr } from './refs'
 import { ERR, FormulaError, MAX_COL, MAX_ROW, type Value } from './types'
-import { ArrayV, bool, compareExact, hasWildcard, int, num, RangeV, RefsV, sameValue, str, UnionV, whole, wildcard, type Val } from './values'
+import { ArrayV, bool, compare, hasWildcard, int, manyDigits, num, RangeV, RefsV, str, UnionV, valueEq, whole, wildcard, type Val } from './values'
 
 /** a row or column to search: its values, and what is kept of them when formulas share the range */
 interface Line {
@@ -34,7 +34,10 @@ function findExact({ list, kept }: Line, x: Value, wild: boolean, last = false):
     return findWhere(list, last, (v) => typeof v === 'string' && re.test(v))
   }
   const known = kept?.ready() ? kept.find(x, last) : undefined
-  return known ?? findWhere(list, last, (v) => sameValue(v, x))
+  if (known !== undefined) return known
+  // (among card numbers of 16 digits, more than `=` tells apart, the very one comes first)
+  const same = manyDigits(x) ? findWhere(list, last, (v) => v === x) : -1
+  return same >= 0 ? same : findWhere(list, last, (v) => valueEq(v, x))
 }
 
 /** the first text (the last, searching from the end) in which the regular expression `x` finds something; -1 if none */
@@ -61,7 +64,7 @@ function findApprox({ list, kept }: Line, x: Value, dir: 1 | -1, n: number): num
   for (let i = 0; i < list.length; i++) {
     const v = list[i]
     if (v === null || v instanceof FormulaError || typeof v !== typeof x) continue
-    const c = compareExact(v, x)
+    const c = compare(v, x)
     if (c === 0) return i
     if (c < 0) break
     best = i
@@ -89,8 +92,8 @@ function findNear(of: Line, x: Value, dir: 1 | -1, last: boolean): number {
     const k = last ? list.length - 1 - n : n
     const v = list[k]
     if (v === null || v instanceof FormulaError) continue
-    const c = compareExact(v, x)
-    if (dir === 1 ? c > 0 && (best === null || compareExact(v, best) < 0) : c < 0 && (best === null || compareExact(v, best) > 0)) {
+    const c = compare(v, x)
+    if (dir === 1 ? c > 0 && (best === null || compare(v, best) < 0) : c < 0 && (best === null || compare(v, best) > 0)) {
       best = v
       i = k
     }
@@ -237,8 +240,6 @@ function index(a: Val[], ev: Ev): Val {
   if (r < 0 || c < 0) throw ERR.VALUE
   if (r > h || c > w) throw ERR.REF
   if (src instanceof RangeV) {
-    // cells of several rows and columns need both numbers, as in Excel (of an array, one number gives the whole row)
-    if (a.length < 3 && h > 1 && w > 1) throw ERR.REF
     const [r0, r1] = r ? [src.r0 + r - 1, src.r0 + r - 1] : [src.r0, src.r1]
     const [c0, c1] = c ? [src.c0 + c - 1, src.c0 + c - 1] : [src.c0, src.c1]
     return new RangeV(src.sheet, r0, c0, r1, c1)
