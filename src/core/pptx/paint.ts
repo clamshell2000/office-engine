@@ -4,7 +4,7 @@
  */
 import { hexToRgb, LUMA, rgbToHex } from '../color'
 import { parseColor } from '../draw/path'
-import type { Rgba, Stop } from '../draw/types'
+import type { Levels, Recolor, Rgba, Stop } from '../draw/types'
 import { patternCover } from '../pattern'
 import type { PathFill } from './geometry'
 import type { Fill, PicFx } from './types'
@@ -103,18 +103,10 @@ export function rectGradientSvg(stops: Stop[], rect: [number, number, number, nu
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">${parts.join('')}</svg>`
 }
 
-/** channel by channel `v * slope + intercept`, clamped to 0-1 */
-export interface Levels {
-  slope: [number, number, number]
-  intercept: [number, number, number]
-}
-
 /** a picture's recoloring as both painters carry it out, in this order */
-export interface PictureSteps {
+export interface PictureSteps extends Recolor {
   /** the pixels of one color (red, green, blue) made another, with its alpha (0-1) */
   change?: { from: number[]; to: number[]; alpha: number }
-  gray: boolean
-  levels: Levels[]
 }
 
 /**
