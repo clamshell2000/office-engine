@@ -4021,7 +4021,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     const sides = (['left', 'right'] as const).filter((b) => said[b] === undefined)
     const space = sides.length ? `<${W}tblCellMar>${sides.map((b) => `<${W}${b} ${W}w="108" ${W}type="dxa"/>`).join('')}</${W}tblCellMar>` : ''
     // (shown with the text of its cells in line with that around it, which Word 2010 and earlier do for an indent that is said)
-    const indent = doc.oldTables && !doc.styles.table(style ? 'TableGrid' : undefined).ind ? `<${W}tblInd ${W}w="0" ${W}type="dxa"/>` : ''
+    const indent = doc.oldTables && typeof doc.styles.table(style ? 'TableGrid' : undefined).ind !== 'number' ? `<${W}tblInd ${W}w="0" ${W}type="dxa"/>` : ''
     tblPr = parseRaw(`<${W}tblPr>${style}<${W}tblW ${W}w="0" ${W}type="auto"/>${indent}${borders}${space}<${W}tblLook ${val}="04A0" ${W}firstRow="1" ${W}lastRow="0" ${W}firstColumn="1" ${W}lastColumn="0" ${W}noHBand="0" ${W}noVBand="1"/></${W}tblPr>`)[0] as RNode
     tbl.c.unshift(tblPr)
   }

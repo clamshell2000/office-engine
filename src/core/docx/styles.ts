@@ -287,10 +287,10 @@ export interface ResolvedParaStyle {
   numPr?: NumPr
 }
 
-/** whether the properties of a table say how far it is indented, 0 too (`auto` is none, whatever the style says); undefined: nothing of it */
-const indentSaid = (tblPr: XEl | undefined): boolean | undefined => {
+/** how far the properties of a table say it is indented (pt); null: `auto`, which is none, whatever the style says; undefined: nothing of it */
+const indentSaid = (tblPr: XEl | undefined): number | null | undefined => {
   const ind = kid(tblPr, 'tblInd')
-  return ind && (ind.a.type ?? 'dxa') === 'dxa'
+  return ind && ((ind.a.type ?? 'dxa') === 'dxa' ? (num(ind.a.w) ?? 0) / 20 : null)
 }
 
 /** what a table style says of one part of a table (w:tblStylePr): of its text and its cells */
@@ -307,8 +307,8 @@ export interface ResolvedTableStyle {
   whole: TableRegion
   /** see `TableLook.gap` */
   gap?: number
-  /** an indent is said (w:tblInd in points; one of 0 too) */
-  ind?: boolean
+  /** how far it is indented (pt), where it says that; null: it says `auto` */
+  ind?: number | null
   /** rows and columns in a band */
   band: [number | undefined, number | undefined]
   cond: Record<string, CondFormat>
@@ -653,7 +653,8 @@ export class StyleSheet {
       const mar = kid(tblPr, 'tblCellMar')
       r.gap = cellGap(tblPr) ?? r.gap
       // (Word has a style of its own by this name, whatever the file says of it, and that one says 0)
-      r.ind = d.name.toLowerCase() === 'normal table' || (indentSaid(tblPr) ?? r.ind)
+      const ind = d.name.toLowerCase() === 'normal table' ? 0 : indentSaid(tblPr)
+      if (ind !== undefined) r.ind = ind
       r.whole = regions(r.whole, { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) })
       r.whole = regions(r.whole, cellRegion(kid(d.el, 'tcPr')))
       for (const c of kids(d.el, 'tblStylePr')) {
@@ -672,6 +673,12 @@ export class StyleSheet {
     return r
   }
 
+  /** how far a table with the properties `tblPr` is indented (pt), by itself or by its style; undefined: neither says it */
+  tableIndent(tblPr: XEl | undefined): number | undefined {
+    const own = indentSaid(tblPr)
+    return (own === undefined ? this.table(kid(tblPr, 'tblStyle')?.a.val).ind : own) ?? undefined
+  }
+
   /** the look of a table with the properties `tblPr` (see `dressTable`) */
   tableLook(tblPr: XEl | undefined): TableLook {
     const ts = this.table(kid(tblPr, 'tblStyle')?.a.val)
@@ -683,7 +690,6 @@ export class StyleSheet {
     const borders = lines(kid(tblPr, 'tblBorders'))
     const mar = kid(tblPr, 'tblCellMar')
     const gap = cellGap(tblPr) ?? ts.gap
-    const ind = indentSaid(tblPr) ?? ts.ind
     const marks = [...new Set([ts, ...Object.values(ts.cond)].flatMap(({ rs }) => marksSaid(rs).split(' ')))].filter(Boolean)
     return {
       style,
@@ -691,7 +697,7 @@ export class StyleSheet {
       on: readLook(kid(tblPr, 'tblLook')),
       own: { ...(borders ? { borders } : {}), ...(mar ? { mar: readMargins(mar) } : {}) },
       ...(gap ? { gap } : {}),
-      ...(ind ? {} : { noIndent: true }),
+      ...(this.tableIndent(tblPr) === undefined ? { noIndent: true } : {}),
       ...(marks.length ? { marks: marks.join(' ') } : {}),
       ...(this.defaultPara ? { plain: this.defaultPara } : {}),
     }

@@ -89,9 +89,43 @@ describe('in a PDF', () => {
     // (one in the middle or at the right is where it is, and a share of the width still has the margins in it)
     expect(await two('<w:jc w:val="center"/>')).toEqual([154, 154])
     expect(await two('<w:jc w:val="right"/>')).toEqual([308, 308])
-    expect(await two('<w:bidiVisual/>')).toEqual([396, 376])
+    expect(await two('<w:bidiVisual/>')).toEqual([408, 388])
     const all = tbl(`<w:tblW w:w="5000" w:type="pct"/>${M}`, undefined, [5, 5])
     expect(x(await layout(all, mode(14), { styles: '' }), 'b')).toBe(268)
+  })
+
+  test('in a text box one put to the other side stands at the edge of the text, as in a new document', async () => {
+    // (a box of 300 pt with 10 before and after its text; places from the edge of that)
+    const boxed = (pr: string) =>
+      `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="3810000" cy="1270000"/><wp:docPr id="1" name="o"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="3810000" cy="1270000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr><wps:txbx><w:txbxContent>${tbl(pr)}<w:p/></w:txbxContent></wps:txbx><wps:bodyPr lIns="127000" rIns="127000"/></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
+    const at = async (pr: string) => (await both(boxed(pr))).map((v) => Math.round((v + 72) * 10) / 10)
+    expect(await at('')).toEqual([0, 5.4])
+    expect(await at('<w:jc w:val="right"/>')).toEqual([85.4, 85.4])
+    expect(await at('<w:bidiVisual/>')).toEqual([190.8, 185.4])
+    expect(await at('<w:bidiVisual/><w:jc w:val="right"/>')).toEqual([105.4, 105.4])
+    // (its width still has the margins in it)
+    expect(await at('<w:tblW w:w="5000" w:type="pct"/><w:jc w:val="right"/>')).toEqual([-5.4, 5.4])
+  })
+
+  test('the indent of its style, where it says none itself', async () => {
+    const styles = `${NORMAL_TABLE}<w:style w:type="table" w:styleId="In"><w:name w:val="In"/><w:tblPr>${ind(30)}</w:tblPr></w:style><w:style w:type="table" w:styleId="On"><w:name w:val="On"/><w:basedOn w:val="In"/></w:style>`
+    const at = (pr: string) => both(tbl(pr), 'a', { styles })
+    for (const id of ['In', 'On']) {
+      expect(await at(`<w:tblStyle w:val="${id}"/>`)).toEqual([30, 35.4])
+      expect(await at(`<w:tblStyle w:val="${id}"/>${ind(-10)}`)).toEqual([-10, -4.6])
+      expect(await at(`<w:tblStyle w:val="${id}"/><w:tblInd w:w="0" w:type="auto"/>`)).toEqual([5.4, 5.4])
+      expect(await at(`<w:tblStyle w:val="${id}"/><w:jc w:val="right"/>`)).toEqual([278.8, 273.4])
+    }
+  })
+
+  test('the margins of a right-to-left table are left and right as they are said, in every document', async () => {
+    const rtl = '<w:bidiVisual/>'
+    // (the first cell begins 100 pt before the right edge of the text)
+    expect(await both(tbl(rtl + mar('tblCellMar', 20, 8)))).toEqual([408, 388])
+    const named = (tag: string) => `<w:${tag}><w:start w:w="400" w:type="dxa"/><w:end w:w="160" w:type="dxa"/></w:${tag}>`
+    expect(await both(tbl(rtl + named('tblCellMar')))).toEqual([408, 388])
+    for (const own of [mar('tcMar', 20, 8), named('tcMar')]) expect(await both(tbl(rtl, [row(cell('a', own), cell('b'))]))).toEqual([408, 388])
+    expect(await both(tbl(`${rtl}<w:jc w:val="right"/>${mar('tblCellMar', 20, 8)}`))).toEqual([100, 120])
   })
 
   test('a width that is a share of the text’s is one of the text with the margins of the first and the last cell', async () => {

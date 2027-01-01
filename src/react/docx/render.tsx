@@ -67,6 +67,8 @@ export interface RenderCtx {
   repeat?: boolean
   /** in a table cell */
   cell?: boolean
+  /** in a text box */
+  boxed?: boolean
   /** in a cell whose text is turned: what is above a line there is at its side on the page */
   turned?: boolean
   /** in the text box of a heading: a heading element cannot hold another */
@@ -803,7 +805,7 @@ function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'bo
   const watched = live && !!x.drawing
   const measuring = ctx.measuring ? ctx : undefined
   // (what it holds is in the box, not in the cell the box stands in: as in the PDF)
-  const inner = useMemo(() => (ctx.cell ? { ...ctx, cell: false } : ctx), [ctx])
+  const inner = useMemo(() => (ctx.cell || !ctx.boxed ? { ...ctx, cell: false, boxed: true } : ctx), [ctx])
   useIsoLayoutEffect(() => {
     const el = host.current?.querySelector<HTMLElement>(':scope > .de-tframe')
     if (!el || !live) return
@@ -1700,15 +1702,17 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
   // (half of its line is outside too. CSS has the line all inside of the table's edge; from the right the table is put by
   // a width that has no lines in it, and the lines of cells that stand apart are all inside in Word too)
   const line = first ? lineW(shownCell(t, first).borders[start]) : 0
-  const shift = tableShift(t, reach)
+  const shift = tableShift(t, reach, ctx.boxed)
   // (one of such cells that begins at the text has its lines inside of it)
-  const outside = first ? shift + (gap ? (shift ? line + lineW(frame?.[start]) : 0) : line / 2) * (side === 'right' ? -1 : 1) : 0
+  // (at the right of a text box all of the line is inside)
+  const lined = gap ? line + lineW(frame?.[start]) : ctx.boxed && t.align === 'right' && side === 'right' ? line : line / 2
+  const outside = !first ? 0 : side === 'right' ? shift - lined : gap && !shift ? 0 : shift + lined
   const begins = +((t.align ? 0 : (t.indL ?? 0)) - outside).toFixed(2)
   // (one as wide as its margins and the text goes out on both sides: `auto` would leave its left edge at that of the text)
   if (side === 'center' && reach) style.marginLeft = `calc((100% - ${style.width}) / 2)`
   else if (side === 'center') style.margin = '0 auto'
   // (a right-to-left table wider than the text goes out at the left, as one from the left does at the right)
-  else if (side === 'right' && (t.bidi || outside)) style.marginLeft = `calc(100% - ${style.width} - ${begins}pt)`
+  else if (side === 'right' && (t.bidi || reach)) style.marginLeft = `calc(100% - ${style.width} - ${begins}pt)`
   else if (side === 'right') style.marginLeft = 'auto'
   else if (begins) style.marginLeft = `${begins}pt`
   if (ctx.flow) {

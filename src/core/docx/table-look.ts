@@ -252,13 +252,13 @@ function shareLines(all: Worked[], cols: number) {
 
 /**
  * The lines and margins of a cell by the sides of the page. A right-to-left table is said as if it were not one and shown
- * mirrored: the left of a cell is on its right. Screen and PDF both take them from here.
+ * mirrored: the line left of a cell is on its right. Its margins are not: Word has them left and right as they are said,
+ * if only by w:start and w:end. Screen and PDF both take them from here.
  */
 export function shownCell(t: Table, c: TableCell): Pick<TableCell, 'borders' | 'pad'> {
   const borders = settledLines(t)?.get(c) ?? c.borders
   if (!t.bidi) return borders === c.borders ? c : { borders, pad: c.pad }
-  const [top, right, bottom, left] = c.pad
-  return { borders: { t: borders.t, r: borders.l, b: borders.b, l: borders.r }, pad: [top, left, bottom, right] }
+  return { borders: { t: borders.t, r: borders.l, b: borders.b, l: borders.r }, pad: c.pad }
 }
 
 /** a line of a cell as it is weighed: the whole thickness, the number of lines, the order of the kinds, how dark it is */
@@ -351,13 +351,15 @@ export function floatReach(t: Table, reach: readonly number[]): [left: number, r
  * How far out of the text a table of such a document begins (pt). One at the side its rows begin goes out only where an
  * indent is said, by it or by its style, if only 0: Word counts that one to the text of the first cell. With none (a file
  * without Word's own table style) it begins at the text itself, though a share of the width still has the margins in it.
+ * One put to the other side goes out there, but not in a text box (`boxed`).
  */
-export const tableShift = (t: Table, reach: readonly number[] | undefined): number => (!reach || (t.look?.noIndent && t.align !== 'right') ? 0 : reach[0])
+export const tableShift = (t: Table, reach: readonly number[] | undefined, boxed?: boolean): number =>
+  !reach || (t.align === 'right' ? boxed : t.look?.noIndent) ? 0 : reach[0]
 
-/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px); `reach`: see `tableReach` */
-export function tableLeft(t: Table, total: number, width: number, reach?: readonly number[]): number {
+/** where a table `total` wide begins in a column `width` wide, from the column's left edge (px); `reach`, `boxed`: see `tableShift` */
+export function tableLeft(t: Table, total: number, width: number, reach?: readonly number[], boxed?: boolean): number {
   const side = tableSide(t)
-  const indent = ((t.align ? 0 : (t.indL ?? 0)) - tableShift(t, reach)) * (4 / 3)
+  const indent = ((t.align ? 0 : (t.indL ?? 0)) - tableShift(t, reach, boxed)) * (4 / 3)
   return side === 'center' ? (width - total) / 2 : side === 'right' ? width - total - indent : indent
 }
 

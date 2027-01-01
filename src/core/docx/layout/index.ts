@@ -18,7 +18,7 @@ import type { DocxDocument } from '../parser'
 import { fitToText, framesOf, groupElement, pictureElement, turnedSize } from '../shapes'
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
-import { over, type Env, type FieldValues } from './env'
+import { inBox, over, type Env, type FieldValues } from './env'
 import { ART_COLOR, artLines } from '../wordart'
 import { flow, type FlowInput } from './flow'
 import { PX } from './para'
@@ -247,7 +247,7 @@ async function textBox(env: Env, x: Extract<Inline, { t: 'box' }>, w: number, h:
     const [l, t, r, b] = frame.margins
     const [il, it, ir, ib] = frame.ins
     const across = frame.vert ? frame.box.h - t - b - it - ib : frame.box.w - l - r - il - ir
-    const content = await stack(over(env, frame.fill, frame.color), blocks, Math.max(1, across), f)
+    const content = await stack(over(inBox(env), frame.fill, frame.color), blocks, Math.max(1, across), f)
     if (frame.grow) ({ drawing, frame, height } = fitToText(drawing, frame, content.h + it + ib, height))
     texts.push({ frame, content })
   }

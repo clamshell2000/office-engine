@@ -33,13 +33,14 @@ const BODY = [
   tbl('fhalf', place('w:tblpXSpec="right" w:tblpY="12000"', share(50)).replace(/(<w:tblW[^>]*>)(.*?)<w:tblBorders>.*?<\/w:tblCellMar>/, '$1$2'), [5, 5]), para('to'),
   tbl('fmid', place('w:tblpXSpec="center" w:tblpY="13000"', '<w:tblInd w:w="600" w:type="dxa"/>')), para('last'),
 ].join(para('-'))
-/** tables with a grid that is not as wide as they say */
+/** tables with a grid that is not as wide as they say, and some more */
 const GRIDS = [
+  tbl('rtlmar', `<w:bidiVisual/>${LINES}${mar(20, 8)}`), tbl('styled', `<w:tblStyle w:val="In"/>${LINES}`),
   tbl('gridall', share(100), [100, 100]), tbl('gridnear', share(100), [300, 190]), tbl('gridhalf', share(50), [150, 150]), tbl('gridgap', share(50).replace(LINES, `<w:tblCellSpacing w:w="60" w:type="dxa"/>${LINES}`), [150, 150]), tbl('said', `<w:tblW w:w="4000" w:type="dxa"/>${LINES}`, [150, 150]),
   tbl('around', share(100), [100, 100], tbl('in', share(50), [150, 150]) + para('end')),
 ].join(para('-')) + para('last')
 
-const file = async (n: number, body = BODY, styles = NORMAL_TABLE) => bareDocx(body, { settings: mode(n), styles })
+const file = async (n: number, body = BODY, styles = NORMAL_TABLE) => bareDocx(body, { settings: mode(n), styles: `${styles}<w:style w:type="table" w:styleId="In"><w:name w:val="In"/><w:tblPr><w:tblInd w:w="600" w:type="dxa"/></w:tblPr></w:style>` })
 const open = async (blob: Blob, params = {}) => viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await blob.arrayBuffer()).toString('base64')}`, name: 'case.docx', zoom: 1, ...params })
 
 type Text = Extract<DrawItem, { t: 'text' }>
@@ -101,6 +102,19 @@ test('a table in a text box in a cell stands as one in a text box', async () => 
   expect(Math.abs(at.own1 - 79.2)).toBeLessThan(1)
   expect(Math.abs(at.inner1 - 79.2)).toBeLessThan(1.6)
   await v.ctx.close()
+  // (at its right edge as the PDF has it, thick lines too, and one wider than its text goes out at the left)
+  const right = (k: string, pr = '', cols = [50, 50]) => shape(tbl(k, `${pr}${jc('right')}${lines(48)}`, cols) + para('end'))
+  for (const n of [14, 15]) {
+    const blob = await file(n, [right('own'), right('rtl', '<w:bidiVisual/>'), tbl('outer', LINES, [300, 100], right('inner')), ...(n === 14 ? [right('whole', '<w:tblW w:w="5000" w:type="pct"/>', [5, 5])] : []), para('z')].join(para('-')))
+    // (the PDF has what a box holds by the corner of its text; in a new document the text of the outer table begins later)
+    const pdf = Object.fromEntries(Object.entries(await printed(blob)).map(([k, x]) => [k, k.startsWith('outer') ? x : x + 79.2 + (n === 15 && k.startsWith('inner') ? 5.4 : 0)]))
+    const w = await open(blob)
+    const got = await shown(w)
+    // (the text of cells that begin with a thick line is half of it further in on the screen)
+    expect(Object.keys(pdf).filter((k) => !(Math.abs(got[k] - pdf[k]) < (k.startsWith('rtl') ? 6.1 : 3.1))).map((k) => [n, k, got[k], pdf[k]])).toEqual([])
+    expect(Math.abs(got.own1 - pdf.own1)).toBeLessThan(1)
+    await w.ctx.close()
+  }
 })
 
 test('thick lines: the text of cells that stand apart is in line, and a table at the right goes out by half of its line more', async () => {
@@ -156,7 +170,7 @@ test('the handles of the columns are at their edges, and dragging one leaves the
   await v.page.waitForFunction(() => document.querySelectorAll('.de-page td').length === 7)
   expect((await shown(v)).c1).toBeCloseTo(was.c1, 0)
   const [a, , c] = (await docxBlocks((await v.save()).bytes)).filter((b): b is Table => b.t === 'tbl')
-  expect([a.indL, a.cols.map(Math.round)]).toEqual([undefined, [130, 70]])
+  expect([a.indL, a.cols.map(Math.round)]).toEqual([0, [130, 70]])
   expect(c.cols.reduce((x, y) => x + y, 0)).toBeCloseTo(468 + 28, 0)
   await v.ctx.close()
 })

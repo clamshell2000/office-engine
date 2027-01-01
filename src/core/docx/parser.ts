@@ -1826,7 +1826,6 @@ export class Converter {
     const look = this.styles.tableLook(tblPr)
     const cols = kids(kid(el, 'tblGrid'), 'gridCol').map((g) => (num(g.a.w) ?? 0) / 20)
     const jc = kid(tblPr, 'jc')?.a.val
-    const ind = kid(tblPr, 'tblInd')
     const rowEls = flatten(el, 'tr')
 
     interface Tmp extends TableCell { gs: number; vm?: 'restart' | 'continue'; gone?: boolean; said: SaidWidth }
@@ -1949,7 +1948,7 @@ export class Converter {
       look,
       rows,
       align: jc === 'center' ? 'center' : jc === 'right' || jc === 'end' ? 'right' : undefined,
-      indL: ind && (ind.a.type ?? 'dxa') === 'dxa' ? Number(ind.a.w) / 20 : undefined,
+      indL: this.styles.tableIndent(tblPr),
       ...(onOff(kid(tblPr, 'bidiVisual')) ? { bidi: true } : {}),
       ...tablePlace(tblPr),
     })

@@ -1044,8 +1044,8 @@ export interface Table {
   align?: 'left' | 'center' | 'right'
   indL?: number
   /**
-   * a right-to-left table (w:bidiVisual): its columns from the right, and all it says about left and right the other way
-   * round, `align` and `indL` too (see `shownCell`, `tableSide`)
+   * a right-to-left table (w:bidiVisual): its columns from the right, and what it says about left and right the other way
+   * round, `align` and `indL` too, but not the margins of its cells (see `shownCell`, `tableSide`)
    */
   bidi?: boolean
   /** it floats, text going round it (w:tblpPr): it stands where this says, and is anchored to the paragraph after it */
