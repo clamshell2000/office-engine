@@ -49,8 +49,9 @@ const shape = (v: Viewer, id: number) => v.page.locator(`.de-slide-frame[data-sl
 const box = (v: Viewer, id: number) =>
   v.page.evaluate((id) => {
     const el = document.querySelector<HTMLElement>(`.de-slide-frame[data-slide="1"] [data-top="${id}"]`)!
-    // (`text`: what the lines take, with the insets above and below)
-    const text = [...el.querySelectorAll<HTMLElement>('.de-txt > div')].reduce((n, p) => n + p.offsetHeight, 0) + 9.6
+    // (`text`: what the lines take, with the insets above and below; the first line has no room above it for its spacing)
+    const px = (v: string) => parseFloat(v) || 0
+    const text = [...el.querySelectorAll<HTMLElement>('.de-txt > div')].reduce((n, p) => n + p.offsetHeight + px(getComputedStyle(p).marginTop) + px(getComputedStyle(p).marginBottom), 0) + 9.6
     return { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight, text }
   }, id)
 /** clicks the edge of a shape: it is selected, its text not edited */

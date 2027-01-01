@@ -119,6 +119,27 @@ test('tabs stay at their stops, and a slanted shadow has the lines of its text',
   expect(v.errors).toEqual([])
 })
 
+test('a slide of many such boxes is measured with one range: each that is made slows down every change of the page after it', async () => {
+  const boxes = three({ y: 5, w: 120, h: 40, paras: para(run(LONG).repeat(3)) })
+  const v = await deck(Array.from({ length: 20 }, (_, i) => boxes.map((b) => ({ ...b, y: 5 + i * 30 }))).flat())
+  const count = () => v.page.evaluate(() => (window as unknown as { __ranges: number }).__ranges)
+  await v.page.evaluate(() => {
+    const make = Document.prototype.createRange
+    const w = window as unknown as { __ranges: number }
+    w.__ranges = 0
+    Document.prototype.createRange = function () {
+      w.__ranges++
+      return make.call(this)
+    }
+    // (all of them are measured again)
+    document.fonts.dispatchEvent(new Event('loadingdone'))
+  })
+  await settled(v)
+  expect(await count()).toBeLessThan(5)
+  expect((await seen(v))[1].lines).toHaveLength(1)
+  expect(v.errors).toEqual([])
+})
+
 test('a click on a text with lines left out edits it at the letter clicked, wherever all of it stands then', async () => {
   for (const anchor of ['t', 'ctr', 'b']) {
     const v = await deck([{ x: 10, y: 200, w: 300, h: 120, over: 'clip', body: `anchor="${anchor}"`, paras: para(run(LONG, 2200)) }], { editable: true, onSave: true })
