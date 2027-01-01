@@ -216,6 +216,7 @@ function itemParas(doc: DocxDocument, item: number): ParaLoc[] {
 
 /** body items `items` of the file read otherwise from now on (see `settleChanges`): what was worked out from them is not kept */
 export function forgetItems(doc: DocxDocument, items: Iterable<number>): void {
+  sectItems.delete(doc.items)
   for (const i of items) {
     itemCache.get(doc)?.delete(i)
     cellCache.get(doc)?.delete(i)
@@ -3888,7 +3889,7 @@ function ownWidth(pr: RNode, W: string, now: number, all: number): boolean {
   return true
 }
 
-/** the body items that hold a section's properties, by the items */
+/** the body items that hold a section's properties, by the items (see `forgetItems`) */
 const sectItems = new WeakMap<string[], number[]>()
 
 /** how wide the text is (pt) in the section that body item `item` is in: of the first column, where there are several */
