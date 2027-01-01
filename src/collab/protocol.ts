@@ -494,6 +494,9 @@
  *   none (`RunSet`). A copy of before writes neither. A page break or a column break in a table cell of a document is a character of its paragraph. It was none, and
  *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others.
  *   And the empty paragraph that ends a section has no list number and is not counted
+ *   the data validations and conditional formats of whole columns or rows that a file writes without their corners
+ *   (`B:B`, `3:3`) are read, and follow their cells: a copy of before holds the workbook without the validations, and
+ *   leaves both where they were (each copy reads the upload itself)
  */
 export const OPS_REV = 165
 
