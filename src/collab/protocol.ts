@@ -525,6 +525,9 @@
  *   before hold other last digits, and its digest of such an opened file is another. Where rows are inserted or deleted
  *   so that the cells of a conditional format or a validation read on in more ways than one, the formula is that of the
  *   most of them: a copy of before takes the one of the first cell
+ *   a cell of an `.ods` file whose formula is none of Excel's (`SUM((A2~3))`) holds the value alone, and a name for
+ *   such a formula is left out: a copy of before holds the formula. The names of `LET` and `LAMBDA` in such a file are
+ *   held as a file of Excel has them (each copy reads the upload itself)
  */
 export const OPS_REV = 165
 
