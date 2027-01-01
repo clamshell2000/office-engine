@@ -524,6 +524,8 @@
  *   sum of both, and MROUND, FLOOR and CEILING (.MATH, .PRECISE, ISO.) give the multiple with all its digits. A
  *   series of days with a time, and the dates and times of an .ods and a .numbers file, have all their digits too: the
  *   cells of a copy of before hold other last digits, and its digest of such an opened file is another
+ *   where rows are inserted or deleted so that the cells of a conditional format or a validation read on in more
+ *   ways than one, the formula is that of the most of them: a copy of before takes the one of the first cell
  */
 export const OPS_REV = 165
 
