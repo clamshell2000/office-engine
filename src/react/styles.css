@@ -436,7 +436,7 @@
   text-indent: 0;
   text-decoration: inherit;
 }
-/* a letter with an emphasis mark in such a line: the mark takes no room of it (see `marked` in docx/render.tsx) */
+/* a letter with an emphasis mark: the mark takes no room of the line (see `marked` in docx/render.tsx) */
 .de-em { position: relative; }
 .de-em::before {
   content: attr(data-em);

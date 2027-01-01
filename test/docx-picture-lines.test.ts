@@ -126,8 +126,8 @@ test('the picture is at the top of its line, the room is below it; what a spacin
   expect(await top(spacing(2))).toBe(0)
   expect(await top(spacing(0.5))).toBe(-7)
   expect(await top(spacing(80, 'atLeast'))).toBe(20)
-  // (in a line of an exact height it stands where the text would)
-  expect(await top(spacing(80, 'exact'))).toBe(17)
+  // (in a line of an exact height it stands where the text would: at 4/5 of it)
+  expect(await top(spacing(80, 'exact'))).toBe(4)
 })
 
 test('at the end of a page the picture has to fit, not the room below it', async () => {

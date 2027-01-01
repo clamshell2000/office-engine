@@ -22,7 +22,7 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
-import { scriptParts } from '../scripts'
+import { eaFont, lineParts, ownFace, type EaMetrics } from '../east-asian'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
 import { capitals, smallCapParts, smallCapSize } from '../capitals'
@@ -73,13 +73,15 @@ export interface TextSeg {
   asc: number
   desc: number
   gap: number
+  /** those are of an East Asian font (`east-asian.ts`) */
+  ea?: boolean
   underline?: { kind: string; pos: number; th: number; color: Rgba }
   /** how much of `rise` is asked for by itself (w:position), px */
   pos?: number
   /** the box around it (w:bdr) */
   bdr?: Border
-  /** the marks over or under its letters: how large (px), and the room they take of the line above and below the text */
-  marks?: { kind: NonNullable<RunStyle['em']>; size: number; up: number; down: number }
+  /** the marks over or under its letters, of text so large (px) */
+  marks?: { kind: NonNullable<RunStyle['em']>; size: number }
   fx?: Effect
   strike?: { n: 1 | 2; pos: number; th: number }
   highlight?: Rgba
@@ -141,13 +143,17 @@ function awayBox(size: number, label: TextSeg[], dots: TextSeg[]): ObjSeg {
 /** between the text and the guide text of a ruby, in the list its measured parts are kept in */
 const GUIDE: TextSeg = { k: 'text', text: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
 
+/** a text with the ascent and descent of its letters alone */
+const bare = (s: TextSeg): TextSeg => (s.ea ? { ...s, ...ownFace(s) } : s)
+
 /** text with its guide text over it (furigana, pinyin): as wide as the wider of the two, the other in the middle; no line ends in it */
 function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
   const width = (segs: TextSeg[]) => segs.reduce((n, s) => n + s.adv.reduce((a, b) => a + b, 0), 0)
   const most = (segs: TextSeg[], k: 'asc' | 'desc' | 'gap') => Math.max(0, ...segs.map((s) => s[k]))
   const [wt, wg] = [width(text), width(guide)]
   const w = Math.max(wt, wg)
-  const [asc, desc] = [most(text, 'asc'), most(guide, 'desc')]
+  // (the guide text stands on the letters, not on what an East Asian font adds to its lines)
+  const [asc, desc] = [most(text.map(bare), 'asc'), most(guide.map(bare), 'desc')]
   // (raised or lowered text has its guide with it)
   const { rise = 0, pos = 0 } = text[0] ?? {}
   const draw = (segs: TextSeg[], x: number, y: number, out: DrawItem[]) => {
@@ -156,8 +162,8 @@ function rubyBox(text: TextSeg[], guide: TextSeg[]): ObjSeg {
   return {
     k: 'obj',
     w,
-    asc: asc + desc + most(guide, 'asc') + rise,
-    text: { asc, desc: most(text, 'desc'), gap: most(text, 'gap'), rise, pos },
+    asc: asc + desc + most(guide.map(bare), 'asc') + rise,
+    text: { asc: most(text, 'asc'), desc: most(text, 'desc'), gap: most(text, 'gap'), rise, pos },
     draw: (x, baseline, out) => {
       draw(text, x + (w - wt) / 2, baseline, out)
       draw(guide, x + (w - wg) / 2, baseline - rise - asc - desc, out)
@@ -357,7 +363,8 @@ function orderOf(clusters: number[]): 'asc' | 'desc' | null {
   return asc ? 'asc' : desc ? 'desc' : null
 }
 
-type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean; /** the size (pt) of the run these are small capitals of */ capsOf?: number }
+/** `ea`: the text is one part of `lineParts`, with these metrics (null: those of its font) */
+type TextExtra = { around?: Around; href?: string; note?: NoteRef; ptab?: PTab; marker?: boolean; tc?: Inline['tc']; math?: boolean; ea?: EaMetrics | null; /** the size (pt) of the run these are small capitals of */ capsOf?: number }
 
 /**
  * Text in one style measured, one segment for each stretch of one direction (`dirs`: the directions of its units as the
@@ -380,10 +387,10 @@ async function measureText(env: Env, text: string, s: RunStyle, extra: TextExtra
 /** text of one direction in one style measured: its pieces in the fonts that serve it, the line metrics of the first */
 async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra, lvl?: number, outer?: Around): Promise<TextSeg[]> {
   // the characters of other scripts, in their fonts and sizes
-  const parts = scriptParts(text, s)
+  const parts = extra.ea === undefined ? lineParts(text, s, env.font) : undefined
   if (parts) {
     const out: TextSeg[] = []
-    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, extra, lvl, around(text, p.from, p.to, outer)))
+    for (const p of parts) add(out, await measureOne(env, text.slice(p.from, p.to), p.s, { ...extra, ea: p.ea ?? null }, lvl, around(text, p.from, p.to, outer)))
     return out
   }
   // small capitals: small letters, and spaces, as capitals of a smaller size (each stretch measured alone)
@@ -480,6 +487,8 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     }
   }
   metrics ??= { asc: STD.ascent * lineSize, desc: STD.descent * lineSize, gap: STD.gap * lineSize, ul: [barSize * 0.1, Math.max(barSize / 15, 0.5)], st: [barSize * 0.3, Math.max(barSize / 15, 0.5)] }
+  const ea = extra.math ? undefined : extra.ea
+  if (ea) metrics = { ...metrics, asc: ea.asc * lineSize, desc: ea.desc * lineSize, gap: 0 }
   // an equation's line is as high as its text, not as the math font's lines (whose room is for stacked formulas)
   if (extra.math) metrics = { ...metrics, asc: Math.min(metrics.asc, sizeNominal * 0.95), desc: Math.min(metrics.desc, sizeNominal * 0.3), gap: 0 }
   // tracked changes as the view shows them: inserted text underlined, deleted text struck through, in the author's color
@@ -500,10 +509,11 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
     asc: metrics.asc,
     desc: metrics.desc,
     gap: metrics.gap,
+    ...(ea ? { ea: true } : {}),
     ...(u ? { underline: { kind: u, pos: metrics.ul[0], th: metrics.ul[1], color: tcColor ?? color(s.uc) ?? fg } } : {}),
     ...(s.pos ? { pos: s.pos * PX } : {}),
     ...(s.bdr ? { bdr: s.bdr } : {}),
-    ...(s.em ? { marks: { kind: s.em, size, up: s.em === 'underDot' ? 0 : (metrics.asc + metrics.desc) / 2, down: s.em === 'underDot' ? (metrics.asc + metrics.desc) / 2 : 0 } } : {}),
+    ...(s.em ? { marks: { kind: s.em, size } } : {}),
     ...(fx ? { fx } : {}),
     ...(s.strike || s.dstrike || tc?.k === 'del' ? { strike: { n: s.dstrike ? 2 : 1, pos: metrics.st[0], th: metrics.st[1] } } : {}),
     ...(s.hl || s.shd ? { highlight: color(s.hl ?? s.shd) } : {}),
@@ -992,7 +1002,8 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   const ef = em.pieces[0]?.font
   const elm = ef?.lineMetrics('word')
   const ek = ef ? markLook.size / ef.unitsPerEm : 0
-  const empty = elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
+  const ea = eaFont(markLook.font)
+  const empty = ea ? { asc: ea.asc * markLook.size, desc: ea.desc * markLook.size, gap: 0 } : elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
   const out: MPara = {
     p,
     segs,
@@ -1061,13 +1072,19 @@ function linkOf(href: string | undefined): string | undefined {
   return openHref(href)
 }
 
+interface LineHeight {
+  h: number
+  base: number
+  below?: number
+}
+
 /**
  * the height and baseline of a line holding segs [from, to), by the paragraph's line spacing rule (`below`: what of the
  * height the spacing adds under the text). As in Word, each font asks for its ascent with its line gap above the baseline
  * and its descent below it; a list's marker only for the first, and a multiple is of the height without the marker where
  * the line has text beside it.
  */
-function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; base: number; below?: number } {
+function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): LineHeight {
   let asc = 0
   let desc = 0
   let marker = 0
@@ -1075,6 +1092,7 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   let inked = false
   let obj = 0
   const exact = !!m.p.ps.line && m.p.ps.lineRule === 'exact'
+  const marked = { over: false, under: false }
   let drawn = false
   if (!empty && !exact) forEachSeg(m, from, to, (s) => void (drawn ||= s.k === 'obj' && !!s.drawn))
   if (!empty) {
@@ -1094,12 +1112,13 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
         // superscript and subscript (a note's mark) take no more room than the text they stand in (Word): only w:position
         // does. (In a line of an exact height marks and raised or lowered text leave the other text where it is)
         const rise = exact ? 0 : (s.pos ?? 0)
-        const up = s.asc + s.gap + (exact ? 0 : (s.marks?.up ?? 0))
+        const up = s.asc + s.gap
         // (a lowered marker asks for that much less)
         if (s.marker) return void (marker = Math.max(marker, up + rise + box))
         inked ||= /[^ \t\n\u2000-\u200b\u205f\u3000]/.test(s.text.slice(a, b))
         asc = Math.max(asc, up + Math.max(0, rise + box))
-        desc = Math.max(desc, s.desc + (exact ? 0 : (s.marks?.down ?? 0)) + Math.max(0, box - rise))
+        desc = Math.max(desc, s.desc + Math.max(0, box - rise))
+        if (s.marks && !exact) s.marks.kind === 'underDot' ? (marked.under = true) : (marked.over = true)
       }
     })
   }
@@ -1111,10 +1130,12 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
   // a picture stands on the line of the text, which has room below it; with no text beside it, it is all of the line (Word)
   if (drawn && !text) desc = 0
   const ps = m.p.ps
+  const done = (line: LineHeight) => (marked.over || marked.under ? withMarks(line, marked, Math.max(high - desc, obj), desc, natural) : line)
   const rule = ps.lineRule ?? 'auto'
   let h: number
   if (!ps.line) h = Math.max(high, obj + desc)
-  else if (rule === 'exact') h = ps.line * PX
+  // (a line of an exact height has its baseline at 4/5 of it, whatever is in it)
+  else if (rule === 'exact') return { h: ps.line * PX, base: ps.line * PX * 0.8 }
   else if (rule === 'atLeast') h = Math.max(ps.line * PX, high, obj + desc)
   else {
     // (what a multiple adds is of the text's height, and a line made higher by a picture has it as well)
@@ -1122,11 +1143,25 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): { h: number; 
     else h = Math.max(natural * ps.line + over * (inked ? 1 : ps.line), obj + desc)
     // a multiple of the text's height adds its space below the text (Word): the first line of a page stands at its top
     const base = Math.max(high - desc, obj)
-    if (ps.line > 1 && h - base - desc > 0.001) return { h, base, below: h - base - desc }
+    if (ps.line > 1 && h - base - desc > 0.001) return done({ h, base, below: h - base - desc })
   }
   // else the text stands at the bottom of its line: what a height in points adds is above it, and what a multiple below 1
   // takes away as well
-  return { h, base: h - desc }
+  return done({ h, base: h - desc })
+}
+
+/**
+ * A line with emphasis marks: they have a quarter of the height of its text, over it or under it, whatever they stand at.
+ * Where the line has as much room more than its text needs (its spacing) the text only moves as
+ * far as they need it to; else the line is higher by all of it. Measured in Word. `top`, `desc`: what
+ * the line holds above and below the baseline; `text`: the height of its text.
+ */
+function withMarks({ h, base, below }: LineHeight, marked: { over: boolean; under: boolean }, top: number, desc: number, text: number): LineHeight {
+  const size = Math.min(text, h) / 4
+  const [over, under] = [marked.over ? size : 0, marked.under ? size : 0]
+  if (over + under > h - top - desc + 0.001) return { h: h + over + under, base: base + over, ...(below ? { below } : {}) }
+  const at = top + Math.max(over, base - top - under)
+  return { h, base: at, ...(below ? { below: Math.max(0, h - at - desc - under) } : {}) }
 }
 
 /** each seg's part of [from, to): `fn(seg, a, b)` (an object: a 0, b 1) */

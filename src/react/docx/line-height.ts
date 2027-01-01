@@ -3,6 +3,7 @@
  * makes of `line-height: normal`. Read once per font, as a ratio of the size, so that a multiple of it can be asked for
  * and no rounding adds up line after line (of `normal` itself, a browser rounds ascent and descent to whole px).
  */
+import { eaFont, type EaMetrics } from '../../core/docx/east-asian'
 import { onArrivals, onFonts } from '../common/fonts'
 
 /** where nothing can be read (no DOM, a document with no body) */
@@ -32,7 +33,13 @@ function probeOf(font: string, bold?: boolean, italic?: boolean): HTMLElement {
   return probe
 }
 
+/** the same of text in an East Asian font (`lineParts`) */
+export const eaRatio = ({ asc, desc }: EaMetrics): number => Math.round((asc + desc) * 1000) / 1000
+
 export function lineRatio(font: string, bold?: boolean, italic?: boolean): number {
+  // (what Word gives the lines of an East Asian font is by the font's name)
+  const ea = eaFont(font)
+  if (ea) return eaRatio(ea)
   const key = `${bold ? 1 : 0}${italic ? 1 : 0}${font}`
   let r = ratios.get(key)
   if (r !== undefined) return r
