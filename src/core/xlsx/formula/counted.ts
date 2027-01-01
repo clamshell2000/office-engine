@@ -81,26 +81,32 @@ function known(a: Ast): boolean {
   }
 }
 
-/** the sizes of the ranges `a` works through, each as rows × columns less one; of a column of a table, its table; `?`: of a name, not known */
-function sizes(a: Ast, seen = new Set<string>()): Set<string> {
+/** the cells and names `a` works through value by value: not those one number is made of (`MAX(A1:A9)`) */
+function worked(a: Ast): Ast[] {
   switch (a.type) {
     case 'ref':
-      if (a.ref.r0 !== a.ref.r1 || a.ref.c0 !== a.ref.c1) seen.add(`${a.ref.r1 - a.ref.r0}x${a.ref.c1 - a.ref.c0}`)
-      break
     case 'name':
-      seen.add(COLUMN.exec(a.name)?.[1].toLowerCase() ?? '?')
-      break
+      return [a]
     case 'unary':
     case 'percent':
-      return sizes(a.arg, seen)
+      return worked(a.arg)
     case 'binary':
-      sizes(a.left, seen)
-      return sizes(a.right, seen)
+      return [...worked(a.left), ...worked(a.right)]
     case 'call':
-      if (!ONE_NUMBER.has(a.name)) for (const x of a.args) sizes(x, seen)
+      return ONE_NUMBER.has(a.name) ? [] : a.args.flatMap(worked)
+    default:
+      return []
   }
-  return seen
 }
+
+/** the sizes of the ranges `a` works through, each as rows × columns less one; of a column of a table, its table; `?`: of a name, not known */
+const sizes = (a: Ast) =>
+  new Set(
+    worked(a).flatMap((x) => {
+      if (x.type === 'name') return [COLUMN.exec(x.name)?.[1].toLowerCase() ?? '?']
+      return x.type === 'ref' && (x.ref.r0 !== x.ref.r1 || x.ref.c0 !== x.ref.c1) ? [`${x.ref.r1 - x.ref.r0}x${x.ref.c1 - x.ref.c0}`] : []
+    }),
+  )
 
 /** the size of the ranges `a` works through, where they are all alike; undefined: of none, of several sizes, or not known */
 function size(a: Ast): string | undefined {
@@ -253,18 +259,13 @@ export function countedCall(name: string, args: Ast[], src: string[]): string | 
   } else if (kind !== 'number' && !equal) return undefined
   else if (ask.text !== undefined && !writtenAlike(a, ask.text, ask.op)) return undefined
   // the cells and the names in what is counted, each as it is written
-  const read = new Map<string, string | undefined>()
-  for (const t of tokenize(src[0])) {
-    if (t.t !== 'ref' && t.t !== 'name') continue
-    const text = src[0].slice(t.s, t.e)
-    read.set(text, size(parseFormula(text)))
-  }
+  const read = [...new Set(tokenize(src[0]).flatMap((t) => (t.t === 'ref' || t.t === 'name' ? [src[0].slice(t.s, t.e)] : [])))]
   // (of constants alone nothing is worked out)
-  if (!read.size) return undefined
+  if (!read.length) return undefined
   // (an error is not equal to anything)
   const not = ask.op === '<>'
   const fits = `${values}${ask.op}${ask.to}`
-  const rows = [...read.keys()].map((x) => `ROWS(${x})`).join('*')
+  const rows = read.map((x) => `ROWS(${x})`).join('*')
   if (name === 'COUNTIF') return `SUM(IFERROR(--(${fits}),${not ? '1+' : ''}0*${rows}))`
   // (`""`: of one value AVERAGE takes FALSE for a 0)
   const total = (test: string, of: string) => (name === 'SUMIF' ? `SUM(IF(${test},${of}))` : `AVERAGE(IF(${test},${of},""))`)
@@ -277,9 +278,8 @@ export function countedCall(name: string, args: Ast[], src: string[]): string | 
   // Divided by TRUE. Where rows are deleted so that the ranges are no longer of one size, an error: one value would be
   // taken for all rows. (A column stays one; and cells that one number is made of may be fewer.)
   const ways = as.startsWith('0x') ? ['COLUMNS'] : /^\d+x[1-9]/.test(as) ? ['ROWS', 'COLUMNS'] : ['ROWS']
-  const alike = [...read].flatMap(([x, of]) =>
-    of !== as ? [`(ROWS(${x})>0)`] : ways.map((f) => `(${f}(${x})=${f}(${src[2]}))`),
-  )
+  const each = new Set(worked(a).flatMap((x) => (size(x) === as ? [JSON.stringify(x)] : [])))
+  const alike = read.flatMap((x) => (each.has(JSON.stringify(parseFormula(x))) ? ways.map((f) => `(${f}(${x})=${f}(${src[2]}))`) : [`(ROWS(${x})>0)`]))
   const test = `IFERROR(${fits},${not ? 'TRUE' : 'FALSE'})/${alike.join('/')}`
   // (an empty cell is no 0 in an average)
   return total(name === 'SUMIF' ? test : `${test}*(1-ISBLANK(${src[2]}))`, src[2])

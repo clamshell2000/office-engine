@@ -235,6 +235,10 @@ describe('what is typed is a formula Excel reads, or is refused, or is a text', 
       ['SUMIF(YEAR(D!A1:A3),2024,D!C1:C3)', '0', [[1, 'deleteCols', 0, 1]], '#REF!'],
       ['AVERAGEIF(YEAR(D!A1:A3),2024,D!C1:C3)', '#DIV/0!', [[1, 'deleteCols', 2, 1]], '#REF!'],
       ['SUMIF(YEAR(D!A1:A3)*T!A1,2026,D!C1:C3)', '111', [[2, 'deleteRows', 0, 1]], '#REF!'],
+      // (cells that one number is made of may be fewer, also where they were as many)
+      ['SUMIF(D!C1:C3*MAX(T!A1:A3),">3",D!D1:D3)', '220', [[2, 'deleteRows', 0, 1]], '220'],
+      ['SUMIF(D!C1:C3/SUM(T!A1:A3),">1",D!D1:D3)', '220', [[2, 'insertRows', 1, 1]], '220'],
+      ['SUMIF(D!C1:C3*MAX(D!C1:C3),">100",D!D1:D3)', '220', [[1, 'deleteRows', 0, 1]], '220'],
     ]
     for (const [f, before, edits, after] of list) {
       const o = await open()
