@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { FontBook } from '../src/core/font'
 import type { DrawItem } from '../src/core/draw/types'
 import { slidePage } from '../src/core/pptx/draw'
-import { wordEnds } from '../src/core/pptx/textframe'
+import { firstLead, wordEnds } from '../src/core/pptx/textframe'
 import type { SlideEl, SlideModel, TextBody, TPara, TRun } from '../src/core/pptx/types'
 import { testFont } from './font-builder'
 
@@ -51,6 +51,28 @@ describe('in a PDF', () => {
     expect(await lines({ paras, over: 'clip' }, PX * 8, LINE * 1.74)).toHaveLength(1)
     expect(await lines({ paras, over: 'clip' }, PX * 8, 4)).toEqual(['aaaa bbb'])
     expect(await lines({ paras, over: 'ellipsis' }, PX * 8, 4)).toEqual(['aaaa…'])
+  })
+
+  test('of lines further apart a quarter of the text may be below, not of what is above it; the first line is where it is without clip', async () => {
+    const paras = [para([run(LONG)], { lnPct: 2 })]
+    // (the second line ends at two double ones, less what the first is higher by: see `firstLead`)
+    const end = 4 * LINE + firstLead(2) * PX
+    expect(await lines({ paras, over: 'clip' }, PX * 8, end - LINE * 0.24)).toHaveLength(2)
+    expect(await lines({ paras, over: 'clip' }, PX * 8, end - LINE * 0.26)).toHaveLength(1)
+    const first = async (over?: 'clip') => {
+      const el = { t: 'shape', geom: 'rect', box: { x: 0, y: 0, w: PX * 8, h: LINE * 2 }, text: { anchor: 't', ins: [0, 0, 0, 0], wrap: true, paras, over } } as unknown as SlideEl
+      return flat((await slidePage({ w: 960, h: 540, els: [el] } as unknown as SlideModel, { fonts, part: async () => null })).items)[0].y
+    }
+    expect(await first('clip')).toBeCloseTo(await first(), 5)
+  })
+
+  test('lines that go from left to right, and up: the first ones are kept', async () => {
+    const paras = [para([run('aaaa bbb cccc ddd eeee')])]
+    for (const vert of ['vert', 'vert270', 'mongolianVert', 'eaVert']) {
+      const all = (await lines({ paras, vert, over: 'clip' }, LINE * 2, PX * 8)).join('')
+      expect(all.replace(/ /g, ''), vert).toBe('aaaabbbccccddd')
+      expect((await lines({ paras, vert, over: 'ellipsis' }, LINE * 2, PX * 8)).join('').replace(/ /g, ''), vert).toBe('aaaabbbcccc…')
+    }
   })
 
   test('paragraphs, formats, breaks, an empty paragraph and one long word', async () => {

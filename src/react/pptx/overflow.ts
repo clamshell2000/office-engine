@@ -2,6 +2,7 @@
  * Where the text of a shape that leaves out the lines it has no room for (`TextBody.over`) ends on the screen, measured
  * in the page. A PDF works it out from its own lines (`lastLine` and `dotted` in core/pptx/draw.ts).
  */
+import { RTL } from '../../core/bidi'
 import { flowOf, spacedAbove, type Flow } from '../../core/pptx/direction'
 import { LINE, lineFits, lineShift, NO_SHIFT, wordEnds } from '../../core/pptx/textframe'
 import type { TextBody, TPara } from '../../core/pptx/types'
@@ -24,6 +25,8 @@ interface Place {
   left: number
   right: number
 }
+
+type Sides = Pick<Place, 'left' | 'right'>
 
 /** a character, or what is one thing in its line: an equation, a line break, a paragraph without text */
 interface Unit extends Place {
@@ -151,12 +154,19 @@ function measured(el: HTMLElement, box: HTMLElement, text: TextBody): TextEnd | 
   let left = MAX_UNITS
   /** the line just ended has no room: the text ends with the one before it */
   const over = (l: Line) => !!before && (cols ? l.units[0].left >= block.right - 0.5 || l.units[0].right <= block.left + 0.5 : !lineFits(l.top - start, l.bottom - start, room, l.own))
+  const sides = (l: Line): Sides | undefined => {
+    if (cols) return columnAt(l.units[0], block, text, scale)
+    if (el === box) return undefined
+    // (a block as wide as its widest line)
+    const inner = outer.right - outer.left - px(pad.paddingInlineStart) - px(pad.paddingInlineEnd)
+    return { left: block.right - inner, right: block.left + inner }
+  }
   const endAt = (l: Line): TextEnd => {
     const b = before!
     // (not the spaces that end the line: they would move it where it is not at the left)
     const u = b.units.filter((x) => x.text.trim()).at(-1) ?? b.units.at(-1)!
     const within = b.para === l.para
-    return text.over === 'ellipsis' ? dotted(el, b, text, cols ? columnEnd(b.units[0], block, text, scale) : el === box ? undefined : block.left + outer.right - outer.left - px(pad.paddingInlineStart) - px(pad.paddingInlineEnd), scale) : { para: b.para, run: u.run, n: u.to, within }
+    return text.over === 'ellipsis' ? dotted(el, b, text, sides(b), scale) : { para: b.para, run: u.run, n: u.to, within }
   }
   for (let para = 0; para < text.paras.length; para++) {
     const p = el.children[para]
@@ -197,8 +207,11 @@ const columnStep = (block: Place, text: TextBody, scale: number) => (block.right
 /** the column `u` stands in, from the left */
 const columnOf = (u: Place, block: Place, text: TextBody, scale: number) => Math.floor((u.left - block.left + 0.5) / columnStep(block, text, scale))
 
-/** where the column ends in which `u` stands */
-const columnEnd = (u: Place, block: Place, text: TextBody, scale: number) => block.left + (columnOf(u, block, text, scale) + 1) * columnStep(block, text, scale) - text.cols!.spc * scale
+/** the sides of the column in which `u` stands */
+const columnAt = (u: Place, block: Place, text: TextBody, scale: number): Sides => {
+  const left = block.left + columnOf(u, block, text, scale) * columnStep(block, text, scale)
+  return { left, right: left + columnStep(block, text, scale) - text.cols!.spc * scale }
+}
 
 let pen: CanvasRenderingContext2D | null | undefined
 /** how wide a … is in the text of `el` (told without a change of the page, which would be laid out again for each shape) */
@@ -211,30 +224,33 @@ function dotsWidth(el: Element): number {
   return pen.measureText('…').width + (parseFloat(st.letterSpacing) || 0)
 }
 
-/** the end of the text in `line`, after the last word that leaves room for a … */
-function dotted(el: HTMLElement, line: Line, text: TextBody, edge: number | undefined, scale: number): TextEnd {
+/** the end of the text in `line`, after the last word that leaves room for a …; `sides`: where a line can go, if not as its paragraph says */
+function dotted(el: HTMLElement, line: Line, text: TextBody, sides: Sides | undefined, scale: number): TextEnd {
   const p = text.paras[line.para]
   const drawn = el.children[line.para] as HTMLElement
   const last = line.units.filter((u) => u.text.trim()).at(-1) ?? line.units.at(-1)!
   const like = drawn.querySelector(`[data-r="${last.run}"], [data-c="${last.run}"]`)
+  const seen = line.units.filter((u) => u.bottom > u.top)
   // (stacked letters: a … is as high as they are)
-  const high = flowOf(text.vert)?.letters === 'upright' ? Math.max(...line.units.map((u) => (u.text.trim() ? u.right - u.left : 0))) : 0
+  const high = flowOf(text.vert)?.letters === 'upright' ? Math.max(0, ...seen.map((u) => u.right - u.left)) : 0
   const width = (high || dotsWidth(like && like.tagName !== 'BR' ? like : drawn) * scale) + 0.5 * scale
-  const whole = placed(drawn.getBoundingClientRect(), flowOf(text.vert))
-  const right = (edge ?? whole.right) - (p.marR ?? 0) * scale
+  const { left, right } = sides ?? placed(drawn.getBoundingClientRect(), flowOf(text.vert))
+  const marR = (p.marR ?? 0) * scale
   const said = line.units.map((u) => u.text).join('')
-  const ends = wordEnds(said)
-  const fits = (n: number) => {
-    let at = 0
-    let far = p.rtl ? Infinity : -Infinity
+  // (in a line with text of both directions what comes first is not what stands first: there it goes by how wide it is)
+  const both = p.rtl || RTL.test(said)
+  const room = p.rtl ? Math.max(...seen.map((u) => u.right)) - left - marR : right - marR - Math.min(...seen.map((u) => u.left))
+  const ends = wordEnds(said).reverse()
+  let n = text.wrap ? 0 : (ends.at(-1) ?? 0)
+  if (text.wrap) {
+    let [at, k, far, wide] = [0, 0, -Infinity, 0]
     for (const u of line.units) {
-      if (at >= n) break
       at += u.text.length
-      far = p.rtl ? Math.min(far, u.left) : Math.max(far, u.right)
+      far = Math.max(far, u.right)
+      wide += u.right - u.left
+      for (; k < ends.length && ends[k] <= at; k++) if (both ? wide + width <= room : far + width <= right - marR) n = ends[k]
     }
-    return p.rtl ? far - width >= whole.left + (p.marR ?? 0) * scale : far + width <= right
   }
-  const n = text.wrap ? (ends.find(fits) ?? 0) : (ends[0] ?? 0)
   let at = 0
   let end: TextEnd = { para: line.para, run: line.units[0].run, n: line.units[0].from, within: true }
   for (const u of line.units) {

@@ -71,10 +71,12 @@ test('clip and ellipsis on a slide; all of the text while it is edited', async (
   await v.page.locator(`${S} [data-sid="4"]`).first().click()
   await v.page.locator('.de-txt-edit').waitFor()
   expect((await seen(v))[2].lines).toEqual(whole)
-  await v.page.keyboard.press('ControlOrMeta+Home')
+  for (let i = 0; i < 6; i++) await v.page.keyboard.press('ArrowUp')
+  await v.page.keyboard.press(process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home')
   await v.page.keyboard.type('And ')
   await v.page.keyboard.press('Escape')
-  await v.page.waitForFunction(() => !document.querySelector('.de-txt-edit'))
+  // (the text as it was is shown for a moment, until the edit is written)
+  await v.page.waitForFunction((s) => !document.querySelector('.de-txt-edit') && document.querySelector(s)!.textContent!.startsWith('And '), `${S} [data-sid="4"] .de-txt`)
   const typed = (await now())[2]
   expect(typed).toHaveLength(3)
   expect(typed.join(' ')).toMatch(/^And Text that is longer than its box .*\w…$/)
@@ -114,6 +116,37 @@ test('tabs stay at their stops, and a slanted shadow has the lines of its text',
   expect(text[0]).toBeGreaterThan(2)
   expect(text.slice(1)).toEqual([2, 2])
   expect(await v.page.locator(`${S} .de-cast .de-txt`).evaluateAll((els) => els.map((e) => Array.from(e.querySelectorAll<HTMLElement>('[data-c] > span, .de-dots')).map((x) => (x.className ? '…' : x.style.display)).join()))).toEqual(['', 'none', '…,none'])
+  expect(v.errors).toEqual([])
+})
+
+test('lines further apart, stacked and turned text, columns and text from right to left are cut where a PDF cuts them', async () => {
+  const space = '<a:pPr><a:lnSpc><a:spcPct val="200000"/></a:lnSpc></a:pPr>'
+  const ten = para(run('aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj'))
+  const v = await deck([
+    // (the second line ends 9 px below: more than a quarter of its text, though not of all that it is higher)
+    ...three({ y: 10, w: 120, h: 83, paras: para(run('aaaa bbbb cccc dddd eeee ffff'), space) }),
+    ...three({ y: 110, w: 70, h: 100, body: 'vert="wordArtVert"', paras: para(run('ab cd ef gh ij')) }),
+    ...three({ y: 220, w: 62, h: 100, body: 'vert="vert270"', paras: ten }),
+    // (a paragraph begins on the last line of the first column: left to itself a browser puts no line there alone)
+    ...three({ y: 330, w: 220, h: 78, body: 'numCol="2" spcCol="91440"', paras: para(run('aaaa bbbb cccc dddd')) + ten }),
+    ...three({ y: 420, w: 120, h: 56, paras: para(run('aaaa bbbb cccc dddd eeee ffff'), '<a:pPr algn="l" rtl="1"/>') }),
+  ])
+  const shown = await v.page.locator(`${S} .de-el > .de-txt`).evaluateAll((els) =>
+    els.map((el) => {
+      const walk = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT)
+      let text = ''
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) text += n.nodeType === 3 ? (n.parentElement!.getClientRects().length ? n.textContent : '') : (n as Element).className === 'de-dots' ? '…' : ''
+      return text.trim()
+    }),
+  )
+  const cut = Array.from({ length: shown.length / 3 }, (_, i) => shown.slice(i * 3 + 1, i * 3 + 3))
+  expect(cut).toEqual([
+    ['aaaa bbbb', 'aaaa…'],
+    ['ab cd', 'ab cd…'],
+    ['aaaa bbbb cccc dddd', 'aaaa bbbb cccc…'],
+    ['aaaa bbbb cccc ddddaaaa bbbb cccc dddd eeee ffff gggg hhhh', 'aaaa bbbb cccc ddddaaaa bbbb cccc dddd eeee ffff gggg…'],
+    ['aaaa bbbb cccc dddd', 'aaaa bbbb cccc…'],
+  ])
   expect(v.errors).toEqual([])
 })
 
