@@ -1,5 +1,6 @@
-// Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are
-// (`src/core/docx/east-asian.ts`). Measured in PDFs of Word: #1614
+// Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are, and the
+// line grid of a section (`src/core/docx/east-asian.ts`).
+// Measured in PDFs of Word: #1614, #1542
 import { describe, expect, test } from 'bun:test'
 import { eaFont, lineParts } from '../src/core/docx/east-asian'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -9,7 +10,8 @@ import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
-import { bareDocx, listParts, type DocxParts } from './docx-builder'
+import { sameWidths } from '../src/react/docx/paginate'
+import { bareDocx, listParts, wordPart, type DocxParts } from './docx-builder'
 import { buildFont } from './font-tables'
 
 const LATIN = Array.from({ length: 95 }, (_, i) => 0x20 + i)
@@ -30,6 +32,7 @@ const EM = 20
 /** a page with `w` × `h` px of text and margins of 96 px */
 const sect = (w: number, h: number, extra = '') =>
   `<w:sectPr><w:pgSz w:w="${w * 15 + 2880}" w:h="${h * 15 + 2880}"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>${extra}</w:sectPr>`
+const grid = (pitch: number, type = 'lines', extra = '') => `<w:docGrid${type ? ` w:type="${type}"` : ''} w:linePitch="${pitch * 15}"${extra}/>`
 const r = (text: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr>${text.split('\n').map((t) => `<w:t xml:space="preserve">${t}</w:t>`).join('<w:br/>')}</w:r>`
 const p = (runs: string, pPr = '') => `<w:p><w:pPr>${pPr}</w:pPr>${runs}</w:p>`
 
@@ -135,5 +138,141 @@ describe('the height of a line of East Asian text (#1614)', () => {
     for (const name of ['Arial', 'Times New Roman', 'Calibri', '', undefined]) expect([name, eaFont(name)]).toEqual([name, undefined])
     // (text of Latin letters in a Latin font is not taken apart: it costs nothing)
     expect(lineParts('The quick fox', { font: 'Arial' })).toBeUndefined()
+  })
+})
+
+describe('the line grid of a section (#1542)', () => {
+  const lines = p(r('国\n国\n国'))
+  test('each line takes whole steps of it; without a type it says nothing', async () => {
+    expect(await steps(lines + sect(600, 900, grid(30)))).toEqual([30, 30])
+    expect(await steps(lines + sect(600, 900, grid(30, 'linesAndChars')))).toEqual([30, 30])
+    expect(await steps(lines + sect(600, 900, grid(30, 'snapToChars')))).toEqual([30, 30])
+    expect(await steps(lines + sect(600, 900, grid(20)))).toEqual([40, 40])
+    expect(await steps(p(r('a\na')) + sect(600, 900, grid(30)))).toEqual([30])
+    for (const type of ['', 'default']) expect(await steps(lines + sect(600, 900, grid(30, type)))).toEqual([26, 26])
+  })
+
+  test('a multiple, "at least" and an exact height', async () => {
+    const at = async (spacing: string) => steps(p(r('国\n国'), `<w:spacing ${spacing}/>`) + sect(600, 900, grid(30)))
+    expect(await at('w:line="360" w:lineRule="auto"')).toEqual([45])
+    expect(await at('w:line="600" w:lineRule="atLeast"')).toEqual([40])
+    expect(await at('w:line="300" w:lineRule="atLeast"')).toEqual([30])
+    expect(await at('w:line="330" w:lineRule="exact"')).toEqual([22])
+  })
+
+  test('a line that needs a step to the hair takes one', async () => {
+    // (9 pt: 15.6 px, of which a computer makes a little more; 12 pt: 20.8)
+    expect(await steps(p(r('国\n国', '<w:sz w:val="18"/>')) + sect(600, 900, grid(15.6)))).toEqual([15.6])
+    expect(await steps(p(r('国\n国', '<w:sz w:val="24"/>')) + sect(600, 900, grid(20.8)))).toEqual([20.8])
+  })
+
+  test('emphasis marks take no step: they are in the room the line has, else it is higher by them', async () => {
+    const marked = async (em: string, pitch: number) => {
+      const body = p(r('国\n国', `<w:em w:val="${em}"/>`)) + sect(600, 900, grid(pitch))
+      return [linesOf((await layout(body))[0])[0].y, ...(await steps(body))]
+    }
+    // (the text is 26 px high, and they want 6.5: 34 is enough for both)
+    const asc = (0.8594 + 0.15) * EM
+    expect(await marked('dot', 34)).toEqual([near(6.5 + asc), 34])
+    expect(await marked('underDot', 34)).toEqual([near(asc), 34])
+    expect(await marked('underDot', 44)).toEqual([near(9 - 6.5 + asc), 44])
+    expect(await marked('dot', 44)).toEqual([near(9 + asc), 44])
+    expect(await marked('dot', 30)).toEqual([near(2 + 6.5 + asc), 36.5])
+  })
+
+  test('a box takes steps, and the marker of a list, with what is below the text', async () => {
+    const grown = (rPr: string) => p(r('国')) + p(r('国', rPr)) + p(r('国')) + sect(600, 900, grid(30))
+    // (26 px and 2, and 26 and 12)
+    expect(await steps(grown('<w:bdr w:val="single" w:sz="6" w:space="0"/>'))).toEqual([30, 30])
+    expect(await steps(grown('<w:bdr w:val="single" w:sz="12" w:space="3"/>'))).toEqual([45, 45])
+    const list = (sz: number) => listParts(`<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr><w:sz w:val="${sz}"/></w:rPr>`)
+    const item = p(r('国\n国'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>') + sect(600, 900, grid(30))
+    const asc = (0.8594 + 0.15) * EM
+    // (0.8 of 30 px and of 40 above the baseline, 5.8 px below it: 29.8 and 37.8, in the middle of one step and of two)
+    for (const [sz, h] of [[45, 30], [60, 60]]) expect(linesOf((await layout(item, list(sz)))[0]).map((l) => l.y)).toEqual([near((h - (26 - asc) + 0.4 * sz * (4 / 3)) / 2), near(h + 2 + asc)])
+  })
+
+  test('a pitch out of bounds says nothing', async () => {
+    for (const pitch of [0, 31700]) expect(await steps(p(r('国\n国')) + sect(600, 2900, `<w:docGrid w:type="lines" w:linePitch="${pitch}"/>`))).toEqual([26])
+  })
+
+  test('the text stands in the middle of its steps', async () => {
+    const [first] = linesOf((await layout(p(r('国')) + sect(600, 900, grid(30))))[0])
+    expect(first.y).toBe(near(2 + (0.8594 + 0.15) * EM))
+  })
+
+  test('a paragraph that says so is not on it, nor a table cell, but for documents that ask for it', async () => {
+    expect(await steps(p(r('国\n国'), '<w:snapToGrid w:val="0"/>') + sect(600, 900, grid(30)))).toEqual([26])
+    const cell = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(r('国\n国'))}</w:tc></w:tr></w:tbl>${p('')}`
+    expect(await steps(cell + sect(600, 900, grid(30)))).toEqual([26])
+    expect(await steps(cell + sect(600, 900, grid(30)), { settings: '<w:compat><w:adjustLineHeightInTable/></w:compat>' })).toEqual([30])
+  })
+
+  test('headers are not on it, footnotes are', async () => {
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+    const parts: DocxParts = {
+      files: { 'word/header1.xml': wordPart('hdr', p(r('木\n木'))), 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${p(r('水\n水'))}</w:footnote>`) },
+      rels: `<Relationship Id="rIdH" Type="${R}/header" Target="header1.xml"/><Relationship Id="rIdF" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+      types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+    }
+    const end = sect(600, 900, grid(30)).replace('<w:pgSz', '<w:headerReference w:type="default" r:id="rIdH"/><w:pgSz')
+    const [page] = await layout(p(`${r('国')}<w:r><w:footnoteReference w:id="1"/></w:r>`) + end, parts)
+    const of = (s: string) => linesOf(page).filter((l) => l.s.includes(s)).map((l) => l.y)
+    expect(near(of('木')[1] - of('木')[0])).toBe(26)
+    expect(near(of('水')[1] - of('水')[0])).toBe(30)
+  })
+
+  test('the text of a text box is on it, a picture alone in its line takes no room below for letters', async () => {
+    const pict = (h: number, inner = '') => `<w:r><w:pict><v:rect style="width:150pt;height:${h}pt" stroked="f">${inner}</v:rect></w:pict></w:r>`
+    const box = pict(100, `<v:textbox inset="0,0,0,0"><w:txbxContent>${p(r('木\n木'))}</w:txbxContent></v:textbox>`)
+    expect(await steps(p(box) + sect(600, 900, grid(30)))).toEqual([30])
+    // (a box in a table cell too, where the lines of the cell are not)
+    const inCell = `<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(r('水\n水'))}${p(box)}</w:tc></w:tr></w:tbl>${p('')}`
+    const ys = (s: string, lines: { s: string; y: number }[]) => lines.filter((l) => l.s === s).map((l) => l.y)
+    const cell = linesOf((await layout(inCell + sect(600, 900, grid(30))))[0])
+    expect([ys('水', cell), ys('木', cell)].map(([a, b]) => near(b - a))).toEqual([26, 30])
+    // (22.5 pt: one step)
+    expect(linesOf((await layout(p(pict(22.5)) + p(r('国')) + sect(600, 900, grid(30))))[0])[0].y).toBe(near(30 + 2 + (0.8594 + 0.15) * EM))
+  })
+
+  test('text measured for one grid is not right for another', () => {
+    const at = (sx?: object) => ({ width: 400, sx }) as unknown as Parameters<typeof sameWidths>[0]
+    expect([sameWidths(at(), at({})), sameWidths(at({ grid: 18 }), at({ grid: 18 })), sameWidths(at({ grid: 18 }), at()), sameWidths(at({ grid: 18, chars: 1 }), at({ grid: 18 }))]).toEqual([true, true, false, false])
+  })
+
+  test('what of the last line is empty below its text may be past the foot of the page', async () => {
+    // (lines of 30 px with 2 px below their text)
+    const many = Array.from({ length: 6 }, () => p(r('国'))).join('')
+    const on = async (h: number) => (await layout(many + sect(600, h, grid(30)))).map((page) => linesOf(page).length)
+    expect(await on(148)).toEqual([5, 1])
+    expect(await on(147)).toEqual([4, 2])
+  })
+
+  test('characters are wider by what it says (w:charSpace), Latin ones too', async () => {
+    const x = async (extra: string, type = 'linesAndChars') => {
+      const [page] = await layout(p(r('国国a') + r('木')) + sect(600, 900, grid(30, type, extra)))
+      return near(texts(page.items).find((t) => t.text.includes('木'))!.x - 96)
+    }
+    // (4096: a point)
+    expect(await x('')).toBe(50)
+    expect(await x(' w:charSpace="4096"')).toBe(54)
+    expect(await x(' w:charSpace="-2048"')).toBe(48)
+    expect(await x(' w:charSpace="4096"', 'lines')).toBe(50)
+    // (out of bounds)
+    expect(await x(' w:charSpace="9000000"')).toBe(50)
+  })
+
+  test('in table cells too', async () => {
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(r('aa') + r('bb', '<w:b/>'))}</w:tc></w:tr></w:tbl>${p('')}`
+    const [a, b] = texts((await layout(cell + sect(600, 900, grid(30, 'linesAndChars', ' w:charSpace="8192"'))))[0].items)
+    expect(b.x - a.x).toBeCloseTo(2 * (10 + 8 / 3), 1)
+  })
+
+  test('a paragraph that goes on on a page of another number keeps it there', async () => {
+    // (its page number is measured again on the next page, and is wider there)
+    const body = p(r('国\n国\n国\n国') + '<w:fldSimple w:instr="PAGE"><w:r><w:t>1</w:t></w:r></w:fldSimple>' + r('\n国\n国')) + sect(600, 95, `<w:pgNumType w:start="9"/>${grid(30)}`)
+    const pages = (await layout(body)).map((page) => linesOf(page))
+    expect(pages.map((lines) => lines.map((l) => l.s))).toEqual([['国', '国', '国'], ['国10', '国', '国']])
+    expect(pages.map((lines) => lines.slice(1).map((l, i) => near(l.y - lines[i].y)))).toEqual([[30, 30], [30, 30]])
   })
 })

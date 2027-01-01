@@ -9,7 +9,7 @@ import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { Clear, DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
-import { lineParts, type EaMetrics } from '../../core/docx/east-asian'
+import { eaFont, lineParts, ownFace, type EaMetrics, type LinePart } from '../../core/docx/east-asian'
 import { overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../../core/docx/spec'
@@ -103,6 +103,27 @@ export interface RenderCtx {
   /** the size (pt) and the font of text that says none */
   sz?: number
   font?: string
+  /** the line grid the lines stand on: how far apart it has them, pt (see `onGrid`) */
+  grid?: number
+  /** how much wider each character is by that grid, pt */
+  chars?: number
+  /** the lines in table cells are on it too (`DocxMeta.gridCells`) */
+  gridCells?: boolean
+  /** in a cell whose lines are not on it: the grid of the text boxes in it, which are */
+  boxGrid?: number
+}
+
+const onGrids = new WeakMap<RenderCtx, Map<string, RenderCtx>>()
+
+/** `ctx` for the text of a section with a line grid (none: as it is). The same one each time: a block is drawn again only for another one. */
+export function onGrid(ctx: RenderCtx, { grid, chars }: { grid?: number; chars?: number } = {}): RenderCtx {
+  if (!grid) return ctx
+  let known = onGrids.get(ctx)
+  if (!known) onGrids.set(ctx, (known = new Map()))
+  const key = `${grid} ${chars}`
+  let c = known.get(key)
+  if (!c) known.set(key, (c = { ...ctx, grid, chars }))
+  return c
 }
 
 /** tooltip of a tracked change */
@@ -371,14 +392,15 @@ function struck(s: RunStyle, text: ReactNode, gone?: boolean): ReactNode {
  * where the line has as much more than its text needs, else a quarter of the text's height on their side. The letter has half
  * of it on each side and is moved by that in the line, and back where it is drawn.
  */
-function markRoom(text: string, s: RunStyle, ps: ParaStyle, ctx: RenderCtx, exact?: boolean): ((at: number) => CSSProperties | undefined) | undefined {
+function markRoom(text: string, s: RunStyle, ps: ParaStyle, ctx: RenderCtx, fixed?: Fixed): ((at: number) => CSSProperties | undefined) | undefined {
   // (raised and lowered letters are in the line of the text beside them)
-  if (!s.em || s.va || exact) return undefined
-  const rooms = (lineParts(text, s, ctx.font) ?? [{ to: text.length, s, ea: undefined }]).map(({ to, s, ea }) => {
-    const high = (s.sz ?? ctx.sz ?? 10) * (ea ? eaRatio(ea) : lineRatio(s.font ?? ctx.font ?? '', s.b, s.i)) + 2 * boxRoom(s.bdr)
-    const line = ps.lineRule === 'atLeast' ? Math.max(ps.line ?? 0, high) : high * (ps.line ?? 1)
+  if (!s.em || s.va || (fixed && !fixed.pitch)) return undefined
+  const of = fixed ?? { h: 0, sz: ctx.sz ?? 10, font: ctx.font ?? '' }
+  const rooms = (lineParts(text, s, of.font) ?? [{ to: text.length, s, ea: undefined }]).map(({ to, s, ea }) => {
+    const high = highOf(of, s, ea)
+    const line = fixed ? takes(fixed, s, ea) || fixed.h : ps.lineRule === 'atLeast' ? Math.max(ps.line ?? 0, high) : high * (ps.line ?? 1)
     const more = Math.min(high, line) / 4
-    if (more <= line - high - Math.abs(s.pos ?? 0) + 0.001) return { to }
+    if (more <= line - high - raised(s) + 0.001) return { to }
     const [up, down] = s.em === 'underDot' ? ['-', ''] : ['', '-']
     return { to, css: { lineHeight: `${+(line + more).toFixed(3)}pt`, verticalAlign: `${up}${+(more / 2).toFixed(3)}pt`, insetBlockEnd: `${down}${+(more / 2).toFixed(3)}pt` } }
   })
@@ -396,17 +418,21 @@ function letters(s: RunStyle, node: ReactNode, usual = 10, room?: ReturnType<typ
  * it, and whether its lines are those of an East Asian font (of one that is all in one look). `usual`: the font of text
  * that says none. `show` draws a stretch of it (`alone`: all of it).
  */
-function inScripts(text: string, s: RunStyle, usual: string | undefined, show: (text: string, alone?: boolean) => ReactNode = (t) => t, exact?: boolean): [RunStyle, ReactNode, EaMetrics?] {
+function inScripts(text: string, s: RunStyle, usual: string | undefined, show: (text: string, alone?: boolean) => ReactNode = (t) => t, fixed?: Fixed): [RunStyle, ReactNode, EaMetrics?, number?] {
   const parts = lineParts(text, s, usual)
-  if (!parts || parts.length === 1) return [parts?.[0].s ?? s, show(text, true), parts?.[0].ea]
+  if (!parts || parts.length === 1) {
+    const { s: look, ea } = parts?.[0] ?? { s, ea: undefined }
+    return [look, show(text, true), ea, fixed && takes(fixed, look, ea)]
+  }
   return [
     s,
     parts.map((p, i) => {
       const joins = fontFeatures(p.s, 0, text.slice(p.from, p.to)).ligatures
       const css: CSSProperties = {
-        // (a part of another font has lines as high as that font's, as in the PDF; but not in a line of an exact height)
+        // (a part of another font has lines as high as that font's, as in the PDF; but not in a line of a height of its own)
         ...(p.s.font !== s.font ? { fontFamily: p.s.font } : {}),
-        ...(!exact && (p.ea || (p.s.font && p.s.font !== s.font)) ? { '--docx-ratio': p.ea ? eaRatio(p.ea) : lineRatio(p.s.font!, p.s.b, p.s.i), ...(s.bdr ? { lineHeight: boxLine(s.bdr) } : {}) } : {}),
+        ...(fixed && takes(fixed, p.s, p.ea) ? { lineHeight: `${takes(fixed, p.s, p.ea)}pt` } : {}),
+        ...(!fixed && (p.ea || (p.s.font && p.s.font !== s.font)) ? { '--docx-ratio': p.ea ? eaRatio(p.ea) : lineRatio(p.s.font!, p.s.b, p.s.i), ...(s.bdr ? { lineHeight: boxLine(s.bdr) } : {}) } : {}),
         // (the run's ligatures go by all of its text)
         ...(joins !== fontFeatures(s, 0, text).ligatures ? { fontVariantLigatures: joins ? 'common-ligatures' : 'no-common-ligatures' } : {}),
         ...(p.s.sz !== s.sz ? { fontSize: runCss(p.s).fontSize } : {}),
@@ -414,7 +440,7 @@ function inScripts(text: string, s: RunStyle, usual: string | undefined, show: (
         ...(!p.s.i !== !s.i ? { fontStyle: p.s.i ? 'italic' : 'normal' } : {}),
       }
       const drawn = show(text.slice(p.from, p.to))
-      return <Fragment key={i}>{Object.keys(css).length ? <span style={css}>{drawn}</span> : drawn}</Fragment>
+      return <Fragment key={i}>{Object.keys(css).length || fixed?.feet ? <span data-foot={footSaid(fixed, p.s, p.ea)} style={css}>{drawn}</span> : drawn}</Fragment>
     }),
   ]
 }
@@ -537,29 +563,145 @@ function objectRooms(p: Paragraph, ctx: RenderCtx): (ObjectRoom | undefined)[] |
 }
 
 /**
- * Lines of an exact height are that high whatever is in them. A line box of the browser holds the paragraph's own font
- * at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
- * baseline, and the line grows. So the runs take no height of their own (`EXACT`), each in the middle of its letters, and
+ * Lines that are not as high as their text asks for: `h` pt, in a paragraph of exact line height, and in one on the line
+ * grid of its section (see `east-asian.ts`), whose steps are `pitch` pt. `sz`, `font`: of text that says none.
+ */
+interface Fixed {
+  h: number
+  pitch?: number
+  sz: number
+  font: string
+  /** each stretch of text of one look says how high it is, and what it leaves empty under it (see `underLines`) */
+  feet?: ParaStyle
+}
+
+/** of an empty line with the paragraph's mark */
+const markHigh = (p: Paragraph, fixed: Fixed) => takes(fixed, { sz: p.markSz, font: p.markFont }, eaFont(p.markFont ?? fixed.font))
+
+function fixedLines({ ps }: Paragraph, ctx: RenderCtx): Fixed | undefined {
+  const [sz, font] = [ctx.sz ?? 10, ctx.font ?? '']
+  if (ps.lineRule === 'exact' && ps.line) return { h: ps.line, sz, font }
+  if (!ctx.grid || ps.snapToGrid === false) return undefined
+  const h = ps.lineRule === 'atLeast' ? Math.max(ps.line ?? 0, ctx.grid) : Math.max(ps.line ?? 1, 1) * ctx.grid
+  return { h, pitch: ctx.grid, sz, font }
+}
+
+/** the steps of the grid something `high` pt high takes, pt; 0: no more than the lines have */
+function stepsOf({ h, pitch }: Fixed, high: number): number {
+  const steps = pitch ? Math.ceil(high / pitch - 0.001) * pitch : 0
+  return steps > h ? steps : 0
+}
+
+/** how high text of this look makes a line, with the box around it, pt */
+const highOf = (fixed: Fixed, s: RunStyle, ea?: EaMetrics) => (s.sz ?? fixed.sz) * (ea ? eaRatio(ea) : lineRatio(s.font ?? fixed.font, s.b, s.i)) + 2 * boxRoom(s.bdr)
+
+/** how much higher it makes the line by being raised or lowered: what of that the room of its box does not hold already */
+const raised = (s: RunStyle) => Math.max(0, Math.abs(s.pos ?? 0) - boxRoom(s.bdr))
+
+/** the steps text of this look takes, pt (its emphasis marks take none, see `markRoom`) */
+const takes = (fixed: Fixed, s: RunStyle, ea?: EaMetrics): number => (fixed.pitch ? stepsOf(fixed, highOf(fixed, s, ea) + raised(s)) : 0)
+
+/** how much its line has below the baseline for it (a fifth of the letters' height, where the font is not one for East Asian text) */
+const belowOf = (fixed: Fixed, s: RunStyle, ea?: EaMetrics) => (ea ? ea.desc * (s.sz ?? fixed.sz) : (highOf(fixed, s) - 2 * boxRoom(s.bdr)) * 0.2) + boxRoom(s.bdr)
+
+/** the looks of the text in the lines of a paragraph, but for spaces: beside an object they have no height (Word) */
+const looksOf = (p: Paragraph, fixed: Fixed) => p.runs.flatMap((r): Pick<LinePart, 's' | 'ea'>[] => (r.t === 'text' && /[^ \t\n]/.test(r.text) ? (lineParts(r.text, r.s, fixed.font) ?? [{ s: r.s }]) : []))
+
+/** how much of the foot of a line whose highest text is `high` pt high is empty, pt */
+function footOf({ pitch = 0, h }: Fixed, high: number, { lineRule }: ParaStyle): number {
+  // (the room of "at least" is above the text)
+  return (Math.max(lineRule === 'atLeast' ? pitch : h, Math.ceil(high / pitch - 0.001) * pitch) - high) / 2
+}
+
+/** `data-foot` of text of this look */
+const footSaid = (fixed: Fixed | undefined, s: RunStyle, ea?: EaMetrics): string | undefined => {
+  if (!fixed?.feet) return undefined
+  const high = highOf(fixed, s, ea)
+  return `${high} ${footOf(fixed, high, fixed.feet) * PX}`
+}
+
+/**
+ * How much of the foot of each line of a paragraph on the grid is empty, px (see `Lines.under`). Empty: the text that
+ * makes a line high leaves more of it than the other text does, so it goes by what is on each line (see `lineFeet`).
+ */
+function underLines(p: Paragraph, fixed: Fixed): number | '' | undefined {
+  if (!fixed.pitch || p.runs.some((x) => x.t !== 'text')) return undefined
+  const texts = p.runs.flatMap((x): Pick<LinePart, 's' | 'ea'>[] => (x.t === 'text' && x.text ? (lineParts(x.text, x.s, fixed.font) ?? [{ s: x.s }]) : []))
+  if (texts.some(({ s }) => s.em === 'underDot' || s.pos)) return undefined
+  const highs = texts.length ? texts.map(({ s, ea }) => highOf(fixed, s, ea)) : [highOf(fixed, { sz: p.markSz, font: p.markFont }, eaFont(p.markFont ?? fixed.font))]
+  const feet = highs.map((high) => footOf(fixed, high, p.ps))
+  const under = Math.min(...feet)
+  if (under < feet[highs.indexOf(Math.max(...highs))] - 0.01) return ''
+  return under > 0 ? under * PX : undefined
+}
+
+/** a ruby: its text and, over the letters, its guide text */
+function rubyTakes(fixed: Fixed, s: RunStyle, ea: EaMetrics | undefined, guide: RunStyle): number {
+  if (!fixed.pitch) return 0
+  const over = eaFont(guide.font ?? fixed.font)
+  return stepsOf(fixed, highOf(fixed, s, ea) * (ea ? 1.15 / 1.3 : 1) + highOf(fixed, guide, over && ownFace(over)) + raised(s))
+}
+
+/**
+ * A picture, a shape or a text box in lines on the grid: how high its line is, where that is more than the others are,
+ * how much of that is below the letters, and how far the object is moved to stand on them, in the middle of the steps.
+ */
+function objSteps(p: Paragraph, x: Inline, fixed: Fixed): { h: number; low: number; at: CSSProperties } | undefined {
+  if ((x.t !== 'img' && x.t !== 'box' && x.t !== 'shape') || x.hidden || (x.t === 'img' && x.away !== undefined)) return undefined
+  const high = x.t === 'img' ? (x.group ? x.h : turnedSize(x.w, x.h, x.look?.rot).h) : ((x.t === 'box' && fitsText(x) && boxHeight(x)) || x.h * PX) / PX
+  // (alone it has no room below it for letters)
+  const texts = looksOf(p, fixed)
+  const below = Math.max(0, ...texts.map(({ s, ea }) => belowOf(fixed, s, ea)))
+  const h = stepsOf(fixed, high + below)
+  const room = (h - high - below) / 2
+  // (at least what the paragraph's own font has there, and text that is more steps high than the others, or the line grows)
+  const own = fixed.h / 2 - 0.3 * Math.min(...p.runs.flatMap((r) => (r.t === 'text' && r.s.sz ? [r.s.sz] : [])), fixed.sz)
+  const low = Math.max(room + below, own, ...texts.map(({ s, ea }) => takes(fixed, s, ea) / 2 - 0.3 * (s.sz ?? fixed.sz)))
+  // (a text box stands at the top of its line, the others at the foot)
+  return h ? { h, low, at: x.t === 'box' ? { top: `${room}pt` } : { bottom: `${room + below}pt` } } : undefined
+}
+
+/**
+ * The marker of a list whose first line is on the grid: it makes room above the text only (`lineHeight` of layout/para.ts).
+ * How high the line is for it, where that is more than the others are, and how much of that is below the letters.
+ */
+function markerSteps(p: Paragraph, fixed: Fixed): { h: number; low: number } | undefined {
+  const { text, s } = p.marker!
+  if (!fixed.pitch || !text) return undefined
+  const up = Math.max(...(lineParts(text, s, fixed.font) ?? [{ s, ea: undefined }]).map(({ s, ea }) => highOf(fixed, s, ea) - belowOf(fixed, s, ea) + (s.pos ?? 0)))
+  const texts = looksOf(p, fixed)
+  const below = Math.max(...(texts.length ? texts : [{ s: { sz: p.markSz, font: p.markFont }, ea: eaFont(p.markFont ?? fixed.font) }]).map(({ s, ea }) => belowOf(fixed, s, ea)))
+  const h = stepsOf(fixed, up + below)
+  return h ? { h, low: (h - up - below) / 2 + below } : undefined
+}
+
+/**
+ * Lines of a height of their own are that high whatever is in them. A line box of the browser holds the paragraph's own
+ * font at that height, and the runs' beside it: of another font or size they stand a little higher or lower on the same
+ * baseline, and the line grows. So the runs take no height of their own (`FLAT`), each in the middle of its letters, and
  * the paragraph has the font of its text (of several sizes, one in the middle), so that they are inside its line.
  */
-function exactFont(p: Paragraph): CSSProperties | undefined {
-  if (p.ps.lineRule !== 'exact' || !p.ps.line) return undefined
+function fixedFont(p: Paragraph, fixed: Fixed): CSSProperties {
+  const height = { lineHeight: `${fixed.h}pt` }
   const text = p.runs.filter((x): x is Extract<Inline, { t: 'text' | 'field' | 'ref' }> => x.t === 'field' || ((x.t === 'text' || x.t === 'ref') && !!x.text))
-  if (!text.length) return {}
+  if (!text.length) return height
   // (raised or lowered text is smaller, and in the line of the text beside it)
   const own = (text.some((x) => !x.s.va) ? text.filter((x) => !x.s.va) : text).flatMap((x) => scriptParts(x.t === 'field' ? '1' : x.text, x.s)?.map((part) => part.s) ?? [x.s])
-  const sizes = [...new Set(own.map((s) => (s.sz ? `${s.sz}pt` : EXACT.fontSize)))]
-  return { fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].font ?? EXACT.fontFamily }
+  const sizes = [...new Set(own.map((s) => (s.sz ? `${s.sz}pt` : FLAT.fontSize)))]
+  return { ...height, fontSize: sizes.length > 1 ? `calc((min(${sizes}) + max(${sizes})) / 2)` : sizes[0], fontFamily: own[0].font ?? FLAT.fontFamily }
 }
 /** the look of the runs in such a line, but for what they say themselves: the document's font, not the paragraph's */
-const EXACT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
-/** (raised text is moved in it: what stands higher on a line makes it grow) */
-const inExact = (css: CSSProperties, exact: boolean | undefined, s?: RunStyle): CSSProperties =>
-  exact ? { ...EXACT, ...css, ...(s?.pos ? { verticalAlign: s.va && (s.va === 'sup' ? 'super' : 'sub'), position: 'relative', bottom: `${s.pos}pt` } : {}) } : css
+const FLAT = { lineHeight: 0, fontSize: 'var(--docx-size, inherit)', fontFamily: 'var(--docx-font, inherit)' } as const
+/**
+ * A run in such a line, `high` pt high where it is more than the line is. (Raised text is moved in it: what stands higher
+ * on a line makes it grow.)
+ */
+const inFixed = (css: CSSProperties, fixed: Fixed | undefined, s?: RunStyle, high?: number): CSSProperties =>
+  fixed ? { ...FLAT, ...css, ...(high ? { lineHeight: `${high}pt` } : {}), ...(s?.pos ? { verticalAlign: s.va && (s.va === 'sup' ? 'super' : 'sub'), position: 'relative', bottom: `${s.pos}pt` } : {}) } : css
 /** (the marks are drawn by the elements inside, see `marked`) */
 const unmarked = (css: CSSProperties, s: RunStyle): CSSProperties => (s.em ? { ...css, textEmphasis: undefined, textEmphasisPosition: undefined } : css)
 /** (what has lines of its own in it: the font only) */
-const objExact = (exact: boolean | undefined): CSSProperties => (exact ? { fontSize: EXACT.fontSize, fontFamily: EXACT.fontFamily } : {})
+const objFixed = (fixed: Fixed | undefined): CSSProperties => (fixed ? { fontSize: FLAT.fontSize, fontFamily: FLAT.fontFamily } : {})
 
 /** the space above and below a paragraph (pt), numbers of their own: a block is drawn again only when one of them changes */
 export interface Space {
@@ -841,8 +983,9 @@ function TurnedText({ turn, va, cut, measuring, children }: { turn: 'lr' | 'rl';
  * A text box: its shapes, drawn as a slide's, and each text over its shape. A box that fits its text is drawn at the
  * height the text takes; the others keep their size, and what does not fit is cut.
  */
-function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
+function TextBoxView({ x, ctx: around, obj, fixed, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; fixed?: Fixed; room?: CSSProperties }) {
   const host = useRef<HTMLSpanElement>(null)
+  const ctx = onGrid(around, { grid: around.grid ?? around.boxGrid, chars: around.chars })
   const frames = framesOf(x)
   const grows = frames.length === 1 && frames[0].grow ? frames[0] : undefined
   /** how high the text is, with its insets */
@@ -879,10 +1022,10 @@ function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'bo
   }, [live, watched, measuring, x])
   const fitted = watched && need ? fitToText(x.drawing, grows, need, x.h * PX) : undefined
   const drawing = fitted ? fitted.drawing : x.drawing
-  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
+  if (ctx.flow) return <FlowBox x={x} ctx={ctx} obj={obj} fixed={fixed} room={room} />
   let at = 0
   return (
-    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objExact(exact), ...room, width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
+    <span {...obj} ref={host} className="de-tbox" {...(labelOf(x.alt, ...(x.alts ?? [])) ? { role: 'group', 'aria-label': labelOf(x.alt, ...(x.alts ?? [])) } : {})} style={{ ...objFixed(fixed), ...room, width: x.w ? `${x.w}pt` : undefined, ...(asHighAsText(x) ? {} : grows || !x.h ? { minHeight: `${x.h}pt` } : { height: `${x.h}pt` }) }}>
       {drawing && !ctx.measuring && (
         <span className="de-ddgm de-draw" style={{ width: drawing.w, height: drawing.h }}>
           <DiagramView el={drawing} client={ctx.client} live />
@@ -926,7 +1069,7 @@ function TextBoxView({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'bo
  * A text box in a page that reflows. One with one upright text is as wide as there is room, its text wraps in it and
  * it is as high as that takes, its drawing stretched behind. Any other keeps its layout, made smaller as a whole.
  */
-function FlowBox({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; exact?: boolean; room?: CSSProperties }) {
+function FlowBox({ x, ctx, obj, fixed, room }: { x: Extract<Inline, { t: 'box' }>; ctx: RenderCtx; obj: Record<string, unknown>; fixed?: Fixed; room?: CSSProperties }) {
   const frames = framesOf(x)
   const f = frames[0]
   const one = frames.length === 1 && !f.vert && !f.box.rot && !f.box.flipV && !!x.w
@@ -957,7 +1100,7 @@ function FlowBox({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }
   }
   if (one)
     return (
-      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objExact(exact), ...room, width: '100%', maxWidth: `${x.w}pt` }}>
+      <span {...attrs} className="de-tbox de-flow-box" style={{ ...objFixed(fixed), ...room, width: '100%', maxWidth: `${x.w}pt` }}>
         {drawing && <span className="de-flow-back">{drawing}</span>}
         <span className="de-tframe" style={frameCss(0)}>
           {blocks(0, f.n, Math.max(1, f.box.w - f.margins[0] - f.margins[2] - f.ins[0] - f.ins[2]))}
@@ -966,7 +1109,7 @@ function FlowBox({ x, ctx, obj, exact, room }: { x: Extract<Inline, { t: 'box' }
     )
   let at = 0
   return (
-    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={{ ...objExact(exact), ...room }}>
+    <Fit w={(x.w || 0) * PX || f.box.w} h={(x.h || 0) * PX || f.box.h} className="de-tbox" attrs={attrs} style={{ ...objFixed(fixed), ...room }}>
       {drawing}
       {frames.map((g, k) => {
         const from = at
@@ -1057,11 +1200,11 @@ function FlowObject({ x, ctx, o, obj }: { x: Extract<Inline, { t: 'img' | 'box' 
  * A TeX formula, drawn by the browser from its MathML (selectable, read by screen readers, printed); the TeX rides
  * along as an annotation. A formula that cannot be drawn shows its source, its reason as the tooltip.
  */
-function MathView({ math, sz, attrs, style, exact }: { math: TexMath; sz?: number; exact?: boolean; attrs: { title?: string }; style: CSSProperties }) {
+function MathView({ math, sz, attrs, style, fixed }: { math: TexMath; sz?: number; fixed?: Fixed; attrs: { title?: string }; style: CSSProperties }) {
   const display = math.delim === '$$'
   const { node, error } = useMemo(() => texToMathml(math.tex, display), [math.tex, display])
   return (
-    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...objExact(exact), ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
+    <span {...attrs} className="de-math" data-display={display ? '' : undefined} data-error={error ? '' : undefined} title={error ?? attrs.title} style={{ color: style.color, fontWeight: style.fontWeight, background: style.background, ...objFixed(fixed), ...(sz ? { fontSize: `${sz}pt` } : {}) }}>
       {mathEl(node)}
     </span>
   )
@@ -1201,7 +1344,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare, lone, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** its paragraph's */ ps?: ParaStyle; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** in lines of an exact height (see `exactFont`) */ exact?: boolean; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, fixed, room, spare, lone, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** its paragraph's */ ps?: ParaStyle; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** the lines have a height of their own (see `Fixed`) */ fixed?: Fixed; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = bare ? {} : {
@@ -1215,23 +1358,26 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare,
     ...(x.t !== 'text' && x.cm ? { 'data-cm': x.cm.join(' ') } : {}),
     ...(objTc ? { 'data-tc': objTc.k, title: tcTitle(ctx, objTc, false) } : {}),
   } as const
+  // (what a run says of its spacing is added to the grid's)
+  const wide = (css: CSSProperties, s: RunStyle) => (ctx.chars && s.spacing ? { ...css, letterSpacing: `${s.spacing + ctx.chars}pt` } : css)
   if (!bare && lifted(x, ctx)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
   if (!bare && ctx.flow && takesNoRoom(x)) return <FlowObject x={x} ctx={ctx} o={o} obj={obj} />
   switch (x.t) {
     case 'text': {
       const tc = x.tc
-      const [s, text, ea] = inScripts(x.text, x.s, ctx.font, tabs ? (t) => tabPieces(t) : undefined, exact)
+      const [s, text, ea, high] = inScripts(x.text, x.s, ctx.font, tabs ? (t) => tabPieces(t) : undefined, fixed)
       const span = (
         <span
           data-o={o}
           data-bdr={s.bdr ? '' : undefined}
+          data-foot={high === undefined ? undefined : footSaid(fixed, s, ea)}
           lang={x.s.lang}
-          style={boxed(inExact(unmarked(tc ? trackCss(tc, runCss(s, ctx.sz, x.text, ea), inSmallCaps(s)) : runCss(s, ctx.sz, x.text, ea), s), exact, s), s, box, exact)}
+          style={boxed(inFixed(unmarked(wide(tc ? trackCss(tc, runCss(s, ctx.sz, x.text, ea), inSmallCaps(s)) : runCss(s, ctx.sz, x.text, ea), s), s), fixed, s, high), s, box, !!fixed)}
           data-cm={x.cm?.join(' ')}
           data-tc={tc?.k}
           title={tc ? tcTitle(ctx, tc, true) : undefined}
         >
-          {letters(s, pieces ?? text, ctx.sz, markRoom(x.text, x.s, ps, ctx, exact), tc?.k === 'del')}
+          {letters(s, pieces ?? text, ctx.sz, markRoom(x.text, x.s, ps, ctx, fixed), tc?.k === 'del')}
         </span>
       )
       // a note's own mark leads back to where the note is called
@@ -1249,15 +1395,17 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare,
       const s = wholeLook(x.s)
       const v = ctx.field ? ctx.field(x.kind, x.instr) : x.kind === 'PAGE' ? (ctx.page >= 0 ? ctx.page + 1 : 1) : ctx.pages || 1
       return (
-        <span {...obj} data-bdr={s.bdr ? '' : undefined} style={boxed(inExact(unmarked(runCss(s, ctx.sz, String(v)), s), exact, s), s, box, exact)}>
-          {letters(s, String(v), ctx.sz, markRoom(String(v), s, ps, ctx, exact))}
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} style={boxed(inFixed(unmarked(runCss(s, ctx.sz, String(v)), s), fixed, s, fixed && takes(fixed, s, eaFont(s.font ?? ctx.font))), s, box, !!fixed)}>
+          {letters(s, String(v), ctx.sz, markRoom(String(v), s, ps, ctx, fixed))}
         </span>
       )
     }
     case 'ref': {
-      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s, ctx.sz)} sz={x.s.sz} exact={exact} />
+      if (x.math) return <MathView attrs={obj} math={x.math} style={runCss(x.s, ctx.sz)} sz={x.s.sz} fixed={fixed} />
       // (tabs of its own are counted over all of its text; text beside a tab is in an element, which can be moved to a stop past the edge)
-      const [s, text, ea] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, ctx.font, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined, exact)
+      const [s, text, ea, high] = (x.ptab || x.tabs) && tabs ? [wholeLook(x.s), tabPieces(x.text, x.ptab, x.tabs, true)] : inScripts(x.text, x.s, ctx.font, tabs ? (t, alone) => (alone || t.includes('\t') ? tabPieces(t, undefined, undefined, true) : <span>{t}</span>) : undefined, fixed)
+      const guide = x.ruby && guideLook(x.ruby.text, x.ruby.s)
+      const line = fixed && guide ? rubyTakes(fixed, s, ea, guide) : high
       // what the mark of a note says of it to a screen reader, on the link to it while reading
       const named =
         x.note && x.text && ctx.noteId !== undefined && !ctx.repeat
@@ -1268,17 +1416,17 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare,
         x.note,
         named,
         // (the reference of a note with a mark of its own shows nothing: the caret does not stop at it, a tracked change has no box around it)
-        <span {...obj} data-bdr={s.bdr ? '' : undefined} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inExact(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : x.ruby && !exact ? runCss(s, ctx.sz, x.text, ea) : unmarked(runCss(s, ctx.sz, x.text, ea), s), exact, s), s, box, exact)}>
-          {x.ruby ? (
-            <span className={exact ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
+        <span {...obj} data-bdr={s.bdr ? '' : undefined} lang={x.s.lang} data-note={x.note && !ctx.repeat ? x.note.join('-') : undefined} {...(named && !ctx.notes ? { role: 'doc-noteref', ...named } : {})} {...(x.note && !x.text ? { contentEditable: undefined } : {})} style={boxed(inFixed(x.note && !x.text ? { ...runCss(s, ctx.sz), outline: 'none' } : x.ruby && !fixed ? wide(runCss(s, ctx.sz, x.text, ea), s) : unmarked(wide(runCss(s, ctx.sz, x.text, ea), s), s), fixed, s, line), s, box, !!fixed)}>
+          {x.ruby && guide ? (
+            <span className={fixed ? 'de-flat' : x.s.pos || x.s.va ? 'de-apart' : undefined}>
               <ruby style={{ whiteSpace: 'nowrap' }}>
                 {letters(inSmallCaps(s) ? s : { ...s, em: undefined }, text, ctx.sz)}
                 {/* (drawn by the style sheet: it is not copied, and the End key does not stop at it) */}
-                <rt style={{ ...runCss({ ...guideLook(x.ruby.text, x.ruby.s), smallCaps: undefined }, ctx.sz, x.ruby.text), ...(x.ruby.s.smallCaps ? { fontVariant: 'small-caps' } : {}) }} data-guide={x.ruby.text} />
+                <rt style={{ ...runCss({ ...guide, smallCaps: undefined }, ctx.sz, x.ruby.text), ...(x.ruby.s.smallCaps ? { fontVariant: 'small-caps' } : {}) }} data-guide={x.ruby.text} />
               </ruby>
             </span>
           ) : (
-            letters(s, x.clears ? belowFloats(text, [...x.clears], !!(ctx.flow || ctx.cell)) : text, ctx.sz, markRoom(x.text, x.s, ps, ctx, exact))
+            letters(s, x.clears ? belowFloats(text, [...x.clears], !!(ctx.flow || ctx.cell)) : text, ctx.sz, markRoom(x.text, x.s, ps, ctx, fixed))
           )}
         </span>,
       )
@@ -1297,13 +1445,13 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare,
         )
       return (
         // (the picture has it, not the text it is in)
-        <span {...obj} data-room={room ? '' : undefined} style={exact ? EXACT : room && ({ ...room, marginBlock: undefined, verticalAlign: undefined, '--docx-room': room.marginBlock } as CSSProperties)}>
+        <span {...obj} data-room={room ? '' : undefined} style={fixed ? FLAT : room && ({ ...room, marginBlock: undefined, verticalAlign: undefined, '--docx-room': room.marginBlock } as CSSProperties)}>
           {linked(ctx, x.href, img)}
         </span>
       )
     }
     case 'box':
-      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} exact={exact} room={room} />
+      return x.hidden ? <span {...obj} /> : <TextBoxView x={x} ctx={ctx} obj={obj} fixed={fixed} room={room} />
     case 'shape': {
       if (x.rule) return <span {...obj} className="de-rule" style={{ width: `${x.rule.share * 100}%`, height: `${x.h}pt`, background: cssColor(x.rule.color) }} />
       // a chart drawn at its size (pt), else (and while measuring) its label in a box of that size
@@ -1327,7 +1475,7 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, exact, room, spare,
           {x.label}
         </span>
       ) : (
-        <span {...obj} style={exact ? EXACT : undefined} />
+        <span {...obj} style={fixed ? FLAT : undefined} />
       )
     }
   }
@@ -1350,23 +1498,26 @@ function inkCss(s: RunStyle | undefined): CSSProperties {
   return { background, textDecorationLine, textDecorationStyle }
 }
 
+/** what makes a line on the grid `h` pt high, `low` of it below the baseline */
+const Steps = ({ h, low }: { h: number; low: number }) => <span className="de-steps" style={{ height: `${h}pt`, verticalAlign: `${-low}pt` }} />
+
 /**
  * A list item's number or bullet, up to where its text starts: the hanging indent, when the number fits in it. A wider
  * one goes on to the next tab stop, and one centred takes half its width there: see `layoutMarkers`. The room it takes is
  * a box; what is around the box says whether a line may end after it.
  */
-function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: ParaStyle; editable: boolean; exact?: boolean; usual?: number }) {
+function MarkerView({ m, ps, editable, fixed, steps, usual }: { m: ListMarker; ps: ParaStyle; editable: boolean; fixed?: Fixed; /** see `markerSteps` */ steps?: { h: number; low: number }; usual?: number }) {
   const hang = m.tab && ps.indFirst && ps.indFirst < 0 ? -ps.indFirst : 0
   // (the space of w:suff is after the number, not part of what is aligned)
   const space = m.jc && !m.tab && m.text.endsWith(' ') ? ' ' : ''
-  const [look, own, ea] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, undefined, exact)
+  const [look, own, ea] = inScripts(space ? m.text.slice(0, -1) : m.text, m.s, undefined, undefined, fixed)
   const text = m.s.caps || m.s.smallCaps ? struck(m.s, inCapitals(own, m.s, usual ?? 10)) : own
   return (
     <span className="de-marker" contentEditable={editable ? false : undefined}>
       <span
         className="de-marker-box"
         data-mark={m.tab ? markAttr(ps, hang) : m.jc === 'center' ? '' : undefined}
-        style={{ ...objExact(exact), ...runCss(look, usual, m.text, ea), minWidth: hang ? `${hang}pt` : undefined, ...(exact ? { lineHeight: 'inherit', marginBlock: `${-ps.line! / 2}pt` } : {}) }}
+        style={{ ...objFixed(fixed), ...runCss(look, usual, m.text, ea), minWidth: hang ? `${hang}pt` : undefined, ...(fixed ? { lineHeight: 'inherit', marginBlock: `${-fixed.h / 2}pt` } : {}) }}
       >
         {m.jc ? (
           // (a box of no width: what is drawn behind and through the number is not that of the marker, but its own)
@@ -1378,6 +1529,7 @@ function MarkerView({ m, ps, editable, exact, usual }: { m: ListMarker; ps: Para
         )}
         {space}
       </span>
+      {steps && <Steps {...steps} />}
     </span>
   )
 }
@@ -1502,11 +1654,15 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
     style.boxSizing = 'border-box'
     style.height = height
   }
-  const strut = visible ? exactFont(p) : undefined
-  const exact = !!strut
-  const low = visible && !exact ? strutFont(p, ctx) : undefined
-  const rooms = visible && !exact ? objectRooms(p, ctx) : undefined
-  Object.assign(style, strut ?? low)
+  if (ctx.chars) style.letterSpacing = `${ctx.chars}pt`
+  const lines = fixedLines(p, ctx)
+  const on = visible || lines?.pitch ? lines : undefined
+  const foot = on && ctx.measuring ? underLines(p, on) : undefined
+  const fixed = foot === '' ? { ...on!, feet: p.ps } : on
+  const low = visible && !fixed ? strutFont(p, ctx) : undefined
+  const rooms = visible && !fixed ? objectRooms(p, ctx) : undefined
+  if (fixed) Object.assign(style, visible ? fixedFont(p, fixed) : { lineHeight: `${markHigh(p, fixed) || fixed.h}pt` })
+  else if (low) Object.assign(style, low)
   // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
   // one in the margin takes none anywhere; elsewhere it floats
   const cap = ctx.inLine && !ctx.cell ? undefined : capOf(p)
@@ -1580,7 +1736,11 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const shown = x.t === 'text' && (a > o || b < o + n) ? { ...x, text: x.text.slice(a - o, b - o) } : x
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
-      if (parts.length < 2) runs.push(<InlineView key={i} x={shown} ctx={inner} o={a} ps={p.ps} pieces={pieces} tabs={tabs} box={box} exact={exact} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} later={!first} />)
+      if (parts.length < 2) {
+        const view = <InlineView key={i} x={shown} ctx={inner} o={a} ps={p.ps} pieces={pieces} tabs={tabs} box={box} fixed={fixed} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} later={!first} />
+        const steps = fixed?.pitch && !lifted(x, ctx) ? objSteps(p, x, fixed) : undefined
+        runs.push(steps ? <span key={i} className="de-on-grid" style={steps.at}>{view}<Steps {...steps} /></span> : view)
+      }
       else {
         // (one link around them, not one each)
         const href = shown.t === 'text' ? shown.href : undefined
@@ -1588,7 +1748,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         const views = parts.map((text, k) => {
           // (one box around them)
           const sides = box === undefined ? undefined : `${k || box.includes('l') ? 'l' : ''}${k < parts.length - 1 || box.includes('r') ? 'r' : ''}`
-          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} ps={p.ps} tabs box={sides} exact={exact} />
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} ps={p.ps} tabs box={sides} fixed={fixed} />
           at += text.length
           return view
         })
@@ -1612,6 +1772,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       className={`${ctx.flow && (p.pb || p.br?.col) ? (p.pb ? 'de-flow-page ' : 'de-flow-column ') : ''}${p.code !== undefined ? 'de-p de-code' : 'de-p'}${!last && p.ps.align === 'justify' ? ' de-just' : ''}${boxed !== undefined ? ' de-boxed' : ''}${gone ? ' de-gone' : ''}${tabbed ? ' de-flow-tabbed' : ''}`}
       data-boxed={boxed || undefined}
       data-strut={low ? '' : undefined}
+      data-foot={foot}
       data-least={p.ps.line && p.ps.lineRule === 'atLeast' ? '' : undefined}
       style={style}
       data-pa={pa}
@@ -1631,7 +1792,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       {round?.floats}
       {ahead}
       {first && p.marker && !space.flat && (
-        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} exact={exact} usual={ctx.sz} />
+        <MarkerView m={p.marker} ps={p.ps} editable={ctx.editable} fixed={fixed} steps={fixed && markerSteps(p, fixed)} usual={ctx.sz} />
       )}
       {outlined && p.bm?.map((name) => (inBoxes?.has(name) ? null : <a key={name} id={name} />))}
       {runs}
@@ -1644,7 +1805,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
           '\u200B'
         ))}
       {last && (onlyFloats || endsInBreak(p) || (!!ahead.length && !runs.length)) && (
-        <span data-o={o} data-empty="" style={{ ...(exact ? EXACT : {}), fontSize: pt(p.markSz) ?? (exact ? EXACT.fontSize : undefined), fontFamily: p.markFont ?? (exact ? EXACT.fontFamily : undefined) }}>
+        <span data-o={o} data-empty="" style={{ ...(fixed ? { ...FLAT, ...(markHigh(p, fixed) ? { lineHeight: `${markHigh(p, fixed)}pt` } : {}) } : {}), fontSize: pt(p.markSz) ?? (fixed ? FLAT.fontSize : undefined), fontFamily: p.markFont ?? (fixed ? FLAT.fontFamily : undefined) }}>
           {'\u200B'}
         </span>
       )}
@@ -1822,7 +1983,7 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
           block={b}
           // (what the copy shows is no second heading, list item or bookmark)
           // (turned text: its floats stay in the line)
-          ctx={{ ...ctx, cell: true, cellWidth: textWidth, textWidth: undefined, ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined, turned: true } : {}) }}
+          ctx={{ ...ctx, cell: true, cellWidth: textWidth, textWidth: undefined, ...(ctx.gridCells ? {} : { grid: undefined, boxGrid: ctx.grid ?? ctx.boxGrid }), ...(copy ? { repeat: true } : {}), ...(c.turn ? { float: undefined, turned: true } : {}) }}
           pa={!copy && pa !== undefined && b.t === 'p' && b.pid !== undefined && !b.ro ? `${pa}.${ri}.${ci}.${i}` : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace, edge)}
           frame={frameOf(blocks, i)}

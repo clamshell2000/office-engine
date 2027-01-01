@@ -3,6 +3,18 @@ import type { FontBook } from '../../font/book'
 import type { DrawItem } from '../../draw/types'
 import type { Inline } from '../types'
 
+/** a line grid (w:docGrid), px */
+export interface Grid {
+  /** between its lines; none: the lines are not on it */
+  pitch?: number
+  /** how much wider it makes each character */
+  chars?: number
+  /** the lines in table cells are on it too */
+  cells?: boolean
+  /** of a cell whose lines are not on it: that of the text boxes in it, which are */
+  boxes?: Grid
+}
+
 export interface Env {
   fonts: FontBook
   /** the body's default font (a CSS list) and size (pt) */
@@ -33,6 +45,8 @@ export interface Env {
   cell?: number
   /** the height (px) of a page's body, of the section that has the least */
   tall?: number
+  /** the line grid of the section */
+  grid?: Grid
   /** in a cell of an exact height that its text does not go into around its floats: no text goes around them */
   unwrapped?: boolean
   /** the color of a tracked change's author (as the view gives it) */
@@ -40,8 +54,9 @@ export interface Env {
   /**
    * A picture, a chart, a text box or WordArt measured: its size (px) and how it draws with its top left at (x, y);
    * null when it draws nothing. A text box's fields show the values `f` of where it is, its text is over `behind` (one that floats is not over its paragraph).
+   * `grid`: that of the paragraph it is in, which a text box has too.
    */
-  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number): Promise<{ w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void } | null>
+  object(x: Extract<Inline, { t: 'img' | 'box' | 'shape' }>, f: FieldValues, behind?: string, room?: number, grid?: Env['grid']): Promise<{ w: number; h: number; lean?: [number, number]; draw(x: number, y: number, out: DrawItem[]): void } | null>
 }
 
 const envs = new WeakMap<Env, Map<string, Env>>()
@@ -64,7 +79,20 @@ export function inCell(env: Env, width: number): Env {
   let byWidth = cells.get(env)
   if (!byWidth) cells.set(env, (byWidth = new Map()))
   let e = byWidth.get(width)
-  if (!e) byWidth.set(width, (e = { ...env, cell: width }))
+  if (!e) byWidth.set(width, (e = { ...env, cell: width, ...(env.grid && !env.grid.cells ? { grid: { chars: env.grid.chars, boxes: env.grid.boxes ?? env.grid } } : {}) }))
+  return e
+}
+
+const grids = new WeakMap<Env, Map<string, Env>>()
+
+/** `env` for what is laid out on a line grid (none: as it is). The same one each time, as `over`. */
+export function onGrid(env: Env, grid: Grid | undefined): Env {
+  if (!grid) return env
+  let known = grids.get(env)
+  if (!known) grids.set(env, (known = new Map()))
+  const key = `${grid.pitch} ${grid.chars} ${grid.cells}`
+  let e = known.get(key)
+  if (!e) known.set(key, (e = { ...env, grid }))
   return e
 }
 

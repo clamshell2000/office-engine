@@ -1,6 +1,6 @@
 /**
  * Chinese, Japanese and Korean text on screen has the lines and the pages of the PDF (`src/core/docx/east-asian.ts`): how
- * high its lines are. Both set the text from the fonts made here.
+ * high its lines are and the line grid of a section. Both set the text from the fonts made here.
  */
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -10,7 +10,7 @@ import { FontBook } from '../src/core/font'
 import { OpcPackage } from '../src/core/opc'
 import { BlobSource } from '../src/core/source'
 import { ZipArchive } from '../src/core/zip'
-import { bareDocx, wordPart, type DocxParts } from '../test/docx-builder'
+import { bareDocx, listParts, wordPart, type DocxParts } from '../test/docx-builder'
 import { buildFont } from '../test/font-tables'
 import { useBrowser, viewer, type Viewer } from './harness'
 
@@ -38,6 +38,7 @@ const KOREAN = `${fonts('Malgun Gothic')}<w:lang w:eastAsia="ko-KR"/>`
 const r = (text: string, rPr = '') => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`
 const p = (runs: string, pPr = '') => `<w:p><w:pPr>${pPr}</w:pPr>${runs}</w:p>`
 const PAGE = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1701" w:bottom="1440" w:left="1701" w:header="851" w:footer="992" w:gutter="0"/>'
+const grid = (extra = '') => `<w:docGrid w:type="lines" w:linePitch="360"${extra}/>`
 const sz = (pt: number) => `<w:sz w:val="${pt * 2}"/>`
 
 const BLOCKS = Array.from({ length: 24 }, (_, i) => {
@@ -47,9 +48,9 @@ const BLOCKS = Array.from({ length: 24 }, (_, i) => {
     case 1: return p(r(text) + r('Latin words between them ') + r(JA.slice(0, 30), sz(9)), '<w:spacing w:line="360" w:lineRule="auto"/>')
     case 2: return p(r(`${i} ${KO}${KO}`, KOREAN))
     case 3: return p(r(text), '<w:spacing w:before="120" w:after="120" w:line="400" w:lineRule="atLeast"/>')
-    case 4: return p(r(text))
+    case 4: return p(r(text), '<w:snapToGrid w:val="0"/>')
     case 5: return p(r(text), '<w:spacing w:line="320" w:lineRule="exact"/>')
-    case 6: return p(r('A paragraph of Latin words alone, whose lines are as high as those of its own font are, and go on.'))
+    case 6: return p(r('The first line of a paragraph of Latin words alone, which are on the grid as well as the others are, and go on.'))
     default: return p(r(text) + r(KO, KOREAN), '<w:wordWrap w:val="0"/>')
   }
 }).join('')
@@ -60,6 +61,7 @@ const HEADER: DocxParts = {
   rels: `<Relationship Id="rIdH" Type="${R}/header" Target="header1.xml"/>`,
   types: '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>',
 }
+const TABLE = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>${[JA, KO].map((t) => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${p(r(t))}</w:tc>`).join('')}</w:tr></w:tbl>`
 
 const files = async (body: string, sectPr: string, parts: DocxParts = {}) => bareDocx(body, { rPrDefault: RPR, sectPr, ...parts })
 
@@ -125,6 +127,8 @@ const ROOM = PAGE.replace('w:right="1701" w:bottom="1440"', 'w:right="1507" w:bo
 describe('the pages on screen have the lines of the PDF', () => {
   for (const [name, sectPr] of [
     ['without a line grid', `${ROOM}<w:docGrid w:linePitch="360"/>`],
+    ['on a line grid', ROOM + grid()],
+    ['on a grid that makes characters wider', ROOM + grid(' w:charSpace="2048"').replace('"lines"', '"linesAndChars"')],
   ])
     test(name, async () => {
       const blob = await files(BLOCKS, `<w:headerReference w:type="default" r:id="rIdH"/>${sectPr}`, HEADER)
@@ -136,19 +140,34 @@ describe('the pages on screen have the lines of the PDF', () => {
     })
 })
 
+/** a page of one column of text so many px high */
+const low = (h: number) => PAGE.replace('w:h="16838"', `w:h="${2880 + h * 15}"`)
+const RULE = (h: number) => `<w:r><w:pict><v:rect style="width:40pt;height:${h}pt" fillcolor="red" stroked="f"/></w:pict></w:r>`
 const RUBY = (text: number, guide: number) => `<w:r><w:ruby><w:rubyPr/><w:rt>${r('会社', sz(guide))}</w:rt><w:rubyBase>${r('報告', sz(text))}</w:rubyBase></w:ruby></w:r>`
 
+/** px between the tops of the lines of paragraph `pa` */
+const pitches = (v: Viewer, pa: string) =>
+  v.page.evaluate((pa) => {
+    const range = document.createRange()
+    range.selectNodeContents(document.querySelector(`.de-pages [data-pa="${pa}"]`)!)
+    const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
+    const mids = [...new Set([...range.getClientRects()].filter((r) => r.width > 5).map((r) => Math.round(((r.top + r.bottom) / 2 / zoom) * 10) / 10))].sort((a, b) => a - b)
+    return mids.slice(1).map((m, i) => Math.round((m - mids[i]) * 10) / 10)
+  }, pa)
 const height = (v: Viewer, pa: string) =>
   v.page.evaluate((pa) => {
     const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
     return Math.round((document.querySelector(`.de-pages [data-pa="${pa}"]`)!.getBoundingClientRect().height / zoom) * 10) / 10
   }, pa)
 
-test('without a grid a line is as high as its text makes it: small text, a ruby', async () => {
-  const v = await open(await files([p(r('会社', fonts('MS Mincho').replaceAll('Latin', 'Tall') + sz(8))), p(RUBY(12, 6))].join(''), PAGE))
+test('without a grid a line is as high as its text makes it: small text, a ruby, a picture beside text', async () => {
+  const v = await open(await files([p(r('会社', fonts('MS Mincho').replaceAll('Latin', 'Tall') + sz(8))), p(RUBY(12, 6)), p(r('会社', fonts('Latin Test') + sz(20)) + RULE(30), '<w:spacing w:line="480" w:lineRule="auto"/>')].join(''), PAGE))
   // (1.3 of 8 pt; the letters of 12 pt with what is below them, and the guide text: a browser has its baseline on the letters)
   expect(await height(v, '0')).toBeCloseTo(13.9, 0)
   expect(await height(v, '1')).toBeCloseTo(24.6, 0)
+  // (30 pt, 0.29 of the 20 pt below the baseline, and 1.3 of them for the spacing, though the font the text names has no such
+  // characters: 61.8 pt)
+  expect(Math.abs((await height(v, '2')) - 82.4)).toBeLessThan(0.7)
   expect(v.errors).toEqual([])
 })
 
@@ -175,5 +194,120 @@ test('emphasis marks make a line higher by a quarter of its text, and not one of
   // (one and a half lines have the room for them)
   expect(Math.abs(wide - plain * 1.5)).toBeLessThan(0.7)
   expect(await Promise.all(['0', '1', '2', '3'].map((pa) => marksAt(v, pa)))).toEqual([0, 5, 5, 5])
+  expect(v.errors).toEqual([])
+})
+
+test('each line takes whole steps of the grid: large text, an empty paragraph, a picture in a line; a cell is not on it', async () => {
+  const v = await open(await files([p(r('会社の報告')), p(''), p(r('会社', sz(24))), p(r('会社') + RULE(30)), p(r('会社'), '<w:spacing w:line="360" w:lineRule="auto"/>'), TABLE, p(r('会社', sz(14)) + RULE(40))].join(''), PAGE + grid()))
+  // (18 pt: 24 px)
+  expect([await height(v, '0'), await height(v, '1'), await height(v, '2'), await height(v, '3'), await height(v, '4')]).toEqual([24, 24, 48, 48, 36])
+  // (1.3 of 10.5 pt)
+  expect((await pitches(v, '5.0.0.0'))[0]).toBeCloseTo(18.2, 0)
+  // (the text takes two steps by itself, three with what stands beside it)
+  expect(await height(v, '6')).toBe(72)
+  expect(v.errors).toEqual([])
+})
+
+test('a picture beside spaces is alone in its line of the grid; a box and the marker of a list take steps', async () => {
+  const list = listParts(`<w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr>${sz(24)}</w:rPr>`)
+  const item = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'
+  const v = await open(await files([p(RULE(18) + r(' ')), p(r(' ') + RULE(17) + r('会社')), p(r('会社', BOX)), p(r('会社', BOX.replace('"2"', '"1"'))), p(r('会社'), item), p(r('会社'), item + '<w:spacing w:line="720" w:lineRule="auto"/>')].join(''), PAGE + grid(), list))
+  // (18 pt: 24 px. The box takes 6 and 4 pt, the marker 19 above the text)
+  expect(await Promise.all(['0', '1', '2', '3', '4', '5'].map((pa) => height(v, pa)))).toEqual([24, 48, 48, 24, 48, 72])
+  expect(v.errors).toEqual([])
+})
+
+test('emphasis marks take no step of the grid: they are in the room the line has, else it is higher by them', async () => {
+  const v = await open(await files([p(r('会社', DOTS)), p(r('会社', DOTS + sz(12)))].join(''), PAGE + grid()))
+  // (12 pt: 15.6 of the 18 pt, and 3.9 for the marks)
+  expect(await height(v, '0')).toBe(24)
+  expect(Math.abs((await height(v, '1')) - (18 + 3.9) * (96 / 72))).toBeLessThan(0.7)
+  expect(await Promise.all(['0', '1'].map((pa) => marksAt(v, pa)))).toEqual([2, 2])
+  expect(v.errors).toEqual([])
+})
+
+test('a text box in a table cell is on the grid, the lines of the cell beside it are not', async () => {
+  const box = `<w:r><w:pict><v:rect style="width:150pt;height:80pt" stroked="f"><v:textbox inset="0,0,0,0"><w:txbxContent>${p(r('報告'))}${p(r('報告'))}</w:txbxContent></v:textbox></v:rect></w:pict></w:r>`
+  const cell = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr>${p(r('会社'))}${p(box)}</w:tc></w:tr></w:tbl>${p('')}`
+  const v = await open(await files(cell, PAGE + grid()))
+  const high = (text: string) => v.page.evaluate((text) => {
+    const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
+    return [...document.querySelectorAll('.de-pages .de-p')].filter((el) => el.textContent === text).map((el) => Math.round(el.getBoundingClientRect().height / zoom))
+  }, text)
+  expect([await high('会社'), await high('報告')]).toEqual([[18], [24, 24]])
+  expect(v.errors).toEqual([])
+})
+
+test('so do a ruby, the empty line of a large mark, a cell where the document asks for it', async () => {
+  const v = await open(await files([p(RUBY(12, 6)), p('', `<w:rPr>${sz(24)}</w:rPr>`), TABLE, p('')].join(''), PAGE + grid(), { settings: '<w:compat><w:adjustLineHeightInTable/></w:compat>' }))
+  expect([await height(v, '0'), await height(v, '1')]).toEqual([48, 48])
+  expect((await pitches(v, '2.0.0.0'))[0]).toBe(24)
+  expect(v.errors).toEqual([])
+})
+
+test('footnotes are on it, and have that room on their page', async () => {
+  const note = '<w:r><w:footnoteReference w:id="1"/></w:r>'
+  const notes: DocxParts = {
+    files: { 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${p(r('会社'))}${p(r('報告'))}${p(r('会社'))}</w:footnote>`) },
+    rels: `<Relationship Id="rIdF" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+    types: '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+  }
+  const blob = await files(Array.from({ length: 12 }, (_, i) => p(r('会社の報告') + (i === 1 ? note : ''))).join(''), low(250) + grid(), notes)
+  const v = await open(blob)
+  const body = (pages: string[][]) => pages.map((page) => page.filter((l) => l.startsWith('会社の報告')).length)
+  expect(body(await shown(v))).toEqual(body(await printed(blob)))
+  const tops = await v.page.evaluate(() => {
+    const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
+    return [...document.querySelectorAll('.de-pages .de-page-note .de-p')].map((el) => Math.round(el.getBoundingClientRect().height / zoom))
+  })
+  expect(tops).toEqual([24, 24, 24])
+  expect(v.errors).toEqual([])
+})
+
+test('a footnote is on the grid of the section that calls it, not on that of the last one', async () => {
+  const ids = [1, 2]
+  const notes: DocxParts = {
+    files: { 'word/footnotes.xml': wordPart('footnotes', ids.map((id) => `<w:footnote w:id="${id}">${p(r('会社'))}${p(r('報告'))}</w:footnote>`).join('')) },
+    rels: `<Relationship Id="rIdF" Type="${R}/footnotes" Target="footnotes.xml"/>`,
+    types: '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+  }
+  const called = (id: number) => `${r('会社の報告')}<w:r><w:footnoteReference w:id="${id}"/></w:r>`
+  const off = `${PAGE}<w:docGrid w:linePitch="360"/>`
+  for (const [first, last, want] of [[off, PAGE + grid(), [18, 18, 24, 24]], [PAGE + grid(), off, [24, 24, 18, 18]]] as const) {
+    const v = await open(await files(p(called(1), `<w:sectPr>${first}</w:sectPr>`) + p(called(2)), last, notes))
+    await v.page.waitForFunction(() => document.querySelectorAll('.de-pages .de-page-note .de-p').length === 4)
+    const highs = await v.page.evaluate(() => {
+      const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
+      return [...document.querySelectorAll('.de-pages .de-page-note .de-p')].map((el) => Math.round(el.getBoundingClientRect().height / zoom))
+    })
+    expect(highs).toEqual([...want])
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('the empty foot of a line is that of its highest text, line by line', async () => {
+  // (the line with text of 14 pt takes two steps and leaves 11.9 px under it; that of 10.5 pt leaves 2.9)
+  const body = Array.from({ length: 4 }, () => p(r('会社'))).join('') + p(`${r('会社')}${r('報告', sz(14))}<w:r><w:br/></w:r>${r('会社')}`, '<w:widowControl w:val="0"/>') + p(r('会社'))
+  for (const [h, on] of [[134, [5, 2]], [130, [4, 3]], [167, [6, 1]], [163, [5, 2]]] as const) {
+    const blob = await files(body, low(h) + grid())
+    expect((await printed(blob)).map((page) => page.length)).toEqual([...on])
+    const v = await open(blob)
+    expect([h, (await shown(v)).map((page) => page.length)]).toEqual([h, [...on]])
+    expect(v.errors).toEqual([])
+  }
+})
+
+test('the empty foot of a line may be past the foot of the page; a picture that begins a page is on it', async () => {
+  // (lines of 24 px with 2.9 px below their text)
+  const lines = Array.from({ length: 6 }, () => p(r('会社'))).join('')
+  for (const [h, on] of [[118, [5, 1]], [116, [4, 2]]] as const) {
+    const blob = await files(lines, low(h) + grid())
+    const v = await open(blob)
+    expect((await shown(v)).map((page) => page.length)).toEqual([...on])
+    expect((await printed(blob)).map((page) => page.length)).toEqual([...on])
+  }
+  const v = await open(await files(p(r('会社'.repeat(20)) + RULE(30) + r('会社'.repeat(30)), '<w:widowControl w:val="0"/>'), low(50) + grid()))
+  const pictures = await v.page.evaluate(() => [...document.querySelectorAll('.de-pages .de-page-inner')].map((page) => page.querySelectorAll('.de-on-grid').length))
+  expect(pictures.slice(0, 2)).toEqual([0, 1])
   expect(v.errors).toEqual([])
 })

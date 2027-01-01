@@ -8,6 +8,14 @@
  * not does not count. A character its font has not is set in another one: ideographs and kana then have lines of 1.3 of
  * the size, Hangul of 1.73. Which font it is goes by its name, not by the file: the two layouts agree, and a document has
  * the same pages where the font is not installed.
+ *
+ * Line grid (w:docGrid of a type, a section's; without a type it says nothing). Every line takes whole steps of the grid
+ * (`linePitch`): as many as its text needs, at least as many as its multiple asks for (1.5 lines of a grid of 18 pt are
+ * 27 pt high), and its text stands in the middle. "At least" is taken after that, an exact height is not touched. The
+ * grid is for all text of the section, Latin too, with its footnotes and text boxes. Not in it: headers and footers,
+ * paragraphs that say so (w:snapToGrid), and table cells, but for documents with w:adjustLineHeightInTable. What is
+ * empty below the text of a line may be past the foot of the page. With the type `linesAndChars` each character is wider
+ * by w:charSpace, in table cells too; the cells of `snapToChars` are not laid out.
  */
 import { fontFamilies } from '../fonts'
 import { dict } from '../dict'

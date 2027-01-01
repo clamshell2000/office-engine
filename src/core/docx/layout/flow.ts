@@ -19,7 +19,7 @@ import { BY_PARAGRAPH, floatsTable, holdOnPage, levelOf, placeObject, placeTable
 import { anchorComes, belowSolid, clearedTop, lineRoom, rides, type Placed, capFloat, capOf } from '../wrap'
 import { noteKey, type Clear, type Float, type Block, type DocxMeta, type NoteRef, type PageSetup, type Paragraph, type ParaStyle, type Table } from '../types'
 import { belowOf, boxHang, drawPara, fitH, paraBox, partH, stack, tableBox, type Cursor, type NoteCost, type Part, type PBox, type Sink, type Stack, type TableAt, type TBox } from './blocks'
-import type { Env, FieldValues } from './env'
+import { onGrid, type Env, type FieldValues } from './env'
 import { formatDate } from './fields'
 import { Tagger, type ParaTags } from './tags'
 import { blocksKey, borderLine, breakPara, drawLine, color, measurePara, mixedDirections, pastRight, PX, sameWidths, type FloatObj, type Line, type MPara } from './para'
@@ -717,6 +717,12 @@ class Flow {
     return this.sectionOf.get(this.page) ?? this.page.sec
   }
 
+  /** what its text and notes are laid out with: on its line grid, where it has one (headers and footers are not) */
+  private get on(): Env {
+    const { grid, chars = 0 } = this.sections[this.curSec()]?.sx ?? {}
+    return grid ? onGrid(this.env, { pitch: grid * PX, chars: chars * PX, cells: this.input.meta.gridCells }) : this.env
+  }
+
   private nextColumn(begun: Begun) {
     const page = this.page
     page.used[page.col] = Math.max(page.used[page.col], page.y)
@@ -814,7 +820,7 @@ class Flow {
       const r = lineRoom(page.floats, frame.x, frame.w + past, from, h, frame.w)
       return { ...r, top: r.top - top + (first && r.top > top + t + 0.01 ? above : 0) }
     } : undefined
-    const box = await paraBox(this.env, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
+    const box = await paraBox(this.on, p, frame.w, this.fields(page, this.curSec()), boxHang(this.env, blocks, i), space, blocks[i - 1], blocks[i + 1], room, this.past)
     return { ...box, lost: above }
   }
 
@@ -1047,7 +1053,7 @@ class Flow {
       if (k > 0 && pb && hasFields(p) && this.spend(p.runs.length + pb.m.segs.length + (mixedDirections(p) ? textLength(p) : 0))) {
         // (the lines placed stay; the rest is drawn with the page's values: where they break as before, the lines are
         // kept, else broken again from where the page broke, while the work stays bounded)
-        const m = await measurePara(this.env, p, this.fields(page, this.curSec()), frame.w - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
+        const m = await measurePara(this.on, p, this.fields(page, this.curSec()), frame.w - ((p.ps.indL ?? 0) + (p.ps.indR ?? 0)) * PX)
         const was: PBox = pb
         if (m !== was.m && sameWidths(m, was.m)) pb = { ...was, m }
         else if (m !== pb.m && this.spend(textLength(p))) {
@@ -1353,7 +1359,7 @@ class Flow {
     const key = this.stackKey(r)
     if (this.noteStacks.has(key)) return this.noteStacks.get(key)
     const blocks = this.input.notes[r[0]].get(r[1])
-    const st = blocks?.length ? await stack(this.env, blocks, this.frame.w, this.fields(this.page), 0, this.past) : undefined
+    const st = blocks?.length ? await stack(this.on, blocks, this.frame.w, this.fields(this.page), 0, this.past) : undefined
     if (st) this.noteStacks.set(key, st)
     return st
   }
@@ -1500,7 +1506,7 @@ class Flow {
       if (!tb) {
         const at = this.bodyAt.get(t)
         const prior = at === undefined ? undefined : edgeStyle(beside(this.input.blocks, at, -1), -1)
-        byW.set(key, (tb = await tableBox(this.env, t, w, this.fields(this.page, this.curSec()), 1, prior)))
+        byW.set(key, (tb = await tableBox(this.on, t, w, this.fields(this.page, this.curSec()), 1, prior)))
       }
     }
     return tb

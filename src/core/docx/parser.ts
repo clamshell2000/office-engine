@@ -437,6 +437,13 @@ export function sectExtra(sectPr: XEl): SectExtra {
       ...(at !== undefined && at > 0 ? { distance: Math.min(at, 31680) / 20 } : {}),
     }
   }
+  // (without a type it says nothing: Word writes one of 18 pt into every document)
+  const grid = kid(sectPr, 'docGrid')?.a
+  const pitch = num(grid?.linePitch, 0)! / 20
+  if (['lines', 'linesAndChars', 'snapToChars'].includes(grid?.type ?? '') && pitch >= 1 && pitch <= 1584) out.grid = pitch
+  // (in 4096ths of a point)
+  const chars = num(grid?.charSpace, 0)! / 4096
+  if (grid?.type === 'linesAndChars' && chars && Math.abs(chars) <= 1584) out.chars = chars
   return out
 }
 
@@ -2299,6 +2306,7 @@ export class DocxDocument {
       doc.unbalanced = !doc.modern && on(path(settings, 'compat', 'noColumnBalance'))
       doc.splitMark = !doc.modern && on(path(settings, 'compat', 'splitPgBreakAndParaMark'))
       doc.oldTables = !doc.modern
+      doc.gridCells = on(path(settings, 'compat', 'adjustLineHeightInTable'))
       doc.showsBack = on(kid(settings, 'displayBackgroundShape'))
       for (const [k, tag] of [['foot', 'footnotePr'], ['end', 'endnotePr']] as const) {
         const pr = kid(settings, tag)
@@ -2360,6 +2368,8 @@ export class DocxDocument {
   modern = false
   /** its tables stand as in Word 2010 and earlier, which wrote a lower compatibilityMode or none (see `DocxMeta`) */
   oldTables = true
+  /** the lines in table cells are on the line grid too (w:adjustLineHeightInTable) */
+  gridCells = false
   /** the file has the color of its pages shown (w:displayBackgroundShape) */
   private showsBack = false
   /** number format and first number of footnotes / endnotes (settings.xml; Word's defaults otherwise) */
@@ -2645,6 +2655,7 @@ export class DocxDocument {
       ...(this.unbalanced ? { unbalanced: true } : {}),
       ...(this.modern ? { modern: true } : {}),
       ...(this.oldTables ? { oldTables: true } : {}),
+      ...(this.gridCells ? { gridCells: true } : {}),
       ...(this.notePr.foot || this.notePr.end ? { notePr: this.notePr } : {}),
     }
     let pending: Block[] = []

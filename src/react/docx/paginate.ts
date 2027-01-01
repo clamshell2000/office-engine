@@ -57,8 +57,8 @@ export function viewSections(blocks: Block[], meta: DocxMeta | null): ViewSectio
   return out
 }
 
-/** text measured for the one is right for the other: their columns are as wide */
-export const sameWidths = (a: ViewSection, b: ViewSection) => a.width === b.width && a.widths?.join() === b.widths?.join()
+/** text measured for the one is right for the other: their columns are as wide, their lines on the same grid */
+export const sameWidths = (a: ViewSection, b: ViewSection) => a.width === b.width && a.widths?.join() === b.widths?.join() && a.sx?.grid === b.sx?.grid && a.sx?.chars === b.sx?.chars
 
 /** the section of block `bi` (the break that ends one is its own) */
 export function sectionOf(secs: Section[], bi: number): number {
@@ -179,6 +179,8 @@ export interface Lines {
   clears?: number[]
   /** paragraph: how much of what is above a line is empty, for one put below floats by such a break (by its number) */
   gaps?: Record<number, number>
+  /** paragraph on a line grid: how much of the foot of its lines is empty, of each where they differ; that needs no room at the foot of a page */
+  under?: number | number[]
   /** table: how many leading rows repeat at the top of each following page (w:tblHeader) */
   head?: number
   /** table: row boundaries it does not break at (a merged cell going on below them would not fit above) */
@@ -344,6 +346,11 @@ const PX = 96 / 72
 /** px: a line, where only that one is there at all counts */
 const LINE = 16
 
+/** what of the foot of line `j` is empty (px) */
+const underAt = (l: Lines | undefined, j: number): number => (typeof l?.under === 'object' ? (l.under[j] ?? 0) : (l?.under ?? 0))
+/** where the text of such a part ends: what is empty at the foot of its last line needs no room */
+const inkBefore = (l: Lines, j: number): number => endBefore(l, j) - underAt(l, j - 1)
+
 /** the rest of a paragraph from offset `o` on, as its lines are where it was set in that width from its start */
 function guess(all: Sized | undefined, o: number): Sized {
   const at = all?.l?.at
@@ -352,7 +359,7 @@ function guess(all: Sized | undefined, o: number): Sized {
   while (m > 0 && (at[m] ?? 0) > o) m--
   const y = m ? all.l!.ys[m] : 0
   const notes = all.l!.notes?.filter((x) => x.unit >= m).map((x) => ({ ...x, unit: x.unit - m, line: x.line - m }))
-  return { h: all.h - y, l: { ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)], ...(notes ? { notes } : {}) } }
+  return { h: all.h - y, l: { ...(all.l!.under ? { under: typeof all.l!.under === 'number' ? all.l!.under : all.l!.under.slice(m) } : {}), ys: all.l!.ys.slice(m).map((v) => v - y), at: [o, ...at.slice(m + 1)], ...(notes ? { notes } : {}) } }
 }
 
 /** a block of which the lines / rows before `j` are those of `a`, and the others start at `y` of `rest` */
@@ -362,8 +369,9 @@ function joined(a: { ys: number[]; l?: Lines }, j: number, rest: Sized, y: numbe
   const at = a.l?.at && [...a.l.at.slice(0, j), ...(rest.l?.at?.slice(from) ?? [a.l.at[j]])]
   // (the marks above the cut as they were, those below as the rest has them; a paragraph's line is its unit)
   const moved = (x: NoteMark) => (x.cell ? { ...x, unit: x.unit - from + j } : { ...x, unit: x.unit - from + j, line: x.line - from + j })
+  const under = (a.l?.under || rest.l?.under) && ys.length > 1 && [...Array.from({ length: j }, (_, k) => underAt(a.l, k)), ...ys.slice(from + 1).map((_, k) => underAt(rest.l, from + k))]
   const notes = (a.l?.notes || rest.l?.notes) && [...(a.l?.notes?.filter((x) => x.unit < j) ?? []), ...(rest.l?.notes?.filter((x) => x.unit >= from).map(moved) ?? [])]
-  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(notes ? { notes } : {}) } }
+  return { h: base + rest.h - y, l: { ...a.l, ys: [...a.ys.slice(0, j + 1), ...ys.slice(from + 1).map((v) => base + v - y)], ...(at ? { at } : {}), ...(under ? { under } : {}), ...(notes ? { notes } : {}) } }
 }
 
 /** the header rows of a table (none when it has no other rows) */
@@ -817,7 +825,7 @@ function cutPages(
     // (header rows are not cut between lines, repeated or not)
     const heads = table ? headRows(l) : 0
     // the last line of a paragraph ends before its space after; a table's bottom border is part of it
-    return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n] - (b.t === 'p' && !b.ps.bBottom ? (l?.spare ?? 0) : 0), ps: b.t === 'p' ? b.ps : undefined }
+    return { h, l, ys, n, head, heads, headH: head ? ys[head] - ys[0] : 0, keep: table && l?.keep?.length ? new Set(l.keep) : undefined, inkEnd: table ? h : ys[n] - (b.t === 'p' && !b.ps.bBottom ? (l?.spare ?? 0) : 0) - underAt(l, n - 1), ps: b.t === 'p' ? b.ps : undefined }
   }
   type Shape = ReturnType<typeof shape>
   /** a cut before line / row `j` the block allows: a table below its header rows, not inside a merged cell kept whole */
@@ -850,7 +858,7 @@ function cutPages(
   }
   /** the height of the smallest first part of a block (whole when it cannot be cut) */
   const firstPart = (s: Shape, less = spare) => {
-    for (let j = 1; j < s.n; j++) if (cuts(s, j) && kept(s, 0, j, less)) return s.l ? endBefore(s.l, j) : s.ys[j]
+    for (let j = 1; j < s.n; j++) if (cuts(s, j) && kept(s, 0, j, less)) return s.l ? inkBefore(s.l, j) : s.ys[j]
     return s.inkEnd
   }
   /**
@@ -1115,8 +1123,8 @@ function cutPages(
     const breaks = b.t === 'tbl' && !b.fl ? breakRows(b) : []
     const free = !breaks.some((r) => r > 0) && !(i >= loose && (b.t === 'p' ? b.ps.keepNext : b.t === 'tbl' && rowKeepsNext(withoutHidden(b), withoutHidden(b).rows.length - 1)))
     // (its lines are looked at only when the space after it may not fit)
-    const bys = free && bh > bottom() - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b))?.ys : undefined
-    const bInk = !bys || bys.length < 2 ? bh : bys[bys.length - 1]
+    const bLines = free && bh > bottom() - y + EPS && b.t === 'p' ? (bl ?? lines?.get(b)) : undefined
+    const bInk = !bLines || bLines.ys.length < 2 ? bh : bLines.ys[bLines.ys.length - 1] - underAt(bLines, bLines.ys.length - 2)
     if (free && bInk <= bottom() - y + EPS && !(footnotes && marksOf(i, bl ?? lines?.get(b)))) {
       cur.end = i + 1
       cur.to = cur.toRow = undefined
@@ -1181,7 +1189,7 @@ function cutPages(
     const table = b.t === 'tbl'
     const pieceH = (k: number, j: number, part?: RowBreak) =>
       table ? partHeight(apart, ys, h, n, headH, k, j, at, part) : (k > 0 ? -ys[k] : 0) + (j === n ? h : ys[j] - (s.l?.gaps?.[j] ?? 0))
-    const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : ys[j] - (s.l?.gaps?.[j] ?? 0)))
+    const pieceInk = (k: number, j: number) => (table ? pieceH(k, j) : (k > 0 ? -ys[k] : 0) + (j === n ? inkEnd : s.l ? inkBefore(s.l, j) : ys[j]))
     /** rows [k, j) on the page; `part`: the last of them only down to the break */
     const place = (k: number, j: number, part?: RowBreak) => {
       if (sig) (cur.wraps ??= {})[i] = sig
@@ -1195,7 +1203,7 @@ function cutPages(
       cur.to = part ? j : j < n ? j : undefined
       cur.toRow = part
       y += pieceH(k, j, part)
-      ink = y - (j === n && !part ? h - inkEnd : 0)
+      ink = y - (part ? 0 : j === n ? h - inkEnd : underAt(s.l, j - 1))
       // (the notes of what was placed, under where its text ends)
       if (marks) for (const m of marksIn(marks, k, j, at, part)) foot!.add(fp, m.body, m.key, ink)
     }

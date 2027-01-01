@@ -51,13 +51,13 @@ import { PageSetupDialog } from './PageSetupDialog'
 import { ParagraphDialog } from './ParagraphDialog'
 import { saveHtml, saveMarkdownFile } from '../../core/htmlcheck'
 import { docxToHtml, docxToMarkdown, docxToText, fileTable, pictureData } from '../file/text'
-import { BlockView, ctxIn, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space } from './render'
+import { BlockView, ctxIn, frameOf, joinsOf, inkOver, placeOf, spaceAround, type RenderCtx, type Space, onGrid } from './render'
 import { anchorBlock, shownText } from './anchors'
 import { PLACED } from './float'
 import { drawsNothing, gone, goneParagraph } from '../../core/docx/hidden'
 import { columnAt, columnsOf, endBefore, floatsOf, headOf, lineNumbers, numberPages, pageAt, pageHF, pagesOf, paginate, pieceOf, sameWidths, sectionOf, secsFor, viewSections, type LineNo, type Lines, type Sized, type Uneven, type PageSlice, type ViewPage, type ViewSection, type SectionCache, type PageAreas, type PageWraps } from './paginate'
 import { partStrips } from './beside'
-import { changedRows, clearLines, joinRows, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable, spareRoom } from './measure'
+import { changedRows, clearLines, joinRows, lineFeet, lineStarts, paraLines, paraNotes, PROBE_CSS, scaleIn, tableLines, tableNotes, unscaled, type MeasuredTable, spareRoom } from './measure'
 import { useLongScroll } from './longscroll'
 import { live } from './rows'
 import { layoutTabs } from './tabs'
@@ -601,6 +601,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   const numbered = numberPages(pages, secs, meta)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const lineNos = useMemo(() => lineNumbers(pages, st.blocks, st.heights, st.lines, secs), [pages, st, secs, version])
+  const gridAt = (bi: number) => secs[sectionOf(secs, bi)].sx
   /** the section page `pi` shows, with the setup the page was cut with */
   const sectionAt = (pi: number): ViewSection => {
     const now = secs[numbered[pi].sec]
@@ -987,7 +988,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
   })
   const renderStart = performance.now()
   // (a font that arrives has its own line height: what is drawn is drawn again, with a context of its own)
-  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, stale: () => void (staleBoxes.current = true), editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, float: 'body' }), [client, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, fonts.gen])
+  const measureCtx = useMemo<RenderCtx>(() => ({ client, page: -1, pages: 0, measuring: true, stale: () => void (staleBoxes.current = true), editable: false, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, gridCells: meta?.gridCells, float: 'body' }), [client, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.gridCells, fonts.gen])
 
   // (a text box in a cell was of another height than its cell was laid out by: laid out again, before it is read)
   const staleBoxes = useRef(false)
@@ -1078,6 +1079,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
         }
         if (clears) l = { ...l, clears }
       }
+      if (l && c?.dataset.foot !== undefined) l = { ...l, under: c.dataset.foot ? Number(c.dataset.foot) : lineFeet(c, l.ys, k) }
       // (how high the text boxes that text goes round have grown)
       if (l && c && q.b.t === 'p' && floatsOf(q.b).length) {
         const grown = Object.fromEntries(Array.from(c.querySelectorAll<HTMLElement>('[data-grown]'), (x) => [x.dataset.grown, unscaled(x.getBoundingClientRect().height, k)]))
@@ -1694,7 +1696,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
             // (the sheet left empty for a section to begin on an odd or even page)
             numbered[i].afterBlank && <div key={`b${i}`} className="de-print-page" style={{ width: `${box.w}pt`, height: `${box.h}pt`, page: paper }} />,
             <div key={i} className={tall ? 'de-print-page de-print-tall' : 'de-print-page'} style={{ width: `${box.w}pt`, height: tall ? `${h}px` : `${box.h}pt`, page: paper }}>
-              <PageView index={i} count={pages.length} places={places} slice={p.all ?? p} blocks={allBlocks} meta={shownMeta!} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={notesView && { ...notesView, ids: '' }} />
+              <PageView index={i} count={pages.length} places={places} slice={p.all ?? p} blocks={allBlocks} meta={shownMeta!} at={numbered[i]} styled={styled} noteNums={noteNums} section={sectionAt(i)} gridAt={gridAt} top={0} left={0} height={h} zoom={1} client={client} docStyle={docStyle} editing={false} web lines={st.lines} lineNos={lineNos?.[i]} notes={notesView && { ...notesView, ids: '' }} />
             </div>,
           ]
         }),
@@ -2474,7 +2476,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
                   {!(rows && rows[0] === rows[1]) && (
                     <BlockView
                       block={b}
-                      ctx={ctxIn(at.widths ? inLineMeasureCtx : measureCtx, w ?? at.width)}
+                      ctx={ctxIn(onGrid(at.widths ? inLineMeasureCtx : measureCtx, at.sx), w ?? at.width)}
                       {...spaceIn(i)}
                       gone={gone(st.blocks, i)}
                       frame={frameOf(st.blocks, i)}
@@ -2604,6 +2606,7 @@ function Pages({ client, open, onStatus, initialZoom = 'fit' }: DocxViewProps & 
                 styled={styled}
                 noteNums={noteNums}
                 section={sectionAt(i)}
+                gridAt={gridAt}
                 top={tops[i] - scrollOffset}
                 left={leftOf(boxes[i])}
                 height={pageHeights[i]}
@@ -2754,6 +2757,8 @@ interface PageViewProps {
   styled: StyledPages
   noteNums?: NoteNumbers
   section: ViewSection
+  /** the line grid of the section a block is in */
+  gridAt: (bi: number) => ViewSection['sx']
   top: number
   left: number
   height: number
@@ -2792,7 +2797,7 @@ const unfloated = (blocks: Block[]): Block[] =>
 /** how far past the text a tab stop may be that text still stands at (read by `.de-p`): the margin, none beside a text column */
 const pastCss = ({ box, cols }: ViewSection, { mr } = box) => ({ '--docx-past': `${cols > 1 ? 0 : mr}pt` }) as CSSProperties
 
-function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, top, left, height, zoom, client, docStyle, fontGen, editing, web, colResize, onHF, lines, lineNos, places, names, notes }: PageViewProps) {
+function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, section, gridAt, top, left, height, zoom, client, docStyle, fontGen, editing, web, colResize, onHF, lines, lineNos, places, names, notes }: PageViewProps) {
   const str = useStrings()
   const { number, sectionPages, docPages } = at
   const avail = slice.area?.avail ?? section.avail
@@ -2808,8 +2813,8 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
     // (the count, and a section's, once every page is known; 1 until then, as while loading a document of one section)
     const field = (kind: 'PAGE' | 'NUMPAGES', instr: string | undefined) =>
       kind === 'PAGE' ? pageNumber(number, numFormat(instr, fmt)) : pageNumber((count && (isSectionPages(instr) ? sectionPages : docPages)) || 1, numFormat(instr, undefined))
-    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes, float: 'body', inLine: !!section.widths }
-  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, !!section.widths, web, colResize, str, noteIds, !!notes, fontGen])
+    return { client, page: index, pages: count, field, measuring: false, editable: editing, addSpace: meta?.addSpace, oldTables: meta?.oldTables, sz: meta?.sz, font: meta?.font, gridCells: meta?.gridCells, web, colResize: editing ? colResize : undefined, t: str, noteId: web ? undefined : noteIds, notes: !web && !editing && !!notes, float: 'body', inLine: !!section.widths }
+  }, [client, index, count, number, sectionPages, docPages, fmt, editing, meta?.addSpace, meta?.oldTables, meta?.sz, meta?.font, meta?.gridCells, !!section.widths, web, colResize, str, noteIds, !!notes, fontGen])
   const noteCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, edge: true, colResize: undefined, noteId: undefined, notes: false, float: undefined }), [ctx])
   // (headers and footers are on every page: no headings and no ids of theirs)
   const hfCtx = useMemo<RenderCtx>(() => ({ ...ctx, editable: false, web: false, edge: true, float: 'hf' }), [ctx])
@@ -2881,7 +2886,7 @@ function PageView({ index, count, slice, blocks, meta, at, styled, noteNums, sec
           key={`${i}:${b.t === 'p' ? (b.ver ?? 0) : 0}:${from ?? ''}:${to ?? ''}${cutAt}`}
           block={noteNums && note === undefined ? numberedBlock(b, noteNums) : b}
           // (an endnote is text of the body in the PDF: its floats stand where they do there)
-          ctx={ctxIn(note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }, width)}
+          ctx={ctxIn(onGrid(note === undefined ? ctx : { ...noteCtx, noteBack: domKey(note), float: 'body' }, gridAt(i)), width)}
           pa={note === undefined && (editable(b) || b.t === 'tbl') ? String(i) : undefined}
           {...spaceAround(b, beside(blocks, i, -1), beside(blocks, i, 1), ctx.addSpace)}
           {...(bare ? { above: 0 } : {})}

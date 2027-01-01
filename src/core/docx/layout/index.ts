@@ -18,7 +18,7 @@ import type { DocxDocument } from '../parser'
 import { fitToText, framesOf, groupElement, pictureElement, turnedSize } from '../shapes'
 import type { Block, DiagramModel, DocxMeta, Inline, TextFrame } from '../types'
 import { stack, type Sink } from './blocks'
-import { inBox, over, type Env, type FieldValues } from './env'
+import { inBox, onGrid, over, type Env, type FieldValues } from './env'
 import { ART_COLOR, artLines } from '../wordart'
 import { flow, type FlowInput } from './flow'
 import { PX } from './para'
@@ -107,8 +107,8 @@ export async function docxPages(input: FlowInput, opts: DocxDrawOptions): Promis
       if (i === undefined) authors.set(k, (i = authors.size))
       return TRACK_COLORS[i % TRACK_COLORS.length]
     },
-    object: async (x, f, behind, room) => {
-      const obj = await drawObject(over(env, behind), x, image, diagram, f, room)
+    object: async (x, f, behind, room, grid) => {
+      const obj = await drawObject(onGrid(over(env, behind), grid?.boxes ?? grid), x, image, diagram, f, room)
       return obj && x.tc?.k === 'del' ? struckThrough(obj, parseColor(env.authorColor(x.tc.author))) : obj
     },
   }

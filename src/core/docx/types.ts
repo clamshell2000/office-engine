@@ -123,6 +123,8 @@ export interface ParaStyle {
   cap?: { margin?: boolean; space: number }
   outline?: number
   contextual?: boolean
+  /** false: its lines are not on the section's line grid (w:snapToGrid) */
+  snapToGrid?: boolean
   /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }
@@ -501,6 +503,10 @@ export interface SectExtra {
   endnotePr?: NotePr
   /** its lines are numbered in the margin (w:lnNumType) */
   lineNumbers?: LineNumbers
+  /** its lines stand on a grid (w:docGrid of a type): how far apart its lines are, pt (see `east-asian.ts`) */
+  grid?: number
+  /** how much wider each of its characters is by that grid, pt */
+  chars?: number
 }
 
 export interface LineNumbers {
@@ -1174,6 +1180,8 @@ export interface DocxMeta {
    * line with the text around the table, its margin and line outside (see `tableReach`); absent: the line is in line
    */
   oldTables?: boolean
+  /** the lines in table cells are on the line grid too (w:adjustLineHeightInTable) */
+  gridCells?: boolean
   /** how the settings have notes numbered (a section's own `sx` wins) */
   notePr?: { foot?: NotePr; end?: NotePr }
   /** the color of the pages, '#rrggbb' (w:background, where the settings have it shown); absent: white */

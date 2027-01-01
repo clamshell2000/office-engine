@@ -204,6 +204,25 @@ function marksIn(el: HTMLElement, top: number, k: number): { mark: Element; y: n
   return out
 }
 
+/**
+ * What of the foot of each line of a measured paragraph is empty (px): what the highest text on it leaves (see `underLines`
+ * of render.tsx), which is as much as it leaves above it. `ys` has two lines meet halfway between their texts: where they
+ * leave different room that is not where they do, and what is empty above it is the mean of both.
+ */
+export function lineFeet(el: HTMLElement, ys: number[], k = 1): number[] {
+  const top = el.getBoundingClientRect().top
+  const highest = Array<number>(Math.max(0, ys.length - 1)).fill(0)
+  const feet = [...highest]
+  for (const x of el.querySelectorAll<HTMLElement>('[data-foot]')) {
+    const [high, foot] = x.dataset.foot!.split(' ').map(Number)
+    for (const r of x.getClientRects()) {
+      const j = r.width ? unitAt(ys, unscaled((r.top + r.bottom) / 2 - top, k)) : -1
+      if (high > highest[j]) (highest[j] = high), (feet[j] = foot)
+    }
+  }
+  return feet.map((foot, j) => (j + 1 < feet.length ? (foot + feet[j + 1]) / 2 : foot))
+}
+
 const keyOfMark = (mark: Element) => mark.getAttribute('data-note')!.replace('-', ':')
 
 /** the line or row of `ys` that holds `y` */
@@ -393,7 +412,7 @@ export function lineStarts(el: HTMLElement, ys: number[], from = 0, k = 1): numb
   const top = el.getBoundingClientRect().top
   // the paragraph's runs, each one element: an object, a tab laid out to its stop, or a text node
   const runs: { o: number; n: number; el: HTMLElement; text?: Text }[] = []
-  for (const sp of el.querySelectorAll<HTMLElement>(':scope > [data-o], :scope > a > [data-o], :scope > button > [data-o]')) {
+  for (const sp of el.querySelectorAll<HTMLElement>(':scope > [data-o], :scope > a > [data-o], :scope > button > [data-o], :scope > .de-on-grid > [data-o]')) {
     // (a float that takes no room is on no line, see `takesNoRoom`)
     if (sp.hasAttribute('data-empty') || sp.classList.contains('de-float')) continue
     let o = Number(sp.dataset.o)

@@ -229,6 +229,8 @@ export interface MPara {
   ulTrail?: boolean
   /** the spaces of a justified line may be made narrower for one more word (`Env.modern`) */
   tighten?: boolean
+  /** its lines are on a grid of so many px (`Env.grid`) */
+  grid?: number
   /** the field values the paragraph was measured with (measured again when they change) */
   key: string
   /** for each bookmark of the paragraph, the segment it stands before */
@@ -415,7 +417,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   const rise = (s.va === 'sup' ? lineSize * 0.33 : s.va === 'sub' ? -lineSize * 0.14 : 0) + (s.pos ?? 0) * PX
   const weight = s.b ? 700 : 400
   // character spacing as Word allows it (-1584 to 1584 pt)
-  const spacing = s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0
+  const spacing = (s.spacing ? Math.max(-1584, Math.min(1584, s.spacing)) * PX : 0) + (env.grid?.chars ?? 0)
   // (Word sets text without kerning or ligatures unless the document asks for them)
   const m = await env.fonts.measure({ text: shown, font: look.font, size, weight, italic: !!s.i, ...fontFeatures(s, lineSize / PX, shown), letterSpacing: spacing, ...(lvl !== undefined && lvl & 1 ? { rtl: true } : {}), ...(outer ? { around: outer } : {}) })
   // characters its fonts have not, in the font of another file that has them
@@ -976,7 +978,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
           segs.push({ ...awayBox(sz * PX, await once(x, () => measure(awayLabel({ alt: x.alt, away: x.away! }))), await measure('…')), figure: { alt: x.alt }, ...(href ? { href } : {}) })
           break
         }
-        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room)
+        let obj = await env.object(x, f, x.fl ? undefined : env.behind, room, env.grid)
         if (!obj) break
         // (a picture in a line that is wider than its table cell is cut at its edge, as the view's: not over the next cell)
         // (shapes likewise, the floating ones the view shows in the line too: those with text around them, placed across
@@ -1019,6 +1021,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     breakShort: env.breakShort,
     ulTrail: env.ulTrail,
     tighten: env.modern,
+    ...(env.grid?.pitch && ps.snapToGrid !== false ? { grid: env.grid.pitch } : {}),
     key,
     ...(p.bm ? { bm: p.bm.map((_, i) => segAt[p.bmAt?.[i] ?? 0] ?? segs.length) } : {}),
     ...(soft.size ? { soft } : {}),
@@ -1123,6 +1126,7 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): LineHeight {
     })
   }
   const text = !!asc || !!desc
+  const only = !!obj && !text
   if (!text) [asc, desc] = [m.empty.asc + m.empty.gap, m.empty.desc]
   const natural = asc + desc
   const over = Math.max(0, marker - asc)
@@ -1133,6 +1137,15 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): LineHeight {
   const done = (line: LineHeight) => (marked.over || marked.under ? withMarks(line, marked, Math.max(high - desc, obj), desc, natural) : line)
   const rule = ps.lineRule ?? 'auto'
   let h: number
+  if (m.grid && !exact) {
+    // (whole steps, the text in the middle; an object alone has no room below it for letters)
+    const top = only ? obj : Math.max(high - desc, obj)
+    const own = only ? obj : top + desc
+    const steps = Math.max(Math.ceil(own / m.grid - 0.001), rule === 'auto' ? (ps.line ?? 1) : 0) * m.grid
+    const h = Math.max(steps, rule === 'atLeast' ? (ps.line ?? 0) * PX : 0)
+    const below = (steps - own) / 2
+    return done({ h, base: h - below - (own - top), below })
+  }
   if (!ps.line) h = Math.max(high, obj + desc)
   // (a line of an exact height has its baseline at 4/5 of it, whatever is in it)
   else if (rule === 'exact') return { h: ps.line * PX, base: ps.line * PX * 0.8 }
@@ -1152,8 +1165,8 @@ function lineHeight(m: MPara, from: Pos, to: Pos, empty: boolean): LineHeight {
 
 /**
  * A line with emphasis marks: they have a quarter of the height of its text, over it or under it, whatever they stand at.
- * Where the line has as much room more than its text needs (its spacing) the text only moves as
- * far as they need it to; else the line is higher by all of it. Measured in Word. `top`, `desc`: what
+ * Where the line has as much room more than its text needs (its spacing, the steps of the grid) the text only moves as
+ * far as they need it to; else the line is higher by all of it, off the grid too. Measured in Word. `top`, `desc`: what
  * the line holds above and below the baseline; `text`: the height of its text.
  */
 function withMarks({ h, base, below }: LineHeight, marked: { over: boolean; under: boolean }, top: number, desc: number, text: number): LineHeight {
