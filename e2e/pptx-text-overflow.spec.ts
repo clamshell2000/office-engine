@@ -119,6 +119,29 @@ test('tabs stay at their stops, and a slanted shadow has the lines of its text',
   expect(v.errors).toEqual([])
 })
 
+test('a click on a text with lines left out edits it at the letter clicked, wherever all of it stands then', async () => {
+  for (const anchor of ['t', 'ctr', 'b']) {
+    const v = await deck([{ x: 10, y: 200, w: 300, h: 120, over: 'clip', body: `anchor="${anchor}"`, paras: para(run(LONG, 2200)) }], { editable: true, onSave: true })
+    // (in the last line that is shown: "on for several more")
+    const at = await v.page.locator(`${S} [data-sid="2"] .de-txt [data-r]`).first().evaluate((el) => {
+      const text = el.querySelector('span')?.previousSibling ?? el.firstChild!
+      const range = document.createRange()
+      const i = text.textContent!.indexOf('several') + 3
+      range.setStart(text, i)
+      range.setEnd(text, i + 1)
+      const r = range.getBoundingClientRect()
+      return { x: r.left + 1, y: r.top + r.height / 2 }
+    })
+    await v.page.mouse.click(at.x, at.y)
+    await v.page.locator('.de-txt-edit').waitFor()
+    await v.page.keyboard.type('#')
+    await v.page.waitForFunction(() => document.querySelector('.de-txt-edit')?.textContent?.includes('#'))
+    expect(await v.page.locator('.de-txt-edit').innerText(), anchor).toContain('sev#eral')
+    expect(v.errors).toEqual([])
+    await v.page.close()
+  }
+})
+
 test('lines further apart, stacked and turned text, columns and text from right to left are cut where a PDF cuts them', async () => {
   const space = '<a:pPr><a:lnSpc><a:spcPct val="200000"/></a:lnSpc></a:pPr>'
   const ten = para(run('aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj'))

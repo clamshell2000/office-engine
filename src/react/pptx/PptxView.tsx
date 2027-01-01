@@ -15,7 +15,7 @@ import { applyPptx, pptxFormat } from '../edit/format'
 import type { Sel } from '../edit/rich'
 import { getSel, opInsert } from '../edit/input'
 import { plen } from '../edit/rich'
-import { copyText } from './viewCopy'
+import { copyText, shownPoint } from './viewCopy'
 import { readShapes, writeShapes } from './clipboard-shapes'
 import type { LayoutInfo, ShapeClip } from '../../core/pptx/types'
 import { formatOf, PptxEditor, shapeText, type PptxNow, type TextCommands, type TextOp } from './PptxEditor'
@@ -716,8 +716,12 @@ export function PptxView({ client, onStatus, initialZoom = 'fit', thumbnails = t
     const el = modelOf(index)?.els.find((e) => (cell ? e.t === 'table' : e.t === 'shape') && 'sid' in e && e.sid === sid)
     const text = el?.t === 'table' ? (cell ? el.rows[cell[0]]?.cells[cell[1]]?.text : undefined) : el?.t === 'shape' ? el.text : undefined
     if (!el || !text) return
+    // (a text with lines left out is drawn whole while it is edited, and stands elsewhere where it is not at the top:
+    // the caret goes to the letter that was clicked, not to what comes to be there)
+    const at = !cell && text.over && text.anchor !== 't' ? shownPoint(scrollRef.current!.ownerDocument, text, x, y) : undefined
     editor.begin(index, sid, text, cell, el.box)
-    caretAt.current = { x, y }
+    caretAt.current = at ? null : { x, y }
+    if (at) editor.pendingSel = { a: { pa: String(at.para), o: at.o }, f: { pa: String(at.para), o: at.o } }
     bump()
   }
 
