@@ -46,6 +46,8 @@ export interface PastedPara {
   border?: boolean
   /** the widths its columns are given (a paste's: `Read.cells`) */
   cols?: PastedWidth[]
+  /** of a paste: what its rows say, by their place in `table` */
+  rows?: PastedRow[]
   /** a file read with where its text is (`Read`): the element that made the paragraph, when one did */
   el?: LElement
   /** a file only: where the paragraph stands */
@@ -111,6 +113,15 @@ export interface PastedCell {
   paras: PastedPara[]
   /** background color, '#rrggbb' (`bgcolor`, `background-color`) */
   fill?: string
+  /** of a paste: where its text stands, when it says so or its row has a height (a page's cell then has it in the middle) */
+  vAlign?: 'top' | 'middle' | 'bottom'
+}
+
+/** what a paste says of a row of its table: the height in points (`exact`: and no more), and whether it is one of the header */
+export interface PastedRow {
+  h?: number
+  exact?: true
+  header?: true
 }
 
 /** `rich` only: pictures are runs with the data: URL as `target` (size 0 when the HTML gives none) */
@@ -927,7 +938,7 @@ function convert(root: HNode, base: Ctx, rich: boolean, tables: boolean, layout 
         const border = /^\s*[1-9]/.test(el.getAttribute('border') ?? '') || styledBorder(el.getAttribute('style') ?? '')
         const table = tableOf(el, c, rich, layout, bidi, file ? { ...read, place: placeOf(el, place) } : { hidden, picture: read.picture, outside: read.outside, cells: read.cells, standard: read.standard, align: (says(el, c) ?? align) || undefined })
         // (of a file, a table that shows no cell is none: it is not in the document, so a save leaves it alone)
-        if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table, c.paste ? hidden : undefined) } : {}), ...(file ? { el: el as LElement } : {}) })
+        if (!(file || c.paste) || table.some((row) => row.length)) out.push({ runs: [], table, ...(border ? { border } : {}), ...(read.cells ? { cols: columnsOf(el, table, c.paste ? hidden : undefined), ...(c.paste ? { rows: rowsOf(el, hidden!) } : {}) } : {}), ...(file ? { el: el as LElement } : {}) })
         continue
       }
       if (el.tagName === 'TD' || el.tagName === 'TH') {
@@ -1214,6 +1225,19 @@ function columnsOf(table: HElement, rows: PastedCell[][], hidden?: (el: HElement
   return Array.from(out, (w) => w ?? {})
 }
 
+/** what the rows of a pasted table say, as Word takes them: a `<thead>` is repeated on each page, a height is the least one */
+function rowsOf(table: HElement, hidden: (el: HElement) => boolean | 'unseen'): PastedRow[] {
+  // (one higher than any paper says no height)
+  const height = (el: HElement) => lengthPt(el.style.height) || lengthPt(el.getAttribute('height'))
+  let heads = true
+  return shownRows(table, (el) => inTable(el, hidden(el))).map(({ tr, part, cells }) => {
+    heads &&= part?.tagName === 'THEAD'
+    const h = Math.max(height(tr), ...cells.map((c) => (c.rowSpan === 1 ? height(c.el) : 0)))
+    const exact = h > 0 && /(?:^|;)\s*mso-height-rule:\s*exactly/i.test(tr.getAttribute('style') ?? '')
+    return { ...(heads ? { header: true } : {}), ...(h > 0 && h <= 1584 ? { h, ...(exact ? { exact } : {}) } : {}) }
+  })
+}
+
 /** whether a row or a cell of a paste is one of its table: a cell that is only not visible keeps its place, empty */
 const inTable = (el: HElement, hidden: boolean | 'unseen' | undefined) => !hidden || (hidden === 'unseen' && el.tagName !== 'TR' && !/^T(?:HEAD|BODY|FOOT)$/.test(el.tagName))
 
@@ -1315,6 +1339,8 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
   /** a paste's cells that come without what fills them (into cells of a document): the text keeps the background its cell or table says as CSS, and any other where it would not be read without */
   const bare = !!c.paste && !own
   const back = (el: HElement) => background(el, c.look?.(el) ?? el.style)
+  const stands = (el: HElement | undefined) => (el ? /^\s*(top|middle|bottom)\s*$/i.exec((c.look?.(el) ?? el.style).verticalAlign || (el.getAttribute('valign') ?? ''))?.[1].toLowerCase() : undefined) as PastedCell['vAlign']
+  const rows = own && c.paste ? rowsOf(table, read.hidden!) : undefined
   /** what an element of the table gives the text in it */
   const within = (el: HElement, base: Ctx): Ctx => {
     if (layout) return styleIn(el, base, true)
@@ -1332,7 +1358,7 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
   // (rows and cells of a file and of a paste that are not shown, by themselves or by the part of the table they are in, are left out)
   const shown = (el: HElement) => (c.paste ? inTable(el, read.hidden!(el)) : !file || !read.hidden!(el))
   // (those of a file are as written: a save goes back to its cells)
-  return shownRows(table, shown, !c.paste).map(({ tr, part, cells }) => {
+  return shownRows(table, shown, !c.paste).map(({ tr, part, cells }, ri) => {
     const of = partOf(part)
     /** (a file's: `place`) */
     const turns = (x: HElement | undefined) => (x && !file ? bidiOf(x, c.look?.(x)) : undefined)
@@ -1357,7 +1383,8 @@ function tableOf(table: HElement, c: Ctx, rich: boolean, layout: boolean, outerB
         const look = (toRun('', cc) as { d?: RunSet }).d
         if (look) for (const p of paras) p.blank ??= look
       }
-      return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(file ? { el: el as LElement } : {}) }
+      const vAlign = rows && (stands(el) ?? stands(tr) ?? stands(part) ?? (rows[ri].h ? 'middle' : undefined))
+      return { colSpan, rowSpan, paras, ...(fill ? { fill } : {}), ...(vAlign ? { vAlign } : {}), ...(file ? { el: el as LElement } : {}) }
     })
   })
 }

@@ -731,9 +731,10 @@ export interface TableSpec {
   cols: number[]
   /**
    * `made`: a new row, like the one `src` is (that one's properties, and nothing else of it); `before`, `tc`: as `TableRow`
-   * (no `tc`: as the file has it); `hidden`, `header`: false where the row `src` is hidden, or a header row, and this one is not
+   * (no `tc`: as the file has it); `hidden`, `header`: false where the row `src` is hidden, or a header row, and this one is not;
+   * `h`, `exact`, and `header` as true: of a new row that is like none of the file
    */
-  rows: { src?: number; made?: boolean; before?: number; hidden?: false; header?: false; tc?: TrackMark | null; cells: CellSpec[] }[]
+  rows: { src?: number; made?: boolean; before?: number; hidden?: false; header?: boolean; h?: number; exact?: true; tc?: TrackMark | null; cells: CellSpec[] }[]
 }
 
 /**

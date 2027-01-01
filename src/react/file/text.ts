@@ -9,7 +9,7 @@ import { autoInk, cssColor, runFill, WHITE_INK } from '../../core/color'
 import { awayWords, webAddress } from '../../core/docx/away'
 import { slantedBy } from '../../core/docx/marks'
 import { wholeLook } from '../../core/docx/scripts'
-import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell } from '../../core/docx/types'
+import { noteKey, type Block, type DocxMeta, type Inline, type NoteRef, type Paragraph, type RunStyle, type Table, type TableCell, type TableRow } from '../../core/docx/types'
 import { plainLine } from '../../core/docx/border-lines'
 import { joinedAt } from '../../core/docx/borders'
 import { withoutHidden } from '../../core/docx/table-look'
@@ -134,7 +134,7 @@ type Item = (
   | { t: 'p'; p: Paragraph }
   /** consecutive code paragraphs of one language: one block */
   | CodeItem
-  | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number }
+  | { t: 'tbl'; rows: Cell[][]; alt?: string; /** its leading rows that are header rows */ heads: number; /** its rows in the document */ of: TableRow[] }
 ) & {
   /** the fill of the text box it is in, and the box's text color, as CSS (asked for by `walk`'s `fills`) */
   over?: string
@@ -184,7 +184,7 @@ function walk(blocks: Block[], out: Item[] = [], inCell = false, fills = false):
     if (b.t === 'tbl') {
       const { rows: shown } = filled(withoutHidden(b))
       const rows = shown.map((r) => r.cells.map((c) => ({ colSpan: c.colSpan, rowSpan: c.rowSpan, items: walk(c.blocks, [], true, fills), of: c })))
-      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), ...(b.alt ? { alt: b.alt } : {}) })
+      if (rows.length) out.push({ t: 'tbl', rows, heads: headerRows(shown), of: shown, ...(b.alt ? { alt: b.alt } : {}) })
     }
     if (b.t !== 'p') {
       code = null
@@ -1205,6 +1205,8 @@ function htmlCell(c: Cell, ctx: HtmlCtx, head = false): string {
   // (another program has no style sheet for them: the cell says its fill and its lines)
   const lines = ctx.as === 'clipboard' ? (['top', 'right', 'bottom', 'left'] as const).flatMap((side) => (c.of.borders[side[0] as 't'] ? [`border-${side}:${hEsc(plainLine(c.of.borders[side[0] as 't']!))}`] : [])).join(';') : ''
   if (ctx.as === 'clipboard' && c.of.shd) span += ` bgcolor="${hEsc(cssColor(c.of.shd) ?? '')}"`
+  // (one that says nothing has its text in the middle)
+  if (ctx.as === 'clipboard') span += ` valign="${c.of.vAlign ?? 'top'}"`
   const scope = tag === 'th' ? ' scope="col"' : ''
   const paras = c.items.flatMap((i) => (i.t === 'p' ? [i.p] : []))
   /** the paragraphs that show something, and the empty lines between them */
@@ -1303,7 +1305,14 @@ function htmlBlocks(items: Item[], ctx: HtmlCtx): string {
       if (i.t === 'code') {
         const at = i.paras.map((p) => anchors(p, ctx)).join('')
         out.push(at + pre(i))
-      } else out.push(`<table${ctx.as === 'clipboard' ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${i.rows.map((r, ri) => `<tr>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`).join('\n')}\n</table>`)
+      } else {
+        // (another program reads the height of a row, and which ones are repeated, as Word writes them)
+        const clip = ctx.as === 'clipboard'
+        const row = (r: Cell[], ri: number) => `<tr${clip && i.of[ri].h ? ` style="height:${Number(i.of[ri].h)}pt${i.of[ri].exact ? ';mso-height-rule:exactly' : ''}"` : ''}>${r.map((c) => htmlCell(c, ctx, ri < i.heads)).join('')}</tr>`
+        const rows = i.rows.map(row)
+        if (clip && i.heads) rows.splice(0, i.heads, `<thead>${rows.slice(0, i.heads).join('\n')}</thead>`)
+        out.push(`<table${clip ? ' style="border-collapse:collapse"' : ''}${i.alt ? ` aria-label="${hEsc(i.alt)}"` : ''}>\n${rows.join('\n')}\n</table>`)
+      }
       continue
     }
     const b = i.t === 'p' ? i.p : item!.paras[0]

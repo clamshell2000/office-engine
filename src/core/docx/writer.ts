@@ -4298,7 +4298,14 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       // a new row: the properties of the one it was made beside, none of its ids, marks or changes
       tr = reopened({ ...like, c: rowPrs[row.src!].map((p) => unchanged(clone(p), ROW_CHANGES)), self: false }, W + 'tr', W, scopeOf(doc, like), inTable)
       tr.a = tr.a.replace(/\s+w14:(paraId|textId)="[^"]*"/g, '')
-    } else tr = { q: W + 'tr', a: '', c: [], self: false }
+    } else {
+      tr = { q: W + 'tr', a: '', c: [], self: false }
+      const own = [
+        ...(row.h && row.h > 0 ? [el(W + 'trHeight', { [val]: String(Math.round(row.h * 20)), ...(row.exact ? { [W + 'hRule']: 'exact' } : {}) })] : []),
+        ...(row.header ? [el(W + 'tblHeader')] : []),
+      ]
+      if (own.length) tr.c.push({ ...el(W + 'trPr'), c: own, self: false })
+    }
     const inRow = inside(kept ? scopeOf(doc, kept) : inTable, tr.a)
     let trPr = kidOf(tr, 'trPr')
     if (row.tc && !trPr) tr.c.splice(kidOf(tr, 'tblPrEx') ? tr.c.indexOf(kidOf(tr, 'tblPrEx')!) + 1 : 0, 0, (trPr = el(W + 'trPr')))

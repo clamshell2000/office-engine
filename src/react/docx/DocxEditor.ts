@@ -5518,7 +5518,7 @@ export class DocxEditor implements RichHost<Paragraph> {
     const ground: Ground = { ...this.groundAt(sel), near, ours }
     for (let i = 0; i < items.length; ) {
       if (items[i].table) {
-        const caret = this.pasteTable(at, items[i].table!, { cols: items[i].cols, ground, behind: i > 0, tail: i === items.length - 1 ? tail : undefined, lists })
+        const caret = this.pasteTable(at, items[i].table!, { cols: items[i].cols, own: items[i].rows, ground, behind: i > 0, tail: i === items.length - 1 ? tail : undefined, lists })
         if (caret) at = caret
         i++
         continue
@@ -5699,9 +5699,9 @@ export class DocxEditor implements RichHost<Paragraph> {
   /**
    * A table in place of the paragraph at the caret (split there); the caret after it, or null when nothing was pasted.
    * `behind`: something of the same paste stands before it; `tail`: the paragraph that comes after the table, where it is
-   * the next one: none is split off for that.
+   * the next one: none is split off for that; `own`: what its rows say.
    */
-  private pasteTable(sel: Sel, rows: PastedCell[][], { cols, ground = this.groundAt(sel), behind = false, tail, lists }: { cols?: PastedPara['cols']; ground?: Ground; behind?: boolean; tail?: number; lists?: PastedLists } = {}): Sel | null {
+  private pasteTable(sel: Sel, rows: PastedCell[][], { cols, own, ground = this.groundAt(sel), behind = false, tail, lists }: { cols?: PastedPara['cols']; own?: PastedPara['rows']; ground?: Ground; behind?: boolean; tail?: number; lists?: PastedLists } = {}): Sel | null {
     const [s] = ordered(this, sel)
     const bi = Number(s.pa)
     const p = this.para(s.pa)
@@ -5724,7 +5724,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           if (lists && q.list) inList(pd, lists.of.get(q))
           return this.aligned({ ...e, runs: h ? q.runs : q.runs.map((r) => this.dressed(r, ground)), pd, ...(h ? { sid: h } : {}), edited: true }, q.align, q.bidi)
         })
-    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill }))), this.widthAt(bi), mk, cols)), tid: this.nextPid++ }
+    const t: Table = { ...this.puts(tableFromRows(rows.map((r) => r.map((c) => ({ blocks: cellBlocks(c.paras), colSpan: c.colSpan, rowSpan: c.rowSpan, fill: !kept || c.fill === '#ffffff' ? undefined : c.fill, ...(c.vAlign ? { vAlign: c.vAlign } : {}) }))), this.widthAt(bi), mk, cols, own)), tid: this.nextPid++ }
     // (a field is not cut by what goes between the two halves)
     const o = outOfInstruction(p.runs as RRun[], s.o, true)
     const [l, r] = splitRuns(p.runs as RRun[], o)
