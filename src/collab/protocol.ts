@@ -485,41 +485,39 @@
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
- *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`. Another
- *   layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of before leaves it where
- *   it stands, and crops no picture that has a frame of its own
- * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
- *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
- *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
- *   that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and holds how
- *   it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter spacing, or to
- *   none (`RunSet`). A copy of before writes neither. A page break or a column break in a table cell of a document is a character of its paragraph. It was none, and
- *   cut the paragraph in two: the places behind it in the operations on that cell, and its paragraphs, are others.
- *   And the empty paragraph that ends a section has no list number and is not counted
- *   the data validations and conditional formats of whole columns or rows that a file writes without their corners
- *   (`B:B`, `3:3`) are read, and follow their cells: a copy of before holds the workbook without the validations, and
- *   leaves both where they were (each copy reads the upload itself)
- *   a PlantUML mind map or work breakdown written as a Markdown list is drawn with its levels, where every box hung
- *   under the first (each copy reads the upload itself, and the picture is part of the document that copies compare)
- *   more forms of a date in a Mermaid Gantt chart are read (`hh:mm A`, `Do`, `Q`, a single `m` or `s`, a year before
- *   100): its tasks are at their dates, where each stood after the one before. A start or an end that cannot be read is
- *   named under the drawing (each copy reads the upload itself, and the picture is part of the document that copies
- *   compare). A chart whose dates are far apart now, with days left out, may be too large to draw: see `DRAWN_REV`
- *   AGGREGATE 14 to 19 give a result for each rank of an array (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with
- *   them: a copy of before has the first one alone. A formula with IFERROR or IFNA around a constant list is saved as one
- *   that works on arrays
- *   DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of
- *   before counts them (#NUM!), and gives an empty field as 0
- *   TIME with an hour, minute or second above 32767 (or below -32768) is #NUM!, as in Excel. A copy of before gives
- *   a time. One past 24 hours has other last digits
- *   a column deleted from a table that a query fills goes into the list of deleted fields of the query
- *   (`queryTableDeletedFields`): the saved file of a copy of before has no such list
- *   a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list); a
- *   shape that grows to its text gets the size that takes after a format of the shape (operation `fit`, a part of the
- *   step before it) and with a new width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every
- *   copy keeps the shape and the way from its corner, and no new shape gets the id of a shape a comment goes with
- *   a Visio drawing whose text has a double line through it is converted with both lines, where it had one
- *   (each copy converts the upload itself)
+ *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs
+ *   are one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy
+ *   of before, which makes the review itself: as the first). It has the id of the first while some of that is left,
+ *   else that of the second. A paragraph joined to the one before it as a tracked change looks as that at once, and
+ *   holds how it looked (`ParaDirty.was`); the text of a run can be set to capitals, small capitals and a letter
+ *   spacing, or to none (`RunSet`). A copy of before writes neither. A page break or a column break in a table cell
+ *   of a document is a character of its paragraph. It was none, and cut the paragraph in two: the places behind it
+ *   in the operations on that cell, and its paragraphs, are others. And the empty paragraph that ends a section has
+ *   no list number and is not counted. The data validations and conditional formats of whole columns or rows that a
+ *   file writes without their corners (`B:B`, `3:3`) are read, and follow their cells: a copy of before holds the
+ *   workbook without the validations, and leaves both where they were (each copy reads the upload itself). A
+ *   PlantUML mind map or work breakdown written as a Markdown list is drawn with its levels, where every box hung
+ *   under the first (each copy reads the upload itself, and the picture is part of the document that copies
+ *   compare). More forms of a date in a Mermaid Gantt chart are read (`hh:mm A`, `Do`, `Q`, a single `m` or `s`, a
+ *   year before 100): its tasks are at their dates, where each stood after the one before. A start or an end that
+ *   cannot be read is named under the drawing (each copy reads the upload itself, and the picture is part of the
+ *   document that copies compare). A chart whose dates are far apart now, with days left out, may be too large to
+ *   draw: see `DRAWN_REV`. AGGREGATE 14 to 19 give a result for each rank of an array
+ *   (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with them: a copy of before has the first one alone. A formula
+ *   with IFERROR or IFNA around a constant list is saved as one that works on arrays. DGET passes over the records
+ *   whose field is empty: one record left is the result, none is #VALUE!. A copy of before counts them (#NUM!), and
+ *   gives an empty field as 0. TIME with an hour, minute or second above 32767 (or below -32768) is #NUM!, as in
+ *   Excel. A copy of before gives a time. One past 24 hours has other last digits. A column deleted from a table
+ *   that a query fills goes into the list of deleted fields of the query (`queryTableDeletedFields`): the saved file
+ *   of a copy of before has no such list. A copy of a shape, and a shape put in, are over all others of the slide
+ *   (before the slide's extension list); a shape that grows to its text gets the size that takes after a format of
+ *   the shape (operation `fit`, a part of the step before it) and with a new width (`size`); a comment on a slide
+ *   may go with a shape (`on` of its place), of which every copy keeps the shape and the way from its corner, and no
+ *   new shape gets the id of a shape a comment goes with. A Visio drawing whose text has a double line through it is
+ *   converted with both lines, where it had one (each copy converts the upload itself). Another layout for a slide
+ *   gives a picture, a table or a chart the frame of its new place: a copy of before leaves it where it stands, and
+ *   crops no picture that has a frame of its own
  */
 export const OPS_REV = 165
 
