@@ -1,0 +1,68 @@
+/** Turned text in rows that say their height, in the document view: as in the PDF (#1622) */
+import { expect, test } from 'bun:test'
+import { bareDocx, para } from '../test/docx-builder'
+import { useBrowser, viewer, type Viewer } from './harness'
+
+useBrowser()
+
+const UP = '<w:textDirection w:val="btLr"/>', DOWN = '<w:textDirection w:val="tbRl"/>'
+const cell = (text: string, pr = '') => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${pr}</w:tcPr>${para(text)}</w:tc>`
+const row = (cells: string, pt = 0) => `<w:tr>${pt ? `<w:trPr><w:trHeight w:val="${pt * 20}" w:hRule="atLeast"/></w:trPr>` : ''}${cells}</w:tr>`
+const LINES = `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((b) => `<w:${b} w:val="single" w:sz="4" w:color="FF0000"/>`).join('')}</w:tblBorders>`
+const tbl = (...rows: string[]) => `<w:tbl><w:tblPr>${LINES}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid>${rows.join('')}</w:tbl>`
+const LONG = 'Turned text that is rather long for the row'
+const open = async (body: string, editable = true) => {
+  const v = await viewer({ src: `data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,${Buffer.from(await (await bareDocx(body)).arrayBuffer()).toString('base64')}`, name: 'case.docx', editable })
+  await v.page.locator('.de-page .de-turn').first().waitFor()
+  return v
+}
+/** the rows' heights and, for each turned cell, how many lines its text takes and how far that goes past the cell (pt) */
+const look = (v: Viewer) =>
+  v.page.evaluate(() => {
+    const page = document.querySelector<HTMLElement>('.de-page')!, k = 612 / page.getBoundingClientRect().width
+    return {
+      rows: [...page.querySelectorAll('tr')].map((r) => r.getBoundingClientRect().height * k),
+      cells: [...page.querySelectorAll('.de-turn')].map((t) => {
+        const box = t.closest('td')!.getBoundingClientRect(), lefts: number[] = []
+        const nodes = document.createTreeWalker(t, NodeFilter.SHOW_TEXT)
+        while (nodes.nextNode()) {
+          const r = document.createRange()
+          r.selectNodeContents(nodes.currentNode)
+          lefts.push(...[...r.getClientRects()].map((x) => Math.round(x.left / 4)))
+        }
+        const ps = [...t.children].map((p) => p.getBoundingClientRect())
+        return { lines: new Set(lefts).size, past: Math.max(...ps.map((x) => Math.max(box.left - x.left, x.right - box.right, box.top - x.top, x.bottom - box.bottom))) * k }
+      }),
+    }
+  })
+
+test('turned text is wrapped at the height of a row of at least that height, or at that of the other cells (#1622)', async () => {
+  const v = await open(tbl(row(cell(LONG, UP) + cell(LONG, DOWN) + cell('plain'), 80), row(cell(LONG, UP) + cell(LONG, DOWN) + cell(Array(40).fill('word').join(' ')), 20), row(cell(LONG, UP) + cell('x') + cell('y'))) + para('after'))
+  const now = await look(v)
+  expect(Math.abs(now.rows[0] - 80)).toBeLessThan(2)
+  expect(now.cells.slice(0, 2).map((c) => c.lines)).toEqual([3, 3])
+  expect(now.rows[1]).toBeGreaterThan(90)
+  expect(now.rows[1]).toBeLessThan(190)
+  // (a row that gives no height: one line, as it was)
+  expect(now.rows[2]).toBeGreaterThan(150)
+  expect(now.cells[4].lines).toBe(1)
+  for (const c of now.cells) expect(c.past).toBeLessThan(1)
+  expect(v.errors).toEqual([])
+})
+
+test('the row grows while text is typed that its cell has not the room for, and goes back with Undo (#1622)', async () => {
+  const v = await open(tbl(row(cell('Short', UP) + cell('x') + cell('y'), 40)) + para('after'))
+  expect(Math.abs((await look(v)).rows[0] - 40)).toBeLessThan(2)
+  await v.selectText('Short', 'end')
+  await v.page.keyboard.type(' and then many more words, so that the lines do not all stand in the cell beside one another at this height')
+  await v.page.waitForFunction(() => document.querySelector('.de-page .de-turn')?.textContent?.endsWith('this height'))
+  await v.page.waitForTimeout(300)
+  const now = await look(v)
+  expect(now.rows[0]).toBeGreaterThan(55)
+  expect(now.rows[0]).toBeLessThan(200)
+  expect(now.cells[0].past).toBeLessThan(1)
+  for (let i = 0; i < 40 && (await v.page.locator('.de-page .de-turn').textContent())!.trim() !== 'Short'; i++) await v.page.keyboard.press('ControlOrMeta+z')
+  await v.page.waitForTimeout(300)
+  expect(Math.abs((await look(v)).rows[0] - 40)).toBeLessThan(2)
+  expect(v.errors).toEqual([])
+})
