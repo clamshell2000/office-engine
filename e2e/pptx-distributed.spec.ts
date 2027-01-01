@@ -87,6 +87,9 @@ test('the mark stands on the line, and takes no room but its own', async () => {
     list(algn, hang, number, run('Raised', 1800, ' baseline="30000"') + run(' and not', 1800)),
     list(algn, hang, large, run('North and south regions of the company, first half of the year', 1800)),
     list(algn, ' marL="457200"', large, run('North and south regions of the company, first half of the year', 1800)),
+    // (a number that looks as its text does, bold and struck, in an indent to the right; a mark much larger than its lines are high)
+    list(algn, ' marL="285750" indent="285750"', number, run('Struck ', 1800, ' b="1" spc="600" strike="sngStrike"') + run('and the rest of it, first half of the year', 1800)),
+    list(algn, '', '<a:lnSpc><a:spcPct val="80000"/></a:lnSpc><a:buSzPts val="3600"/><a:buAutoNum type="romanUcPeriod" startAt="8"/>', run('Annual report of the company, first half of the year', 1200)),
   ]
   const boxes = (from: number, algn: string) => cases(algn).map((c, i) => box(from + i, 10 + i * 110, c).replace(`<a:off x="${20 * E}"`, `<a:off x="${(algn === 'l' ? 440 : 20) * E}"`)).join('')
   const v = await deck(boxes(2, 'dist') + boxes(12, 'l'), { editable: true })
@@ -101,8 +104,8 @@ test('the mark stands on the line, and takes no room but its own', async () => {
       return [...rects(mark), ...text, [p.getBoundingClientRect().height / k, 0]]
     }),
   )
-  for (let i = 0; i < 4; i++) {
-    const [dist, left] = [all[i], all[4 + i]]
+  for (let i = 0; i < 6; i++) {
+    const [dist, left] = [all[i], all[6 + i]]
     expect(dist.length).toBe(left.length)
     dist.forEach(([x, y], j) => {
       expect(Math.abs(y - left[j][1]), `${i}.${j} down`).toBeLessThan(1.5)
