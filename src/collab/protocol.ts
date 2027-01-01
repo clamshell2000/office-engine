@@ -473,8 +473,12 @@
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
+ * - 163: more forms of a date in a Mermaid Gantt chart are read (`hh:mm A`, `Do`, `Q`, a single `m` or `s`, a year before
+ *   100): its tasks are at their dates, where each stood after the one before. A start or an end that cannot be read is
+ *   named under the drawing (each copy reads the upload itself, and the picture is part of the document that copies
+ *   compare). A chart whose dates are far apart now, with days left out, may be too large to draw: see `DRAWN_REV`
  */
-export const OPS_REV = 162
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
@@ -500,7 +504,7 @@ export const MARKDOWN_ITEM_REV = 162
  * (`OpenResult.umlBlocks`). A text that could not be drawn and now can, or the other way round, is another number of
  * paragraphs. To raise with every change to which texts are drawn.
  */
-export const DRAWN_REV = 162
+export const DRAWN_REV = 163
 
 /** the same for the document a DOT file opens as */
 export const DIAGRAM_REV = 77
