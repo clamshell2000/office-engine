@@ -485,7 +485,9 @@
  *   as another number. FORECAST.ETS and its companions give the numbers of Excel: a copy of before computes others.
  *   Sort puts a formula that gives an empty text among the texts, where it was last with the empty cells. Where all the
  *   frozen rows or columns are deleted, one stays frozen, where none did. A Markdown file that begins with a rule shows
- *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`
+ *   the text down to the next one, which was taken for front matter: see `MARKDOWN_RULE_REV`. Another
+ *   layout for a slide gives a picture, a table or a chart the frame of its new place: a copy of before leaves it where
+ *   it stands, and crops no picture that has a frame of its own
  * - 165: where a paragraph mark goes as the changes of a whole document are accepted or rejected, the two paragraphs are
  *   one that looks as the second did, in the text and in a header, a footer, a note, a box or a comment (a copy of
  *   before, which makes the review itself: as the first). It has the id of the first while some of that is left, else
@@ -512,6 +514,12 @@
  *   a time. One past 24 hours has other last digits
  *   a column deleted from a table that a query fills goes into the list of deleted fields of the query
  *   (`queryTableDeletedFields`): the saved file of a copy of before has no such list
+ *   a copy of a shape, and a shape put in, are over all others of the slide (before the slide's extension list); a
+ *   shape that grows to its text gets the size that takes after a format of the shape (operation `fit`, a part of the
+ *   step before it) and with a new width (`size`); a comment on a slide may go with a shape (`on` of its place), of which every
+ *   copy keeps the shape and the way from its corner, and no new shape gets the id of a shape a comment goes with
+ *   a Visio drawing whose text has a double line through it is converted with both lines, where it had one
+ *   (each copy converts the upload itself)
  */
 export const OPS_REV = 165
 
