@@ -153,6 +153,7 @@ describe('where a save puts things (#575)', () => {
     ['typed after a line break: behind the white space of the source there', '<p>a<br>\n  <b>b</b></p>', type('a\n', 'x '), '<p>a<br>\n  x <b>b</b></p>'],
     ['a space typed after a line break shows, once', '<p>a<br>\n  <b>b</b></p>', type('a\n', ' '), '<p>a<br>\n  &nbsp;<b>b</b></p>'],
     ['a space taken out: one that was hidden behind it, alone in an element, does not come in its place', '<p>one <b> </b>two</p>', (bs) => void (bs[0].runs[0].text = 'onetwo'), '<p>one<b></b>two</p>'],
+    ['a no-break space taken out between two spaces: the one the source has behind them stays hidden', '<p>a <b>&nbsp; </b> b</p>', (bs) => void (bs[0].runs[1].text = ' '), '<p>a <b>&nbsp;</b>b</p>'],
     ['a line break taken out: no space comes in its place', '<p>a<br>\n  <b>b</b></p>', (bs) => void (bs[0].runs[0].text = 'a'), '<p>a<b>b</b></p>'],
     ['words taken out leave no space a browser would drop', '<p>a big dog</p>', (bs) => void (bs[0].runs[0].text = 'a  dog '), '<p>a &nbsp;dog&nbsp;</p>'],
   ]

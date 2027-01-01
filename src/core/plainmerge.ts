@@ -1274,7 +1274,8 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
   }
   merged.push(...waiting)
   if (!pre) {
-    // and one that would show now, the space before it gone, goes with that space
+    spaces(merged, origin)
+    // and one that would show now, the space before it gone or written as a no-break one, goes with that space
     let last = ''
     merged.forEach((l, n) => {
       if (l.t) return void (last = l.t)
@@ -1283,7 +1284,6 @@ function contentOf(w: Writer, doc: DocPara[], p: Plan, j: number, base: Ctx, pre
       while (k < merged.length && !merged[k].t) k++
       if (k < merged.length && merged[k].t !== ' ' && merged[k].t !== '\n') merged[n] = { ...l, raw: '' }
     })
-    spaces(merged, origin)
   }
   // a line break that ends the paragraph has a line after it in the document: a browser shows one only after another
   if (chars.at(-1)?.t === '\n' && !chars.at(-1)!.math) {
