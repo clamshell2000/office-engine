@@ -473,8 +473,10 @@
  *   A heading that is the text of a list item in a Markdown file (`- ## Fruit`) is one paragraph with its bullet or
  *   number, where it was an empty item and a heading: see `MARKDOWN_ITEM_REV`. A size in `em` or `%` of an HTML file, a
  *   mail or HTML inside a document is of the text around it, so the text has another size than in a copy of before
+ * - 163: DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of
+ *   before counts them (#NUM!), and gives an empty field as 0
  */
-export const OPS_REV = 162
+export const OPS_REV = 163
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to
