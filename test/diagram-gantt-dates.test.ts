@@ -83,6 +83,6 @@ describe('Mermaid Gantt: a start or an end that cannot be read', () => {
 
   test('a chart that was drawn and is too large with its dates read is known to rooms (`DRAWN_REV`)', () => {
     expect(() => parseMermaid('gantt\ndateFormat DD/MM/YYYY\nexcludes weekends\nA :a, 05/01/0024, 05/01/2024')).toThrow('too large')
-    expect(needsRev({ imported: 'mermaid', kind: 'docx' })).toBeGreaterThanOrEqual(163)
+    expect(needsRev({ imported: 'mermaid', kind: 'docx' })).toBeGreaterThanOrEqual(165)
   })
 })
