@@ -130,7 +130,7 @@ describe('a change of such a table', () => {
     expect(b.said).toEqual(['9360 dxa', '2340 dxa', '7020 dxa'])
   })
 
-  test('a row that leaves columns out: the grid written has them, and it opens as it was', async () => {
+  test('a row that leaves columns out: the grid written has them, and it opens as it was made', async () => {
     const skip = (k: string) => `<w:grid${k} w:val="1"/><w:w${k} w:w="1000" w:type="pct"/>`
     const half = cell(pct(2000))
     const body = tbl([100, 100, 100], [], pct(5000)).replace('</w:tbl>', `<w:tr><w:trPr>${skip('After')}</w:trPr>${half}${half}</w:tr><w:tr><w:trPr>${skip('Before').replace('1000', '500')}</w:trPr>${half}</w:tr></w:tbl>`)
@@ -138,6 +138,11 @@ describe('a change of such a table', () => {
     const now = columnWidths(table, 468)
     expect([now.length, now.reduce((a, b) => a + b, 0)]).toEqual([3, expect.closeTo(468, 0)])
     const t = { ...table, cols: now, fit: undefined, tid: 9_100_001 }
+    // (left as it is shown, it keeps the grid of the file)
+    await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
+    expect((await open((await engine.call('save', [])) as Blob)).table.cols).toEqual([5, 5, 5])
+    now[0] -= 10
+    now[1] += 10
     await engine.call('docx.table', [{ tid: t.tid, item: t.item, spec: tableSpec(t) }])
     const again = (await open((await engine.call('save', [])) as Blob)).table
     expect(again.cols.map((w) => +w.toFixed(1))).toEqual(now.map((w) => +w.toFixed(1)))

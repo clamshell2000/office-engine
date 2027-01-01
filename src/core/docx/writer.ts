@@ -3888,12 +3888,16 @@ function ownWidth(pr: RNode, W: string, now: number, all: number): boolean {
   return true
 }
 
+/** the body items that hold a section's properties, by the items */
+const sectItems = new WeakMap<string[], number[]>()
+
 /** how wide the text is (pt) in the section that body item `item` is in: of the first column, where there are several */
 function widthAt(doc: DocxDocument, item: number): number {
-  for (let i = item; i < doc.items.length; i++) {
-    const xml = /<(?:\w+:)?sectPr[\s>/]/.test(doc.items[i]) ? parseXml(`<x>${doc.items[i]}</x>`, undefined, DOCX_UNDERSTOOD) : undefined
-    const find = (el: XEl | undefined): XEl | undefined => el && (el.n === 'sectPr' ? el : el.n === 'tbl' ? undefined : el.c.map(find).find(Boolean))
-    const sect = find(xml)
+  let at = sectItems.get(doc.items)
+  if (!at) sectItems.set(doc.items, (at = doc.items.flatMap((x, i) => (/<(?:\w+:)?sectPr[\s>/]/.test(x) ? [i] : []))))
+  const find = (el: XEl | undefined): XEl | undefined => el && (el.n === 'sectPr' ? el : el.n === 'tbl' ? undefined : el.c.map(find).find(Boolean))
+  for (const i of at) {
+    const sect = i < item ? undefined : find(parseXml(`<x>${doc.items[i]}</x>`, undefined, DOCX_UNDERSTOOD))
     if (sect) return columnsIn({ ...sidesOf(pageSetup(sect, doc.margins)), ...doc.pageSet })[0].w
   }
   return columnsIn({ ...sidesOf(doc.page), ...doc.pageSet })[0].w
@@ -3971,22 +3975,23 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const cols = spec.cols.map((w) => Math.round(w * 20))
   /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
   const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
-  // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
-  const placeholders = noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
   // (the widths it was shown with: the grid's, or those the table and its cells say)
   const fit = spec.item === undefined ? undefined : doc.tableFits.get(spec.item)
   const tblW = kidOf(tblPr, 'tblW')
   const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
   const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
   const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
-  const hadCols = placeholders ? oldCols : shown
   const now = widthOf(cols, 0, cols.length)
   const sameCols = cols.length === shown.length && cols.every((w, i) => Math.abs(w - shown[i]) <= 1)
   const sameRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && !r.made && r.cells.length === cellsOf[i].filter((tc) => !source.get(tc)?.under).length && r.cells.every((c) => c.src && !c.made))
+  // (a table shown with other widths than its grid has, and left with these, keeps the grid: it goes with what the file says)
+  const left = !!fit && sameCols && sameRows
+  // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
+  const placeholders = !left && noGrid(oldCols.map((w) => w / 20), widthOf(cols, 0, cols.length) / 20)
+  const hadCols = placeholders ? oldCols : shown
   /** whether what the file says of the widths may come to others than these, since a width, a row or a cell is another */
   const anew = !!oldCols.length && !placeholders && !(sameCols && sameRows)
-  // (a table shown with other widths than its grid has, and left as it is, keeps the grid that goes with what it says)
-  if (!(fit && !placeholders && !anew) && (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i])))) {
+  if (!left && (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i])))) {
     const change = kidOf(oldGrid, 'tblGridChange')
     const grid = `<${W}tblGrid>${cols.map((w) => `<${W}gridCol ${W}w="${w}"/>`).join('')}${change ? serialize(change) : ''}</${W}tblGrid>`
     if (oldGrid) tbl.c[tbl.c.indexOf(oldGrid)] = grid
