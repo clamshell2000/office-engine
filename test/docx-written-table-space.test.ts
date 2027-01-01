@@ -34,11 +34,15 @@ test('a table of a Markdown file, of an HTML file, and of a mail, where its head
 test('a table put into a document: where its styles give a cell no space', async () => {
   const grid = (more: string) => `<w:style w:type="table" w:styleId="TableGrid"${more}</w:style>`
   const normal = '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblCellMar><w:left w:w="108" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>'
-  const cases: [string, string, boolean][] = [
-    ['no style of tables', '', true],
-    ['a grid on no other style', grid('><w:name w:val="Table Grid"/>'), true],
-    ['a grid on the usual table', normal + grid('><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/>'), false],
-    ['a usual table alone', normal, false],
+  const mar = (...sides: string[]) => `<w:tblPr><w:tblCellMar>${sides.map((s) => `<w:${s} w:w="200" w:type="dxa"/>`).join('')}</w:tblCellMar></w:tblPr>`
+  const cases: [string, string, string][] = [
+    ['no style of tables', '', SPACE],
+    ['a grid on no other style', grid('><w:name w:val="Table Grid"/>'), SPACE],
+    ['a grid on the usual table', normal + grid('><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/>'), ''],
+    ['a usual table alone', normal, ''],
+    ['a grid that says it for the whole table in a part of its own', grid(`><w:name w:val="Table Grid"/><w:tblStylePr w:type="wholeTable">${mar('left', 'right')}</w:tblStylePr>`), ''],
+    ['a grid that says the top and the bottom', grid(`><w:name w:val="Table Grid"/>${mar('top', 'bottom')}`), SPACE],
+    ['a grid that says the left', grid(`><w:name w:val="Table Grid"/>${mar('left')}`), SPACE.replace(/<w:left [^>]*>/, '')],
   ]
   for (const [name, styles, said] of cases) {
     const d = await load(await bareDocx(para('a') + '<w:p/>', { styles }))
@@ -46,7 +50,7 @@ test('a table put into a document: where its styles give a cell no space', async
     d.ed.insertTable(1, 2)
     await d.settle()
     const pr = (await d.xml()).match(/<w:tblPr>.*?<\/w:tblPr>/)![0]
-    expect([name, pr.includes(SPACE)]).toEqual([name, said])
+    expect([name, pr.match(/<w:tblCellMar>.*<\/w:tblCellMar>/)?.[0] ?? '']).toEqual([name, said])
     expect(pr).toMatch(/<w:tblW [^>]*\/>(<w:tblBorders>.*<\/w:tblBorders>)?(<w:tblCellMar>.*<\/w:tblCellMar>)?<w:tblLook /)
     d.close()
   }
