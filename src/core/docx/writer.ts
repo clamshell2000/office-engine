@@ -3960,10 +3960,13 @@ function widthAt(doc: DocxDocument, item: number): number {
  */
 async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], all: number[]): Promise<{ xml: string; tblPr: RNode; heads: number }> {
   let orig: RNode | undefined
-  if (spec.item !== undefined) {
-    const { item, nth } = placeOfTable(spec.item)
+  const source = spec.item ?? spec.like
+  if (source !== undefined) {
+    const { item, nth } = placeOfTable(source)
     orig = rawTables(parseItem(doc, item))[nth]?.node
   }
+  /** a copy of that table: all of it is new, and made like what that has */
+  const copy = spec.item === undefined ? orig : undefined
   // (a row, or what is in a cell, can come from another one, or from a control or cell that declares what it uses: see `moved`)
   const inTable = orig ? inside(scopeOf(doc, orig), orig.a) : bodyScope(doc)
   const W = orig ? prefixOf(orig.q) || 'w:' : 'w:'
@@ -4004,11 +4007,12 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   }
   const idsIn = (n: RNode | undefined) => (n ? collectParasRaw([n]).flatMap((x) => pidAt.get(x.node) ?? []) : [])
   const cellsOf = rows.map(rawCells)
-  const source = sourceCells(rows, W, kidsOf(kidOf(orig, 'tblGrid'), 'gridCol').length)
+  const placed = sourceCells(rows, W, kidsOf(kidOf(orig, 'tblGrid'), 'gridCol').length)
   /** the rows of the file that the table still has */
   const stay = new Set(spec.rows.flatMap((r) => (!r.made && r.src !== undefined && rows[r.src] ? [rows[r.src]] : [])))
   const firstTcPr = kidOf(cellsOf[0]?.[0], 'tcPr')
-  const tbl = orig ?? el(W + 'tbl')
+  // (of a copied one only its properties and its grid: the marks and controls around the rows are not of the copy)
+  const tbl = copy ? { ...copy, c: [kidOf(copy, 'tblPr'), kidOf(copy, 'tblGrid')].flatMap((x) => x ?? []), self: false } : (orig ?? el(W + 'tbl'))
   let tblPr = kidOf(tbl, 'tblPr')
   if (!tblPr) {
     const style = doc.styles.has('TableGrid') ? `<${W}tblStyle ${val}="TableGrid"/>` : ''
@@ -4029,14 +4033,14 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** the width in twips of `span` columns from `g`, in a grid of `widths` twips */
   const widthOf = (widths: number[], g: number, span: number) => Math.round(widths.slice(g, g + span).reduce((a, b) => a + b, 0))
   // (the widths it was shown with: the grid's, or those the table and its cells say)
-  const fit = spec.item === undefined ? undefined : doc.tableFits.get(spec.item)
+  const fit = source === undefined ? undefined : doc.tableFits.get(source)
   const tblW = kidOf(tblPr, 'tblW')
   const said = tblW ? saidAs(getAttr(tblW, W + 'w'), getAttr(tblW, W + 'type')) : {}
-  const room = said.pct && spec.item !== undefined ? widthAt(doc, placeOfTable(spec.item).item) : 0
+  const room = said.pct && source !== undefined ? widthAt(doc, placeOfTable(source).item) : 0
   const shown = columnWidths({ cols: oldCols.map((w) => w / 20), fit }, room).map((w) => w * 20)
   const now = widthOf(cols, 0, cols.length)
   const sameCols = cols.length === shown.length && cols.every((w, i) => Math.abs(w - shown[i]) <= 1)
-  const sameRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && !r.made && r.cells.length === cellsOf[i].filter((tc) => !source.get(tc)?.under).length && r.cells.every((c) => c.src && !c.made))
+  const sameRows = rows.length === spec.rows.length && spec.rows.every((r, i) => r.src === i && (copy || !r.made) && r.cells.length === cellsOf[i].filter((tc) => !placed.get(tc)?.under).length && r.cells.every((c) => (copy ? c.src?.[0] === i : c.src && !c.made)))
   // (a table shown with other widths than its grid has, and left with these, keeps the grid: it goes with what the file says)
   const left = !!fit && sameCols && sameRows
   // (what a cell of a table without a grid was wide is not known here: a percentage of placeholders is of no use)
@@ -4046,11 +4050,12 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   /** whether what the file says of the widths may come to others than these, since a width, a row or a cell is another */
   const anew = !!oldCols.length && !placeholders && !(sameCols && sameRows)
   if (!left && (!oldGrid || cols.length !== oldCols.length || cols.some((w, i) => w !== Math.round(oldCols[i])))) {
-    const change = kidOf(oldGrid, 'tblGridChange')
+    const change = copy ? undefined : kidOf(oldGrid, 'tblGridChange')
     const grid = `<${W}tblGrid>${cols.map((w) => `<${W}gridCol ${W}w="${w}"/>`).join('')}${change ? serialize(change) : ''}</${W}tblGrid>`
     if (oldGrid) tbl.c[tbl.c.indexOf(oldGrid)] = grid
     else tbl.c.splice(tbl.c.indexOf(tblPr) + 1, 0, grid)
-  }
+  } else if (copy && oldGrid) removeKids(oldGrid, 'tblGridChange')
+  if (copy) unchanged(tblPr, new Set(['tblPrChange']))
   // (the table says how wide it is: that goes before the grid)
   const says = (said.pt ?? (said.pct ?? 0) * room) * 20
   if (tblW && oldCols.length && (Math.abs(now - widthOf(shown, 0, shown.length)) > 20 || (anew && says && apart(says / 20, now / 20)))) {
@@ -4068,7 +4073,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const sourceAt = (src: [number, number] | undefined) => (src ? cellsOf[src[0]]?.[src[1]] : undefined)
 
   // the items of repeating sections the rows are in
-  const around = parentsOf(tbl.c, new Set(rows))
+  const around = parentsOf(tbl.c, new Set(copy ? [] : rows))
   const items = new Map<RNode, { item: RNode; section: RNode }>()
   for (const tr of rows)
     for (let n = around.get(tr); n; n = around.get(n)) {
@@ -4107,7 +4112,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   const claimed = new Set<RNode>()
   for (const row of spec.rows)
     for (const c of row.cells) {
-      const tc = c.made ? undefined : sourceAt(c.src)
+      const tc = c.made || copy ? undefined : sourceAt(c.src)
       if (!tc || claimed.has(tc)) continue
       own.set(c, tc)
       claimed.add(tc)
@@ -4140,7 +4145,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
    * what it is made like. Only what differs is written over them.
    */
   const cellPr = (from: RNode | undefined, same: boolean, inRow: Scope, g: number, span: number, vm: 'restart' | 'continue' | undefined, cell: CellSpec): RNode => {
-    const at = from && source.get(from)
+    const at = from && placed.get(from)
     const src = kidOf(from, 'tcPr') ?? (same ? undefined : firstTcPr)
     const pr = src ? reopened(clone(src), W + 'tcPr', W, scopeOf(doc, src), inRow) : el(W + 'tcPr')
     if (!same) unchanged(pr, CELL_CHANGES)
@@ -4289,7 +4294,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
   for (const [ri, row] of spec.rows.entries()) {
     atRow = ri
     const like = row.src !== undefined ? rows[row.src] : undefined
-    const kept = like && !row.made && !usedRows.has(like) ? like : undefined
+    const kept = like && !copy && !row.made && !usedRows.has(like) ? like : undefined
     let tr: RNode
     if (kept) {
       usedRows.add(kept)
@@ -4340,7 +4345,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     /** those whose content went into a merged cell, by that one */
     const gave = new Map<CellSpec, RNode>()
     for (const tc of kept ? cellsOf[row.src!] : []) {
-      const under = source.get(tc)?.under
+      const under = placed.get(tc)?.under
       if (under) below.set(under, tc)
       const to = gaveTo.get(tc)
       if (to && !gave.has(to)) gave.set(to, tc)
@@ -4395,14 +4400,14 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       }
       const span = Math.max(1, count(cell.colSpan))
       const mine = own.get(cell)
-      if (mine && source.get(mine)!.g !== g) shifted = true
+      if (mine && placed.get(mine)!.g !== g) shifted = true
       const vm = cell.rowSpan > 1 ? 'restart' : undefined
       // (the element of a cell that stays: what it declares, its content need not)
       const element = mine && moved(mine, scopeOf(doc, mine), inRow)
       // (deleted in the file already: its tables are as that has them)
-      const had = kidOf(kidOf(mine, 'tcPr'), 'cellDel') || (mine && rowPrs[source.get(mine)!.row].some((p) => kidOf(p, 'del')))
+      const had = kidOf(kidOf(mine, 'tcPr'), 'cellDel') || (mine && rowPrs[placed.get(mine)!.row].some((p) => kidOf(p, 'del')))
       const content = await contentOf(cell, element ? inside(inRow, element.a) : inRow, mine, had ? undefined : goneWith(spec.rows, ri, cell))
-      const home = mine && rows[source.get(mine)!.row]
+      const home = mine && rows[placed.get(mine)!.row]
       // (else a merged cell that moved down a row, or a new one: in the place of the one that went on from it)
       const down = home && home === kept ? undefined : take(below.get(mine ?? sourceAt(cell.src)!))
       const pr = cellPr(mine ?? sourceAt(cell.src), !!mine, inRow, g, span, vm, cell)
@@ -4417,7 +4422,7 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
       // (the marks of the cell written over stay; those of one that is taken out stay by that, see `rewrite`)
       if (down && inPlace === down && !claimed.has(down)) xml += serialize(marksOf(down))
       if (mine && home && home !== kept && !stay.has(home)) {
-        const parents = parentsOf(home.c, new Set(cellsOf[source.get(mine)!.row]))
+        const parents = parentsOf(home.c, new Set(cellsOf[placed.get(mine)!.row]))
         let top = mine
         for (let p = parents.get(top); p && BLOCK_WRAPS.has(local(p.q)) && p.c.every((c) => c === top || !hasBlock(c)); p = parents.get(top)) top = p
         if (top !== mine) {
@@ -4458,7 +4463,9 @@ async function genTable(doc: DocxDocument, spec: TableSpec, paras: CellPara[], a
     if (shifted) at.add(spec.item)
     else at.delete(spec.item)
   }
-  return { xml: `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, rows, trs, marksOf))}</${tbl.q}>`, tblPr, heads }
+  const xml = `<${tbl.q}${tbl.a}>${serialize(rewrite(tbl.c, copy ? [] : rows, trs, marksOf))}</${tbl.q}>`
+  // (it may stand in a control that declares what it uses: the copy does not)
+  return { xml: copy ? movedXml(xml, scopeOf(doc, copy), bodyScope(doc)) : xml, tblPr, heads }
 }
 
 /**

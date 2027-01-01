@@ -528,8 +528,10 @@
  *   Excel's (`SUM((A2~3))`) holds the value alone, and a name for such a formula is left out: a copy of before holds
  *   the formula. The names of `LET` and `LAMBDA` in such a file are held as a file of Excel has them (each copy reads
  *   the upload itself)
+ * - 166: a table copied in a document is written like the one it was copied from, with its style, its rows and what its
+ *   cells say (`Table.like`), where a copy of before writes it with lines around its cells and nothing of its rows
  */
-export const OPS_REV = 165
+export const OPS_REV = 166
 
 /**
  * The first revision at which rows and columns inserted or deleted in a CSV read in pages are refused before they go to

@@ -41,7 +41,7 @@ import { Clipboard, eachRun, held, onceKey, type Clip } from './own-clipboard'
 import { GONE, OBJECT, retyped, TAKEN, typedLinks, typedList } from './autoformat'
 import { pictureKey } from './own-pictures'
 import { MAX_COPIED, pictureAddress } from '../common/copied-pictures'
-import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
+import { blankPara, cellsIn, columnsIn, deleteCol, deleteRow, distributeCols, fillCells, gridOf, insertCol, insertRow, mergeCells, newRowAt, newTable, notElsewhere, patchCells, placedCells, rectOf, rowsWithCells, sameBlock, setBorders, shareWidth, tableFromRows, tableOfCells, tableOfRows, unmergeCell, type BorderPreset, type CellRect, type GridCell } from './tables'
 import { mergeTable, tableShape } from './table-merge'
 import { added, changeSpans, deletion, goesOn, hasChanges, joinedLooks, moveVerdict, resolveBreaks, resolveMarks, resolveRanges, resolveRuns, reviewed, settledLooks, startsAs, startsPage, trackEdit, verdictOf, type Verdict } from './track'
 import { hasScopeChanges, kindVerdict, type ChangeKind, type ReviewMark, type ReviewPara, type ReviewRange, type ReviewScope, type ReviewTableMark } from '../../collab/docx-scope'
@@ -5335,22 +5335,26 @@ export class DocxEditor implements RichHost<Paragraph> {
 
   /**
    * A table of `clip` as one of the document. One of the file that was cut and is nowhere now is that table again, as
-   * after an undo; any other is new, its cells with the fill and the lines they showed.
+   * after an undo. Any other is new: one like the table of the file it was copied from, with its style, its rows and what
+   * its cells say (`Table.like`), or with the fill and the lines its cells showed.
    */
   private broughtTable(t: Table, clip: Clip, clean: (p: Paragraph) => Inline[], adopt: (q: Paragraph, runs: Inline[]) => Paragraph): Table {
     const moves = clip.cut && t.item !== undefined && !this.st.blocks.some((x) => x.t === 'tbl' && x.item === t.item)
-    const rows = t.rows.map((row) => ({
+    const like = moves || !this.keepsCells() ? undefined : (t.item ?? t.like)
+    const anew = moves ? {} : { made: true, ...(like === undefined ? { src: undefined } : {}), ...(clip.cut && !this.tracking ? {} : { tc: undefined }) }
+    const rows = rowsWithCells(t.rows).map((row) => ({
       ...row,
-      ...(moves ? {} : { src: undefined, made: true }),
+      ...anew,
       cells: row.cells.map((c) => ({
         ...c,
-        ...(moves ? {} : { src: undefined, own: { borders: c.borders }, made: true, set: { shd: true, borders: true, vAlign: true } }),
+        ...anew,
+        ...(moves || like !== undefined ? {} : { own: { borders: c.borders }, set: { shd: true, borders: true, vAlign: true } }),
         // (a new cell is written without the tables in it: they are their text, as in a paste into a cell)
         blocks: (moves ? c.blocks : textBlocks(c.blocks)).map((b) => (b.t === 'p' ? adopt(b, clean(b)) : b)),
       })),
     }))
-    // (a new table is written left to right and in the flow: shown as it will be saved)
-    return { ...this.puts({ ...t, rows }), tid: this.nextPid++, ...(moves ? {} : { item: undefined, look: undefined, bidi: undefined, fl: undefined }) }
+    // (one like no other is written left to right and in the flow: shown as it will be saved)
+    return { ...this.puts({ ...t, rows }), tid: this.nextPid++, ...(moves ? {} : { item: undefined, like, ...(like === undefined ? { look: undefined, bidi: undefined, fl: undefined } : {}) }) }
   }
 
   /**

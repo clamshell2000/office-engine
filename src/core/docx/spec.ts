@@ -176,6 +176,7 @@ export function tableSpec(t: Table): TableSpec {
   return {
     tid: t.tid!,
     item: t.item,
+    ...(t.item === undefined && t.like !== undefined ? { like: t.like } : {}),
     cols: t.cols,
     rows: t.rows.map((r) => ({
       src: r.src,
