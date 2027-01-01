@@ -607,8 +607,8 @@ function fitTurned(els: HTMLElement[]) {
   for (const { el, hi } of low) Object.assign(el.style, { position: '', width: '', minHeight: '', height: `${hi}px` })
 }
 
-/** Turned text in rows that say their height: wrapped at the height they come to (see `.de-turn[data-wraps]`), or `fitTurned`. */
-function TurnedText({ turn, va, measuring, children }: { turn: 'lr' | 'rl'; va?: string; measuring: boolean; children: ReactNode }) {
+/** Turned text in rows that say their height: wrapped at the height they come to (see `.de-turn[data-wraps]`), or `fitTurned`, unless the last of these rows is of exact height (`cut`). */
+function TurnedText({ turn, va, cut, measuring, children }: { turn: 'lr' | 'rl'; va?: string; cut: boolean; measuring: boolean; children: ReactNode }) {
   const host = useRef<HTMLDivElement>(null)
   useIsoLayoutEffect(() => {
     const el = host.current
@@ -623,7 +623,7 @@ function TurnedText({ turn, va, measuring, children }: { turn: 'lr' | 'rl'; va?:
     const depth = (x: Element | null | undefined): number => (x ? 1 + depth(x.parentElement?.closest('table')) : 0)
     // (a table in a cell first: the cells beside it are as high as that)
     const tables = [...own].sort(([a], [b]) => depth(b) - depth(a)).map(([, els]) => els)
-    const fit = () => tables.forEach(fitTurned)
+    const fit = () => tables.forEach((els) => fitTurned(els.filter((x) => x.dataset.wraps !== 'cut')))
     fit()
     if (measuring || typeof ResizeObserver === 'undefined') return
     const seen = all.flatMap((x) => [x, ...x.children])
@@ -644,7 +644,7 @@ function TurnedText({ turn, va, measuring, children }: { turn: 'lr' | 'rl'; va?:
       if (frame) winOf(el).cancelAnimationFrame(frame)
     }
   })
-  return <div ref={host} className={`de-turn de-turn-${turn}`} data-va={va} data-wraps="">{children}</div>
+  return <div ref={host} className={`de-turn de-turn-${turn}`} data-va={va} data-wraps={cut ? 'cut' : ''}>{children}</div>
 }
 
 /**
@@ -1645,8 +1645,9 @@ function TableView({ t, ctx, pa, from = 0, to, head = 0, fromRow, toRow, units, 
         padding: `${goesOn ? 0 : look.pad[0]}pt ${look.pad[1]}pt ${look.pad[2]}pt ${look.pad[3]}pt`,
       }}
     >
-      {!rest && c.turn && exact === undefined && !ctx.flow && wrapsTurned(under.filter((r) => !isHidden(r))) ? (
-        <TurnedText turn={c.turn} va={c.vAlign} measuring={ctx.measuring}>{shown}</TurnedText>
+      {/* (in a table that is turned itself the height of a row is no height on the page: as in a row without one) */}
+      {!rest && c.turn && exact === undefined && !ctx.flow && !ctx.turned && wrapsTurned(under.filter((r) => !isHidden(r))) ? (
+        <TurnedText turn={c.turn} va={c.vAlign} cut={!!under.filter((r) => !isHidden(r)).at(-1)?.exact} measuring={ctx.measuring}>{shown}</TurnedText>
       ) : !rest && (c.turn || exact !== undefined) ? (
         <div className={c.turn ? `de-turn de-turn-${c.turn}` : 'de-cut'} data-va={c.turn && c.vAlign} style={exact === undefined ? undefined : { [c.turn ? 'height' : 'maxHeight']: `${Math.max(0, exact)}pt` }}>
           {shown}
