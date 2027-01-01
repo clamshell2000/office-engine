@@ -250,7 +250,8 @@ export function readDateTime(t: string, ctx: DateContext): TypedDate | undefined
  * shows. Each is read back before it is given, and where it is not the value again `yyyy-mm-dd` (or `hh:mm:ss`),
  * which is read in every locale, stands instead. A duration is its hours, minutes and seconds (`40:00:00`) where the
  * cell shows it as what would be read as another time: `90:30` for minutes and seconds, 16:00 for 40 hours. Undefined:
- * keep what the cell shows (a number that is no date of the calendar, a duration that reads back).
+ * keep what the cell shows (a number that is no date of the calendar, a duration that reads back); of a negative one:
+ * it has no text but its number.
  */
 export function dateEditText(serial: number, fmt: string, shown: string, ctx: DateContext): string | undefined {
   // (what is in brackets is a color, a currency or a locale here: `[Red]` has no day)
@@ -263,7 +264,7 @@ export function dateEditText(serial: number, fmt: string, shown: string, ctx: Da
   if (serial < 0) {
     const secs = -total
     const text = `-${Math.floor(secs / 3600)}:${String(Math.floor(secs / 60) % 60).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`
-    return timeOnly(fmt) && !reads(shown) ? [text].find(reads) : undefined
+    return timeOnly(fmt) ? [shown, text].find(reads) : undefined
   }
   if (s === NONE && reads(shown)) return shown
   const days = Math.floor(total / 86400)
