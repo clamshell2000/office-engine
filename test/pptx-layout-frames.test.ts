@@ -102,6 +102,32 @@ describe('a picture in a placeholder (#1643)', () => {
     near(d.box(m), middle(LEFT, 424, 424))
     near(d.box(m, 51), middle(RIGHT, 424, 424))
   })
+
+  test('through layouts without a place for it and back: each thing is in its column, whatever its order on the slide', async () => {
+    const held = { picture: pic(middle(RIGHT, 424, 238.5), { ph: 'sz="half" idx="2"' }), table: table([...RIGHT.slice(0, 3), 84]).replace('idx="1"', 'sz="half" idx="2"'), chart: chart(RIGHT).replace('idx="1"', 'sz="half" idx="2"') }
+    for (const [name, right] of Object.entries(held)) {
+      const d = await open(right + pic(middle(LEFT, 400, 400), { ph: 'sz="half" idx="1"', id: 51 }))
+      await d.layout('twoObj')
+      const at = async () => [/name="(?:P|F)".*?<a:off x="(\d+)"/.exec(await d.xml())![1], /id="51".*?<a:off x="(\d+)"/.exec(await d.xml())![1]].map((x) => Number(x) / 9525)
+      const was = await at()
+      for (const by of [['titleOnly'], ['blank', 'secHead']]) {
+        for (const type of by) await d.layout(type)
+        await d.layout('twoObj')
+        expect(await at(), `${name} by ${by}`).toEqual(was)
+      }
+    }
+  })
+
+  test('out of a layout without a place for it, it takes the place of the next one as it does without that between', async () => {
+    const from = async (...by: string[]) => {
+      const d = await open(pic([10, 10, 300, 300]) + pic([400, 10, 100, 100], { ph: 'idx="7"', id: 51 }))
+      let m = await d.layout('twoObj')
+      await d.engine.call('pptx.shapes', [0, [{ op: 'delete', top: 50 }]])
+      for (const type of by) m = await d.layout(type)
+      return d.box(m, 51)
+    }
+    near(await from('titleOnly', 'obj'), middle(WHOLE, 475.17, 475.17))
+  })
 })
 
 test('a table gets the width of the place, its columns shared as before, and keeps its height; a chart fills it (#1643)', async () => {
