@@ -668,15 +668,15 @@ export const looksOn = (b: Paragraph, accept: boolean) => accept || !added(b)
  * every part of each of its paragraphs). Where a mark goes, its paragraph joins the one after it (`join`), which keeps
  * its look (`looks`). (But a page starts there where one did at either, when an inserted mark is rejected: Enter in
  * a paragraph leaves the break on the line it made.)
- * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, but for
- * one `mayGo` names.
+ * Where a mark stays, it loses the change. A mark with no paragraph after it here (a table, the end) stays, unless nothing
+ * is left before it and it `mayGo`: its paragraph goes then. ('rest': not where that is the first of them.)
  */
 export function resolveMarks(
   paras: Paragraph[],
   chosen: (i: number) => boolean,
   accept: boolean,
   join: (a: Paragraph, b: Paragraph, runs: Inline[]) => Paragraph,
-  mayGo = false,
+  mayGo: boolean | 'rest' = false,
   verdict: (tc: TrackMark, i: number) => TrackMark | undefined | null = verdictOf(accept),
   looks = looksOn,
 ): Paragraph[] {
@@ -701,8 +701,8 @@ export function resolveMarks(
       continue
     }
     const b = out[0]
-    // (rejected with nothing left before it, where nothing has to stay: the paragraph goes, see `mayGo`)
-    if (!b && mayGo && !accept && left === null && !p.br && !p.runs.length && !p.holds && !p.bm?.length) continue
+    // (a bookmark goes with the text it was around, as in Word. One in an inserted paragraph may be around what stays)
+    if (!b && (mayGo === 'rest' ? i : mayGo) && left === null && !p.br && !p.runs.length && (accept || (!p.holds && !p.bm?.length))) continue
     if (!b || left !== null) {
       out.unshift({ ...p, end: left ?? undefined, edited: true })
       continue

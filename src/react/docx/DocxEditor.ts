@@ -6668,7 +6668,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           // (with every part of the two, which page breaks cut: they stay parts of one)
           const pas = this.para(shiftPa(pa, 1)) ? this.wholeParas([pa, shiftPa(pa, 1)]) : [pa]
           const at = pas.indexOf(pa)
-          const next = resolveMarks(pas.map((x, i) => (i === at ? p! : this.para(x)!)), (i) => i === at, accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo([pa]), verdict)
+          const next = resolveMarks(pas.map((x, i) => (i === at ? p! : this.para(x)!)), (i) => i === at, accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo([pa], accept), verdict)
           // (a mark that stays leaves the paragraph after it alone: the step, and what it takes to undo it, are of one)
           if (next.length === pas.length) step([pa], [next[at]])
           else step(pas, next)
@@ -7130,7 +7130,7 @@ export class DocxEditor implements RichHost<Paragraph> {
       return { ...p, runs: resolveRuns(p.runs, a, b, accept, verdict), edited: true }
     })
     // (the page breaks inside the selection)
-    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(whole), verdict), accept, (p) => breaks.has(p.br), verdict)
+    const next = resolveBreaks(resolveMarks(resolved, (i) => marks[i], accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(whole, accept), verdict), accept, (p) => breaks.has(p.br), verdict)
     done += marks.filter((m, i) => m && verdict(this.para(whole[i])!.end!) !== this.para(whole[i])!.end).length + cut.filter((pa) => reviewed(this.para(pa)!, verdict).br?.tc && pidAt(shiftPa(pa, -1)) === pidAt(pa)).length
     if (!done) return 0
     this.putReviewed(whole, next, s, label)
@@ -7266,7 +7266,7 @@ export class DocxEditor implements RichHost<Paragraph> {
           : verdict
         const breaks = new Set(g.filter(({ pa }) => range(pa) && cut(pa)).map((x) => x.p.br))
         const next = resolveBreaks(
-          resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(pas, verdict, ctx), endV),
+          resolveMarks(runs, (i) => marked(pas[i]), accept, (a, b, r) => this.join(a, b, r as RRun[]), this.mayGo(pas, accept, verdict, ctx), endV),
           accept,
           (p) => breaks.has(p.br),
           brV,
@@ -7278,10 +7278,11 @@ export class DocxEditor implements RichHost<Paragraph> {
   }
 
   /**
-   * Whether an inserted paragraph mark with nothing left before it, rejected at the end of the paragraphs `pas`, takes
-   * its paragraph with it: a table that takes the caret follows, and no table stands before it that would join that one.
+   * Whether a paragraph mark that goes in a review, at the end of the paragraphs `pas` and with nothing left before it,
+   * takes its paragraph with it (see `resolveMarks`): a table that takes the caret follows. Where one stands before `pas`
+   * too, not all of them go: the two tables would be one.
    */
-  private mayGo(pas: string[], verdict?: Verdict, ctx?: ReturnType<DocxEditor['makeScopeCtx']>): boolean {
+  private mayGo(pas: string[], accept: boolean, verdict?: Verdict, ctx?: ReturnType<DocxEditor['makeScopeCtx']>): boolean | 'rest' {
     const last = pas[pas.length - 1]
     if (last.includes('.') || !this.cellPa(Number(last) + 1)) return false
     // (it begins a page, and the table goes too: the paragraph after that one, from which it was split, is what does then)
@@ -7292,12 +7293,10 @@ export class DocxEditor implements RichHost<Paragraph> {
         const m = ctx.rowMark(r)
         return !!m && ctx.scopedV(verdict, m.k)(r.tc) === null
       }
-      return verdict ? verdict(r.tc) === null : goesWith(r.tc, false)
+      return verdict ? verdict(r.tc) === null : goesWith(r.tc, accept)
     }
-    if (pas.some((pa) => this.para(pa)?.pb) && t.t === 'tbl' && t.rows.every(rowGoes)) return false
-    let i = Number(last)
-    while (this.st.blocks[i - 1]?.t === 'p') i--
-    return this.st.blocks[i - 1]?.t !== 'tbl'
+    if (!accept && pas.some((pa) => this.para(pa)?.pb) && t.t === 'tbl' && t.rows.every(rowGoes)) return false
+    return this.st.blocks[Number(pas[0]) - 1]?.t !== 'tbl' || 'rest'
   }
 
   /** puts what reviewing made of the paragraphs `pas` in their place, the caret at `at` */

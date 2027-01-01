@@ -5482,7 +5482,10 @@ function endsPut(doc: DocxDocument, xml: string, keys: Set<string>, now: ReturnT
  */
 function fixRanges(doc: DocxDocument, xml: string): string {
   // (whichever paragraph is written anew: the one that had an end can be gone by now, and nothing of it says so)
-  const cuts = doc.order().some((pid) => doc.genXml.has(pid))
+  const order = doc.order()
+  const here = new Set(order)
+  const gone = () => [...doc.itemParas.values()].some((pids) => pids.some((pid) => !here.has(pid)))
+  const cuts = order.some((pid) => doc.genXml.has(pid)) || gone()
   if (!doc.itemXml.size && !cuts) return xml
   const items = new Set<number>()
   const shifted = new Set<string>()
