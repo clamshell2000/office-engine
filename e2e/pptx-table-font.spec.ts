@@ -43,6 +43,8 @@ test('the font of a table style is on the slide, in the toolbar and in what is t
     await v.page.getByRole('button', { name: /^Font:? Courier New$/ }).waitFor()
     await v.page.keyboard.press('Escape')
     await v.page.locator('.de-txt-edit').waitFor({ state: 'detached' })
+    // (the slide shows what was typed a moment after the text is closed)
+    await cells.nth(i).filter({ hasText: 'two' }).waitFor()
   }
   expect([await family(0, 'two'), await family(1, 'two')]).toEqual(['Courier New', 'Courier New'])
   const saved = strFromU8(unzipSync((await v.save()).bytes)['ppt/slides/slide1.xml'])

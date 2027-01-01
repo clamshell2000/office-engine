@@ -372,8 +372,9 @@ function delimiters(v: Val, ev: Ev): string[] {
 
 /** where the delimiters are in the text, left to right, none over another */
 function findAll(text: string, ds: string[], ci: boolean): { at: number; len: number }[] {
-  const hay = ci ? text.toLowerCase() : text
-  const needles = ci ? ds.map((d) => d.toLowerCase()) : ds
+  // lower() keeps the string length, so positions still slice the original text (#1973)
+  const hay = ci ? lower(text) : text
+  const needles = ci ? ds.map((d) => lower(d)) : ds
   const out: { at: number; len: number }[] = []
   for (let i = 0; i < hay.length; ) {
     const d = needles.find((n) => hay.startsWith(n, i))
