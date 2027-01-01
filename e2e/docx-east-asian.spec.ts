@@ -1,6 +1,7 @@
 /**
  * Chinese, Japanese and Korean text on screen has the lines and the pages of the PDF (`src/core/docx/east-asian.ts`): how
- * high its lines are, the line grid of a section, where lines end. Both set the text from the fonts made here.
+ * high its lines are, the line grid of a section, where lines end, the gaps beside Latin letters. A gap is no character:
+ * the caret, a search, what is copied and what is saved know nothing of it. Both set the text from the fonts made here.
  */
 import { describe, expect, test } from 'bun:test'
 import { docxPages, readDocx } from '../src/core/docx/layout'
@@ -18,7 +19,7 @@ import { useBrowser, viewer, type Viewer } from './harness'
 useBrowser({ args: ['--font-render-hinting=none'] })
 
 const JA = '私たちの会社は、来年度の予算について次のように報告します。水とエネルギーの使用量は昨年より少なくなりました。各部門は月末までに「詳しい説明」を提出してください。'
-const KO = '우리 회사는 내년도 예산을 다음과 같이 보고합니다. 물과 에너지의 사용량은 지난해보다 감소하였습니다. 각 부서는 자세한 설명을 제출해 주십시오.'
+const KO = '우리 회사는 내년도 예산을 다음과 같이 보고합니다. 물과 에너지의 사용량은 지난해보다(약간) 감소하였습니다. 각 부서는 자세한 설명을 제출해 주십시오.'
 const MIXED = ['2027年の計画はversion 3で始まり、', '12月にABC社が', 'Tokyoで会議を開く。']
 const LATIN = Array.from({ length: 95 }, (_, i) => 0x20 + i)
 const EAST = [...new Set([...`${JA}${KO}${MIXED.join('')}番目報告会社`].map((c) => c.codePointAt(0)!).filter((c) => c > 0x7f))].sort((a, b) => a - b)
@@ -49,7 +50,7 @@ const BLOCKS = Array.from({ length: 24 }, (_, i) => {
     case 2: return p(r(`${i} ${KO}${KO}`, KOREAN))
     case 3: return p(r(text), '<w:spacing w:before="120" w:after="120" w:line="400" w:lineRule="atLeast"/>')
     case 4: return p(r(text), '<w:snapToGrid w:val="0"/>')
-    case 5: return p(r(text), '<w:spacing w:line="320" w:lineRule="exact"/>')
+    case 5: return p(r(text), '<w:spacing w:line="320" w:lineRule="exact"/><w:autoSpaceDE w:val="0"/>')
     case 6: return p(r('The first line of a paragraph of Latin words alone, which are on the grid as well as the others are, and go on.'))
     default: return p(r(text) + r(KO, KOREAN), '<w:wordWrap w:val="0"/>')
   }
@@ -315,15 +316,109 @@ test('the empty foot of a line may be past the foot of the page; a picture that 
 /** a paragraph `w` px wide */
 const narrow = (text: string, w: number, rPr = '') => p(r(text, rPr), `<w:ind w:right="${8504 - w * 15}"/>`)
 
-test('lines end between Korean words; beside Chinese or Japanese ones too, which end anywhere', async () => {
-  const body = narrow('우리 회사는 내년도', 100, KOREAN) + narrow('会社の報告会社の報告 회사는사용량', 100) + narrow('会社会社会社エー社', 100)
-  const want = ['우리회사는', '내년도', '会社の報告会社', 'の報告', '회사는사용량', '会社会社会社エ', 'ー社']
+test('lines end between Korean words, not before a bracket in one; beside Chinese or Japanese ones too, which end anywhere', async () => {
+  const body = narrow('우리 회사는 내년도', 100, KOREAN) + narrow('우리 사용량은(약간)', 110, KOREAN) + narrow('会社の報告会社の報告 회사는사용량', 100) + narrow('会社会社会社エー社', 100)
+  const want = ['우리회사는', '내년도', '우리', '사용량은(약간)', '会社の報告会社', 'の報告', '회사는사용량', '会社会社会社エ', 'ー社']
   for (const strict of [false, true]) {
     const blob = await files(body, PAGE, strict ? { settings: '<w:strictFirstAndLastChars/>' } : {})
-    const lines = strict ? [...want.slice(0, 5), '会社会社会社', 'エー社'] : want
+    const lines = strict ? [...want.slice(0, 7), '会社会社会社', 'エー社'] : want
     expect(await printed(blob)).toEqual([lines])
     const v = await open(blob)
     expect(await shown(v)).toEqual([lines])
     expect(v.errors).toEqual([])
   }
+})
+
+describe('a gap between East Asian and other text', () => {
+  const TEXT = '会社abc会社12会社'
+  const inText = () => {
+    const s = getSelection()!
+    const pa = (s.anchorNode!.nodeType === 1 ? (s.anchorNode as Element) : s.anchorNode!.parentElement!).closest('[data-pa]')!
+    const range = document.createRange()
+    range.setStart(pa, 0)
+    range.setEnd(s.focusNode!, s.focusOffset)
+    return range.toString().length
+  }
+
+  test('stands there, and is no character: for the caret, a search, the clipboard and the saved file', async () => {
+    const v = await open(await files(p(r(TEXT)) + p(r(TEXT), '<w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/>'), PAGE), { onSave: true })
+    await v.ctx.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const widths = await v.page.evaluate(() => {
+      const zoom = (document.querySelector('.de-page-inner') as unknown as { currentCSSZoom?: number }).currentCSSZoom ?? 1
+      return ['0', '1'].map((pa) => {
+        const range = document.createRange()
+        const walk = document.createTreeWalker(document.querySelector(`.de-pages [data-pa="${pa}"]`)!, NodeFilter.SHOW_TEXT)
+        const xs: number[][] = []
+        for (let n = walk.nextNode() as Text | null; n; n = walk.nextNode() as Text | null)
+          for (let i = 0; i < n.length; i++) {
+            range.setStart(n, i)
+            range.setEnd(n, i + 1)
+            const b = range.getBoundingClientRect()
+            xs.push([b.left / zoom, b.right / zoom])
+          }
+        return xs.slice(1).map(([left], i) => Math.round((left - xs[i][1]) * 10) / 10 + 0)
+      })
+    })
+    // (a quarter of 14 px)
+    expect(widths).toEqual([[0, 3.5, 0, 0, 3.5, 0, 3.5, 0, 3.5, 0], Array(10).fill(0)])
+    expect(await v.page.locator('.de-pages [data-pa="0"]').evaluate((el) => el.textContent)).toBe(TEXT)
+
+    // the caret goes on by one character with each press
+    await v.selectText('会社', 'start')
+    for (let i = 1; i <= TEXT.length; i++) {
+      await v.page.keyboard.press('ArrowRight')
+      expect(await v.page.evaluate(inText)).toBe(i)
+    }
+    await v.page.keyboard.press('Shift+Home')
+    await v.page.keyboard.press('ControlOrMeta+c')
+    expect(await v.page.evaluate(() => navigator.clipboard.readText())).toBe(TEXT)
+
+    // typed at a gap, on either side of it
+    await v.page.keyboard.press('Home')
+    for (let i = 0; i < 2; i++) await v.page.keyboard.press('ArrowRight')
+    await v.page.keyboard.type('x')
+    expect(await v.page.locator('.de-pages [data-pa="0"]').evaluate((el) => el.textContent)).toBe('会社xabc会社12会社')
+
+    await v.page.keyboard.press('ControlOrMeta+f')
+    await v.page.locator('.de-find input[aria-label="Find"]').fill('社xa')
+    await v.page.waitForTimeout(300)
+    const marked = await v.page.evaluate(() => [...((CSS as unknown as { highlights: Map<string, Set<Range>> }).highlights.get('de-find-cur') ?? [])].map((r) => r.toString()).join(''))
+    expect(marked).toBe('社xa')
+
+    const saved = await ZipArchive.open(new BlobSource(new Blob([(await v.save()).bytes])))
+    const xml = await saved.text('word/document.xml')
+    expect([...xml.matchAll(/<w:p[ >].*?<\/w:p>/gs)].map(([x]) => [...x.matchAll(/<w:t[^>]*>([^<]*)/g)].map((m) => m[1]).join(''))).toEqual(['会社xabc会社12会社', TEXT])
+    expect(v.errors).toEqual([])
+  })
+
+  test('is not there at the top of a page', async () => {
+    const v = await open(await files(p(r('会社会社会社会社会社abc'), `<w:widowControl w:val="0"/><w:ind w:right="${8504 - 2110}"/>`), low(20)))
+    expect(await shown(v)).toEqual([['会社会社会社会社会社'], ['abc']])
+    const left = await v.page.evaluate(() => {
+      const p = [...document.querySelectorAll('.de-pages .de-p')].pop()!
+      const range = document.createRange()
+      range.selectNodeContents(document.createTreeWalker(p, NodeFilter.SHOW_TEXT).nextNode()!)
+      return Math.round((range.getBoundingClientRect().left - p.getBoundingClientRect().left) * 10) / 10
+    })
+    expect(left).toBe(0)
+    expect(v.errors).toEqual([])
+  })
+
+  test('takes no room where a line ends at it, and the End key stays on the line', async () => {
+    // (10 characters of 14 px: 105 pt, and the gap after them has no room)
+    const v = await open(await files(p(r('会社会社会社会社会社abc')), PAGE.replace('w:right="1701"', `w:right="${11906 - 1701 - 2110}"`)))
+    expect(await shown(v)).toEqual([['会社会社会社会社会社', 'abc']])
+    const left = await v.page.evaluate(() => {
+      const el = [...document.querySelectorAll('.de-autospace')].pop()!
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      const page = document.querySelector('.de-pages [data-pa="0"]')!.getBoundingClientRect()
+      return Math.round((range.getBoundingClientRect().left - page.left) * 10) / 10
+    })
+    expect(left).toBe(0)
+    await v.selectText('会社', 'start')
+    await v.page.keyboard.press('End')
+    expect(await v.page.evaluate(inText)).toBe(10)
+    expect(v.errors).toEqual([])
+  })
 })

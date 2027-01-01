@@ -22,7 +22,7 @@ import { awayLabel } from '../away'
 import { served, servingFont, symbolFontOf, symbolText } from '../../draw/symbol'
 import { isSymbolFont } from '../../symbol'
 import { highlight, languageOf } from '../../syntax'
-import { eaFont, inWord, isKorean, lineParts, ownFace, type EaMetrics } from '../east-asian'
+import { eaFont, gapsIn, gapWidth, inWord, isKorean, lineParts, ownFace, type EaMetrics } from '../east-asian'
 import { isSectionPages } from '../sections'
 import { effectOf, fontFeatures, type Effect } from '../charlook'
 import { capitals, smallCapParts, smallCapSize } from '../capitals'
@@ -77,6 +77,8 @@ export interface TextSeg {
   ea?: boolean
   /** text of a Korean document or run */
   ko?: boolean
+  /** its font, as the run names it */
+  font: string
   underline?: { kind: string; pos: number; th: number; color: Rgba }
   /** how much of `rise` is asked for by itself (w:position), px */
   pos?: number
@@ -143,7 +145,7 @@ function awayBox(size: number, label: TextSeg[], dots: TextSeg[]): ObjSeg {
 }
 
 /** between the text and the guide text of a ruby, in the list its measured parts are kept in */
-const GUIDE: TextSeg = { k: 'text', text: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
+const GUIDE: TextSeg = { k: 'text', text: '', font: '', size: 0, rise: 0, color: BLACK, pieces: [], adv: new Float64Array(0), starts: new Uint8Array(0), asc: 0, desc: 0, gap: 0 }
 
 /** a text with the ascent and descent of its letters alone */
 const bare = (s: TextSeg): TextSeg => (s.ea ? { ...s, ...ownFace(s) } : s)
@@ -235,6 +237,8 @@ export interface MPara {
   strict?: boolean
   /** its lines are on a grid of so many px (`Env.grid`) */
   grid?: number
+  /** the gaps between East Asian and other text (px): by segment, after which character of it */
+  gaps?: Map<number, Map<number, number>>
   /** its Latin words are cut where the line ends, as its East Asian text (w:wordWrap 0) */
   cut?: boolean
   /** the field values the paragraph was measured with (measured again when they change) */
@@ -510,6 +514,7 @@ async function measureOne(env: Env, text: string, s: RunStyle, extra: TextExtra,
   const seg: TextSeg = {
     k: 'text',
     text: shown,
+    font: look.font,
     size,
     rise,
     color: fg,
@@ -971,7 +976,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
         if (!text && x.note) {
           const look = runLook(env, x.s)
           const d = dirs.get(ri)?.[0]
-          segs.push({ k: 'text', text: JOINER, size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: d } : {}) })
+          segs.push({ k: 'text', text: JOINER, font: '', size: look.size, rise: 0, color: look.color, pieces: [], adv: new Float64Array(1), starts: new Uint8Array([1]), asc: 0, desc: 0, gap: 0, note: x.note, ...(d !== undefined ? { lvl: d } : {}) })
         }
         if (text) add(segs, await (x.fld || dirs.size ? byText(x, keyOf(ri, text), measure) : once(x, measure)))
         break
@@ -1015,6 +1020,13 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
   const ek = ef ? markLook.size / ef.unitsPerEm : 0
   const ea = eaFont(markLook.font)
   const empty = ea ? { asc: ea.asc * markLook.size, desc: ea.desc * markLook.size, gap: 0 } : elm ? { asc: elm.ascent * ek, desc: elm.descent * ek, gap: elm.lineGap * ek } : { asc: STD.ascent * markLook.size, desc: STD.descent * markLook.size, gap: STD.gap * markLook.size }
+  // (nor beside a note's mark)
+  const gaps = gapsIn(segs.map((s) => (s.k === 'text' && !s.note && !s.marker ? s.text : undefined)), ps)
+  const after = new Map<number, Map<number, number>>()
+  for (const { part, at } of gaps ?? []) {
+    const s = segs[part] as TextSeg
+    after.set(part, (after.get(part) ?? new Map<number, number>()).set(at, gapWidth(s.font) * s.size))
+  }
   const cuts = ps.wordWrap === false && segs.some((s) => s.k === 'text' && s.ea) && !segs.some((s) => s.k === 'text' && s.ea && s.ko)
   const out: MPara = {
     p,
@@ -1032,6 +1044,7 @@ export async function measurePara(on: Env, p: Paragraph, f: FieldValues, room?: 
     ulTrail: env.ulTrail,
     tighten: env.modern,
     ...(env.strict ? { strict: true } : {}),
+    ...(gaps ? { gaps: after } : {}),
     ...(cuts ? { cut: true } : {}),
     ...(env.grid?.pitch && ps.snapToGrid !== false ? { grid: env.grid.pitch } : {}),
     key,
@@ -1352,7 +1365,7 @@ function following(m: MPara, at: Pos, decimal: boolean, line?: boolean): number 
       if (ends && box && s.bdr && sameBorder(box, s.bdr)) return w + (c === '\t' ? 0 : boxRoom(box))
       if (ends) return w + boxRoom(box)
       if (left-- === 0) return w
-      w += turnBox(box, (box = s.bdr)) + s.adv[i]
+      w += turnBox(box, (box = s.bdr)) + s.adv[i] + (m.gaps?.get(k)?.get(i) ?? 0)
     }
   }
   return w + boxRoom(box)
@@ -1506,6 +1519,7 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       continue
     }
     const t = s.text
+    const between = m.gaps?.get(k)
     /** a character a line ends beside: not in Korean words */
     const ends = (cp: number, ch: string) => isCjk(cp) && (m.p.ps.wordWrap === false || !inWord(ch, s.ko))
     let ptabUsed = false
@@ -1590,6 +1604,8 @@ function fill(m: MPara, start: Pos, left: number, avail: number, first: boolean,
       need = x + shut
       gaps = spaces
       any = true
+      // (a gap after it is not there where the line ends)
+      x += between?.get(i) ?? 0
       // at a soft hyphen, where there is room for the hyphen
       const soft = m.soft?.get(k)
       if (soft && x + soft.w <= end + over) {
@@ -1725,6 +1741,14 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
     }
     box = undefined
   }
+  /** the line has more text after the character */
+  const before = (s: TextSeg, si: number, i: number) => cmp({ s: si, i: clusterEnd(s, i, s.text.length) }, inkEnd) < 0
+  /** what stands after a character besides its own width: a gap between East Asian and other text, and a space's share of a full line */
+  const extraAt = (s: TextSeg, si: number) => {
+    const gaps = m.gaps?.get(si)
+    if (!stretch && !less && !gaps) return () => 0
+    return (i: number) => (gaps?.has(i) && before(s, si, i) ? gaps.get(i)! : 0) + ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0)
+  }
   for (const [s, a, b, si] of parts) {
     const bdr = b > a ? s.bdr : undefined
     if (box && (s.k === 'obj' || b > a) && !(bdr && sameBorder(bdr, box.b))) close(x)
@@ -1747,7 +1771,7 @@ export function drawLine(m: MPara, ln: Line, x0: number, y0: number, out: DrawIt
       continue
     }
     // (with more of the line's text after it, a run's spaces are not trailing ones: their lines are drawn)
-    x = emit(out, s, a, b, x, baseline, (i) => ((stretch || less) && s.text[i] === ' ' && stretchy(si, i) ? stretch - less * s.adv[i] : 0), ln, si, si < inkEnd.s || si < lastTab.s, trail)
+    x = emit(out, s, a, b, x, baseline, extraAt(s, si), ln, si, si < inkEnd.s || si < lastTab.s, trail)
     if (tags) Tagger.mark(tags, out, from, s)
   }
   close(x)

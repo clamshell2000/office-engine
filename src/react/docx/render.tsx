@@ -9,7 +9,7 @@ import { effectOf, fontFeatures } from '../../core/docx/charlook'
 import type { Clear, DiagramModel, Float, Block, Border, Inline, ListMarker, Paragraph, ParaStyle, RunStyle, Table, TableCell, TexMath, TrackMark } from '../../core/docx/types'
 import { momentOf, timeText } from '../../core/comments'
 import { bordered, joinedAt, borderRoom, framed, type Framed } from '../../core/docx/borders'
-import { eaFont, hangul, inWord, isKorean, lineParts, ownFace, type EaMetrics, type LinePart } from '../../core/docx/east-asian'
+import { eaFont, gapsIn, gapWidth, hangul, inWord, isKorean, lineParts, ownFace, type EaMetrics, type LinePart } from '../../core/docx/east-asian'
 import { eaChar, overFont, scriptParts, wholeLook } from '../../core/docx/scripts'
 import { markOnly } from '../../core/docx/sections'
 import { CHANGED_FILL, shownIn, TURNED, wrapsTurned } from '../../core/docx/spec'
@@ -409,12 +409,55 @@ function markRoom(text: string, s: RunStyle, ps: ParaStyle, ctx: RenderCtx, fixe
   return (at) => rooms.find((x) => at < x.to)?.css
 }
 
+/** what the East Asian text of a paragraph needs elements for */
+interface East {
+  /** its Korean words are kept whole, and its Chinese or Japanese is not (see `breaksOf`) */
+  words?: boolean
+  /** the gaps beside its Latin letters and digits */
+  gaps?: ShownGap[]
+}
+interface ShownGap {
+  /** the offset it stands before; `inside`: in a text that is one character of the paragraph, the one of that */
+  at: number
+  inside?: number
+  /** pt (0: there is none, but the browser would end a line there, and Word does not) */
+  w: number
+  /** a line can end at it */
+  ends: boolean
+}
+
 /** Text with the Korean words in it kept whole. */
 function keptWhole(node: ReactNode): ReactNode {
   if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{keptWhole(x as ReactNode)}</Fragment>)
   if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, keptWhole(node.props.children))
   if (typeof node !== 'string' || !hangul.test(node)) return node
   return node.split(new RegExp(`(${hangul.source}+)`)).map((t, i) => (i % 2 ? <span key={i} style={{ wordBreak: 'keep-all' }}>{t}</span> : t))
+}
+
+/**
+ * Text with the gaps in it: what follows one is in an element that has it before its text (`.de-autospace`). It is no
+ * character of the page: the caret, a search and what is copied have the text alone. `at` of them: from the start of the text.
+ */
+function gapped(node: ReactNode, gaps: ShownGap[]): ReactNode {
+  let o = 0
+  const walk = (node: ReactNode): ReactNode => {
+    if (Array.isArray(node)) return node.map((x, i) => <Fragment key={i}>{walk(x as ReactNode)}</Fragment>)
+    if (isValidElement<{ children?: ReactNode }>(node)) return cloneElement(node, {}, walk(node.props.children))
+    if (typeof node !== 'string') return node
+    const from = o
+    o += node.length
+    const here = gaps.filter((g) => g.at >= from && g.at < o)
+    if (!here.length) return node
+    return [
+      node.slice(0, here[0].at - from),
+      ...here.map(({ at, w, ends }, i) => (
+        <span key={at} className="de-autospace" data-keep={ends ? undefined : ''} style={{ '--docx-autospace': `${w}pt` } as CSSProperties}>
+          {node.slice(at - from, (here[i + 1]?.at ?? o) - from)}
+        </span>
+      )),
+    ]
+  }
+  return walk(node)
 }
 
 /**
@@ -431,6 +474,43 @@ function breaksOf(p: Paragraph, ctx: RenderCtx): 'keep-all' | 'break-all' | 'bot
   }
   if (p.ps.wordWrap === false) return !korean && (kept || cut) ? 'break-all' : undefined
   return kept ? (cut ? 'both' : 'keep-all') : undefined
+}
+
+/** Where a bracket opens right after a Korean word: a browser ends lines there, `word-break` or not. */
+function bracketsOf(p: Paragraph, ctx: RenderCtx): ShownGap[] {
+  const out: ShownGap[] = []
+  let o = 0
+  let word = false
+  for (const x of p.runs) {
+    const text = x.t === 'text' ? x.text : ''
+    const ko = x.t === 'text' && isKorean(x.s.lang ?? ctx.lang)
+    for (let i = 0; i < text.length; i++) {
+      if (word && /[([{\u2018\u201c\u3008\u300a\u300c\u300e\u3010\u3014\u3016\uff08\uff3b\uff5b]/.test(text[i])) out.push({ at: o + i, w: 0, ends: false })
+      word = eaChar.test(text[i]) && inWord(text[i], ko)
+    }
+    if (x.t !== 'text') word = false
+    o += x.t === 'text' ? text.length : 1
+  }
+  return out
+}
+
+/** the gaps between East Asian and other text in a paragraph (`gapsIn`) */
+function gapsOfText(p: Paragraph, ctx: RenderCtx): East['gaps'] {
+  // (none beside an object, a ruby or the mark of a note; what stands apart from the text is not in it)
+  const texts = p.runs.map((x) => (x.t === 'text' ? x.text : x.t === 'field' ? '1' : lifted(x, ctx) ? '' : x.t === 'ref' && !x.note && !x.ruby && !x.math ? x.text : undefined))
+  const gaps = gapsIn(texts, p.ps)
+  if (!gaps) return undefined
+  const starts: number[] = []
+  p.runs.reduce((o, x, i) => ((starts[i] = o), o + (x.t === 'text' ? x.text.length : 1)), 0)
+  return gaps.map(({ part, at, next }) => {
+    const { s } = p.runs[part] as Extract<Inline, { t: 'text' }>
+    const look = lineParts(texts[part]!, s, ctx.font)?.find((x) => at < x.to)?.s ?? s
+    const [before, after] = [texts[part]![at], texts[next[0]]![next[1]]]
+    const x = p.runs[eaChar.test(before) ? part : next[0]] as Extract<Inline, { t: 'text' }>
+    const ends = p.ps.wordWrap === false || !inWord(eaChar.test(before) ? before : after, isKorean(x.s.lang ?? ctx.lang))
+    const inside = p.runs[next[0]].t === 'text' ? 0 : next[1]
+    return { at: starts[next[0]] + next[1] - inside, ...(inside ? { inside } : {}), w: gapWidth(look.font ?? ctx.font) * (look.sz ?? ctx.sz ?? 10), ends }
+  })
 }
 
 /** the text of a run (as `inScripts` has it) as it is drawn, where its look needs elements inside. `usual`: see `runCss`; `room`: of its emphasis marks; `gone`: deleted, as a tracked change */
@@ -1370,7 +1450,7 @@ function linked(ctx: RenderCtx, target: string | undefined, child: ReactNode): R
   )
 }
 
-function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, fixed, room, spare, lone, words, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** its paragraph's */ ps?: ParaStyle; /** Korean words are kept whole in it, Chinese and Japanese text is not (see `breaksOf`) */ words?: boolean; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** the lines have a height of their own (see `Fixed`) */ fixed?: Fixed; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
+function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, fixed, room, spare, lone, east, bare, later }: { x: Inline; ctx: RenderCtx; o: number; /** its paragraph's */ ps?: ParaStyle; east?: East; /** of an object in a line (see `objectRooms`) */ room?: CSSProperties; spare?: number; lone?: number; pieces?: ReactNode[]; tabs?: boolean; box?: string; /** the lines have a height of their own (see `Fixed`) */ fixed?: Fixed; /** what is drawn of an object, not its place in the text (see `Floating`) */ bare?: boolean; /** in a part of its paragraph after the first */ later?: boolean }): ReactNode {
   // an object inside a tracked change: outlined in the author's colour (dimmed when deleted)
   const objTc = x.t !== 'text' ? x.tc : undefined
   const obj = bare ? {} : {
@@ -1386,7 +1466,12 @@ function InlineView({ x, ctx, o, ps = {}, pieces, tabs, box, fixed, room, spare,
   } as const
   // (what a run says of its spacing is added to the grid's)
   const wide = (css: CSSProperties, s: RunStyle) => (ctx.chars && s.spacing ? { ...css, letterSpacing: `${s.spacing + ctx.chars}pt` } : css)
-  const eastern = (node: ReactNode, s: RunStyle): ReactNode => (!words ? node : isKorean(s.lang ?? ctx.lang) ? <span style={{ wordBreak: 'keep-all' }}>{node}</span> : keptWhole(node))
+  const eastern = (node: ReactNode, s: RunStyle): ReactNode => {
+    const n = x.t === 'text' ? x.text.length : 1
+    const gaps = east?.gaps?.filter((g) => g.at >= o && g.at < o + n).map((g) => ({ ...g, at: g.at - o + (g.inside ?? 0) }))
+    const drawn = gaps?.length ? gapped(node, gaps) : node
+    return !east?.words ? drawn : isKorean(s.lang ?? ctx.lang) ? <span style={{ wordBreak: 'keep-all' }}>{drawn}</span> : keptWhole(drawn)
+  }
   if (!bare && lifted(x, ctx)) return <Floating x={x} ctx={ctx} o={o} obj={obj} mark={later} />
   if (!bare && ctx.flow && takesNoRoom(x)) return <FlowObject x={x} ctx={ctx} o={o} obj={obj} />
   switch (x.t) {
@@ -1692,6 +1777,9 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
   const eastern = p.runs.some((x) => (x.t === 'text' || x.t === 'ref') && eaChar.test(x.text))
   const breaks = eastern ? breaksOf(p, ctx) : undefined
   if (breaks && breaks !== 'both') style.wordBreak = breaks
+  // (what a page starts with has no gap before it)
+  const gaps = eastern ? [...(gapsOfText(p, ctx) ?? []), ...(breaks === 'keep-all' || breaks === 'both' ? bracketsOf(p, ctx) : [])].filter((g) => g.at > from).sort((a, b) => a.at - b.at) : []
+  const east = gaps.length || breaks === 'both' ? { gaps, words: breaks === 'both' } : undefined
   if (fixed) Object.assign(style, visible ? fixedFont(p, fixed) : { lineHeight: `${markHigh(p, fixed) || fixed.h}pt` })
   else if (low) Object.assign(style, low)
   // a drop cap: on the pages it takes no height, and the next paragraph is given its room beside (see `paginate`);
@@ -1768,7 +1856,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
       const parts = shown.t === 'text' && !pieces ? tabbedParts(shown.text, p, tabs || dec !== undefined) : []
       const box = boxOf(x) && boxSides(p.runs, i)
       if (parts.length < 2) {
-        const view = <InlineView key={i} x={shown} ctx={inner} o={a} ps={p.ps} pieces={pieces} tabs={tabs} box={box} fixed={fixed} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} words={breaks === 'both'} later={!first} />
+        const view = <InlineView key={i} x={shown} ctx={inner} o={a} ps={p.ps} pieces={pieces} tabs={tabs} box={box} fixed={fixed} room={rooms?.[i]?.css} spare={rooms?.[i]?.spare} lone={rooms?.[i]?.lone} east={east} later={!first} />
         const steps = fixed?.pitch && !lifted(x, ctx) ? objSteps(p, x, fixed) : undefined
         runs.push(steps ? <span key={i} className="de-on-grid" style={steps.at}>{view}<Steps {...steps} /></span> : view)
       }
@@ -1779,7 +1867,7 @@ function ParaView({ p, ctx, pa, space, frame, from = 0, to, height, gone = goneP
         const views = parts.map((text, k) => {
           // (one box around them)
           const sides = box === undefined ? undefined : `${k || box.includes('l') ? 'l' : ''}${k < parts.length - 1 || box.includes('r') ? 'r' : ''}`
-          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} ps={p.ps} tabs box={sides} fixed={fixed} words={breaks === 'both'} />
+          const view = <InlineView key={k ? `${i}:${k}` : i} x={{ ...shown, text, href: undefined } as Inline} ctx={inner} o={at} ps={p.ps} tabs box={sides} fixed={fixed} east={east} />
           at += text.length
           return view
         })

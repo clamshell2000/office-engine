@@ -127,6 +127,9 @@ export interface ParaStyle {
   snapToGrid?: boolean
   /** false: Korean text is cut between any two syllables, not at its spaces only (w:wordWrap) */
   wordWrap?: boolean
+  /** false: no gap between East Asian text and Latin letters (w:autoSpaceDE), or digits (w:autoSpaceDN) */
+  autoSpaceDE?: boolean
+  autoSpaceDN?: boolean
   /** a right-to-left paragraph (w:bidi): `indL` and `indR` are those of its start and its end */
   bidi?: boolean
 }

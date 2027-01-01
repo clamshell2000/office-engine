@@ -440,6 +440,10 @@
 .de-on-grid { position: relative; white-space: nowrap; }
 .de-on-grid > * { white-space: pre-wrap; }
 .de-steps { display: inline-block; width: 0; }
+/* The gap between East Asian and other text (see `gapped`), before what follows it: a space, which hangs out of a line that
+   ends at it; one that no line ends at in a Korean word. No part of the text: neither copied nor found. */
+.de-autospace::before { content: ' '; font-size: 0; line-height: 0; letter-spacing: 0; word-spacing: var(--docx-autospace); }
+.de-autospace[data-keep]::before { content: '\a0'; }
 /* a letter with an emphasis mark: the mark takes no room of the line (see `marked` in docx/render.tsx) */
 .de-em { position: relative; }
 .de-em::before {

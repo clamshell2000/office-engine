@@ -22,11 +22,17 @@
  * unless the paragraph turns that off (w:wordWrap 0): then between any two syllables. What is Korean: Hangul, and all
  * East Asian characters in text whose language is Korean. A paragraph that turns it off has its Latin words cut too, not
  * in Korean text. (Word does that to one of Latin text alone as well; here such a paragraph is left as it is.)
+ *
+ * Gaps. Between an East Asian letter and a Latin letter (w:autoSpaceDE) or a digit (w:autoSpaceDN) stands a gap, unless
+ * the paragraph turns it off: half of the average width of a character in the font of the text before it, which is a
+ * quarter of the size in East Asian fonts. None beside punctuation, signs, full-width letters and spaces. Which
+ * characters have one (`LETTER`, `WESTERN`) is what Word did with some 450 of them. It is no character, and none is left
+ * where a line ends at it. (Programs that read a PDF take it for a space, in those of Word too.)
  */
 import { fontFamilies } from '../fonts'
 import { dict } from '../dict'
 import { eaChar, scriptParts, STAYS, type ScriptPart } from './scripts'
-import type { RunStyle } from './types'
+import type { ParaStyle, RunStyle } from './types'
 
 /** above and below the baseline, of the size */
 export interface EaMetrics {
@@ -126,8 +132,61 @@ export function lineParts(text: string, s: RunStyle, usual?: string): LinePart[]
   return out
 }
 
+/**
+ * what has a gap beside Latin letters: ideographs (but those of extension A), kana, Hangul, and units in one square (㎡,
+ * ㌔); not the signs among them (々, 〇, ー, ゝ)
+ */
+const LETTER = '\\u1100-\\u11ff\\u3004\\u3031-\\u3035\\u3041-\\u3098\\u309f-\\u30fa\\u30ff\\u3105-\\u318e\\u3300-\\u33ff\\u4e00-\\u9fff\\ua960-\\ua97f\\uac00-\\ud7fb\\uf900-\\ufaff\\uff66-\\uff9f\\u{20000}-\\u{3ffff}'
+
 /** whether a text is Korean, by its language (that of its run, else the document's) */
 export const isKorean = (lang: string | undefined): boolean => /^ko\b/i.test(lang ?? '')
 
 /** an East Asian character no line ends beside but at a space, unless the paragraph turns that off (w:wordWrap 0) */
 export const inWord = (ch: string, korean: boolean | undefined): boolean => !!korean || hangul.test(ch)
+
+/** what they have it beside: digits and letters, ª º µ ⁿ and letters as signs (ℓ, Ω) too; not ℃, №, ² nor Roman numerals of one character */
+const WESTERN = '[0-9\\u00aa\\u00ba\\u2071\\u207f]|(?![\\u2150-\\u218f\\uff00-\\uffef])(?=[\\p{Lu}\\p{Ll}\\p{Lt}])[\\p{sc=Latin}\\p{sc=Greek}\\p{sc=Cyrillic}\\u00b5\\u2100-\\u214f]'
+const meeting = new RegExp(`(?:[${LETTER}]\\p{M}*(?=(${WESTERN}))|(${WESTERN})\\p{M}*(?=[${LETTER}]))`, 'gu')
+
+/** a gap between two characters of texts that follow one another: after which (`part`, `at`: where it begins), and which has it before it */
+export interface Gap {
+  part: number
+  at: number
+  /** the place after it: in the same part, or at the start of a later one */
+  next: [part: number, at: number]
+}
+
+/**
+ * The gaps between East Asian text and Latin letters or digits in the texts of a paragraph (undefined: an object, which
+ * has none beside it). Nothing where there are none.
+ */
+export function gapsIn(texts: (string | undefined)[], ps: ParaStyle): Gap[] | undefined {
+  const [de, dn] = [ps.autoSpaceDE !== false, ps.autoSpaceDN !== false]
+  if ((!de && !dn) || !texts.some((t) => t && eaChar.test(t))) return undefined
+  const out: Gap[] = []
+  const on = (m: RegExpMatchArray) => (/[0-9]/.test(m[1] ?? m[2]) ? dn : de)
+  /** the end of the text before: where its last character with its marks begins, and in which part */
+  let tail: { text: string; part: number; at: number } | undefined
+  texts.forEach((text, part) => {
+    if (text === undefined) tail = undefined
+    if (!text) return
+    if (tail) {
+      const m = [...(tail.text + /^../su.exec(`${text} `)![0]).matchAll(meeting)].find((m) => m.index + m[0].length === tail!.text.length)
+      if (m && on(m)) out.push({ part: tail.part, at: tail.at + m.index, next: [part, 0] })
+    }
+    for (const m of text.matchAll(meeting)) if (on(m)) out.push({ part, at: m.index, next: [part, m.index + m[0].length] })
+    const last = /\P{M}\p{M}*$/u.exec(text)
+    tail = last ? { text: last[0], part, at: last.index } : undefined
+  })
+  return out.length ? out : undefined
+}
+
+/** half of the average width of a character (OS/2 xAvgCharWidth), of the size */
+const HALF_WIDTHS: Record<string, number | undefined> = dict({
+  aptos: 0.28, arial: 0.2207, arialnarrow: 0.181, bookantiqua: 0.223, bookmanoldstyle: 0.246, calibri: 0.2605, calibrilight: 0.2605, cambria: 0.3076, candara: 0.261,
+  century: 0.232, centurygothic: 0.243, centuryschoolbook: 0.232, consolas: 0.275, constantia: 0.271, corbel: 0.265, couriernew: 0.3, garamond: 0.194, georgia: 0.22,
+  gillsansmt: 0.204, helvetica: 0.2207, palatinolinotype: 0.223, tahoma: 0.222, timesnewroman: 0.2004, trebuchetms: 0.227, verdana: 0.254,
+})
+
+/** how wide a gap is after a character in this font (a CSS list), of the size: a quarter where the font is not known */
+export const gapWidth = (font: string | undefined): number => HALF_WIDTHS[keyOf(fontFamilies(font ?? '')[0] ?? '')] ?? 0.25

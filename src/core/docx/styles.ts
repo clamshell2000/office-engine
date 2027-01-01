@@ -231,7 +231,9 @@ export function readPPr(pPr: XEl | undefined): PPrResult {
       case 'widowControl': ps.widowControl = onOff(c); break
       case 'suppressLineNumbers': ps.noLineNumbers = onOff(c); break
       case 'snapToGrid':
-      case 'wordWrap': ps[c.n] = onOff(c); break
+      case 'wordWrap':
+      case 'autoSpaceDE':
+      case 'autoSpaceDN': ps[c.n] = onOff(c); break
       case 'contextualSpacing': ps.contextual = onOff(c); break
       case 'bidi': ps.bidi = onOff(c); break
       case 'pageBreakBefore': ps.pageBreakBefore = onOff(c); break

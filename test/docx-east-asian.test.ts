@@ -1,8 +1,8 @@
 // Lines of Chinese, Japanese and Korean text in the PDF of a document, as Word has them: how high they are, the line grid
-// of a section, and where they end (`src/core/docx/east-asian.ts`).
-// Measured in PDFs of Word: #1614, #1542, #1615
+// of a section, where they end, and the gaps beside Latin letters (`src/core/docx/east-asian.ts`).
+// Measured in PDFs of Word: #1614, #1542, #1615, #1616
 import { describe, expect, test } from 'bun:test'
-import { eaFont, lineParts } from '../src/core/docx/east-asian'
+import { eaFont, gapsIn, gapWidth, lineParts } from '../src/core/docx/east-asian'
 import { docxPages, readDocx } from '../src/core/docx/layout'
 import { DocxDocument } from '../src/core/docx/parser'
 import type { DrawItem, Page } from '../src/core/draw/types'
@@ -255,12 +255,13 @@ describe('the line grid of a section (#1542)', () => {
       return near(texts(page.items).find((t) => t.text.includes('木'))!.x - 96)
     }
     // (4096: a point)
-    expect(await x('')).toBe(50)
-    expect(await x(' w:charSpace="4096"')).toBe(54)
-    expect(await x(' w:charSpace="-2048"')).toBe(48)
-    expect(await x(' w:charSpace="4096"', 'lines')).toBe(50)
+    const gap = 0.25 * EM + 0.25 * EM
+    expect(await x('')).toBe(50 + gap)
+    expect(await x(' w:charSpace="4096"')).toBe(near(50 + gap + 4))
+    expect(await x(' w:charSpace="-2048"')).toBe(near(50 + gap - 2))
+    expect(await x(' w:charSpace="4096"', 'lines')).toBe(50 + gap)
     // (out of bounds)
-    expect(await x(' w:charSpace="9000000"')).toBe(50)
+    expect(await x(' w:charSpace="9000000"')).toBe(50 + gap)
   })
 
   test('in table cells too', async () => {
@@ -307,5 +308,83 @@ describe('where a line of East Asian text ends (#1615)', () => {
     expect(await words(text)).toEqual([['国国国国国国', 'っ国']])
     expect(await words(text, { settings: '<w:strictFirstAndLastChars/>' })).toEqual([['国国国国国', '国っ国']])
     expect(await words(p(r('国国国国国国。国')) + sect(125, 900))).toEqual([['国国国国国', '国。国']])
+  })
+})
+
+describe('the gap between East Asian and other text (#1616)', () => {
+  /** where the texts of the first line stand, by the character each begins with */
+  const at = async (runs: string, pPr = '', width = 600) => {
+    const [page] = await layout(p(runs, pPr) + sect(width, 900))
+    return (ch: string) => near(texts(page.items).find((t) => t.text.startsWith(ch))!.x - 96)
+  }
+
+  test('beside letters and digits, a quarter of the size; off for each by itself', async () => {
+    const runs = r('国') + r('a') + r('水') + r('1') + r('木')
+    const on = await at(runs)
+    expect(['a', '水', '1', '木'].map(on)).toEqual([25, 40, 65, 80])
+    const de = await at(runs, '<w:autoSpaceDE w:val="0"/>')
+    expect(['a', '水', '1', '木'].map(de)).toEqual([20, 30, 55, 70])
+    const dn = await at(runs, '<w:autoSpaceDN w:val="0"/>')
+    expect(['a', '水', '1', '木'].map(dn)).toEqual([25, 40, 60, 70])
+    const off = await at(runs, '<w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/>')
+    expect(['a', '水', '1', '木'].map(off)).toEqual([20, 30, 50, 60])
+  })
+
+  test('before a tab as well', async () => {
+    const on = await at(r('国') + r('a') + '<w:r><w:tab/></w:r>' + r('木') + r('b'))
+    expect(['a', '木', 'b'].map(on)).toEqual([25, 48, 73])
+  })
+
+  test('text at a tab stop is so much wider', async () => {
+    const on = await at('<w:r><w:tab/></w:r>' + r('国') + r('a'), '<w:tabs><w:tab w:val="right" w:pos="6000"/></w:tabs>')
+    expect(['国', 'a'].map(on)).toEqual([365, 390])
+  })
+
+  test('none beside a sign, punctuation, a space or a full-width letter', () => {
+    const count = (...texts: (string | undefined)[]) => gapsIn(texts, {})?.length ?? 0
+    expect(count('国a国1国')).toBe(4)
+    expect(count('国', 'a')).toBe(1)
+    expect(count('가a')).toBe(1)
+    for (const t of ['国。a', '「a」', '国 a', '国%', '国(a', 'ーa', '々a', '国Ａ', '国①', 'a1', 'plain text']) expect([t, count(t)]).toEqual([t, 0])
+    // (nor beside an object)
+    expect(count('国', undefined, 'a')).toBe(0)
+  })
+
+  test('which characters have one, as in Word', () => {
+    const count = (text: string) => gapsIn([text], {})?.length ?? 0
+    // (units in one square stand for ideographs; kana, half-width ones too, but not their signs of repetition)
+    for (const t of ['100㎡', '5㎏', '㍿a', '1㌔', 'かa', 'ヿa', 'ｶa', '가a', '〱a', '𠀀a']) expect([t, count(t)]).toEqual([t, 1])
+    for (const t of ['ゝa', 'ゞa', 'ヽa', 'ヾa', '゛a', '・a', '〇a', '㈱a', '㊤a', '⼀a', 'ㇰa', '㐀a']) expect([t, count(t)]).toEqual([t, 0])
+    // (on the other side letters of the three scripts, and as signs)
+    for (const t of ['国α', '国й', '国é', '国º', '国ª', '国µ', '国ⁿ', '国ℓ', '国Ω']) expect([t, count(t)]).toEqual([t, 1])
+    for (const t of ['国²', '国½', '国℃', '国№', '国Ⅳ', '国×', '国€', '国ʰ', '国ℵ', '国１', '国♀']) expect([t, count(t)]).toEqual([t, 0])
+  })
+
+  test('a letter keeps its combining marks before it', () => {
+    expect(gapsIn(['e\u0301国', undefined, 'か\u3099a'], {})).toEqual([{ part: 0, at: 0, next: [0, 2] }, { part: 2, at: 0, next: [2, 2] }])
+  })
+
+  test('half of the average width of a character of the font, a quarter of the size in one not known', () => {
+    expect([gapWidth('Arial'), gapWidth('"Times New Roman", serif'), gapWidth('Nothing'), gapWidth(undefined)]).toEqual([0.2207, 0.2004, 0.25, 0.25])
+  })
+
+  test("none after the number of a list, nor beside a note's mark", async () => {
+    const list = listParts('<w:numFmt w:val="decimal"/><w:suff w:val="nothing"/><w:lvlText w:val="%1"/><w:lvlJc w:val="left"/>')
+    const [page] = await layout(p(r('国'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>') + WIDE, list)
+    expect(texts(page.items).map((t) => [t.text, near(t.x - 96)])).toEqual([['1', 0], ['国', 10]])
+    const notes: DocxParts = {
+      files: { 'word/footnotes.xml': wordPart('footnotes', `<w:footnote w:id="1">${p(r('水'))}</w:footnote>`) },
+      rels: '<Relationship Id="rIdF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes" Target="footnotes.xml"/>',
+      types: '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>',
+    }
+    const [noted] = await layout(p(`${r('国')}<w:r><w:footnoteReference w:id="1"/></w:r>${r('木')}`) + WIDE, notes)
+    // (the mark is a digit of two thirds of the size)
+    expect(near(texts(noted.items).find((t) => t.text === '木')!.x - 96)).toBe(near(20 + 10 * (2 / 3)))
+  })
+
+  test('it is no character, and takes no room where a line ends at it', async () => {
+    const [page] = await layout(p(r('国国国国国abc')) + sect(103, 900))
+    expect(linesOf(page).map((l) => l.s)).toEqual(['国国国国国', 'abc'])
+    expect(near(texts(page.items).find((t) => t.text.startsWith('a'))!.x - 96)).toBe(0)
   })
 })
