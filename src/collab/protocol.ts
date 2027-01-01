@@ -506,6 +506,8 @@
  *   AGGREGATE 14 to 19 give a result for each rank of an array (`AGGREGATE(14,6,B2:B9,{1,2,3})`), and fill cells with
  *   them: a copy of before has the first one alone. A formula with IFERROR or IFNA around a constant list is saved as one
  *   that works on arrays
+ *   DGET passes over the records whose field is empty: one record left is the result, none is #VALUE!. A copy of
+ *   before counts them (#NUM!), and gives an empty field as 0
  */
 export const OPS_REV = 165
 
