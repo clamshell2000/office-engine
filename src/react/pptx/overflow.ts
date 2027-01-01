@@ -58,6 +58,10 @@ const placed = (r: DOMRect, flow: Flow | undefined): Place => {
   return flow.mode === 'vertical-rl' ? { top: -r.right, bottom: -r.left, left, right } : { top: r.left, bottom: r.right, left, right }
 }
 
+let probe: Range | undefined
+/** the one range all of it is measured with: a browser mends every range there is, until it is collected, at each change of the page */
+const rangeIn = (doc: Document): Range => (probe?.startContainer.ownerDocument === doc ? probe : (probe = doc.createRange()))
+
 /** what is drawn of a paragraph */
 function* unitsOf(el: Element, p: TPara, flow: Flow | undefined): Generator<Unit & { of: Element }> {
   const doc = el.ownerDocument
@@ -73,7 +77,7 @@ function* unitsOf(el: Element, p: TPara, flow: Flow | undefined): Generator<Unit
     }
     // (a symbol font's characters are other ones in the page, one for each)
     const typed = [...r.text]
-    const range = doc.createRange()
+    const range = rangeIn(doc)
     const texts = doc.createTreeWalker(drawn, NodeFilter.SHOW_TEXT)
     let at = 0
     let k = 0
@@ -110,6 +114,8 @@ export function textEnd(el: HTMLElement, box: HTMLElement, text: TextBody): Text
   try {
     return measured(el, box, text)
   } finally {
+    // (nothing of a slide that goes is kept)
+    probe?.selectNodeContents(el.ownerDocument.documentElement)
     for (const [p, a] of aligned) if (p.style.textAlign !== a) p.style.textAlign = a
     for (const [e, t] of turned) e.style.transform = t
   }
