@@ -4,7 +4,7 @@ import { fixedDecimal, formatText, roundHalf } from './format'
 import { MAX_CELL_TEXT } from '../limits'
 import { regexOf } from './regex'
 import { ERR, FormulaError, type Value } from './types'
-import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, readNumber, str, whole, wildcard, type Val } from './values'
+import { ArrayV, bool, decimals, NEARLY, num, parseNumberText, RangeV, str, whole, wildcard, type Val } from './values'
 
 /** what the Windows-1252 code page has at 128-159 (Excel's CHAR / CODE); the five it leaves empty are the control codes */
 const CP1252 = [...'€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008DŽ\u008F\u0090‘’“”•–—˜™š›œ\u009DžŸ']
@@ -354,7 +354,7 @@ function numberValue(text: string, dec: string, grp: string): number {
   t = t.split(g).join('')
   if (at >= 0) t = t.replace(d, '.')
   if (!/^(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(t)) throw ERR.VALUE
-  const n = ((neg || sign === '-' ? -1 : 1) * readNumber(t)) / Math.pow(100, pct)
+  const n = ((neg || sign === '-' ? -1 : 1) * Number(t)) / Math.pow(100, pct)
   if (!Number.isFinite(n)) throw ERR.VALUE
   return n === 0 ? 0 : n
 }

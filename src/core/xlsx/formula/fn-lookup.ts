@@ -107,13 +107,6 @@ function lookupValue(v: Val, ev: Ev): Value {
   return x
 }
 
-/** the longest text MATCH, VLOOKUP and HLOOKUP look for in cells in no order; a longer one is #VALUE! (#1699) */
-const MAX_SOUGHT = 255
-const sought = (x: Value): Value => {
-  if (typeof x === 'string' && x.length > MAX_SOUGHT) throw ERR.VALUE
-  return x
-}
-
 function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   // (an empty lookup value is 0 here and in MATCH; XLOOKUP and XMATCH look for an empty cell)
   const x = lookupValue(a[0], ev) ?? 0
@@ -122,7 +115,7 @@ function vhlookup(a: Val[], ev: Ev, vertical: boolean): Value {
   const approx = a.length > 3 ? bool(ev.scalar(a[3])) : true
   if (idx < 1) throw ERR.VALUE
   const keys = line(d, vertical ? 'col' : 'row')
-  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, sought(x), true)
+  const i = approx ? findApprox(keys, x, 1, length(a[1], keys, vertical ? 'col' : 'row')) : findExact(keys, x, true)
   if (i < 0) throw ERR.NA
   // (only now, as Excel: a value that is not in the list is #N/A whatever the column, and IFNA catches it)
   if (idx > (vertical ? d[0].length : d.length)) throw ERR.REF
@@ -135,7 +128,7 @@ function match(a: Val[], ev: Ev): number {
   if (d.length > 1 && d[0].length > 1) throw ERR.NA
   const list = line(d, 'all')
   const type = a.length > 2 ? Math.sign(num(ev.scalar(a[2]))) : 1
-  const i = type === 0 ? findExact(list, sought(x), true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
+  const i = type === 0 ? findExact(list, x, true) : findApprox(list, x, type as 1 | -1, length(a[1], list, 'all'))
   if (i < 0) throw ERR.NA
   return i + 1
 }

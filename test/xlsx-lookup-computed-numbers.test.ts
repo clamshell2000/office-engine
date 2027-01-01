@@ -65,8 +65,8 @@ describe('lookups among numbers that were computed', () => {
     const cards = [1111222233334444, 1111222233334443, 5]
     const long: CellProvider = { value: (_s, r, c) => (c ? null : (cards[r] ?? null)), bounds: () => ({ rows: 3, cols: 1 }) }
     const of = (f: string) => evaluateFormula(f, { provider: long, r: 9, c: 9 })
-    // (a formula holds 15 digits of a number written in it: the first card that has them)
-    expect([of('MATCH(A2,A1:A3,0)'), of('XMATCH(A2,A1:A1)'), of('MATCH(1111222233334443,A1:A3,0)'), of('COUNTIF(A1:A3,A2)'), of('A1=A2')]).toEqual([2, 1, 1, 2, true])
+    // (also of one written in the formula)
+    expect([of('MATCH(A2,A1:A3,0)'), of('XMATCH(A2,A1:A1)'), of('MATCH(1111222233334443,A1:A3,0)'), of('COUNTIF(A1:A3,A2)'), of('A1=A2')]).toEqual([2, 1, 2, 2, true])
     // (the same of a long list that many formulas search)
     const n = 60
     const o = await openBook(await book({ sheets: [{ name: 'S', rows: rows(Array.from({ length: n }, (_, i) => [4000111122220000 + i, { f: `MATCH(A${i + 1},$A$1:$A$${n},0)+0*$D$1` }])) }] }))

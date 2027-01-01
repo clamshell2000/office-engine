@@ -3,6 +3,9 @@ export const MAX_COL = 16_384
 export const MAX_ROWS = 1_048_576
 /** the characters (UTF-16 units) a cell holds: a workbook with more in one is one Excel repairs */
 export const MAX_CELL_TEXT = 32_767
+
+/** the longest text `&` makes inside a formula: LET can double one with each name it gives */
+export const MAX_JOINED_TEXT = 1_048_576
 /** how an entry longer than that is refused, after the name of its cell (the view says it in its language) */
 export const CELL_TOO_LONG = 'A cell holds at most 32,767 characters: nothing was entered'
 /**

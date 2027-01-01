@@ -69,9 +69,10 @@ function intArgs(args: Val[], ev: Ev): number[] {
 
 export const MATH: Record<string, FnDef> = {
   ABS: S(1, 1, ([x]) => Math.abs(num(x))),
-  ROUND: S(2, 2, ([x, d]) => roundHalf(num(x), decimals(num(d)))),
-  ROUNDUP: S(2, 2, ([x, d]) => roundDir(num(x), int(d), true)),
-  ROUNDDOWN: S(2, 2, ([x, d]) => roundDir(num(x), int(d), false)),
+  // (without the number of digits, as other programs write them, to a whole number)
+  ROUND: S(1, 2, ([x, d = 0]) => roundHalf(num(x), decimals(num(d)))),
+  ROUNDUP: S(1, 2, ([x, d = 0]) => roundDir(num(x), int(d), true)),
+  ROUNDDOWN: S(1, 2, ([x, d = 0]) => roundDir(num(x), int(d), false)),
   TRUNC: S(1, 2, (a) => roundDir(num(a[0]), Math.trunc(opt(a, 1, 0)), false)),
   // (0.29*100 is 28.999999999999996 in binary, and 29 to 15 digits; from 1E+15 on 15 digits say less than the number)
   INT: S(1, 1, ([x]) => {

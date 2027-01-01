@@ -30,10 +30,23 @@ describe('beyond the limits of Excel', () => {
       ['MOD(1E+16,7)', 4],
       ['MOD(1E+20,7)', 2],
       ['MOD(-1E+15,7)', 1],
-      ['MOD(1234567890123456,97)', Number(1234567890123450n % 97n)],
+      ['MOD(1234567890123456,97)', Number(1234567890123456n % 97n)],
       ['MOD(5,0)', '#DIV/0!'],
     ]
     expect(list.map(([f]) => [f, calc(f)])).toEqual(list)
+  })
+
+  test('a text longer than a cell holds is all there inside a formula', () => {
+    const list: [string, unknown][] = [
+      ['LEN(REPT("a",32767)&"bcd")', 32770],
+      ['RIGHT(REPT("a",32767)&"bcd",4)', 'abcd'],
+      ['LEN(REPT("a",32767)&REPT("b",32767)&"c")', 65535],
+      ['MATCH(REPT("a",300)&"b",REPT("a",300)&{"a","b"},0)', 2],
+      ['COUNTIF(A1:A2,REPT("a",300))', 0],
+    ]
+    expect(list.map(([f]) => [f, calc(f)])).toEqual(list)
+    // (there is an end to it: this would take the memory of the page)
+    expect(calc('LEN(REDUCE("ab",SEQUENCE(40),LAMBDA(a,x,a&a)))')).toBe('#VALUE!')
   })
 
   test('decimals that go in evenly leave no remainder', () => {
