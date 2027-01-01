@@ -3,7 +3,7 @@ import { isPartOfPara } from '../../core/html'
 import { isMark, listCounter } from '../../core/pptx/numbering'
 import type { TextSize } from '../../core/pptx/fit'
 import { acrossOf } from '../../core/pptx/direction'
-import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, scalePara, spaceAbove, type Framed } from '../../core/pptx/textframe'
+import { FIT_STEPS, firstFit, frameOfText, heightFor, lineShift, markLook, paraSpace, scalePara, type Framed } from '../../core/pptx/textframe'
 import type { Gradient, ParaSet, PParaSpec, PRunSet, RunLook, SlideModel, TextBody, TPara, TRun } from '../../core/pptx/types'
 import type { DocumentClient } from '../../core/worker/client'
 import { safeHref, typedHref } from '../../core/url'
@@ -1338,9 +1338,9 @@ export class PptxEditor implements RichHost<EPara> {
       copy.querySelectorAll<HTMLElement>('[data-pa]').forEach((el, i) => {
         const p = paras[i]
         if (!p) return
-        const above = spaceAbove(p, i)
+        const [above, below] = paraSpace(p, i, { ...body, paras }, columned)
         const { down, lead } = lineShift(p, i)
-        Object.assign(el.style, { paddingBlockStart: '', marginBlockStart: lead ? `${lead}px` : '', ...(above ? { [columned ? 'marginBlockStart' : 'paddingBlockStart']: `${above}px` } : {}), position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: p.spcAft ? `${p.spcAft}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
+        Object.assign(el.style, { paddingBlockStart: above && !columned ? `${above}px` : '', marginBlockStart: lead || (above && columned) ? `${lead + (columned ? above : 0)}px` : '', position: down ? 'relative' : '', insetBlockStart: down ? `${down}px` : '', paddingBlockEnd: below ? `${below}px` : '', lineHeight: p.lnPx ? `${p.lnPx}px` : String(p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2) })
       })
       box.parentElement!.appendChild(copy)
       let ok: boolean

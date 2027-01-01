@@ -6,7 +6,7 @@ import { ALIGN, tileSize, uprightArea } from '../../core/pptx/picfill'
 import { apartIn, boundsOf, castEls, groupRuns } from '../../core/pptx/group-fx'
 import { shadowMatrix, slanted, solidTable } from '../../core/pptx/shadow'
 import { flowOf, spacedAbove, STACKED_GAP, uprightBox } from '../../core/pptx/direction'
-import { firstIndent, frameOfText, largest, lineShift, markPlace, NO_SHIFT, spaceAbove, type Margins } from '../../core/pptx/textframe'
+import { firstIndent, frameOfText, largest, lineShift, markPlace, NO_SHIFT, paraSpace, type Margins } from '../../core/pptx/textframe'
 import { isBefore, textEnd, type TextEnd } from './overflow'
 import { underlineOf } from '../../core/pptx/underline'
 import { parseColor, parsePath, rotate, transformPath } from '../../core/draw/path'
@@ -486,7 +486,7 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
   // columns filled one after the other, as PowerPoint fills them. CSS columns are no flex box: they are in a block of
   // their own, no taller than the text box, which the box anchors as a whole (as the PDF does)
   const cols = text.cols && text.cols.n > 1 ? text.cols : undefined
-  const above = spacedAbove(flow)
+  const spaced = spacedAbove(flow)
   // (vertical text with columns is as it was, a block at the top: its columns run the other way, and "no taller than
   // the box" is not what bounds them)
   // (a block centred between the sides, `anchorCtr`, is one of its own too: as wide as its widest line)
@@ -523,9 +523,10 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
       spellCheck={edit ? false : undefined}
     >
       {text.paras.map((p, i) => {
-        const { down, lead } = above ? lineShift(p, i) : NO_SHIFT
+        const { down, lead } = spaced ? lineShift(p, i) : NO_SHIFT
         const bullet = p.runs.some((r) => r.fld || r.br || r.text) ? p.bullet : undefined
         const place = markPlace(p)
+        const [above, below] = paraSpace(p, i, text, !!cols)
         const ps: CSSProperties = {
           textAlign: p.algn,
           // (`marL` is from the side the paragraph begins at)
@@ -534,14 +535,13 @@ export const TextView = memo(function TextView({ text, cell, edit, bare, upended
           paddingInlineEnd: p.marR || undefined,
           textIndent: (bullet ? place.at - p.marL : firstIndent(p)) || undefined,
           // (on the side of the paragraph before, in vertical text too; in columns a margin, which is left out at their top)
-          [cols ? 'marginBlockStart' : 'paddingBlockStart']: spaceAbove(p, i) || undefined,
-          // (what is said after the last paragraph of a cell takes no room)
-          paddingBlockEnd: (cell && i === text.paras.length - 1 ? 0 : p.spcAft) || undefined,
+          [cols ? 'marginBlockStart' : 'paddingBlockStart']: above || undefined,
+          paddingBlockEnd: below || undefined,
           lineHeight: p.lnPx ? `${p.lnPx}px` : p.lnPct ? +(p.lnPct * 1.2).toFixed(3) : 1.2,
           // (a tab without a stop set goes to the next default one: PowerPoint's is an inch)
           tabSize: `${p.tabDef ?? 96}px`,
         }
-        if (lead) ps.marginBlockStart = lead
+        if (lead) ps.marginBlockStart = lead + (cols ? above : 0)
         if (down) (ps.position = 'relative'), (ps.insetBlockStart = down)
         // (CSS spaces letters after each, PowerPoint before)
         if (stacked) (ps.position = 'relative'), (ps.insetInlineStart = +(STACKED_GAP * largest(p)).toFixed(2))
